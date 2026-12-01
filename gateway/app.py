@@ -13,6 +13,7 @@ import markdown
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
@@ -20,24 +21,45 @@ from catalog.store import ItemStore, ItemStoreProtocol, StoreError
 
 logger = logging.getLogger(__name__)
 
-_TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
-_JS_HREF_RE = re.compile(
-    r"""href\s*=\s*(["'])\s*javascript:[^"']*\1""",
+_BASE_DIR = Path(__file__).resolve().parent
+_TEMPLATES_DIR = _BASE_DIR / "templates"
+_STATIC_DIR = _BASE_DIR / "static"
+
+_UNSAFE_HREF_RE = re.compile(
+    r"""href\s*=\s*(["'])\s*(?:javascript|data|vbscript):[^"']*\1""",
     re.IGNORECASE,
 )
+_IMG_TAG_RE = re.compile(r"<img\b([^>]*)/?>", re.IGNORECASE)
+_SRC_ATTR_RE = re.compile(r"""\bsrc\s*=\s*(["'])(.*?)\1""", re.IGNORECASE)
+
+
+def _sanitize_img_tag(match: re.Match[str]) -> str:
+    """仅放行 http(s) 与 /static/ 图片源，并自动附加懒加载属性。"""
+    attrs = match.group(1)
+    src_match = _SRC_ATTR_RE.search(attrs)
+    if not src_match:
+        return ""
+    src_val = src_match.group(2).strip()
+    if not src_val.lower().startswith(("http://", "https://", "/static/")):
+        return ""
+    cleaned_attrs = attrs.rstrip(" /")
+    if "loading=" not in cleaned_attrs.lower():
+        cleaned_attrs = f'{cleaned_attrs} loading="lazy"'
+    return f"<img{cleaned_attrs} />"
 
 
 def render_safe_markdown(text: str) -> Markup:
-    """安全渲染 Markdown：转义原始 HTML 起始符并中和 javascript: 链接。"""
+    """使用成熟 Markdown 库渲染图文混排正文，并过滤不安全标签与链接协议。"""
     if not text or not text.strip():
         return Markup("")
     escaped = text.replace("<", "&lt;")
-    html = markdown.markdown(
+    rendered = markdown.markdown(
         escaped,
         extensions=["tables", "fenced_code", "nl2br"],
     )
-    sanitized = _JS_HREF_RE.sub('href="#"', html)
-    return Markup(sanitized)
+    rendered = _UNSAFE_HREF_RE.sub('href="#"', rendered)
+    rendered = _IMG_TAG_RE.sub(_sanitize_img_tag, rendered)
+    return Markup(rendered)
 
 
 def _cover_palette_index(slug: str) -> int:
@@ -66,6 +88,9 @@ def create_app(store: Optional[ItemStoreProtocol] = None) -> FastAPI:
     site_title = os.environ.get("VIRTUAL_SHOP_SITE_TITLE", "Virtual Shop").strip() or "Virtual Shop"
 
     app = FastAPI(title=site_title, lifespan=lifespan)
+    if _STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
     templates.env.globals["site_title"] = site_title
     templates.env.globals["render_markdown"] = render_safe_markdown

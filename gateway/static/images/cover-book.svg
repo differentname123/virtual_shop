@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 280" width="640" height="280">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="280" fill="url(#bg)"/>
+  <rect x="44" y="44" width="76" height="28" rx="14" fill="#fbbf24"/>
+  <text x="82" y="63" text-anchor="middle" fill="#1e293b" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="800">E-BOOK</text>
+  <text x="44" y="130" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="32" font-weight="800">Python 工程化手册</text>
+  <text x="44" y="168" fill="#cbd5e1" font-family="system-ui, -apple-system, sans-serif" font-size="17">目录分层 · 异步服务 · 完整示例源码</text>
+  <g transform="translate(468, 56)">
+    <rect x="10" y="10" width="116" height="156" rx="10" fill="#0f172a" fill-opacity="0.35"/>
+    <rect width="116" height="156" rx="10" fill="#ffffff"/>
+    <rect x="0" y="0" width="16" height="156" rx="4" fill="#2563eb"/>
+    <text x="66" y="58" text-anchor="middle" fill="#1e293b" font-family="monospace" font-size="22" font-weight="800">{py}</text>
+    <rect x="30" y="84" width="68" height="7" rx="3.5" fill="#94a3b8"/>
+    <rect x="30" y="100" width="52" height="7" rx="3.5" fill="#cbd5e1"/>
+    <rect x="30" y="128" width="42" height="14" rx="7" fill="#dbeafe"/>
+  </g>
+</svg>

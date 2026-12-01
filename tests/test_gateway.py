@@ -114,6 +114,9 @@ def test_detail_page_renders_two_blocks_and_sanitizes_markdown() -> None:
             "> 这是一条提示引用。\n\n"
             "| 项目 | 值 |\n| --- | --- |\n| 费用 | 免费 |\n\n"
             "- 第一步：打开页面\n\n"
+            "![本地截图](/static/images/demo.png)\n\n"
+            "![外链图片](https://example.com/pic.png)\n\n"
+            "![恶意图](javascript:alert(3))\n\n"
             "<script>alert(1)</script>\n\n"
             "[点我](javascript:alert(2))"
         ),
@@ -133,6 +136,10 @@ def test_detail_page_renders_two_blocks_and_sanitizes_markdown() -> None:
     assert "<blockquote>" in html
     assert "<table>" in html
     assert "<ul>" in html
+    assert 'src="/static/images/demo.png"' in html
+    assert 'src="https://example.com/pic.png"' in html
+    assert 'loading="lazy"' in html
+    assert "javascript:alert(3)" not in html
     assert "前往查看" in html
     assert "/go/xss-check" in html
     assert "标签4" not in html
@@ -165,6 +172,12 @@ def test_outbound_redirect_and_error_states() -> None:
     health = client.get("/healthz")
     assert health.status_code == 200
     assert health.json() == {"status": "ok"}
+
+
+    # 确保静态图片目录挂载正常
+    svg_resp = client.get("/static/images/cover-ai.svg")
+    assert svg_resp.status_code == 200
+    assert "svg" in svg_resp.headers.get("content-type", "")
 
 
 def test_store_error_fails_closed_with_503() -> None:

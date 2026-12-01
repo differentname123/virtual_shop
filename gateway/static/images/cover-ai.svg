@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 280" width="640" height="280">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f766e"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="280" fill="url(#bg)"/>
+  <circle cx="530" cy="60" r="95" fill="#ffffff" fill-opacity="0.08"/>
+  <circle cx="110" cy="240" r="80" fill="#ffffff" fill-opacity="0.07"/>
+  <rect x="44" y="46" width="94" height="28" rx="14" fill="#ffffff" fill-opacity="0.2"/>
+  <text x="91" y="65" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">AI SERVICE</text>
+  <text x="44" y="132" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="36" font-weight="800">ChatGPT Plus</text>
+  <text x="44" y="170" fill="#e0f2fe" font-family="system-ui, -apple-system, sans-serif" font-size="18">独立邮箱 · 个人独享 · 自动交付</text>
+  <g transform="translate(460, 128)">
+    <rect width="128" height="96" rx="14" fill="#ffffff" fill-opacity="0.16" stroke="#ffffff" stroke-opacity="0.35"/>
+    <circle cx="34" cy="36" r="14" fill="#ffffff" fill-opacity="0.9"/>
+    <rect x="58" y="28" width="50" height="8" rx="4" fill="#ffffff" fill-opacity="0.8"/>
+    <rect x="20" y="62" width="88" height="8" rx="4" fill="#ffffff" fill-opacity="0.5"/>
+    <rect x="20" y="76" width="60" height="8" rx="4" fill="#ffffff" fill-opacity="0.35"/>
+  </g>
+</svg>

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 320" width="720" height="320">
+  <rect width="720" height="320" rx="16" fill="#0f172a"/>
+  <rect x="20" y="20" width="680" height="36" rx="8" fill="#1e293b"/>
+  <circle cx="42" cy="38" r="6" fill="#ef4444"/>
+  <circle cx="62" cy="38" r="6" fill="#f59e0b"/>
+  <circle cx="82" cy="38" r="6" fill="#10b981"/>
+  <text x="360" y="43" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="13">JSON Diff &amp; Formatter (Local Browser)</text>
+
+  <rect x="20" y="70" width="330" height="226" rx="10" fill="#1e293b" stroke="#334155"/>
+  <text x="36" y="96" fill="#94a3b8" font-family="monospace" font-size="12">原始输入 (Raw)</text>
+  <text x="36" y="124" fill="#e2e8f0" font-family="monospace" font-size="13">{"slug":"demo",</text>
+  <text x="36" y="148" fill="#fca5a5" font-family="monospace" font-size="13"> "price":"¥19.9",</text>
+  <text x="36" y="172" fill="#e2e8f0" font-family="monospace" font-size="13"> "tags":["免费"]}</text>
+
+  <rect x="370" y="70" width="330" height="226" rx="10" fill="#1e293b" stroke="#0f766e"/>
+  <text x="386" y="96" fill="#5eead4" font-family="monospace" font-size="12">格式化与高亮对比 (Formatted)</text>
+  <text x="386" y="124" fill="#e2e8f0" font-family="monospace" font-size="13">{</text>
+  <text x="386" y="148" fill="#93c5fd" font-family="monospace" font-size="13">  "slug": "demo",</text>
+  <text x="386" y="172" fill="#86efac" font-family="monospace" font-size="13">  "price": "免费",</text>
+  <text x="386" y="196" fill="#93c5fd" font-family="monospace" font-size="13">  "tags": ["免费", "在线"]</text>
+  <text x="386" y="220" fill="#e2e8f0" font-family="monospace" font-size="13">}</text>
+</svg>
