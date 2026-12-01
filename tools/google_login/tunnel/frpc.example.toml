@@ -1,0 +1,13 @@
+serverAddr = "<YOUR_SERVER_IP>"
+serverPort = 7000
+
+transport.tls.enable = true
+auth.method = "token"
+auth.token = "<YOUR_FRP_AUTH_TOKEN>"
+
+[[proxies]]
+name = "google_verify_web"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8088
+remotePort = 18088

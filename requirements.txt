@@ -1,0 +1,9 @@
+openai
+httpx
+Pillow
+fastapi
+uvicorn
+pydantic
+PyYAML
+patchright
+pytest

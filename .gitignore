@@ -1,0 +1,60 @@
+# IDE 与系统文件
+.idea/
+.vscode/
+.claude/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python 缓存、打包产物与虚拟环境
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 敏感配置、私钥与本地环境变量
+config.local.json
+config.*.local.json
+config/config.json
+.env
+.env.*
+*.env
+secrets/
+keys/
+*.key
+*.pem
+*.p12
+*.pfx
+*.crt
+
+# 运行期日志、数据库、浏览器会话与临时文件
+logs/
+runtime/
+data/
+browser_sessions/
+*.log
+*.log.*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.lock
+*.tmp
+temp*.json
+generated_keys_*.txt
+
+# 工具二进制、内网穿透密钥配置与独立代理运行目录（仅保留示例模板）
+tools/google_login/tunnel/*
+!tools/google_login/tunnel/frpc.example.toml
+tools/google_login/proxy/
+*.exe
+*.mmdb
