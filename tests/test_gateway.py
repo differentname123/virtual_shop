@@ -1,0 +1,178 @@
+# -*- coding: utf-8 -*-
+"""极简扁平 Item 契约与 gateway 网页/跳转路由离线回归测试。"""
+from __future__ import annotations
+
+from typing import Optional
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from catalog.schema import Item, item_from_doc
+from catalog.seed import SAMPLE_ITEMS
+from catalog.store import StoreError
+from gateway.app import create_app
+
+
+class FakeItemStore:
+    """用于离线测试的内存仓储。"""
+
+    def __init__(self, items: list[Item], fail_error: Optional[str] = None) -> None:
+        self._items = list(items)
+        self._fail_error = fail_error
+
+    def ping(self) -> None:
+        if self._fail_error:
+            raise StoreError(self._fail_error)
+
+    def list_items(self, category: Optional[str] = None) -> list[Item]:
+        if self._fail_error:
+            raise StoreError(self._fail_error)
+        items = [i for i in self._items if i.enabled]
+        if category:
+            items = [i for i in items if i.category == category]
+        return items
+
+    def list_categories(self) -> list[str]:
+        if self._fail_error:
+            raise StoreError(self._fail_error)
+        return sorted({i.category for i in self._items if i.enabled and i.category})
+
+    def get_by_slug(self, slug: str) -> Optional[Item]:
+        if self._fail_error:
+            raise StoreError(self._fail_error)
+        for i in self._items:
+            if i.slug == slug and i.enabled:
+                return i
+        return None
+
+
+def test_item_schema_validation_and_helpers() -> None:
+    doc = {
+        "_id": "mongo-oid-123",
+        "slug": "demo-item_1",
+        "title": "  测试条目  ",
+        "price": "免费",
+        "tags": ["免费", " ", "在线"],
+        "unknown_extra_field": "ignored",
+    }
+    item = item_from_doc(doc)
+    assert item.slug == "demo-item_1"
+    assert item.title == "测试条目"
+    assert item.price == "免费"
+    assert item.tags == ["免费", "在线"]
+
+    with pytest.raises(ValidationError):
+        Item(slug="bad slug!", title="Valid")
+
+    with pytest.raises(ValidationError):
+        Item(slug="valid-slug", title="   ")
+
+    with pytest.raises(ValidationError):
+        Item(slug="valid-slug", title="Valid", url="javascript:alert(1)")
+
+
+def test_index_renders_cards_filters_and_hides_disabled_or_url() -> None:
+    hidden_item = Item(
+        slug="hidden-draft",
+        title="未上架草稿",
+        category="草稿",
+        enabled=False,
+        url="https://example.com/hidden",
+    )
+    store = FakeItemStore(SAMPLE_ITEMS + [hidden_item])
+    client = TestClient(create_app(store=store))
+
+    resp = client.get("/")
+    assert resp.status_code == 200
+    html = resp.text
+    assert "ChatGPT Plus 独立账号" in html
+    assert "Python 工程化实战手册" in html
+    assert "JSON 格式化与对比工具" in html
+    assert "深空回响 · 科幻短篇集" in html
+    assert "¥38/月" in html
+    assert "免费" in html
+    assert "未上架草稿" not in html
+    assert "https://example.com/go/" not in html
+
+    cat_resp = client.get("/?category=电子书")
+    assert cat_resp.status_code == 200
+    assert "Python 工程化实战手册" in cat_resp.text
+    assert "ChatGPT Plus 独立账号" not in cat_resp.text
+
+
+def test_detail_page_renders_two_blocks_and_sanitizes_markdown() -> None:
+    rich_item = Item(
+        slug="xss-check",
+        title="安全测试条目",
+        summary="验证引用、表格与脚本过滤",
+        category="在线工具",
+        tags=["标签1", "标签2", "标签3", "标签4"],
+        price="免费",
+        url="https://example.com/tool",
+        content=(
+            "> 这是一条提示引用。\n\n"
+            "| 项目 | 值 |\n| --- | --- |\n| 费用 | 免费 |\n\n"
+            "- 第一步：打开页面\n\n"
+            "<script>alert(1)</script>\n\n"
+            "[点我](javascript:alert(2))"
+        ),
+    )
+    plain_article = Item(
+        slug="plain-article",
+        title="纯介绍文章",
+        summary="没有外部链接时不应出现跳转按钮",
+        content="正文内容",
+        url="",
+    )
+    client = TestClient(create_app(store=FakeItemStore([rich_item, plain_article])))
+
+    resp = client.get("/p/xss-check")
+    assert resp.status_code == 200
+    html = resp.text
+    assert "<blockquote>" in html
+    assert "<table>" in html
+    assert "<ul>" in html
+    assert "前往查看" in html
+    assert "/go/xss-check" in html
+    assert "标签4" not in html
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert "javascript:alert(2)" not in html
+
+    no_btn = client.get("/p/plain-article")
+    assert no_btn.status_code == 200
+    assert "前往查看" not in no_btn.text
+    assert "/go/plain-article" not in no_btn.text
+
+
+def test_outbound_redirect_and_error_states() -> None:
+    no_url_item = Item(slug="no-url-item", title="无外链条目", url="")
+    disabled_item = Item(slug="disabled-item", title="下架条目", url="https://example.com/x", enabled=False)
+    store = FakeItemStore(SAMPLE_ITEMS + [no_url_item, disabled_item])
+    client = TestClient(create_app(store=store))
+
+    ok_go = client.get("/go/json-format-tool", follow_redirects=False)
+    assert ok_go.status_code == 302
+    assert ok_go.headers["location"] == "https://example.com/go/json-format-tool"
+
+    assert client.get("/go/no-url-item", follow_redirects=False).status_code == 404
+    assert client.get("/p/disabled-item").status_code == 404
+    assert client.get("/go/disabled-item", follow_redirects=False).status_code == 404
+    assert client.get("/p/not-found").status_code == 404
+    assert client.get("/go/not-found", follow_redirects=False).status_code == 404
+
+    health = client.get("/healthz")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok"}
+
+
+def test_store_error_fails_closed_with_503() -> None:
+    broken_store = FakeItemStore([], fail_error="MongoDB unreachable")
+    client = TestClient(create_app(store=broken_store))
+
+    assert client.get("/").status_code == 503
+    assert client.get("/p/chatgpt-plus-solo").status_code == 503
+    health = client.get("/healthz")
+    assert health.status_code == 503
+    assert health.json() == {"status": "degraded"}

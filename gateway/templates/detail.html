@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block main_class %}{% if item.url %}has-sticky-bar{% endif %}{% endblock %}
+
+{% block content %}
+<a class="back-link" href="/">← 返回列表</a>
+
+<section class="panel">
+  {% if item.category or item.tags %}
+  <div class="tags" style="margin-bottom: 10px;">
+    {% if item.category %}
+    <span class="tag">{{ item.category }}</span>
+    {% endif %}
+    {% for tag in item.tags[:3] %}
+    <span class="tag">{{ tag }}</span>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <h1 class="detail-title">{{ item.title }}</h1>
+  {% if item.summary %}
+  <p class="detail-sub">{{ item.summary }}</p>
+  {% endif %}
+
+  {% if item.price or item.url %}
+  <div class="detail-action-row">
+    <div>
+      {% if item.price %}
+      <span class="price" style="font-size: 24px;">{{ item.price }}</span>
+      {% endif %}
+    </div>
+
+    {% if item.url %}
+    <div class="desktop-action">
+      <a class="btn btn-primary" href="/go/{{ item.slug }}">前往查看</a>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>
+
+{% if item.content %}
+<section class="panel">
+  <div class="md-body">
+    {{ render_markdown(item.content) }}
+  </div>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block extra_body %}
+{% if item.url %}
+<div class="sticky-bar">
+  <span class="price">{{ item.price or item.title }}</span>
+  <a class="btn btn-primary" href="/go/{{ item.slug }}">前往查看</a>
+</div>
+{% endif %}
+{% endblock %}

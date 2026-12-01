@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block content %}
+{% if categories %}
+<div class="filters">
+  <a class="pill {% if not selected_category %}active{% endif %}" href="/">全部</a>
+  {% for cat in categories %}
+  <a class="pill {% if selected_category == cat %}active{% endif %}"
+     href="/?category={{ cat | urlencode }}">{{ cat }}</a>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if items %}
+<div class="grid">
+  {% for item in items %}
+  <a class="card" href="/p/{{ item.slug }}">
+    <div class="cover {% if not item.cover %}cover-p{{ cover_palette_index(item.slug) }}{% endif %}">
+      {% if item.cover %}
+      <img src="{{ item.cover }}" alt="{{ item.title }}" loading="lazy">
+      {% else %}
+      <span class="cover-monogram">{{ item.title[:2] }}</span>
+      {% endif %}
+    </div>
+
+    <div class="card-body">
+      <h2 class="card-title">{{ item.title }}</h2>
+      <p class="card-sub">{{ item.summary }}</p>
+
+      <div class="tags">
+        {% for tag in item.tags[:3] %}
+        <span class="tag">{{ tag }}</span>
+        {% endfor %}
+      </div>
+
+      <div class="card-footer">
+        <span class="price">{{ item.price }}</span>
+        <span class="card-link-hint">查看详情 →</span>
+      </div>
+    </div>
+  </a>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty-state">
+  暂无匹配内容，请切换分类后重试。
+</div>
+{% endif %}
+{% endblock %}

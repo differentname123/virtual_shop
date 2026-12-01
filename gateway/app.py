@@ -1,0 +1,173 @@
+# -*- coding: utf-8 -*-
+"""极简展示与跳转网关（默认监听 8888 端口）。"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
+
+import markdown
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
+
+from catalog.store import ItemStore, ItemStoreProtocol, StoreError
+
+logger = logging.getLogger(__name__)
+
+_TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+_JS_HREF_RE = re.compile(
+    r"""href\s*=\s*(["'])\s*javascript:[^"']*\1""",
+    re.IGNORECASE,
+)
+
+
+def render_safe_markdown(text: str) -> Markup:
+    """安全渲染 Markdown：转义原始 HTML 起始符并中和 javascript: 链接。"""
+    if not text or not text.strip():
+        return Markup("")
+    escaped = text.replace("<", "&lt;")
+    html = markdown.markdown(
+        escaped,
+        extensions=["tables", "fenced_code", "nl2br"],
+    )
+    sanitized = _JS_HREF_RE.sub('href="#"', html)
+    return Markup(sanitized)
+
+
+def _cover_palette_index(slug: str) -> int:
+    """根据 slug 稳定分配纯色封面配色索引（0~3）。"""
+    return sum(ord(ch) for ch in (slug or "a")) % 4
+
+
+def create_app(store: Optional[ItemStoreProtocol] = None) -> FastAPI:
+    """创建 FastAPI 网关实例；未传 store 时自动初始化并托管 ItemStore 生命周期。"""
+    owned_store: Optional[ItemStore] = None
+    active_store: ItemStoreProtocol
+    if store is None:
+        owned_store = ItemStore()
+        active_store = owned_store
+    else:
+        active_store = store
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            if owned_store is not None:
+                owned_store.close()
+
+    site_title = os.environ.get("VIRTUAL_SHOP_SITE_TITLE", "Virtual Shop").strip() or "Virtual Shop"
+
+    app = FastAPI(title=site_title, lifespan=lifespan)
+    templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    templates.env.globals["site_title"] = site_title
+    templates.env.globals["render_markdown"] = render_safe_markdown
+    templates.env.globals["cover_palette_index"] = _cover_palette_index
+
+    def _render_error(
+        request: Request,
+        status_code: int,
+        title: str,
+        message: str,
+        back_url: str = "/",
+        back_label: str = "返回列表",
+    ) -> HTMLResponse:
+        return templates.TemplateResponse(
+            request=request,
+            name="error.html",
+            context={
+                "page_title": title,
+                "status_code": status_code,
+                "error_title": title,
+                "error_message": message,
+                "back_url": back_url,
+                "back_label": back_label,
+            },
+            status_code=status_code,
+        )
+
+    @app.exception_handler(StoreError)
+    async def handle_store_error(request: Request, exc: StoreError) -> HTMLResponse:
+        logger.error("StoreError on %s: %s", request.url.path, exc)
+        return _render_error(
+            request=request,
+            status_code=503,
+            title="服务暂时不可用",
+            message="数据服务暂时不可用，请稍后刷新重试。",
+        )
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index_page(request: Request, category: str = "") -> HTMLResponse:
+        selected_category = category.strip()
+        categories = active_store.list_categories()
+        items = active_store.list_items(category=selected_category or None)
+        return templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            context={
+                "page_title": selected_category or "首页",
+                "categories": categories,
+                "selected_category": selected_category,
+                "items": items,
+            },
+        )
+
+    @app.get("/p/{slug}", response_class=HTMLResponse)
+    async def detail_page(request: Request, slug: str) -> HTMLResponse:
+        item = active_store.get_by_slug(slug)
+        if item is None:
+            return _render_error(
+                request=request,
+                status_code=404,
+                title="未找到该内容",
+                message="该内容可能已下线或链接有误，请返回列表查看。",
+            )
+        return templates.TemplateResponse(
+            request=request,
+            name="detail.html",
+            context={
+                "page_title": item.title,
+                "item": item,
+            },
+        )
+
+    @app.get("/go/{slug}")
+    async def outbound_redirect(request: Request, slug: str) -> Response:
+        item = active_store.get_by_slug(slug)
+        if item is None or not item.url or not item.url.startswith(("http://", "https://")):
+            return _render_error(
+                request=request,
+                status_code=404,
+                title="链接不可用",
+                message="未找到对应跳转链接，请返回列表查看。",
+            )
+
+        logger.info("outbound_click slug=%s category=%s", item.slug, item.category)
+        return RedirectResponse(url=item.url, status_code=302)
+
+    @app.get("/healthz")
+    async def healthz() -> JSONResponse:
+        try:
+            active_store.ping()
+            return JSONResponse({"status": "ok"}, status_code=200)
+        except StoreError as exc:
+            logger.warning("healthz degraded: %s", exc)
+            return JSONResponse({"status": "degraded"}, status_code=503)
+
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    host = os.environ.get("VIRTUAL_SHOP_HOST", "0.0.0.0")
+    port = int(os.environ.get("VIRTUAL_SHOP_PORT", "8888"))
+    uvicorn.run(app, host=host, port=port)

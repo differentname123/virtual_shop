@@ -2,6 +2,11 @@
   "local_api_url": "http://127.0.0.1:8317/v1",
   "local_api_key": "",
   "proxy_url": "http://127.0.0.1:7890",
+  "mongodb": {
+    "uri": "mongodb://127.0.0.1:27017",
+    "db": "virtual_shop",
+    "collection": "products"
+  },
   "cloud_ai": {
     "api_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
     "api_keys": [],
