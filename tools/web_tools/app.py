@@ -265,6 +265,7 @@ def create_app(
                 "plugin": plugin,
                 "manifest": m,
                 "active_slug": plugin.slug,
+                "tool_layout": m.layout,
                 "tool_icon": m.icon or "🧰",
                 "tool_group": resolve_group_label(plugin, lang=active_lang),
                 "tool_title": tool_title,

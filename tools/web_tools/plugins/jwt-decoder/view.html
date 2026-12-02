@@ -1,0 +1,134 @@
+<div class="tool-grid-single" data-tool="jwt-decoder">
+  <div class="field-group">
+    <div class="card-head">
+      <label class="field-label" for="jwt-in" data-i18n-zh="粘贴 JWT Token（自动去除 Bearer 前缀）" data-i18n-en="Paste JWT Token (Bearer prefix auto-stripped)"></label>
+      <div class="btn-row">
+        <button type="button" class="btn btn-ghost btn-sm" id="jwt-sample" data-i18n-zh="演示" data-i18n-en="Sample"></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="jwt-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+      </div>
+    </div>
+    <textarea
+      id="jwt-in"
+      class="input-textarea"
+      rows="3"
+      spellcheck="false"
+      data-ph-zh="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+      data-ph-en="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+    ></textarea>
+  </div>
+
+  <div class="btn-row">
+    <span id="jwt-exp-badge" class="badge badge-muted">-</span>
+    <span id="jwt-err" class="badge badge-danger" style="display:none;"></span>
+  </div>
+
+  <div class="field-group">
+    <div class="card-head">
+      <span class="field-label">Header</span>
+      <button type="button" class="btn btn-ghost btn-sm" id="jwt-copy-header" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+    </div>
+    <pre id="jwt-header" class="code-output">{}</pre>
+  </div>
+
+  <div class="field-group">
+    <div class="card-head">
+      <span class="field-label">Payload</span>
+      <button type="button" class="btn btn-ghost btn-sm" id="jwt-copy-payload" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+    </div>
+    <pre id="jwt-payload" class="code-output">{}</pre>
+  </div>
+</div>
+
+<script>
+(function () {
+  const inEl = document.getElementById("jwt-in");
+  const headerEl = document.getElementById("jwt-header");
+  const payloadEl = document.getElementById("jwt-payload");
+  const expBadge = document.getElementById("jwt-exp-badge");
+  const errEl = document.getElementById("jwt-err");
+
+  function decodeB64UrlJson(seg) {
+    let b64 = String(seg || "").replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const str = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return JSON.parse(str);
+  }
+
+  function makeSampleJwt() {
+    const enc = (obj) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(obj));
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+    };
+    const now = Math.floor(Date.now() / 1000);
+    return `${enc({ alg: "HS256", typ: "JWT" })}.${enc({ sub: "user_1024", role: "member", iat: now, exp: now + 3600 })}.demo_signature`;
+  }
+
+  function parseJwt() {
+    const raw = inEl.value.trim().replace(/^Bearer\s+/i, "");
+    errEl.style.display = "none";
+    if (!raw) {
+      headerEl.textContent = "{}";
+      payloadEl.textContent = "{}";
+      expBadge.className = "badge badge-muted";
+      expBadge.textContent = window.WT.t("等待输入 JWT", "Waiting for JWT input");
+      return;
+    }
+
+    const parts = raw.split(".");
+    if (parts.length < 2) {
+      headerEl.textContent = "{}";
+      payloadEl.textContent = "{}";
+      expBadge.className = "badge badge-muted";
+      expBadge.textContent = "-";
+      errEl.textContent = window.WT.t("JWT 格式应为 Header.Payload.Signature（至少两段）", "JWT must have Header.Payload[.Signature]");
+      errEl.style.display = "inline-flex";
+      return;
+    }
+
+    try {
+      const hdr = decodeB64UrlJson(parts[0]);
+      const pld = decodeB64UrlJson(parts[1]);
+      headerEl.textContent = JSON.stringify(hdr, null, 2);
+      payloadEl.textContent = JSON.stringify(pld, null, 2);
+
+      if (typeof pld.exp === "number" && Number.isFinite(pld.exp)) {
+        const expMs = pld.exp * 1000;
+        const locale = window.WT.lang === "en" ? "en-US" : "zh-CN";
+        const timeStr = new Date(expMs).toLocaleString(locale);
+        if (Date.now() > expMs) {
+          expBadge.className = "badge badge-danger";
+          expBadge.textContent = window.WT.t(`已过期 (${timeStr})`, `Expired (${timeStr})`);
+        } else {
+          expBadge.className = "badge badge-ok";
+          expBadge.textContent = window.WT.t(`有效 · 过期时间: ${timeStr}`, `Valid · Expires: ${timeStr}`);
+        }
+      } else {
+        expBadge.className = "badge badge-muted";
+        expBadge.textContent = window.WT.t("未声明 exp 过期字段", "No exp claim");
+      }
+    } catch (_err) {
+      headerEl.textContent = "{}";
+      payloadEl.textContent = "{}";
+      expBadge.className = "badge badge-muted";
+      expBadge.textContent = "-";
+      errEl.textContent = window.WT.t("Base64URL 或 JSON 解码失败，请确认令牌未被截断。", "Failed to decode Base64URL JSON claims.");
+      errEl.style.display = "inline-flex";
+    }
+  }
+
+  document.getElementById("jwt-sample").addEventListener("click", () => { inEl.value = makeSampleJwt(); parseJwt(); });
+  document.getElementById("jwt-clear").addEventListener("click", () => { inEl.value = ""; parseJwt(); });
+  document.getElementById("jwt-copy-header").addEventListener("click", function () { window.WT.copyText(headerEl.textContent, this); });
+  document.getElementById("jwt-copy-payload").addEventListener("click", function () { window.WT.copyText(payloadEl.textContent, this); });
+  inEl.addEventListener("input", parseJwt);
+
+  window.WT.refreshI18n();
+  inEl.value = makeSampleJwt();
+  parseJwt();
+})();
+</script>

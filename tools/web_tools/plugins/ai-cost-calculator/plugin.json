@@ -1,9 +1,9 @@
 {
   "slug": "ai-cost-calculator",
-  "title": "「AI 包月会员 vs API 按量 vs 合租」盈亏平衡计算器",
-  "title_en": "AI Subscription vs. Pay-As-You-Go API Break-Even Calculator",
-  "summary": "把多轮上下文重复计费算清楚：对比官方 $20 包月、官方 API、低倍率中转与合租方案谁最省钱",
-  "summary_en": "Compare flat $20/mo subscriptions against pay-as-you-go API costs including multi-turn conversation token accumulation.",
+  "title": "AI 费用对比计算器",
+  "title_en": "AI Plan vs API Calculator",
+  "summary": "对比包月会员与按量 API 的实际月花费，算出你的盈亏平衡点",
+  "summary_en": "Compare flat AI subscriptions against multi-turn pay-as-you-go API costs.",
   "category": "AI 选型",
   "category_en": "AI Selection",
   "icon": "🧮",

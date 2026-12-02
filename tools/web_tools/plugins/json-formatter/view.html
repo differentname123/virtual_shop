@@ -1,0 +1,102 @@
+<div class="tool-grid-single" data-tool="json-formatter">
+  <div class="card-head">
+    <div class="btn-row">
+      <button type="button" class="btn btn-primary btn-sm" id="jf-format" data-i18n-zh="格式化" data-i18n-en="Format"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="jf-minify" data-i18n-zh="压缩单行" data-i18n-en="Minify"></button>
+      <select id="jf-indent" class="input-select" style="width:auto;height:30px;font-size:12px;" aria-label="Indent">
+        <option value="2" selected data-i18n-zh="2 空格" data-i18n-en="2 Spaces"></option>
+        <option value="4" data-i18n-zh="4 空格" data-i18n-en="4 Spaces"></option>
+      </select>
+    </div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost btn-sm" id="jf-sample" data-i18n-zh="示例" data-i18n-en="Sample"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="jf-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="jf-copy" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+    </div>
+  </div>
+
+  <textarea
+    id="jf-input"
+    class="input-textarea"
+    rows="13"
+    spellcheck="false"
+    data-ph-zh="粘贴任意 JSON 文本..."
+    data-ph-en="Paste raw JSON here..."
+  ></textarea>
+
+  <div id="jf-status" class="badge badge-muted" style="align-self:flex-start;">-</div>
+</div>
+
+<script>
+(function () {
+  const inputEl = document.getElementById("jf-input");
+  const indentEl = document.getElementById("jf-indent");
+  const statusEl = document.getElementById("jf-status");
+
+  const SAMPLE = JSON.stringify({
+    service: "web-tools",
+    version: 2,
+    features: ["local-only", "zero-login"],
+    active: true
+  }, null, 2);
+
+  function validateOnly() {
+    const raw = inputEl.value.trim();
+    if (!raw) {
+      statusEl.className = "badge badge-muted";
+      statusEl.textContent = window.WT.t("等待输入 JSON", "Waiting for JSON input");
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      const count = Array.isArray(parsed)
+        ? `${parsed.length} ${window.WT.t("项", "items")}`
+        : (parsed && typeof parsed === "object"
+            ? `${Object.keys(parsed).length} ${window.WT.t("个键", "keys")}`
+            : typeof parsed);
+      statusEl.className = "badge badge-ok";
+      statusEl.textContent = window.WT.t(`✅ 有效 JSON (${count})`, `✅ Valid JSON (${count})`);
+      return parsed;
+    } catch (err) {
+      statusEl.className = "badge badge-danger";
+      statusEl.textContent = `❌ ${err.message}`;
+      return undefined;
+    }
+  }
+
+  document.getElementById("jf-format").addEventListener("click", () => {
+    const parsed = validateOnly();
+    if (parsed !== undefined && parsed !== null) {
+      inputEl.value = JSON.stringify(parsed, null, Number(indentEl.value) || 2);
+      validateOnly();
+    }
+  });
+
+  document.getElementById("jf-minify").addEventListener("click", () => {
+    const parsed = validateOnly();
+    if (parsed !== undefined && parsed !== null) {
+      inputEl.value = JSON.stringify(parsed);
+      validateOnly();
+    }
+  });
+
+  document.getElementById("jf-sample").addEventListener("click", () => {
+    inputEl.value = SAMPLE;
+    validateOnly();
+  });
+
+  document.getElementById("jf-clear").addEventListener("click", () => {
+    inputEl.value = "";
+    validateOnly();
+  });
+
+  document.getElementById("jf-copy").addEventListener("click", function () {
+    window.WT.copyText(inputEl.value, this);
+  });
+
+  inputEl.addEventListener("input", validateOnly);
+  window.WT.refreshI18n();
+  inputEl.value = SAMPLE;
+  validateOnly();
+})();
+</script>

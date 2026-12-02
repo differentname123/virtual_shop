@@ -1,9 +1,9 @@
 {
   "slug": "2fa-totp",
-  "title": "2FA 双重验证纯本地取码台（单条 + 批量看板）",
-  "title_en": "Local 2FA / TOTP Authenticator (Single & Bulk)",
-  "summary": "输入 TOTP Base32 密钥或 otpauth:// 链接实时算出 6/8 位动态验证码，支持多账号同屏批量倒计时（零网络请求）",
-  "summary_en": "Compute 6/8-digit RFC 6238 TOTP codes locally in your browser from Base32 secrets or otpauth:// URIs with single and bulk multi-account modes.",
+  "title": "2FA 双重验证取码",
+  "title_en": "2FA TOTP Generator",
+  "summary": "粘贴密钥或 otpauth:// 链接，浏览器本地生成 6 位动态验证码（支持批量）",
+  "summary_en": "Compute 6/8-digit TOTP codes locally from Base32 secrets or otpauth:// URIs.",
   "category": "账号安全",
   "category_en": "Account Security",
   "icon": "🔐",

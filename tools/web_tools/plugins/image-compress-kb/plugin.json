@@ -1,9 +1,9 @@
 {
   "slug": "image-compress-kb",
-  "title": "图片精准压缩至指定 KB 工具",
-  "title_en": "Compress Image to Exact Target KB",
-  "summary": "纯浏览器 Canvas 二分查找精确逼近 20KB / 50KB / 100KB / 200KB 上限，报考、签证、简历上传刚需（文件绝不上传）",
-  "summary_en": "Binary-search image compression directly in your browser to stay strictly under 50KB / 100KB / 200KB portal limits with zero server uploads.",
+  "title": "图片压缩到指定 KB",
+  "title_en": "Compress Image to KB",
+  "summary": "纯本地把图片精确压缩到 50KB / 100KB / 200KB 以内，支持粘贴截图",
+  "summary_en": "Compress images locally to stay under exact 50KB, 100KB, or 200KB limits.",
   "category": "图片工具",
   "category_en": "Image Tools",
   "icon": "🖼️",

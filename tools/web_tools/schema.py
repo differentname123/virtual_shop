@@ -78,6 +78,7 @@ class ToolManifest(BaseModel):
     icon: str = Field("🧰", max_length=16)
     group: str = Field("", max_length=48)
     group_en: str = Field("", max_length=48)
+    layout: Literal["compact", "wide"] = "compact"
     related_slugs: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     tags_en: list[str] = Field(default_factory=list)

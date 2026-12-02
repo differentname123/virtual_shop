@@ -1,9 +1,9 @@
 {
   "slug": "fps-sensitivity",
-  "title": "跨 FPS 游戏鼠标灵敏度 / cm/360° 转换器",
-  "title_en": "FPS Mouse Sensitivity & cm/360° Converter",
-  "summary": "精准换算 CS2、Valorant、Apex、守望先锋 2、堡垒之夜、COD、R6、漫威争锋等主流射击游戏灵敏度与肌肉记忆距离",
-  "summary_en": "Convert mouse sensitivity, eDPI, and cm/360° accurately across CS2, Valorant, Apex Legends, Overwatch 2, Fortnite, R6, CoD, and Marvel Rivals.",
+  "title": "FPS 灵敏度换算",
+  "title_en": "FPS Sensitivity Converter",
+  "summary": "精确换算 CS2、Valorant、Apex 等游戏的鼠标灵敏度与 cm/360°",
+  "summary_en": "Convert mouse sensitivity, eDPI, and cm/360° across CS2, Valorant, Apex, and more.",
   "category": "游戏工具",
   "category_en": "Gaming",
   "icon": "🎯",

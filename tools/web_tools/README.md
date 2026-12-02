@@ -1,6 +1,6 @@
 # 可拔插公用网页工具箱（`tools/web_tools`）架构与规范文档
 
-本目录是 `virtual_shop` 的独立在线公用工具子系统：面向全球及中文用户提供免登录、零广告、纯浏览器本地计算的高频实用工具，通过独立总启动台入口实现一站式导航、一键跳转与模块化热插拔维护。
+本目录是 `virtual_shop` 的独立在线公用工具子系统：面向全球及中文用户提供**极简清爽、免登录、无广告、纯浏览器本地运行**的高频实用工具，借鉴了 `it-tools.tech`、`tool.lu` 与 `2fa.live` 的交互与视觉设计标准。
 
 ---
 
@@ -21,9 +21,9 @@ python -m tools.web_tools.cli serve --port 8892 --zone isolated_grey
 ```
 
 启动后即可使用：
-- **总启动台首页 (`/`)**：按场景板块分组展示全部工具，点击任意场景标签过滤、搜索框实时过滤或直接点击卡片进入具体工具。
-- **全局工具快速切换器（`Ctrl+K` / `Cmd+K`）**：任意工具页顶部导航栏均内置下拉跳转面板，支持名称与标签过滤，点击直达另一工具；页面底部配有“搭配使用 · 相关工具”直达卡片。
-- **独立工具落地页 (`/t/{slug}`)**：支持 `?lang=zh` / `?lang=en`（切换语种保留现有查询参数）、面包屑返回所属板块、原生结构化 SEO (`SoftwareApplication` + `FAQPage` JSON-LD)。
+- **左侧常驻目录 + 顶部快捷搜索 (`Ctrl+K`)**：任意页面随时切换工具（移动端自动收起为抽屉菜单）。
+- **总览导航页 (`/`)**：柔和浅灰画布配纯白极简卡片（仅含图标、简短标题与一句概要），支持分板块快速筛选。
+- **聚焦工具工作区 (`/t/{slug}`)**：限制在 `720px`（双栏工具为 `960px`）的居中纯白卡片中，保留充分留白，支持中英双语切换并完整保留查询参数。
 
 ---
 
@@ -33,8 +33,8 @@ python -m tools.web_tools.cli serve --port 8892 --zone isolated_grey
 tools/web_tools/
 ├── __init__.py          # 对外门面（导出 ToolRegistry / create_app）
 ├── __main__.py          # python -m tools.web_tools 默认入口
-├── schema.py            # Pydantic 清单契约（slug 正则、href 白名单、ToolManifest）
-├── registry.py          # 自动扫描 plugins/、mtime 热重载、分组/协同排序、脚手架与卸载
+├── schema.py            # Pydantic 清单契约（slug 正则、href 白名单、layout、ToolManifest）
+├── registry.py            # 自动扫描 plugins/、mtime 热重载、分组/协同排序、脚手架与卸载
 ├── app.py               # 独立 FastAPI Web 服务（与 gateway/、core/ 严格解耦）
 ├── cli.py               # list / enable / disable / scaffold / uninstall / serve
 ├── static/              # app.css + common.js（<head> 同步加载 window.WT）
@@ -42,47 +42,43 @@ tools/web_tools/
 └── plugins/<slug>/      # 单个独立工具插件目录
 ```
 
-- **单向依赖红线**：`gateway/` 与 `catalog/` 绝不导入 `tools/`；`core/` 不得包含任何工具专用逻辑，仅复用配置加载与原子写文件能力。
-- **双合规域物理隔离**：`compliant`（公开高信用工具，如时间戳、灵敏度、显存、压图、文本清洗、Embed）与 `isolated_grey`（2FA 取码、免税州地址、AI 计费比价、代理分流规则）通过 `--zone` 进程参数物理隔离部署。
+- **单向依赖红线**：`gateway/` 与 `catalog/` 绝不导入 `tools/`；`core/` 不得包含任何工具专用逻辑。
+- **双合规域物理隔离**：`compliant`（公开通用工具）与 `isolated_grey`（多账号/防关联高敏工具）通过 `--zone` 进程参数物理隔离部署。
 
 ---
 
-## 三、单工具插件 3 文件标准（`plugins/<slug>/`）
+## 三、极简主义 UI 准则与插件 3 文件标准（`plugins/<slug>/`）
 
-| 文件 | 作用 | 核心约束 |
-| --- | --- | --- |
-| `plugin.json` | 声明元信息、分组、SEO 与合规域 | `slug` 须与目录名一致；含中英字段与 `compliance_zone` |
-| `view.html` | 纯前端交互面板与 `<script>` | 零数据上传服务器；依赖 `window.WT` 适配双语与复制反馈 |
-| `SPEC.md` | 固定不变的工具定义书 | 明确工具目的、目标用户、设计不变量、计算口径、UX 打磨要点与非目标 |
+参考 `tool.lu`、`2fa.live` 与 `it-tools.tech`，所有工具交互设计强制遵守以下原则：
+1. **首屏 4 控件原则**：首屏只露核心 80% 高频用到的 3~5 个输入，低频高级选项一律折叠进 `<details class="wt-advanced">` 或切换分段标签（`wt-seg`）。
+2. **同行即复制模式**：多个输出项优先使用清爽单行 `.wt-kv-row`（`标签 | 等宽数值 | 复制`），不堆叠花哨的指标卡片墙。
+3. **居中窄幅留白**：默认使用 `layout: "compact"`（`max-width: 720px`），除纯双栏预览构建器外严禁拉满全屏宽度。
+4. **严格双语与零内部黑话**：`?lang=en` 下严禁出现中文（含 `<option>`、`placeholder`、注释、单位）；禁止任何运维术语外泄至前端。
 
-使用脚手架创建新工具时会自动生成这 3 个文件：
-
-```powershell
-python -m tools.web_tools.cli scaffold my-tool --zone compliant
-```
-
----
-
-## 四、用户体验与对外文案铁律
-
-1. **前台零内部黑话**：严禁在卡片角标、页脚、分类或导购文案中暴露 `P0 蓝海`、`转化利器`、`ROI Core`、`zone=isolated_grey` 等运营/系统内部术语。
-2. **严格双语零泄漏**：切换到 `?lang=en` 时，包括 `<select><option>`、`placeholder`、输出代码块注释、单位（`/月` vs `/mo`）与错误提示在内，不得夹杂未翻译的中文。
-3. **不打断用户操作**：后台每秒刷新的倒计时组件（如 `2fa-totp` 批量看板、`discord-timestamp` 相对时间）不得整块销毁重建 DOM，避免吞掉用户对“复制”按钮的点击。
-4. **移动优先与无外网依赖**：`390px` 手机视口下不允许横向滚动条；核心功能 100% 离线/纯前端可运行。
+每个插件目录固定包含 3 个文件（脚手架 `python -m tools.web_tools.cli scaffold <slug>` 自动生成）：
+- `plugin.json`：声明清单、短标题、`icon`、`group`、`layout`、SEO 与合规域
+- `view.html`：纯前端局部视图与交互 `<script>`
+- `SPEC.md`：固定工具定位、用户场景、设计不变量、计算公式、UX 打磨要点与非目标的规范书
 
 ---
 
-## 五、已上线工具定义索引
+## 四、已上线工具定义索引（共 16 款）
 
 | 所属场景板块 | Slug | 工具名称 | 合规域 | 定义文档 |
 | --- | --- | --- | --- | --- |
-| 社群与游戏工具 | `discord-timestamp` | Discord 动态本地时间戳生成器 | `compliant` | [SPEC.md](./plugins/discord-timestamp/SPEC.md) |
-| 社群与游戏工具 | `fps-sensitivity` | 跨 FPS 游戏鼠标灵敏度 / `cm/360°` 转换器 | `compliant` | [SPEC.md](./plugins/fps-sensitivity/SPEC.md) |
-| 社群与游戏工具 | `discord-embed` | Discord Embed 富文本卡片构建器 | `compliant` | [SPEC.md](./plugins/discord-embed/SPEC.md) |
-| AI 算力与效率 | `llm-vram` | 本地大模型显存 (VRAM) 与显卡适配计算器 | `compliant` | [SPEC.md](./plugins/llm-vram/SPEC.md) |
-| AI 算力与效率 | `ai-cost-calculator` | AI 包月会员 vs 按量 API 盈亏平衡计算器 | `isolated_grey` | [SPEC.md](./plugins/ai-cost-calculator/SPEC.md) |
-| AI 算力与效率 | `ai-text-cleaner` | AI 文本隐形零宽字符 & 格式清洗器 | `compliant` | [SPEC.md](./plugins/ai-text-cleaner/SPEC.md) |
-| 账号配置与安全 | `2fa-totp` | 2FA 双重验证纯本地取码台（单条 + 批量看板） | `isolated_grey` | [SPEC.md](./plugins/2fa-totp/SPEC.md) |
-| 账号配置与安全 | `us-address-generator` | 美国免税州账单地址 & 注册资料生成器 | `isolated_grey` | [SPEC.md](./plugins/us-address-generator/SPEC.md) |
-| 账号配置与安全 | `ai-proxy-rules` | Clash / 小火箭 AI 防封分流规则生成器 | `isolated_grey` | [SPEC.md](./plugins/ai-proxy-rules/SPEC.md) |
-| 图片与文件处理 | `image-compress-kb` | 图片精准压缩至指定 KB 工具 | `compliant` | [SPEC.md](./plugins/image-compress-kb/SPEC.md) |
+| 社群与游戏工具 | `discord-timestamp` | Discord 时间戳 | `compliant` | [SPEC.md](./plugins/discord-timestamp/SPEC.md) |
+| 社群与游戏工具 | `fps-sensitivity` | FPS 灵敏度换算 | `compliant` | [SPEC.md](./plugins/fps-sensitivity/SPEC.md) |
+| 社群与游戏工具 | `discord-embed` | Discord 卡片构建器 | `compliant` | [SPEC.md](./plugins/discord-embed/SPEC.md) |
+| 账号配置与安全 | `2fa-totp` | 2FA 双重验证取码 | `isolated_grey` | [SPEC.md](./plugins/2fa-totp/SPEC.md) |
+| 账号配置与安全 | `password-generator` | 强密码与随机密钥 | `compliant` | [SPEC.md](./plugins/password-generator/SPEC.md) |
+| 账号配置与安全 | `us-address-generator` | 美国免税州地址 | `isolated_grey` | [SPEC.md](./plugins/us-address-generator/SPEC.md) |
+| 账号配置与安全 | `ai-proxy-rules` | AI 代理分流规则 | `isolated_grey` | [SPEC.md](./plugins/ai-proxy-rules/SPEC.md) |
+| AI 算力与效率 | `llm-vram` | 大模型显存估算 | `compliant` | [SPEC.md](./plugins/llm-vram/SPEC.md) |
+| AI 算力与效率 | `ai-cost-calculator` | AI 费用对比计算器 | `isolated_grey` | [SPEC.md](./plugins/ai-cost-calculator/SPEC.md) |
+| AI 算力与效率 | `ai-text-cleaner` | AI 文本隐形字符清洗 | `compliant` | [SPEC.md](./plugins/ai-text-cleaner/SPEC.md) |
+| 开发与编码 | `json-formatter` | JSON 格式化与校验 | `compliant` | [SPEC.md](./plugins/json-formatter/SPEC.md) |
+| 开发与编码 | `base64-url-codec` | Base64 / URL 编解码 | `compliant` | [SPEC.md](./plugins/base64-url-codec/SPEC.md) |
+| 开发与编码 | `hash-text` | 文本哈希计算 | `compliant` | [SPEC.md](./plugins/hash-text/SPEC.md) |
+| 开发与编码 | `uuid-generator` | UUID v4 批量生成 | `compliant` | [SPEC.md](./plugins/uuid-generator/SPEC.md) |
+| 开发与编码 | `jwt-decoder` | JWT 令牌解码 | `compliant` | [SPEC.md](./plugins/jwt-decoder/SPEC.md) |
+| 图片与文件处理 | `image-compress-kb` | 图片压缩到指定 KB | `compliant` | [SPEC.md](./plugins/image-compress-kb/SPEC.md) |

@@ -1,44 +1,29 @@
 <div class="tool-grid-single" data-tool="discord-timestamp">
-  <div class="card-head">
-    <span class="badge badge-muted" id="dt-tz">Timezone: --</span>
-    <button type="button" class="btn btn-primary btn-sm" id="dt-copy-combo" data-i18n-zh="📋 复制常用公告组合 (日期 + 倒计时)" data-i18n-en="📋 Copy Announcement Combo (Date + Countdown)"></button>
-  </div>
-
   <div class="tool-two-col">
     <div class="field-group">
-      <label class="field-label" for="dt-local" data-i18n-zh="选择日期与本地时间" data-i18n-en="Date & Local Time"></label>
+      <label class="field-label" for="dt-local" data-i18n-zh="本地时间" data-i18n-en="Local Time"></label>
       <input id="dt-local" type="datetime-local" step="1" class="input-text">
     </div>
     <div class="field-group">
-      <label class="field-label" for="dt-unix" data-i18n-zh="Unix 时间戳（双向同步 · 支持自动识别 13 位毫秒）" data-i18n-en="Unix Timestamp (Bidirectional · Auto-Detects 13-Digit ms)"></label>
+      <label class="field-label" for="dt-unix" data-i18n-zh="Unix 秒数（自动识别 13 位毫秒）" data-i18n-en="Unix Epoch (Auto-Detects 13-Digit ms)"></label>
       <input id="dt-unix" type="number" class="input-number mono" step="1">
     </div>
   </div>
 
-  <div class="btn-row">
-    <span class="field-label" data-i18n-zh="快捷定位：" data-i18n-en="Quick Jump:"></span>
-    <button type="button" class="btn btn-ghost btn-sm" data-preset="now" data-i18n-zh="现在" data-i18n-en="Now"></button>
-    <button type="button" class="btn btn-ghost btn-sm" data-preset="hour" data-i18n-zh="整点" data-i18n-en="Top of Hour"></button>
-    <button type="button" class="btn btn-ghost btn-sm" data-offset="900">+15m</button>
-    <button type="button" class="btn btn-ghost btn-sm" data-offset="3600">+1h</button>
-    <button type="button" class="btn btn-ghost btn-sm" data-offset="10800">+3h</button>
-    <button type="button" class="btn btn-ghost btn-sm" data-preset="tonight" data-i18n-zh="今晚 20:00" data-i18n-en="Tonight 8PM"></button>
-    <button type="button" class="btn btn-ghost btn-sm" data-offset="86400">+1d</button>
-    <button type="button" class="btn btn-ghost btn-sm" data-offset="604800">+7d</button>
+  <div class="card-head">
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost btn-sm" data-preset="now" data-i18n-zh="现在" data-i18n-en="Now"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-offset="3600">+1h</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-preset="tonight" data-i18n-zh="今晚 20:00" data-i18n-en="Tonight 8PM"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-offset="86400">+1d</button>
+    </div>
+    <span class="badge badge-muted" id="dt-tz">UTC</span>
   </div>
 
-  <div style="overflow-x:auto;">
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th data-i18n-zh="样式" data-i18n-en="Style"></th>
-          <th data-i18n-zh="效果预览（你的时区）" data-i18n-en="Live Preview (Your Timezone)"></th>
-          <th data-i18n-zh="Discord 语法（点击可复制）" data-i18n-en="Syntax (Click to Copy)"></th>
-          <th data-i18n-zh="操作" data-i18n-en="Action"></th>
-        </tr>
-      </thead>
-      <tbody id="dt-rows"></tbody>
-    </table>
+  <div id="dt-rows" class="wt-kv-list"></div>
+
+  <div class="btn-row" style="justify-content:flex-end;">
+    <button type="button" class="btn btn-primary btn-sm" id="dt-copy-combo" data-i18n-zh="复制常用组合 (<t:...:F> (<t:...:R>))" data-i18n-en="Copy Combo (<t:...:F> (<t:...:R>))"></button>
   </div>
 </div>
 
@@ -46,7 +31,7 @@
 (function () {
   const localInput = document.getElementById("dt-local");
   const unixInput = document.getElementById("dt-unix");
-  const tbody = document.getElementById("dt-rows");
+  const rowsList = document.getElementById("dt-rows");
   const tzBadge = document.getElementById("dt-tz");
   const locale = window.WT.lang === "en" ? "en-US" : "zh-CN";
 
@@ -56,9 +41,9 @@
     const sign = offMin >= 0 ? "+" : "-";
     const hh = String(Math.floor(Math.abs(offMin) / 60)).padStart(2, "0");
     const mm = String(Math.abs(offMin) % 60).padStart(2, "0");
-    tzBadge.textContent = `${window.WT.t("当前时区", "Your Timezone")}: ${tzName} (UTC${sign}${hh}:${mm})`;
+    tzBadge.textContent = `${tzName} (UTC${sign}${hh}:${mm})`;
   } catch (_err) {
-    tzBadge.textContent = window.WT.t("当前浏览器本地时区", "Local Browser Timezone");
+    tzBadge.textContent = window.WT.t("本地时区", "Local");
   }
 
   const STYLES = [
@@ -67,12 +52,12 @@
     { code: "T", zh: "长时间", en: "Long Time" },
     { code: "d", zh: "短日期", en: "Short Date" },
     { code: "D", zh: "长日期", en: "Long Date" },
-    { code: "f", zh: "日期与时间", en: "Short Date/Time" },
-    { code: "F", zh: "完整星期日期", en: "Long Date/Time" }
+    { code: "f", zh: "日期与时间", en: "Date & Time" },
+    { code: "F", zh: "完整星期日期", en: "Full Date" }
   ];
 
   let currentSec = Math.floor(Date.now() / 1000) + 3600;
-  let relPreviewCell = null;
+  let relPreviewEl = null;
 
   function pad(n) { return String(n).padStart(2, "0"); }
 
@@ -110,38 +95,43 @@
   function render(sec) {
     if (!Number.isFinite(sec)) return;
     currentSec = Math.trunc(sec);
-    tbody.innerHTML = "";
-    relPreviewCell = null;
+    rowsList.innerHTML = "";
+    relPreviewEl = null;
+
     STYLES.forEach((s) => {
       const codeStr = `<t:${currentSec}:${s.code}>`;
-      const tr = document.createElement("tr");
+      const row = document.createElement("div");
+      row.className = "wt-kv-row dt-row";
 
-      const tdName = document.createElement("td");
-      tdName.textContent = `${window.WT.t(s.zh, s.en)} (${s.code})`;
+      const lbl = document.createElement("div");
+      lbl.className = "wt-kv-label";
+      lbl.textContent = window.WT.t(s.zh, s.en);
 
-      const tdPrev = document.createElement("td");
-      tdPrev.textContent = formatPreview(currentSec, s.code);
-      if (s.code === "R") relPreviewCell = tdPrev;
+      const mid = document.createElement("div");
+      mid.style.minWidth = "0";
+      const prev = document.createElement("div");
+      prev.style.fontSize = "13px";
+      prev.style.color = "var(--text)";
+      prev.textContent = formatPreview(currentSec, s.code);
+      if (s.code === "R") relPreviewEl = prev;
 
-      const tdSyn = document.createElement("td");
-      const codeEl = document.createElement("code");
-      codeEl.className = "mono";
-      codeEl.style.cursor = "pointer";
-      codeEl.title = window.WT.t("点击直接复制", "Click to copy");
-      codeEl.textContent = codeStr;
-      codeEl.addEventListener("click", () => window.WT.copyText(codeStr));
-      tdSyn.appendChild(codeEl);
+      const syn = document.createElement("code");
+      syn.className = "mono";
+      syn.style.fontSize = "12px";
+      syn.style.color = "var(--muted)";
+      syn.style.cursor = "pointer";
+      syn.textContent = codeStr;
+      syn.addEventListener("click", () => window.WT.copyText(codeStr));
+      mid.append(prev, syn);
 
-      const tdAct = document.createElement("td");
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn btn-ghost btn-sm";
       btn.textContent = window.WT.t("复制", "Copy");
       btn.addEventListener("click", () => window.WT.copyText(codeStr, btn));
-      tdAct.appendChild(btn);
 
-      tr.append(tdName, tdPrev, tdSyn, tdAct);
-      tbody.appendChild(tr);
+      row.append(lbl, mid, btn);
+      rowsList.appendChild(row);
     });
   }
 
@@ -164,7 +154,6 @@
   unixInput.addEventListener("input", () => {
     const raw = Number(unixInput.value);
     if (!Number.isFinite(raw)) return;
-    // Detect 13-digit millisecond Unix timestamps automatically
     if (Math.abs(raw) >= 1e11) {
       const sec = Math.floor(raw / 1000);
       unixInput.value = String(sec);
@@ -191,11 +180,6 @@
       const now = new Date();
       if (kind === "now") {
         setFromUnix(Math.floor(now.getTime() / 1000));
-      } else if (kind === "hour") {
-        const nextHr = new Date(now);
-        nextHr.setMinutes(0, 0, 0);
-        if (nextHr.getTime() <= now.getTime()) nextHr.setHours(nextHr.getHours() + 1);
-        setFromUnix(Math.floor(nextHr.getTime() / 1000));
       } else if (kind === "tonight") {
         const evening = new Date(now);
         evening.setHours(20, 0, 0, 0);
@@ -206,12 +190,11 @@
   });
 
   document.getElementById("dt-copy-combo").addEventListener("click", function () {
-    const combo = `<t:${currentSec}:F> (<t:${currentSec}:R>)`;
-    window.WT.copyText(combo, this);
+    window.WT.copyText(`<t:${currentSec}:F> (<t:${currentSec}:R>)`, this);
   });
 
   setInterval(() => {
-    if (relPreviewCell) relPreviewCell.textContent = formatRelative(currentSec);
+    if (relPreviewEl) relPreviewEl.textContent = formatRelative(currentSec);
   }, 5000);
 
   setFromUnix(currentSec);

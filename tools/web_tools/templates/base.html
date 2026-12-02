@@ -16,85 +16,124 @@
   {% block extra_head %}{% endblock %}
 </head>
 <body>
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <div class="topbar-left">
-        <a class="brand" href="{{ '/?lang=en' if lang == 'en' else '/' }}">
-          <span class="brand-dot"></span>
-          <span>{{ site_title }}</span>
+  <div id="wt-sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+  <div class="app-shell">
+    <aside id="wt-sidebar" class="sidebar" aria-label="{{ 'Tool navigation' if lang == 'en' else '工具目录' }}">
+      <a class="sidebar-brand" href="{{ '/?lang=en' if lang == 'en' else '/' }}">
+        <div class="sidebar-brand-title">{{ site_title }}</div>
+        <div class="sidebar-brand-sub">{{ 'Local · Zero Upload' if lang == 'en' else '纯浏览器本地运行 · 零上传' }}</div>
+      </a>
+
+      <nav class="sidebar-nav">
+        <a class="sidebar-link {% if not active_slug %}active{% endif %}" href="{{ '/?lang=en' if lang == 'en' else '/' }}">
+          <span class="sidebar-icon">🏠</span>
+          <span class="sidebar-label">{{ 'All Tools' if lang == 'en' else '全部工具总览' }}</span>
         </a>
 
         {% if nav_groups %}
-        <details id="wt-switcher" class="switcher">
-          <summary class="switcher-btn">
-            <span>{{ 'Quick Switch' if lang == 'en' else '快速切换工具' }}</span>
-            <span class="switcher-kbd">Ctrl+K</span>
-          </summary>
-          <div class="switcher-panel">
-            <input
-              id="wt-switcher-filter"
-              type="search"
-              class="input-text switcher-filter"
-              placeholder="{{ 'Filter tools by name or keyword...' if lang == 'en' else '输入名称或关键词快速跳转...' }}"
-              autocomplete="off"
+          {% for grp_name, grp_items in nav_groups %}
+          <div class="sidebar-group">
+            <div class="sidebar-group-title">{{ grp_name }}</div>
+            {% for item in grp_items %}
+            {% set m = item.manifest %}
+            {% set item_title = m.title_en if lang == 'en' and m.title_en else m.title %}
+            <a
+              class="sidebar-link {% if active_slug == m.slug %}active{% endif %}"
+              href="/t/{{ m.slug }}{% if lang == 'en' %}?lang=en{% endif %}"
             >
-            <div class="switcher-list">
-              {% for grp_name, grp_items in nav_groups %}
-              <div class="switcher-group">
-                <div class="switcher-group-title">{{ grp_name }}</div>
-                {% for item in grp_items %}
-                {% set m = item.manifest %}
-                {% set item_title = m.title_en if lang == 'en' and m.title_en else m.title %}
-                <a
-                  class="switcher-item {% if active_slug == m.slug %}active{% endif %}"
-                  href="/t/{{ m.slug }}{% if lang == 'en' %}?lang=en{% endif %}"
-                  data-search="{{ m.slug }} {{ m.title }} {{ m.title_en }} {{ grp_name }} {{ m.tags|join(' ') }} {{ m.tags_en|join(' ') }}"
+              <span class="sidebar-icon">{{ m.icon or '🧰' }}</span>
+              <span class="sidebar-label">{{ item_title }}</span>
+            </a>
+            {% endfor %}
+          </div>
+          {% endfor %}
+        {% endif %}
+      </nav>
+    </aside>
+
+    <div class="app-main">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="topbar-left">
+            <button
+              type="button"
+              id="wt-menu-btn"
+              class="icon-btn mobile-only"
+              aria-label="{{ 'Open navigation' if lang == 'en' else '打开工具菜单' }}"
+              aria-expanded="false"
+            >☰</button>
+            <a class="icon-btn" href="{{ '/?lang=en' if lang == 'en' else '/' }}" title="{{ 'Home' if lang == 'en' else '首页' }}">⌂</a>
+
+            {% if nav_groups %}
+            <details id="wt-switcher" class="switcher">
+              <summary class="switcher-btn">
+                <span class="switcher-placeholder">{{ 'Search tools...' if lang == 'en' else '快速搜索工具...' }}</span>
+                <span class="switcher-kbd">Ctrl+K</span>
+              </summary>
+              <div class="switcher-panel">
+                <input
+                  id="wt-switcher-filter"
+                  type="search"
+                  class="input-text switcher-filter"
+                  placeholder="{{ 'Type to jump...' if lang == 'en' else '输入关键词跳转...' }}"
+                  autocomplete="off"
                 >
-                  <span class="switcher-icon">{{ m.icon or '🧰' }}</span>
-                  <span class="switcher-name">{{ item_title }}</span>
-                </a>
-                {% endfor %}
+                <div class="switcher-list">
+                  {% for grp_name, grp_items in nav_groups %}
+                  <div class="switcher-group">
+                    <div class="switcher-group-title">{{ grp_name }}</div>
+                    {% for item in grp_items %}
+                    {% set m = item.manifest %}
+                    {% set item_title = m.title_en if lang == 'en' and m.title_en else m.title %}
+                    <a
+                      class="switcher-item {% if active_slug == m.slug %}active{% endif %}"
+                      href="/t/{{ m.slug }}{% if lang == 'en' %}?lang=en{% endif %}"
+                      data-search="{{ m.slug }} {{ m.title }} {{ m.title_en }} {{ grp_name }} {{ m.tags|join(' ') }} {{ m.tags_en|join(' ') }}"
+                    >
+                      <span class="switcher-icon">{{ m.icon or '🧰' }}</span>
+                      <span class="switcher-name">{{ item_title }}</span>
+                    </a>
+                    {% endfor %}
+                  </div>
+                  {% endfor %}
+                </div>
               </div>
-              {% endfor %}
+            </details>
+            {% endif %}
+          </div>
+
+          <div class="topbar-right">
+            {% if store_url %}
+            <a class="btn btn-ghost btn-sm" href="{{ store_url }}/?from_tool={{ active_slug or 'hub' }}" target="_blank" rel="noopener">
+              {{ 'Store' if lang == 'en' else '精选商城' }} ↗
+            </a>
+            {% endif %}
+            <div class="lang-switch" aria-label="Language switch">
+              <a class="lang-btn {% if lang == 'zh' %}active{% endif %}"
+                 href="{{ lang_url_zh }}"
+                 onclick="document.cookie='wt_lang=zh;path=/;max-age=31536000'">中文</a>
+              <a class="lang-btn {% if lang == 'en' %}active{% endif %}"
+                 href="{{ lang_url_en }}"
+                 onclick="document.cookie='wt_lang=en;path=/;max-age=31536000'">EN</a>
             </div>
           </div>
-        </details>
-        {% endif %}
-      </div>
-
-      <div class="topbar-right">
-        {% block topbar_extra %}{% endblock %}
-        {% if store_url %}
-        <a class="btn btn-ghost btn-sm" href="{{ store_url }}/?from_tool={{ active_slug or 'hub' }}" target="_blank" rel="noopener">
-          {{ 'Store' if lang == 'en' else '精选商城' }} ↗
-        </a>
-        {% endif %}
-        <div class="lang-switch" aria-label="Language switch">
-          <a class="lang-btn {% if lang == 'zh' %}active{% endif %}"
-             href="{{ lang_url_zh }}"
-             onclick="document.cookie='wt_lang=zh;path=/;max-age=31536000'">中文</a>
-          <a class="lang-btn {% if lang == 'en' %}active{% endif %}"
-             href="{{ lang_url_en }}"
-             onclick="document.cookie='wt_lang=en;path=/;max-age=31536000'">EN</a>
         </div>
-      </div>
+      </header>
+
+      <main class="main-wrap">
+        {% block content %}{% endblock %}
+      </main>
+
+      <footer class="footer">
+        <span>{{ site_title }} · {{ 'Client-side utilities' if lang == 'en' else '纯浏览器本地运行' }}</span>
+        <span>
+          <a href="{{ '/?lang=en' if lang == 'en' else '/' }}">{{ 'All Tools' if lang == 'en' else '全部工具' }}</a> ·
+          <a href="/sitemap.xml">sitemap.xml</a>
+        </span>
+      </footer>
     </div>
-  </header>
-
-  <main class="container">
-    {% block content %}{% endblock %}
-  </main>
-
-  <footer class="container footer">
-    <span>
-      {{ site_title }} ·
-      {{ 'Zero-upload client-side utilities' if lang == 'en' else '纯浏览器本地处理 · 零上传隐私保护' }}
-    </span>
-    <span>
-      <a href="{{ '/?lang=en' if lang == 'en' else '/' }}">{{ 'All Tools' if lang == 'en' else '全部工具总览' }}</a> ·
-      <a href="/sitemap.xml">sitemap.xml</a>
-    </span>
-  </footer>
+  </div>
 
   <div id="wt-toast" class="toast" role="status" aria-live="polite"></div>
   {% block extra_scripts %}{% endblock %}

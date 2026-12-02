@@ -1,9 +1,9 @@
 {
   "slug": "ai-proxy-rules",
-  "title": "Clash / 小火箭 AI 防封分流规则生成器",
-  "title_en": "Clash & Shadowrocket AI Proxy Rule Generator",
-  "summary": "勾选需要走纯净节点的 AI 与流媒体服务，一键生成防降智/防封号的 Clash (Mihomo) YAML、Shadowrocket 或 Sing-box 分流片段",
-  "summary_en": "Generate clean Clash (Mihomo), Shadowrocket, or Sing-box routing rulesets to isolate OpenAI, Claude, Gemini, and Cursor onto clean residential nodes.",
+  "title": "AI 代理分流规则",
+  "title_en": "AI Proxy Rules Generator",
+  "summary": "一键生成 Clash、Shadowrocket 与 Sing-box 的 AI 独立分流规则",
+  "summary_en": "Generate Clash, Shadowrocket, and Sing-box routing rules for AI services.",
   "category": "网络规则",
   "category_en": "Proxy Rules",
   "icon": "🧭",

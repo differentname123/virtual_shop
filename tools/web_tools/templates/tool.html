@@ -5,91 +5,71 @@
 {% endblock %}
 
 {% block content %}
-<nav class="breadcrumb" aria-label="Breadcrumb">
-  <a href="{{ '/?lang=en' if lang == 'en' else '/' }}">
-    {{ 'All Tools' if lang == 'en' else '工具箱首页' }}
-  </a>
-  <span class="breadcrumb-sep">/</span>
-  <a href="{{ build_tools_index_url('', '', lang, tool_group) }}">
-    {{ tool_group }}
-  </a>
-  <span class="breadcrumb-sep">/</span>
-  <span class="breadcrumb-current">{{ tool_title }}</span>
-</nav>
+<div class="tool-shell tool-shell-{{ tool_layout or 'compact' }}">
+  <nav class="breadcrumb" aria-label="Breadcrumb">
+    <a href="{{ '/?lang=en' if lang == 'en' else '/' }}">{{ 'Tools' if lang == 'en' else '首页' }}</a>
+    <span class="breadcrumb-sep">/</span>
+    <a href="{{ build_tools_index_url('', '', lang, tool_group) }}">{{ tool_group }}</a>
+    <span class="breadcrumb-sep">/</span>
+    <span class="breadcrumb-current">{{ tool_title }}</span>
+  </nav>
 
-<section class="panel">
-  <div class="tool-header">
+  <header class="tool-intro">
+    <h1><span class="tool-title-icon">{{ tool_icon }}</span>{{ tool_title }}</h1>
+    <div class="tool-accent-bar"></div>
+    {% if tool_summary %}
+    <p class="tool-subtitle">{{ tool_summary }}</p>
+    {% endif %}
+  </header>
+
+  <section class="tool-card-surface" id="tool-workspace">
+    {{ tool_view_html }}
+  </section>
+
+  <p class="privacy-caption">🔒 {{ privacy_note }}</p>
+
+  {% if bridge %}
+  <section class="bridge-card" id="tool-bridge">
     <div>
-      <div class="tags" style="margin-bottom:8px;">
-        <span class="badge badge-muted">{{ tool_category }}</span>
-        {% for tag in tool_tags[:4] %}
-        <span class="tag">{{ tag }}</span>
-        {% endfor %}
-      </div>
-      <h1><span class="tool-title-icon">{{ tool_icon }}</span>{{ tool_title }}</h1>
-      {% if tool_summary %}
-      <p>{{ tool_summary }}</p>
+      <h3>{{ bridge.title_en if lang == 'en' else bridge.title }}</h3>
+      {% if bridge.description or bridge.description_en %}
+      <p>{{ bridge.description_en if lang == 'en' and bridge.description_en else bridge.description }}</p>
       {% endif %}
     </div>
-  </div>
-  <div class="privacy-banner">
-    <span>🔒</span>
-    <span>{{ privacy_note }}</span>
-  </div>
-</section>
-
-<section class="panel" id="tool-workspace">
-  {{ tool_view_html }}
-</section>
-
-{% if bridge %}
-<section class="bridge-card" id="tool-bridge">
-  <div>
-    <h3>{{ bridge.title_en if lang == 'en' else bridge.title }}</h3>
-    {% if bridge.description or bridge.description_en %}
-    <p>{{ bridge.description_en if lang == 'en' and bridge.description_en else bridge.description }}</p>
-    {% endif %}
-  </div>
-  <a class="btn btn-primary" href="{{ bridge.url }}" target="_blank" rel="noopener">
-    {{ bridge.cta_label_en if lang == 'en' else bridge.cta_label }} →
-  </a>
-</section>
-{% endif %}
-
-{% if faq_items %}
-<section class="panel">
-  <h2 style="margin:0 0 10px;font-size:16px;">{{ 'FAQ' if lang == 'en' else '常见问题与说明' }}</h2>
-  {% for faq in faq_items %}
-  <details class="faq-item">
-    <summary>{{ faq.q_en if lang == 'en' and faq.q_en else faq.q }}</summary>
-    <p>{{ faq.a_en if lang == 'en' and faq.a_en else faq.a }}</p>
-  </details>
-  {% endfor %}
-</section>
-{% endif %}
-
-{% if related_plugins %}
-<section class="panel">
-  <div class="card-head" style="margin-bottom:12px;">
-    <h2 style="margin:0;font-size:15px;">{{ 'Jump to Related Tools' if lang == 'en' else '搭配使用 · 快速跳转到相关工具' }}</h2>
-    <a class="hub-section-more" href="{{ '/?lang=en' if lang == 'en' else '/' }}">
-      {{ 'View all' if lang == 'en' else '全部工具' }} →
+    <a class="btn btn-primary btn-sm" href="{{ bridge.url }}" target="_blank" rel="noopener">
+      {{ bridge.cta_label_en if lang == 'en' else bridge.cta_label }} →
     </a>
-  </div>
-  <div class="related-grid">
-    {% for rel in related_plugins %}
-    {% set rm = rel.manifest %}
-    {% set r_title = rm.title_en if lang == 'en' and rm.title_en else rm.title %}
-    {% set r_summary = rm.summary_en if lang == 'en' and rm.summary_en else rm.summary %}
-    <a class="related-card" href="/t/{{ rel.slug }}{% if lang == 'en' %}?lang=en{% endif %}">
-      <div class="related-card-top">
-        <span class="related-icon">{{ rm.icon or '🧰' }}</span>
-        <span class="related-title">{{ r_title }}</span>
+  </section>
+  {% endif %}
+
+  {% if faq_items %}
+  <details class="wt-advanced tool-below-fold">
+    <summary>{{ 'About & FAQ' if lang == 'en' else '说明与常见问题' }}</summary>
+    <div class="faq-list">
+      {% for faq in faq_items %}
+      <div class="faq-block">
+        <div class="faq-q">{{ faq.q_en if lang == 'en' and faq.q_en else faq.q }}</div>
+        <p class="faq-a">{{ faq.a_en if lang == 'en' and faq.a_en else faq.a }}</p>
       </div>
-      <p class="related-summary">{{ r_summary }}</p>
-    </a>
-    {% endfor %}
-  </div>
-</section>
-{% endif %}
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
+
+  {% if related_plugins %}
+  <section class="related-strip tool-below-fold">
+    <span class="related-heading">{{ 'Related:' if lang == 'en' else '常用搭配：' }}</span>
+    <div class="related-grid">
+      {% for rel in related_plugins %}
+      {% set rm = rel.manifest %}
+      {% set r_title = rm.title_en if lang == 'en' and rm.title_en else rm.title %}
+      <a class="related-card" href="/t/{{ rel.slug }}{% if lang == 'en' %}?lang=en{% endif %}">
+        <span>{{ rm.icon or '🧰' }}</span>
+        <span>{{ r_title }}</span>
+      </a>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+</div>
 {% endblock %}

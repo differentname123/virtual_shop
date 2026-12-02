@@ -1,0 +1,108 @@
+<div class="tool-grid-single" data-tool="password-generator">
+  <div class="wt-switch-grid">
+    <label class="wt-switch"><span data-i18n-zh="大写字母 (A-Z)" data-i18n-en="Uppercase (A-Z)"></span><input type="checkbox" id="pw-upper" checked></label>
+    <label class="wt-switch"><span data-i18n-zh="小写字母 (a-z)" data-i18n-en="Lowercase (a-z)"></span><input type="checkbox" id="pw-lower" checked></label>
+    <label class="wt-switch"><span data-i18n-zh="数字 (0-9)" data-i18n-en="Numbers (0-9)"></span><input type="checkbox" id="pw-digits" checked></label>
+    <label class="wt-switch"><span data-i18n-zh="符号 (!@#$...)" data-i18n-en="Symbols (!@#$...)"></span><input type="checkbox" id="pw-symbols" checked></label>
+  </div>
+
+  <div class="field-group">
+    <div class="card-head">
+      <label class="field-label" for="pw-len"><span data-i18n-zh="长度：" data-i18n-en="Length: "></span><strong id="pw-len-val" class="mono">20</strong></label>
+      <span id="pw-strength" class="badge badge-ok">~131 bits</span>
+    </div>
+    <input id="pw-len" type="range" min="8" max="64" value="20">
+  </div>
+
+  <div class="wt-hero-output">
+    <div id="pw-out" class="mono" style="font-size:20px;font-weight:700;word-break:break-all;color:var(--text);line-height:1.45;"></div>
+    <div class="btn-row" style="justify-content:flex-end;">
+      <button type="button" class="btn btn-ghost" id="pw-regen" data-i18n-zh="换一个" data-i18n-en="Refresh"></button>
+      <button type="button" class="btn btn-primary" id="pw-copy" data-i18n-zh="复制密码" data-i18n-en="Copy"></button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const SETS = {
+    upper: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    lower: "abcdefghijklmnopqrstuvwxyz",
+    digits: "0123456789",
+    symbols: "!@#$%^&*()-_=+[]{}?"
+  };
+
+  const upperEl = document.getElementById("pw-upper");
+  const lowerEl = document.getElementById("pw-lower");
+  const digitsEl = document.getElementById("pw-digits");
+  const symbolsEl = document.getElementById("pw-symbols");
+  const lenEl = document.getElementById("pw-len");
+  const lenValEl = document.getElementById("pw-len-val");
+  const strengthEl = document.getElementById("pw-strength");
+  const outEl = document.getElementById("pw-out");
+
+  function secureRandInt(max) {
+    const buf = new Uint32Array(1);
+    const limit = Math.floor(0x100000000 / max) * max;
+    let val = limit;
+    while (val >= limit) {
+      window.crypto.getRandomValues(buf);
+      val = buf[0];
+    }
+    return val % max;
+  }
+
+  function generate() {
+    const activeSets = [];
+    if (upperEl.checked) activeSets.push(SETS.upper);
+    if (lowerEl.checked) activeSets.push(SETS.lower);
+    if (digitsEl.checked) activeSets.push(SETS.digits);
+    if (symbolsEl.checked) activeSets.push(SETS.symbols);
+
+    if (!activeSets.length) {
+      lowerEl.checked = true;
+      activeSets.push(SETS.lower);
+    }
+
+    const length = Math.max(8, Math.min(64, Number(lenEl.value) || 20));
+    lenValEl.textContent = String(length);
+    const pool = activeSets.join("");
+
+    const chars = [];
+    activeSets.forEach((s) => {
+      if (chars.length < length) chars.push(s[secureRandInt(s.length)]);
+    });
+    while (chars.length < length) {
+      chars.push(pool[secureRandInt(pool.length)]);
+    }
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = secureRandInt(i + 1);
+      const tmp = chars[i];
+      chars[i] = chars[j];
+      chars[j] = tmp;
+    }
+
+    outEl.textContent = chars.join("");
+    const bits = Math.round(length * Math.log2(pool.length));
+    if (bits >= 80) {
+      strengthEl.className = "badge badge-ok";
+      strengthEl.textContent = `${window.WT.t("极强", "Very Strong")} (~${bits} bits)`;
+    } else if (bits >= 55) {
+      strengthEl.className = "badge badge-warn";
+      strengthEl.textContent = `${window.WT.t("中等", "Medium")} (~${bits} bits)`;
+    } else {
+      strengthEl.className = "badge badge-danger";
+      strengthEl.textContent = `${window.WT.t("偏弱", "Weak")} (~${bits} bits)`;
+    }
+  }
+
+  [upperEl, lowerEl, digitsEl, symbolsEl, lenEl].forEach((el) => el.addEventListener("input", generate));
+  document.getElementById("pw-regen").addEventListener("click", generate);
+  document.getElementById("pw-copy").addEventListener("click", function () {
+    window.WT.copyText(outEl.textContent, this);
+  });
+
+  window.WT.refreshI18n();
+  generate();
+})();
+</script>

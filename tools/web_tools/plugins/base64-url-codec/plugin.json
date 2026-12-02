@@ -1,0 +1,35 @@
+{
+  "slug": "base64-url-codec",
+  "title": "Base64 / URL 编解码",
+  "title_en": "Base64 & URL Encoder / Decoder",
+  "summary": "支持中文与 Emoji 无损 UTF-8 Base64 及 URL 编码/解码实时互转",
+  "summary_en": "UTF-8 safe Base64 and URL encoding/decoding directly in your browser.",
+  "category": "开发编码",
+  "category_en": "Dev Tools",
+  "icon": "⇄",
+  "group": "开发与编码",
+  "group_en": "Dev & Encoding",
+  "related_slugs": ["json-formatter", "hash-text", "jwt-decoder"],
+  "tags": ["Base64", "URL编码", "UTF-8"],
+  "tags_en": ["Base64", "URL Encode", "UTF-8"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 58,
+  "badge": "无损 UTF-8",
+  "badge_en": "UTF-8 Safe",
+  "seo": {
+    "title": "Base64 与 URL 在线编码解码工具（支持中文 UTF-8）",
+    "title_en": "Base64 & URL Encoder/Decoder (UTF-8 Safe)",
+    "description": "在线进行 Base64（兼容 URL-Safe）与 URL 百分号编码/解码，完整支持中文与 Emoji。",
+    "description_en": "Encode and decode UTF-8 text using Base64 (with Base64URL support) and URL percent-encoding locally.",
+    "keywords": ["base64 encode decode", "url encoder", "base64 在线解码", "url 编码转换"],
+    "faq": [
+      {
+        "q": "为什么有些网页 Base64 解码中文会变乱码？",
+        "q_en": "Why do simple atob/btoa tools corrupt Chinese or Emoji characters?",
+        "a": "原生 window.btoa 不支持多字节 Unicode。本工具先使用 TextEncoder/TextDecoder 做严格 UTF-8 字节转换，保证任何语言与 Emoji 双向无损。",
+        "a_en": "Native window.btoa fails on non-Latin characters. This tool converts through UTF-8 TextEncoder/TextDecoder bytes so any language or emoji round-trips cleanly."
+      }
+    ]
+  }
+}

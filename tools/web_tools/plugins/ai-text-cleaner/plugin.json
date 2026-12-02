@@ -1,9 +1,9 @@
 {
   "slug": "ai-text-cleaner",
-  "title": "AI 文本隐形零宽字符 & 格式清洗器",
-  "title_en": "AI Invisible Character & Format Cleaner",
-  "summary": "高亮揪出并一键清除从 ChatGPT/Claude 复制的隐形零宽空格（U+200B/U+202F/BOM）、冗余星号（**）及异常引号，支持中英混排自动加空格",
-  "summary_en": "Detect and strip hidden Unicode zero-width spaces (U+200B, U+202F, BOM), stray Markdown markers (** / ###), and smart quotes pasted from AI chats.",
+  "title": "AI 文本隐形字符清洗",
+  "title_en": "AI Text Cleaner",
+  "summary": "清除零宽空格、特殊空白与多余 Markdown 符号，并标出隐藏位置",
+  "summary_en": "Remove hidden Unicode zero-width spaces, smart quotes, and leftover Markdown.",
   "category": "AI 效率",
   "category_en": "AI Utilities",
   "icon": "✨",

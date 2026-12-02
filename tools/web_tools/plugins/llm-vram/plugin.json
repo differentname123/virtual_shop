@@ -1,9 +1,9 @@
 {
   "slug": "llm-vram",
-  "title": "本地大模型显存 (VRAM) 与显卡适配计算器",
-  "title_en": "LLM VRAM & Local GPU Fit Calculator",
-  "summary": "一键测算 DeepSeek、Qwen、Llama、Gemma 在不同量化精度与上下文长度下需要多少显存，判断你的显卡或 Mac 能否跑动",
-  "summary_en": "Estimate VRAM for weights, KV cache, and overhead across FP16/Q8/Q4 quantizations and context sizes for RTX & Apple Silicon GPUs.",
+  "title": "大模型显存估算",
+  "title_en": "LLM VRAM Calculator",
+  "summary": "输入模型与量化精度，快速判断显卡或 Mac 内存能不能跑动",
+  "summary_en": "Estimate VRAM for weights and context size across RTX and Apple Silicon GPUs.",
   "category": "AI 算力",
   "category_en": "AI Compute",
   "icon": "🖥️",

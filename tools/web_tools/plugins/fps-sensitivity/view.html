@@ -1,99 +1,90 @@
 <div class="tool-grid-single" data-tool="fps-sensitivity">
   <div class="tool-two-col">
-    <div class="panel" style="margin:0;background:var(--surface-alt);">
-      <div class="field-group" style="margin-bottom:10px;">
-        <label class="field-label" for="fps-from" data-i18n-zh="原游戏" data-i18n-en="From Game"></label>
-        <select id="fps-from" class="input-select"></select>
-      </div>
-      <div class="tool-two-col" style="gap:10px;">
-        <div class="field-group">
-          <label class="field-label" for="fps-sens" data-i18n-zh="原游戏灵敏度" data-i18n-en="Sensitivity"></label>
-          <input id="fps-sens" type="number" step="0.001" min="0.0001" value="0.4" class="input-number mono">
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="fps-dpi-from" data-i18n-zh="原鼠标 DPI" data-i18n-en="From DPI"></label>
-          <input id="fps-dpi-from" type="number" step="50" min="50" value="800" class="input-number mono">
-        </div>
-      </div>
-      <div class="btn-row" style="margin-top:8px;">
-        <span class="field-label" style="font-size:12px;" data-i18n-zh="常用 DPI：" data-i18n-en="Quick DPI:"></span>
-        <button type="button" class="btn btn-ghost btn-sm" data-dpi="400">400</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-dpi="800">800</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-dpi="1600">1600</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-dpi="3200">3200</button>
-      </div>
+    <div class="field-group">
+      <label class="field-label" for="fps-from" data-i18n-zh="原游戏" data-i18n-en="From Game"></label>
+      <select id="fps-from" class="input-select"></select>
     </div>
-
-    <div class="panel" style="margin:0;background:var(--surface-alt);">
-      <div class="field-group" style="margin-bottom:10px;">
-        <label class="field-label" for="fps-to" data-i18n-zh="目标游戏" data-i18n-en="To Game"></label>
+    <div class="field-group">
+      <label class="field-label" for="fps-to" data-i18n-zh="目标游戏" data-i18n-en="To Game"></label>
+      <div style="display:flex;gap:8px;">
         <select id="fps-to" class="input-select"></select>
-      </div>
-      <div class="tool-two-col" style="gap:10px;">
-        <div class="field-group">
-          <label class="field-label" for="fps-dpi-to" data-i18n-zh="目标鼠标 DPI" data-i18n-en="To DPI"></label>
-          <input id="fps-dpi-to" type="number" step="50" min="50" value="800" class="input-number mono">
-        </div>
-        <div class="field-group" style="justify-content:flex-end;">
-          <div class="btn-row">
-            <button type="button" class="btn btn-ghost" id="fps-sync-dpi" data-i18n-zh="同步 DPI" data-i18n-en="Match DPI"></button>
-            <button type="button" class="btn btn-ghost" id="fps-swap" data-i18n-zh="⇅ 互换游戏" data-i18n-en="⇅ Swap"></button>
-          </div>
-        </div>
+        <button type="button" class="btn btn-ghost" id="fps-swap" data-i18n-zh="⇄ 互换" data-i18n-en="⇄ Swap"></button>
       </div>
     </div>
   </div>
 
-  <div class="stat-grid">
-    <div class="stat-card" style="border-color:var(--accent-border);background:var(--accent-soft);">
-      <div class="stat-label" data-i18n-zh="目标游戏推荐灵敏度" data-i18n-en="Converted Sensitivity"></div>
-      <div class="stat-value mono" id="fps-out-sens" style="color:var(--accent-dark);">1.2727</div>
+  <div class="tool-two-col">
+    <div class="field-group">
+      <label class="field-label" for="fps-sens" data-i18n-zh="原游戏灵敏度" data-i18n-en="Source Sensitivity"></label>
+      <input id="fps-sens" type="number" step="0.001" min="0.0001" value="0.4" class="input-number mono">
     </div>
-    <div class="stat-card">
-      <div class="stat-label" data-i18n-zh="物理转身 360° 距离" data-i18n-en="360° Distance"></div>
-      <div class="stat-value mono" id="fps-out-cm">40.82 cm</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label" data-i18n-zh="180° 拉枪距离 / 英寸" data-i18n-en="180° Swipe / Inches"></div>
-      <div class="stat-value mono" id="fps-out-in" style="font-size:16px;">20.41 cm / 16.07 in</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label" data-i18n-zh="原 / 目标 eDPI" data-i18n-en="Source / Target eDPI"></div>
-      <div class="stat-value mono" id="fps-out-edpi" style="font-size:16px;">320 / 1018</div>
+    <div class="tool-two-col" style="gap:10px;">
+      <div class="field-group">
+        <label class="field-label" for="fps-dpi-from" data-i18n-zh="原 DPI" data-i18n-en="From DPI"></label>
+        <input id="fps-dpi-from" type="number" step="50" min="50" value="800" class="input-number mono">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="fps-dpi-to" data-i18n-zh="目标 DPI" data-i18n-en="To DPI"></label>
+        <input id="fps-dpi-to" type="number" step="50" min="50" value="800" class="input-number mono">
+      </div>
     </div>
   </div>
 
-  <div class="btn-row">
-    <span id="fps-feel-badge" class="badge"></span>
-    <span id="fps-note" class="badge badge-warn" style="display:none;"></span>
+  <div class="wt-hero-output">
+    <div class="wt-hero-output-row">
+      <div>
+        <div class="stat-label" data-i18n-zh="换算后的灵敏度" data-i18n-en="Converted Sensitivity"></div>
+        <div class="mono" id="fps-out-sens" style="font-size:32px;font-weight:800;color:var(--accent-dark);line-height:1.15;">1.2727</div>
+      </div>
+      <button type="button" class="btn btn-primary" id="fps-copy-sens" data-i18n-zh="复制结果" data-i18n-en="Copy"></button>
+    </div>
+    <div style="font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+      <span><span data-i18n-zh="360° 距离：" data-i18n-en="360°: "></span><strong id="fps-out-cm" class="mono">40.82 cm</strong></span>
+      <span>·</span>
+      <span id="fps-out-in" class="mono">20.41 cm/180°</span>
+      <span>·</span>
+      <span>eDPI: <span id="fps-out-edpi" class="mono">320 / 1018</span></span>
+      <span>·</span>
+      <span id="fps-feel-badge"></span>
+    </div>
   </div>
 
-  <div class="btn-row">
-    <button type="button" class="btn btn-primary" id="fps-copy-sens" data-i18n-zh="复制目标灵敏度" data-i18n-en="Copy Converted Sensitivity"></button>
-    <button type="button" class="btn btn-ghost" id="fps-copy-link" data-i18n-zh="复制当前参数分享链接" data-i18n-en="Copy Shareable Link"></button>
-  </div>
+  <div id="fps-note" class="badge badge-warn" style="display:none;align-self:flex-start;"></div>
+
+  <details class="wt-advanced">
+    <summary data-i18n-zh="快捷 DPI 与分享链接" data-i18n-en="Quick DPI & Share Link"></summary>
+    <div class="btn-row">
+      <span class="field-label" style="font-size:12px;" data-i18n-zh="常用 DPI：" data-i18n-en="DPI:"></span>
+      <button type="button" class="btn btn-ghost btn-sm" data-dpi="400">400</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-dpi="800">800</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-dpi="1600">1600</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-dpi="3200">3200</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="fps-sync-dpi" data-i18n-zh="两侧同 DPI" data-i18n-en="Match DPI"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="fps-copy-link" data-i18n-zh="复制分享链接" data-i18n-en="Copy Share Link"></button>
+    </div>
+  </details>
 </div>
 
 <script>
 (function () {
   const GAMES = [
     { id: "valorant", zh: "Valorant (无畏契约)", en: "Valorant", yaw: 0.07 },
-    { id: "cs2", zh: "Counter-Strike 2 (CS2 / CS:GO)", en: "Counter-Strike 2 (CS2 / CS:GO)", yaw: 0.022 },
-    { id: "apex", zh: "Apex Legends (Apex 英雄)", en: "Apex Legends", yaw: 0.022 },
+    { id: "cs2", zh: "CS2 / CS:GO", en: "Counter-Strike 2 (CS2)", yaw: 0.022 },
+    { id: "apex", zh: "Apex Legends", en: "Apex Legends", yaw: 0.022 },
     { id: "overwatch2", zh: "Overwatch 2 (守望先锋 2)", en: "Overwatch 2", yaw: 0.0066 },
-    { id: "cod", zh: "Call of Duty / Warzone (使命召唤)", en: "Call of Duty / Warzone", yaw: 0.0066 },
+    { id: "cod", zh: "Call of Duty / Warzone", en: "Call of Duty / Warzone", yaw: 0.0066 },
     { id: "marvelrivals", zh: "Marvel Rivals (漫威争锋)", en: "Marvel Rivals", yaw: 0.0175 },
-    { id: "r6", zh: "Rainbow Six Siege (彩虹六号)", en: "Rainbow Six Siege", yaw: 0.00572957795 },
+    { id: "r6", zh: "Rainbow Six Siege (彩六)", en: "Rainbow Six Siege", yaw: 0.00572957795 },
     { id: "fortnite", zh: "Fortnite (堡垒之夜 %)", en: "Fortnite (% Slider)", yaw: 0.0055555556 },
     { id: "destiny2", zh: "Destiny 2 (命运 2)", en: "Destiny 2", yaw: 0.0066 },
-    { id: "aimlab", zh: "Aim Lab / Quake / Source", en: "Aim Lab / Quake / Source", yaw: 0.022 },
+    { id: "aimlab", zh: "Aim Lab / Source", en: "Aim Lab / Source", yaw: 0.022 },
     {
       id: "pubg",
-      zh: "PUBG (绝地求生 腰射基准)",
+      zh: "PUBG (绝地求生 基准)",
       en: "PUBG (Hipfire)",
       yaw: 0.01,
-      noteZh: "注：PUBG 游戏内滑块为非线性曲线，该值为基础 Yaw 近似参考。",
-      noteEn: "Note: PUBG uses a non-linear sensitivity curve; result is a baseline approximation."
+      noteZh: "注：PUBG 滑块为非线性曲线，此结果为基础 Yaw 参考。",
+      noteEn: "Note: PUBG uses a non-linear curve; value is a baseline approximation."
     }
   ];
 
@@ -144,17 +135,17 @@
     lastResultStr = targetSens.toFixed(4).replace(/\.?0+$/, "");
     outSensEl.textContent = lastResultStr;
     outCmEl.textContent = `${cm360.toFixed(2)} cm`;
-    outInEl.textContent = `${cm180.toFixed(2)} cm / ${in360.toFixed(2)} in`;
+    outInEl.textContent = `${cm180.toFixed(2)} cm/180°`;
     outEdpiEl.textContent = `${Math.round(edpiFrom)} / ${Math.round(edpiTo)}`;
 
     if (cm360 < 20) {
-      feelBadgeEl.textContent = window.WT.t("手感区间：高灵敏度（手腕流 / 跟枪快）", "Feel: High Sens (Wrist Aim)");
+      feelBadgeEl.textContent = window.WT.t("高敏手腕流", "High Sens (Wrist)");
     } else if (cm360 < 35) {
-      feelBadgeEl.textContent = window.WT.t("手感区间：中高灵敏度（Apex / OW2 均衡）", "Feel: Medium-High (Fast Tracking)");
+      feelBadgeEl.textContent = window.WT.t("中高敏均衡", "Med-High Sens");
     } else if (cm360 <= 55) {
-      feelBadgeEl.textContent = window.WT.t("手感区间：中低敏黄金区（CS2 / Valorant 稳定定位）", "Feel: Tactical Sweet Spot (35–55 cm/360°)");
+      feelBadgeEl.textContent = window.WT.t("战术射击黄金区", "Tactical Sweet Spot");
     } else {
-      feelBadgeEl.textContent = window.WT.t("手感区间：极低灵敏度（手臂流 / 需大鼠垫）", "Feel: Low Sens (Arm Aim / Large Pad)");
+      feelBadgeEl.textContent = window.WT.t("低敏手臂流", "Low Sens (Arm)");
     }
 
     const note = (window.WT.lang === "en" ? (gFrom.noteEn || gTo.noteEn) : (gFrom.noteZh || gTo.noteZh)) || "";

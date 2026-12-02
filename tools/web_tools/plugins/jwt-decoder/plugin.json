@@ -1,0 +1,35 @@
+{
+  "slug": "jwt-decoder",
+  "title": "JWT 令牌解码",
+  "title_en": "JWT Decoder",
+  "summary": "纯本地解析 JWT Token 的 Header、Payload 与过期时间，Token 绝不外传",
+  "summary_en": "Decode JWT headers, payloads, and expiration times strictly inside your browser.",
+  "category": "开发编码",
+  "category_en": "Dev Tools",
+  "icon": "🪪",
+  "group": "开发与编码",
+  "group_en": "Dev & Encoding",
+  "related_slugs": ["json-formatter", "base64-url-codec", "hash-text"],
+  "tags": ["JWT", "Token", "解码", "零上传"],
+  "tags_en": ["JWT", "Token", "Decoder", "Zero Upload"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 68,
+  "badge": "零上传安全",
+  "badge_en": "Private",
+  "seo": {
+    "title": "JWT Token 在线解码与过期时间查看器（纯本地零上传）",
+    "title_en": "Online JWT Decoder & Expiry Inspector (100% Client-Side)",
+    "description": "粘贴 JWT 访问令牌立即解出 Header 与 Payload JSON，并自动将 exp 换算为本地时间显示是否已过期。",
+    "description_en": "Inspect JWT Header and Payload JSON claims locally in your browser without sending tokens to any server.",
+    "keywords": ["jwt decoder", "jwt parser", "jwt 在线解析", "token 解码"],
+    "faq": [
+      {
+        "q": "解析带登录凭证的 JWT 会不会泄露权限？",
+        "q_en": "Is it safe to inspect live Bearer tokens here?",
+        "a": "本工具仅在浏览器本地对前两段 Base64URL 字符串做解码并提取声明 JSON，全程没有任何外部请求。",
+        "a_en": "Decoding executes purely in local browser JS on the Base64URL Header/Payload segments with zero network requests."
+      }
+    ]
+  }
+}

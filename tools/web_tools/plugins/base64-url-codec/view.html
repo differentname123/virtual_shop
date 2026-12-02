@@ -1,0 +1,112 @@
+<div class="tool-grid-single" data-tool="base64-url-codec">
+  <div class="card-head">
+    <div class="btn-row">
+      <div class="wt-seg">
+        <button type="button" class="wt-seg-btn active" id="cod-mode-b64">Base64</button>
+        <button type="button" class="wt-seg-btn" id="cod-mode-url">URL</button>
+      </div>
+      <div class="wt-seg">
+        <button type="button" class="wt-seg-btn active" id="cod-dir-enc" data-i18n-zh="编码" data-i18n-en="Encode"></button>
+        <button type="button" class="wt-seg-btn" id="cod-dir-dec" data-i18n-zh="解码" data-i18n-en="Decode"></button>
+      </div>
+    </div>
+    <button type="button" class="btn btn-ghost btn-sm" id="cod-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+  </div>
+
+  <div class="field-group">
+    <label class="field-label" for="cod-in" data-i18n-zh="输入内容" data-i18n-en="Input"></label>
+    <textarea
+      id="cod-in"
+      class="input-textarea"
+      rows="4"
+      data-ph-zh="输入待编码或解码的字符串（完整支持中文与 Emoji）..."
+      data-ph-en="Type or paste string to encode or decode (UTF-8 supported)..."
+    ></textarea>
+  </div>
+
+  <div id="cod-err" class="badge badge-danger" style="display:none;align-self:flex-start;"></div>
+
+  <div class="field-group">
+    <div class="card-head">
+      <label class="field-label" for="cod-out" data-i18n-zh="转换结果" data-i18n-en="Output"></label>
+      <div class="btn-row">
+        <button type="button" class="btn btn-ghost btn-sm" id="cod-swap" data-i18n-zh="↑ 结果填回输入" data-i18n-en="↑ Use as Input"></button>
+        <button type="button" class="btn btn-primary btn-sm" id="cod-copy" data-i18n-zh="复制结果" data-i18n-en="Copy"></button>
+      </div>
+    </div>
+    <textarea id="cod-out" class="input-textarea" rows="4" readonly></textarea>
+  </div>
+</div>
+
+<script>
+(function () {
+  const inEl = document.getElementById("cod-in");
+  const outEl = document.getElementById("cod-out");
+  const errEl = document.getElementById("cod-err");
+  let codecMode = "b64";
+  let direction = "enc";
+
+  function encodeBase64Utf8(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function decodeBase64Utf8(b64) {
+    let norm = String(b64).trim().replace(/-/g, "+").replace(/_/g, "/").replace(/\s+/g, "");
+    while (norm.length % 4) norm += "=";
+    const bin = atob(norm);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  }
+
+  function convert() {
+    const raw = inEl.value;
+    errEl.style.display = "none";
+    if (!raw) {
+      outEl.value = "";
+      return;
+    }
+    try {
+      if (codecMode === "b64") {
+        outEl.value = direction === "enc" ? encodeBase64Utf8(raw) : decodeBase64Utf8(raw);
+      } else {
+        outEl.value = direction === "enc" ? encodeURIComponent(raw) : decodeURIComponent(raw);
+      }
+    } catch (_err) {
+      outEl.value = "";
+      errEl.textContent = window.WT.t("输入格式无法按当前编码规则解码，请检查内容是否完整。", "Invalid input for the selected decoding format.");
+      errEl.style.display = "inline-flex";
+    }
+  }
+
+  function updateTabs() {
+    document.getElementById("cod-mode-b64").className = codecMode === "b64" ? "wt-seg-btn active" : "wt-seg-btn";
+    document.getElementById("cod-mode-url").className = codecMode === "url" ? "wt-seg-btn active" : "wt-seg-btn";
+    document.getElementById("cod-dir-enc").className = direction === "enc" ? "wt-seg-btn active" : "wt-seg-btn";
+    document.getElementById("cod-dir-dec").className = direction === "dec" ? "wt-seg-btn active" : "wt-seg-btn";
+    convert();
+  }
+
+  document.getElementById("cod-mode-b64").addEventListener("click", () => { codecMode = "b64"; updateTabs(); });
+  document.getElementById("cod-mode-url").addEventListener("click", () => { codecMode = "url"; updateTabs(); });
+  document.getElementById("cod-dir-enc").addEventListener("click", () => { direction = "enc"; updateTabs(); });
+  document.getElementById("cod-dir-dec").addEventListener("click", () => { direction = "dec"; updateTabs(); });
+  document.getElementById("cod-clear").addEventListener("click", () => { inEl.value = ""; convert(); });
+  document.getElementById("cod-swap").addEventListener("click", () => {
+    if (!outEl.value) return;
+    inEl.value = outEl.value;
+    direction = direction === "enc" ? "dec" : "enc";
+    updateTabs();
+  });
+  document.getElementById("cod-copy").addEventListener("click", function () {
+    window.WT.copyText(outEl.value, this);
+  });
+  inEl.addEventListener("input", convert);
+
+  window.WT.refreshI18n();
+  convert();
+})();
+</script>

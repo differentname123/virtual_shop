@@ -1,9 +1,9 @@
 {
   "slug": "us-address-generator",
-  "title": "美国免税州账单地址 & 注册资料生成器",
-  "title_en": "US Tax-Free Billing Address Generator",
-  "summary": "生成符合真实邮政区号匹配规则的美国五大免税州（OR / DE / MT / NH / AK）账单地址、邮编与本地电话格式",
-  "summary_en": "Generate formatted billing addresses with matched city, state, ZIP code, and area codes across all 5 US sales-tax-free states (OR, DE, MT, NH, AK).",
+  "title": "美国免税州地址",
+  "title_en": "US Tax-Free Address",
+  "summary": "生成 OR / DE / NH / MT / AK 五大免税州匹配城市邮编与区号资料",
+  "summary_en": "Generate matched city, ZIP code, and phone format across 5 US sales-tax-free states.",
   "category": "注册辅助",
   "category_en": "Account Setup",
   "icon": "📮",

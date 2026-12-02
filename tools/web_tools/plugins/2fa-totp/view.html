@@ -1,42 +1,46 @@
 <div class="tool-grid-single" data-tool="2fa-totp">
-  <div class="btn-row">
-    <button type="button" class="btn btn-dark btn-sm" id="tfa-tab-single" data-i18n-zh="单条快速取码" data-i18n-en="Single Secret"></button>
-    <button type="button" class="btn btn-ghost btn-sm" id="tfa-tab-bulk" data-i18n-zh="批量多账号看板" data-i18n-en="Bulk Multi-Account Board"></button>
-    <button type="button" class="btn btn-ghost btn-sm" id="tfa-sample-btn" data-i18n-zh="填入演示密钥" data-i18n-en="Load Demo Secret"></button>
-    <button type="button" class="btn btn-ghost btn-sm" id="tfa-clear-btn" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+  <div class="card-head">
+    <div class="wt-seg">
+      <button type="button" class="wt-seg-btn active" id="tfa-tab-single" data-i18n-zh="单条取码" data-i18n-en="Single"></button>
+      <button type="button" class="wt-seg-btn" id="tfa-tab-bulk" data-i18n-zh="批量看板" data-i18n-en="Bulk"></button>
+    </div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost btn-sm" id="tfa-sample-btn" data-i18n-zh="填入演示" data-i18n-en="Demo"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="tfa-clear-btn" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+    </div>
   </div>
 
   <div id="tfa-pane-single" class="tool-grid-single">
     <div class="field-group">
-      <label class="field-label" for="tfa-secret" data-i18n-zh="粘贴 2FA Base32 密钥或 otpauth://totp/... 链接" data-i18n-en="Paste Base32 Secret Key or otpauth://totp/... URI"></label>
+      <label class="field-label" for="tfa-secret" data-i18n-zh="2FA Base32 密钥或 otpauth:// 链接" data-i18n-en="Base32 Secret or otpauth:// URI"></label>
       <input
         id="tfa-secret"
         type="text"
         class="input-text mono"
-        placeholder="e.g. JBSWY3DPEHPK3PXP or otpauth://totp/..."
-        data-ph-zh="例如 JBSWY3DPEHPK3PXP（自动忽略空格横杠）或 otpauth://totp/..."
-        data-ph-en="e.g. JBSWY3DPEHPK3PXP (spaces ignored) or otpauth://totp/..."
+        placeholder="JBSWY3DPEHPK3PXP"
+        data-ph-zh="粘贴 Base32 密钥（自动忽略空格）或 otpauth://totp/..."
+        data-ph-en="Paste Base32 secret (spaces ignored) or otpauth://totp/..."
       >
     </div>
 
-    <div class="panel" style="margin:0;background:var(--accent-soft);border-color:var(--accent-border);display:flex;flex-direction:column;gap:12px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;">
+    <div class="wt-hero-output">
+      <div class="wt-hero-output-row">
         <div>
-          <div class="stat-label" id="tfa-single-label" data-i18n-zh="当前 6 位动态验证码" data-i18n-en="Current TOTP Code"></div>
+          <div class="stat-label" id="tfa-single-label" data-i18n-zh="动态验证码" data-i18n-en="Verification Code"></div>
           <div
             id="tfa-single-code"
             class="mono"
-            style="font-size:36px;font-weight:800;letter-spacing:0.1em;color:var(--accent-dark);cursor:pointer;"
-            data-title-zh="点击直接复制纯数字验证码"
-            data-title-en="Click to copy raw digits"
+            style="font-size:34px;font-weight:800;letter-spacing:0.1em;color:var(--accent-dark);cursor:pointer;line-height:1.15;"
+            data-title-zh="点击直接复制"
+            data-title-en="Click to copy"
           >------</div>
         </div>
         <div class="btn-row">
           <span class="badge badge-muted mono" id="tfa-countdown">30s</span>
-          <button type="button" class="btn btn-primary" id="tfa-copy-single" data-i18n-zh="点击复制验证码" data-i18n-en="Copy Code"></button>
+          <button type="button" class="btn btn-primary" id="tfa-copy-single" data-i18n-zh="复制" data-i18n-en="Copy"></button>
         </div>
       </div>
-      <div class="progress-track">
+      <div class="progress-track" style="height:4px;">
         <div id="tfa-progress" class="progress-bar" style="width:100%;"></div>
       </div>
     </div>
@@ -45,24 +49,22 @@
 
   <div id="tfa-pane-bulk" class="tool-grid-single" style="display:none;">
     <div class="field-group">
-      <label class="field-label" for="tfa-bulk-input" data-i18n-zh="每行粘贴一条（支持 密钥 / 备注----密钥 / 账号----密码----密钥 / otpauth://，上限 50 条）" data-i18n-en="One per line (secret / label----secret / email----pass----secret / otpauth://, up to 50)"></label>
+      <label class="field-label" for="tfa-bulk-input" data-i18n-zh="每行一条（支持 密钥 / 备注----密钥 / 账号----密码----密钥 / otpauth://）" data-i18n-en="One per line (secret / label----secret / email----pass----secret / otpauth://)"></label>
       <textarea
         id="tfa-bulk-input"
         class="input-textarea"
-        rows="5"
+        rows="4"
         data-ph-zh="account1@example.com----JBSWY3DPEHPK3PXP&#10;GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
         data-ph-en="account1@example.com----JBSWY3DPEHPK3PXP&#10;GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
       ></textarea>
     </div>
-    <div id="tfa-bulk-grid" class="grid"></div>
+    <div id="tfa-bulk-grid" class="wt-kv-list" style="display:none;"></div>
   </div>
 
-  <div class="btn-row" style="justify-content:space-between;">
-    <label class="pill pill-check" style="font-size:12px;">
-      <input type="checkbox" id="tfa-remember">
-      <span data-i18n-zh="仅在本机浏览器记住当前输入（默认关闭，不上传）" data-i18n-en="Remember inputs in this browser only (off by default)"></span>
-    </label>
-  </div>
+  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;align-self:flex-start;">
+    <input type="checkbox" id="tfa-remember">
+    <span data-i18n-zh="仅在本机浏览器记住当前输入（默认不保存）" data-i18n-en="Remember in this browser only (off by default)"></span>
+  </label>
 </div>
 
 <script>
@@ -87,8 +89,8 @@
       if (idx === -1) {
         throw new Error(
           window.WT.t(
-            `包含无效字符 "${clean[i]}"（Base32 仅支持 A-Z 与 2-7，不含 0/1/8/9）`,
-            `Invalid char "${clean[i]}" (Base32 allows A-Z and 2-7 only)`
+            `无效字符 "${clean[i]}"（Base32 仅支持 A-Z 与 2-7）`,
+            `Invalid char "${clean[i]}" (Base32: A-Z, 2-7 only)`
           )
         );
       }
@@ -171,7 +173,7 @@
       const sig = await window.crypto.subtle.sign("HMAC", key, counterBytes);
       hash = new Uint8Array(sig);
     } else {
-      if (algo !== "SHA-1") throw new Error(window.WT.t("SHA-256/512 需在 HTTPS 下使用", "HTTPS required for SHA-256/512"));
+      if (algo !== "SHA-1") throw new Error(window.WT.t("SHA-256/512 需 HTTPS", "HTTPS required for SHA-256/512"));
       hash = hmacSha1Fallback(keyBytes, counterBytes);
     }
 
@@ -251,26 +253,14 @@
   }
 
   function applyProgressVisual(barEl, cdEl, remain, period) {
-    const pct = Math.max(0, Math.min(100, (remain / period) * 100));
-    barEl.style.width = `${pct.toFixed(1)}%`;
-    if (remain <= 5) {
-      barEl.className = "progress-bar danger";
-      if (cdEl) {
-        cdEl.className = "badge badge-danger mono";
-        cdEl.textContent = `${remain}s · ${window.WT.t("即将刷新", "Expiring")}`;
-      }
-    } else if (remain <= 10) {
-      barEl.className = "progress-bar warn";
-      if (cdEl) {
-        cdEl.className = "badge badge-warn mono";
-        cdEl.textContent = `${remain}s`;
-      }
-    } else {
-      barEl.className = "progress-bar";
-      if (cdEl) {
-        cdEl.className = "badge badge-muted mono";
-        cdEl.textContent = `${remain}s`;
-      }
+    if (barEl) {
+      const pct = Math.max(0, Math.min(100, (remain / period) * 100));
+      barEl.style.width = `${pct.toFixed(1)}%`;
+      barEl.className = remain <= 5 ? "progress-bar danger" : (remain <= 10 ? "progress-bar warn" : "progress-bar");
+    }
+    if (cdEl) {
+      cdEl.className = remain <= 5 ? "badge badge-danger mono" : (remain <= 10 ? "badge badge-warn mono" : "badge badge-muted mono");
+      cdEl.textContent = `${remain}s`;
     }
   }
 
@@ -279,54 +269,51 @@
     bulkGrid.innerHTML = "";
     bulkRows = [];
     const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 50);
+    bulkGrid.style.display = lines.length ? "flex" : "none";
+
     lines.forEach((line, idx) => {
-      const card = document.createElement("div");
-      card.className = "stat-card";
+      const row = document.createElement("div");
+      row.className = "wt-kv-row tfa-bulk-row";
       try {
         const entry = parseEntry(line, `#${idx + 1}`);
-        const head = document.createElement("div");
-        head.className = "card-head";
         const lbl = document.createElement("span");
-        lbl.className = "stat-label";
+        lbl.className = "wt-kv-label";
+        lbl.style.overflow = "hidden";
+        lbl.style.textOverflow = "ellipsis";
         lbl.textContent = entry.label;
+
+        const codeEl = document.createElement("span");
+        codeEl.className = "wt-kv-val";
+        codeEl.style.fontWeight = "800";
+        codeEl.style.fontSize = "16px";
+        codeEl.style.color = "var(--accent-dark)";
+        codeEl.textContent = "------";
+
+        const rightBox = document.createElement("div");
+        rightBox.className = "btn-row";
         const rem = document.createElement("span");
         rem.className = "badge badge-muted mono";
         rem.textContent = `${entry.period || 30}s`;
-        head.append(lbl, rem);
-
-        const row = document.createElement("div");
-        row.className = "card-head";
-        row.style.marginTop = "6px";
-        const codeEl = document.createElement("span");
-        codeEl.className = "stat-value mono";
-        codeEl.style.color = "var(--accent-dark)";
-        codeEl.textContent = "------";
         const cp = document.createElement("button");
         cp.type = "button";
         cp.className = "btn btn-ghost btn-sm";
         cp.textContent = window.WT.t("复制", "Copy");
-        const rowRef = { entry, codeEl, remEl: rem, rawCode: "", barEl: null };
+        const rowRef = { entry, codeEl, remEl: rem, rawCode: "" };
         cp.addEventListener("click", () => window.WT.copyText(rowRef.rawCode, cp));
 
-        const track = document.createElement("div");
-        track.className = "progress-track";
-        track.style.marginTop = "8px";
-        track.style.height = "5px";
-        const bar = document.createElement("div");
-        bar.className = "progress-bar";
-        track.appendChild(bar);
-        rowRef.barEl = bar;
-
-        row.append(codeEl, cp);
-        card.append(head, row, track);
+        rightBox.append(rem, cp);
+        row.append(lbl, codeEl, rightBox);
         bulkRows.push(rowRef);
       } catch (err) {
-        const e = document.createElement("div");
-        e.className = "badge badge-danger";
-        e.textContent = `#${idx + 1}: ${err.message}`;
-        card.appendChild(e);
+        const lbl = document.createElement("span");
+        lbl.className = "wt-kv-label";
+        lbl.textContent = `#${idx + 1}`;
+        const errSpan = document.createElement("span");
+        errSpan.className = "badge badge-danger";
+        errSpan.textContent = err.message;
+        row.append(lbl, errSpan, document.createElement("span"));
       }
-      bulkGrid.appendChild(card);
+      bulkGrid.appendChild(row);
     });
   }
 
@@ -341,13 +328,13 @@
         cdOut.textContent = "30s";
         progressOut.className = "progress-bar";
         progressOut.style.width = "100%";
-        labelOut.textContent = window.WT.t("当前 6 位动态验证码", "Current TOTP Code");
+        labelOut.textContent = window.WT.t("动态验证码", "Verification Code");
         errOut.style.display = "none";
         lastSingleCode = "";
         return;
       }
       try {
-        const entry = parseEntry(raw, window.WT.t("当前密钥", "Current Secret"));
+        const entry = parseEntry(raw, window.WT.t("动态验证码", "Verification Code"));
         const res = await computeTotp(entry, nowSec);
         codeOut.textContent = formatDisplayCode(res.code);
         codeOut.dataset.rawCode = res.code;
@@ -359,7 +346,7 @@
         codeOut.textContent = "------";
         codeOut.dataset.rawCode = "";
         lastSingleCode = "";
-        errOut.textContent = window.WT.t("密钥格式有误：", "Invalid secret: ") + err.message;
+        errOut.textContent = err.message;
         errOut.style.display = "inline-flex";
       }
     } else {
@@ -372,12 +359,12 @@
           const res = await computeTotp(ref.entry, nowSec);
           ref.rawCode = res.code;
           ref.codeEl.textContent = formatDisplayCode(res.code);
-          applyProgressVisual(ref.barEl, ref.remEl, res.remain, res.period);
+          applyProgressVisual(null, ref.remEl, res.remain, res.period);
         } catch (err) {
           ref.rawCode = "";
           ref.codeEl.textContent = "ERR";
           ref.remEl.className = "badge badge-danger";
-          ref.remEl.textContent = err.message.slice(0, 18);
+          ref.remEl.textContent = err.message.slice(0, 16);
         }
       }
     }
@@ -387,8 +374,8 @@
     mode = nextMode;
     document.getElementById("tfa-pane-single").style.display = mode === "single" ? "flex" : "none";
     document.getElementById("tfa-pane-bulk").style.display = mode === "bulk" ? "flex" : "none";
-    document.getElementById("tfa-tab-single").className = mode === "single" ? "btn btn-dark btn-sm" : "btn btn-ghost btn-sm";
-    document.getElementById("tfa-tab-bulk").className = mode === "bulk" ? "btn btn-dark btn-sm" : "btn btn-ghost btn-sm";
+    document.getElementById("tfa-tab-single").className = mode === "single" ? "wt-seg-btn active" : "wt-seg-btn";
+    document.getElementById("tfa-tab-bulk").className = mode === "bulk" ? "wt-seg-btn active" : "wt-seg-btn";
     syncStorage();
     tick();
   }
@@ -397,7 +384,7 @@
   document.getElementById("tfa-tab-bulk").addEventListener("click", () => switchMode("bulk"));
   document.getElementById("tfa-sample-btn").addEventListener("click", () => {
     if (mode === "single") secretIn.value = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
-    else bulkIn.value = "RFC-Test----GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ\nDemoAccount----JBSWY3DPEHPK3PXP";
+    else bulkIn.value = "Account-1----GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ\nAccount-2----JBSWY3DPEHPK3PXP";
     syncStorage();
     tick();
   });
@@ -422,7 +409,7 @@
       if (saved.bulk) bulkIn.value = saved.bulk;
       if (saved.mode === "bulk") mode = "bulk";
     }
-  } catch (_err) { /* ignore storage errors */ }
+  } catch (_err) { /* ignore storage restrictions */ }
 
   window.__WT_TOTP_COMPUTE = computeTotp;
   window.__WT_TOTP_PARSE = parseEntry;

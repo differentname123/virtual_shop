@@ -1,17 +1,23 @@
 <div class="tool-grid-single" data-tool="discord-embed">
   <div class="tool-two-col">
-    <div class="tool-grid-single" style="gap:10px;">
+    <div class="tool-grid-single" style="gap:12px;">
+      <div class="field-group">
+        <label class="field-label" for="emb-title" data-i18n-zh="标题 (Title)" data-i18n-en="Title"></label>
+        <input id="emb-title" type="text" class="input-text" value="Server Rules & Quick Links">
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="emb-desc" data-i18n-zh="正文描述 (Description)" data-i18n-en="Description"></label>
+        <textarea id="emb-desc" class="input-textarea" rows="3">Welcome! Read the guidelines below and check the #announcements channel for updates.</textarea>
+      </div>
+
       <div class="tool-two-col" style="gap:10px;">
         <div class="field-group">
-          <label class="field-label" for="emb-author" data-i18n-zh="作者名 (Author)" data-i18n-en="Author Name"></label>
-          <input id="emb-author" type="text" class="input-text" value="Community Bot">
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="emb-color"><span data-i18n-zh="左侧边框颜色" data-i18n-en="Accent Color"></span> <span id="emb-color-hex" class="mono" style="color:var(--muted);">#0F766E</span></label>
+          <label class="field-label" for="emb-color"><span data-i18n-zh="边栏颜色" data-i18n-en="Accent"></span> <span id="emb-color-hex" class="mono" style="color:var(--muted);">#0F766E</span></label>
           <div style="display:flex;align-items:center;gap:8px;">
-            <input id="emb-color" type="color" value="#0f766e" style="width:54px;height:38px;border:1px solid var(--border);border-radius:10px;background:#fff;padding:3px;flex-shrink:0;">
+            <input id="emb-color" type="color" value="#0f766e" style="width:46px;height:36px;border:1px solid var(--border);border-radius:8px;background:#fff;padding:2px;flex-shrink:0;">
             <div class="btn-row" style="gap:6px;">
-              <button type="button" class="swatch-btn" data-swatch="#5865F2" style="background:#5865F2;" title="Discord Blurple"></button>
+              <button type="button" class="swatch-btn" data-swatch="#5865F2" style="background:#5865F2;" title="Blurple"></button>
               <button type="button" class="swatch-btn" data-swatch="#57F287" style="background:#57F287;" title="Green"></button>
               <button type="button" class="swatch-btn" data-swatch="#FEE75C" style="background:#FEE75C;" title="Yellow"></button>
               <button type="button" class="swatch-btn" data-swatch="#ED4245" style="background:#ED4245;" title="Red"></button>
@@ -19,65 +25,62 @@
             </div>
           </div>
         </div>
-      </div>
-
-      <div class="field-group">
-        <label class="field-label" for="emb-title" data-i18n-zh="卡片标题 (Title · 限256字)" data-i18n-en="Title (Max 256)"></label>
-        <input id="emb-title" type="text" class="input-text" value="Server Rules & Quick Links">
-      </div>
-
-      <div class="field-group">
-        <label class="field-label" for="emb-url" data-i18n-zh="标题跳转链接 (仅支持 https:// 或 http://)" data-i18n-en="Title URL (http/https only)"></label>
-        <input id="emb-url" type="url" class="input-text" placeholder="https://example.com">
-      </div>
-
-      <div class="field-group">
-        <label class="field-label" for="emb-desc" data-i18n-zh="正文描述 (Description · 限4096字)" data-i18n-en="Description (Max 4096)"></label>
-        <textarea id="emb-desc" class="input-textarea" rows="3">Welcome! Read the guidelines below and check the #announcements channel for updates.</textarea>
-      </div>
-
-      <div class="tool-two-col" style="gap:10px;">
         <div class="field-group">
-          <label class="field-label" for="emb-thumb" data-i18n-zh="右上缩略图 URL (可选)" data-i18n-en="Thumbnail URL (Optional)"></label>
-          <input id="emb-thumb" type="url" class="input-text" placeholder="https://.../icon.png">
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="emb-image" data-i18n-zh="底部大图 Banner URL (可选)" data-i18n-en="Banner Image URL (Optional)"></label>
-          <input id="emb-image" type="url" class="input-text" placeholder="https://.../banner.png">
-        </div>
-      </div>
-      <div id="emb-url-warn" class="badge badge-warn" style="display:none;align-self:flex-start;"></div>
-
-      <div class="tool-two-col" style="gap:10px;">
-        <div class="field-group">
-          <label class="field-label" for="emb-footer" data-i18n-zh="页脚文本 (Footer)" data-i18n-en="Footer Text"></label>
+          <label class="field-label" for="emb-footer" data-i18n-zh="页脚文本 (Footer)" data-i18n-en="Footer"></label>
           <input id="emb-footer" type="text" class="input-text" value="Updated today">
         </div>
-        <div class="field-group" style="justify-content:flex-end;">
-          <label class="pill pill-check"><input type="checkbox" id="emb-ts" checked> <span data-i18n-zh="附带当前时间戳" data-i18n-en="Include Timestamp"></span></label>
-        </div>
       </div>
 
-      <div class="panel" style="margin:0;padding:12px;background:var(--surface-alt);">
-        <div class="card-head" style="margin-bottom:8px;">
-          <span class="field-label" data-i18n-zh="自定义字段 (Fields · 最多25组)" data-i18n-en="Embed Fields (Max 25)"></span>
-          <div class="btn-row">
-            <button type="button" class="btn btn-ghost btn-sm" id="emb-add-field" data-i18n-zh="+ 添加字段" data-i18n-en="+ Add Field"></button>
-            <button type="button" class="btn btn-ghost btn-sm" id="emb-reset" data-i18n-zh="恢复示例" data-i18n-en="Reset"></button>
-            <button type="button" class="btn btn-ghost btn-sm" id="emb-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
-          </div>
+      <div class="field-group" style="gap:8px;">
+        <div class="card-head">
+          <span class="field-label" data-i18n-zh="字段 (Fields)" data-i18n-en="Fields"></span>
+          <button type="button" class="btn btn-ghost btn-sm" id="emb-add-field" data-i18n-zh="+ 添加字段" data-i18n-en="+ Add Field"></button>
         </div>
         <div id="emb-fields" class="tool-grid-single" style="gap:8px;"></div>
       </div>
+
+      <details class="wt-advanced">
+        <summary data-i18n-zh="更多：作者、跳转链接、缩略图与大图" data-i18n-en="More: Author, URLs, Images & Actions"></summary>
+        <div class="tool-grid-single" style="gap:10px;">
+          <div class="tool-two-col" style="gap:10px;">
+            <div class="field-group">
+              <label class="field-label" for="emb-author" data-i18n-zh="作者名 (Author)" data-i18n-en="Author"></label>
+              <input id="emb-author" type="text" class="input-text" value="Community Bot">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="emb-url" data-i18n-zh="标题跳转链接" data-i18n-en="Title URL"></label>
+              <input id="emb-url" type="url" class="input-text" placeholder="https://example.com">
+            </div>
+          </div>
+          <div class="tool-two-col" style="gap:10px;">
+            <div class="field-group">
+              <label class="field-label" for="emb-thumb" data-i18n-zh="右上缩略图 URL" data-i18n-en="Thumbnail URL"></label>
+              <input id="emb-thumb" type="url" class="input-text" placeholder="https://.../icon.png">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="emb-image" data-i18n-zh="底部大图 URL" data-i18n-en="Banner Image URL"></label>
+              <input id="emb-image" type="url" class="input-text" placeholder="https://.../banner.png">
+            </div>
+          </div>
+          <div id="emb-url-warn" class="badge badge-warn" style="display:none;align-self:flex-start;"></div>
+          <div class="card-head">
+            <label class="pill-check"><input type="checkbox" id="emb-ts" checked> <span data-i18n-zh="附带当前时间戳" data-i18n-en="Include Timestamp"></span></label>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ghost btn-sm" id="emb-reset" data-i18n-zh="恢复示例" data-i18n-en="Reset"></button>
+              <button type="button" class="btn btn-ghost btn-sm" id="emb-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+            </div>
+          </div>
+        </div>
+      </details>
     </div>
 
     <div class="tool-grid-single" style="gap:12px;">
       <div>
         <div class="card-head" style="margin-bottom:6px;">
-          <span class="field-label" data-i18n-zh="Discord 暗色实时预览" data-i18n-en="Discord Live Preview"></span>
+          <span class="field-label" data-i18n-zh="实时预览" data-i18n-en="Live Preview"></span>
           <span id="emb-char-count" class="badge badge-muted mono">0 / 6000</span>
         </div>
-        <div style="background:#313338;color:#dbdee1;border-radius:12px;padding:16px;font-size:14px;">
+        <div style="background:#313338;color:#dbdee1;border-radius:10px;padding:14px;font-size:14px;">
           <div id="emb-preview-card" style="background:#2b2d31;border-left:4px solid #0f766e;border-radius:4px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
               <div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:6px;">
@@ -88,18 +91,20 @@
               </div>
               <img id="prev-thumb" alt="" style="display:none;width:64px;height:64px;object-fit:cover;border-radius:6px;flex-shrink:0;">
             </div>
-            <img id="prev-image" alt="" style="display:none;max-width:100%;max-height:200px;object-fit:cover;border-radius:6px;margin-top:4px;">
+            <img id="prev-image" alt="" style="display:none;max-width:100%;max-height:180px;object-fit:cover;border-radius:6px;margin-top:4px;">
             <div id="prev-footer" style="font-size:11px;color:#949ba4;margin-top:4px;"></div>
           </div>
         </div>
       </div>
 
-      <div class="btn-row">
-        <button type="button" class="btn btn-dark btn-sm" data-fmt="json">JSON</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-fmt="curl">Webhook cURL</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-fmt="djs">discord.js</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-fmt="dpy">discord.py</button>
-        <button type="button" class="btn btn-primary btn-sm" id="emb-copy" data-i18n-zh="复制代码" data-i18n-en="Copy Code"></button>
+      <div class="card-head">
+        <div class="wt-seg">
+          <button type="button" class="wt-seg-btn active" data-fmt="json">JSON</button>
+          <button type="button" class="wt-seg-btn" data-fmt="curl">cURL</button>
+          <button type="button" class="wt-seg-btn" data-fmt="djs">discord.js</button>
+          <button type="button" class="wt-seg-btn" data-fmt="dpy">discord.py</button>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="emb-copy" data-i18n-zh="复制代码" data-i18n-en="Copy"></button>
       </div>
       <pre id="emb-code" class="code-output"></pre>
     </div>
@@ -183,7 +188,7 @@
     if (thumb && !isSafeHttpUrl(thumb)) badUrls.push("Thumbnail URL");
     if (image && !isSafeHttpUrl(image)) badUrls.push("Image URL");
     if (badUrls.length) {
-      urlWarnEl.textContent = window.WT.t(`以下链接须以 http:// 或 https:// 开头：${badUrls.join(", ")}`, `Must start with http:// or https://: ${badUrls.join(", ")}`);
+      urlWarnEl.textContent = window.WT.t(`须以 http(s):// 开头：${badUrls.join(", ")}`, `Requires http(s)://: ${badUrls.join(", ")}`);
       urlWarnEl.style.display = "inline-flex";
     } else {
       urlWarnEl.style.display = "none";
@@ -254,7 +259,6 @@
     if (embed.timestamp) footerParts.push(new Date(embed.timestamp).toLocaleTimeString());
     document.getElementById("prev-footer").textContent = footerParts.join(" • ");
 
-    // Official Discord Embed character budget calculation
     const totalChars =
       (embed.title ? embed.title.length : 0) +
       (embed.description ? embed.description.length : 0) +
@@ -269,7 +273,7 @@
       (embed.fields || []).some((f) => f.name.length > 256 || f.value.length > 1024);
     charBadge.className = overLimit ? "badge badge-danger mono" : "badge badge-muted mono";
     charBadge.textContent = overLimit
-      ? `${totalChars} / 6000 · ${window.WT.t("超出 Discord 字数上限", "Exceeds Limit")}`
+      ? `${totalChars} / 6000 · ${window.WT.t("超出限制", "Over Limit")}`
       : `${totalChars} / 6000`;
 
     const webhookBody = JSON.stringify({ embeds: [embed] }, null, 2);
@@ -329,7 +333,7 @@
     btn.addEventListener("click", () => {
       outputFmt = btn.getAttribute("data-fmt");
       document.querySelectorAll("[data-fmt]").forEach((b) => {
-        b.className = b === btn ? "btn btn-dark btn-sm" : "btn btn-ghost btn-sm";
+        b.className = b === btn ? "wt-seg-btn active" : "wt-seg-btn";
       });
       renderAll();
     });

@@ -26,13 +26,27 @@ EXPECTED_SHIPPED_SLUGS = {
     "ai-cost-calculator",
     "ai-proxy-rules",
     "ai-text-cleaner",
+    "base64-url-codec",
     "discord-embed",
     "discord-timestamp",
     "fps-sensitivity",
+    "hash-text",
     "image-compress-kb",
+    "json-formatter",
+    "jwt-decoder",
     "llm-vram",
+    "password-generator",
+    "us-address-generator",
+    "uuid-generator",
+}
+
+ISOLATED_GREY_SLUGS = {
+    "2fa-totp",
+    "ai-cost-calculator",
+    "ai-proxy-rules",
     "us-address-generator",
 }
+COMPLIANT_SLUGS = EXPECTED_SHIPPED_SLUGS - ISOLATED_GREY_SLUGS
 
 
 def _copy_minimal_plugin(target_plugins_dir: Path, slug: str, zone: str = "compliant") -> Path:
@@ -249,9 +263,13 @@ def test_launcher_blocks_quick_switcher_and_lang_query_preservation(
     client = TestClient(create_app(plugins_dir=DEFAULT_PLUGINS_DIR, zone="all"))
     hub_zh = client.get("/").text
     assert 'class="hub-section"' in hub_zh
+    assert 'id="wt-sidebar"' in hub_zh
     assert 'id="wt-switcher"' in hub_zh
     for slug in EXPECTED_SHIPPED_SLUGS:
         assert f'href="/t/{slug}"' in hub_zh
+
+    assert 'tool-shell-wide' in client.get("/t/discord-embed").text
+    assert 'tool-shell-compact' in client.get("/t/hash-text").text
 
     # 检索词与群组参数在切换语种时完整保留
     search_resp = client.get("/?q=totp")
@@ -262,14 +280,16 @@ def test_launcher_blocks_quick_switcher_and_lang_query_preservation(
     assert fps_resp.status_code == 200
     assert 'from=valorant&amp;to=cs2&amp;lang=en' in fps_resp.text
 
-    # 合规域实例中，总台与快捷切换器均不可出现 isolated_grey 工具
+    # 合规域实例中，侧边栏、总台与快捷切换器必须包含全部 12 个 compliant 工具且绝不含 4 个 isolated_grey 工具
     compliant_client = TestClient(create_app(plugins_dir=DEFAULT_PLUGINS_DIR, zone="compliant"))
     comp_hub = compliant_client.get("/").text
-    assert "/t/2fa-totp" not in comp_hub
-    assert "/t/discord-timestamp" in comp_hub
-
     comp_tool = compliant_client.get("/t/discord-timestamp").text
-    assert "/t/2fa-totp" not in comp_tool
+    for grey_slug in ISOLATED_GREY_SLUGS:
+        assert f"/t/{grey_slug}" not in comp_hub
+        assert f"/t/{grey_slug}" not in comp_tool
+    for ok_slug in COMPLIANT_SLUGS:
+        assert f"/t/{ok_slug}" in comp_hub
+        assert f"/t/{ok_slug}" in comp_tool
 
 
 def test_cli_commands_work_end_to_end(

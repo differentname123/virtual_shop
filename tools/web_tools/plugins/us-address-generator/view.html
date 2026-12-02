@@ -1,45 +1,43 @@
 <div class="tool-grid-single" data-tool="us-address-generator">
-  <div class="btn-row">
-    <span class="field-label" data-i18n-zh="免税州直选：" data-i18n-en="Tax-Free States:"></span>
-    <button type="button" class="btn btn-dark btn-sm" data-quick-state="OR">OR · Oregon</button>
-    <button type="button" class="btn btn-ghost btn-sm" data-quick-state="DE">DE · Delaware</button>
-    <button type="button" class="btn btn-ghost btn-sm" data-quick-state="NH">NH · New Hampshire</button>
-    <button type="button" class="btn btn-ghost btn-sm" data-quick-state="MT">MT · Montana</button>
-    <button type="button" class="btn btn-ghost btn-sm" data-quick-state="AK">AK · Alaska</button>
-  </div>
-
-  <div class="tool-two-col">
-    <div class="field-group">
-      <label class="field-label" for="addr-state" data-i18n-zh="全部可选州（默认优先零税州）" data-i18n-en="Select State (Tax-Free Highlighted)"></label>
-      <select id="addr-state" class="input-select">
-        <option value="OR" selected data-i18n-zh="Oregon (OR) — 俄勒冈（0% 州税 &amp; 无地方税 · 首选）" data-i18n-en="Oregon (OR) — 0% State &amp; Local Sales Tax (Top Pick)"></option>
-        <option value="DE" data-i18n-zh="Delaware (DE) — 特拉华（0% 州税 &amp; 无地方税）" data-i18n-en="Delaware (DE) — 0% State &amp; Local Sales Tax"></option>
-        <option value="NH" data-i18n-zh="New Hampshire (NH) — 新罕布什尔（0% 州税 &amp; 无地方税）" data-i18n-en="New Hampshire (NH) — 0% State &amp; Local Sales Tax"></option>
-        <option value="MT" data-i18n-zh="Montana (MT) — 蒙大拿（0% 州税 · 避开度假区）" data-i18n-en="Montana (MT) — 0% Statewide Sales Tax"></option>
-        <option value="AK" data-i18n-zh="Alaska (AK) — 阿拉斯加安克雷奇（0% 州税 &amp; 0% 市税）" data-i18n-en="Alaska (AK) — 0% State Tax (Anchorage 0% City Tax)"></option>
-        <option value="CA" data-i18n-zh="California (CA) — 加利福尼亚（有消费税）" data-i18n-en="California (CA) — Sales Tax Applies"></option>
-        <option value="NY" data-i18n-zh="New York (NY) — 纽约（有消费税）" data-i18n-en="New York (NY) — Sales Tax Applies"></option>
+  <div class="card-head">
+    <div style="flex:1;min-width:220px;">
+      <select id="addr-state" class="input-select" aria-label="State">
+        <option value="OR" selected data-i18n-zh="Oregon (OR) — 俄勒冈（0% 税 · 首选）" data-i18n-en="Oregon (OR) — 0% Tax (Top Pick)"></option>
+        <option value="DE" data-i18n-zh="Delaware (DE) — 特拉华（0% 税）" data-i18n-en="Delaware (DE) — 0% Tax"></option>
+        <option value="NH" data-i18n-zh="New Hampshire (NH) — 新罕布什尔（0% 税）" data-i18n-en="New Hampshire (NH) — 0% Tax"></option>
+        <option value="MT" data-i18n-zh="Montana (MT) — 蒙大拿（0% 州税）" data-i18n-en="Montana (MT) — 0% State Tax"></option>
+        <option value="AK" data-i18n-zh="Alaska (AK) — 安克雷奇（0% 税）" data-i18n-en="Alaska (AK) — Anchorage 0% Tax"></option>
+        <option value="CA" data-i18n-zh="California (CA) — 加州（有消费税）" data-i18n-en="California (CA) — Taxed"></option>
+        <option value="NY" data-i18n-zh="New York (NY) — 纽约（有消费税）" data-i18n-en="New York (NY) — Taxed"></option>
       </select>
     </div>
-    <div class="field-group" style="justify-content:flex-end;">
-      <div class="btn-row">
-        <button type="button" class="btn btn-primary" id="addr-gen" data-i18n-zh="🎲 生成一组新资料" data-i18n-en="🎲 Generate New Profile"></button>
-        <button type="button" class="btn btn-ghost" id="addr-copy-text" data-i18n-zh="复制纯文本" data-i18n-en="Copy Plain Text"></button>
-        <button type="button" class="btn btn-ghost" id="addr-copy-json" data-i18n-zh="复制 JSON" data-i18n-en="Copy JSON"></button>
-      </div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-primary" id="addr-gen" data-i18n-zh="换一组" data-i18n-en="Regenerate"></button>
+      <button type="button" class="btn btn-ghost" id="addr-copy-text" data-i18n-zh="复制纯文本" data-i18n-en="Copy Text"></button>
     </div>
   </div>
 
-  <div class="btn-row">
-    <div id="addr-tax-badge" class="badge badge-ok"></div>
-    <span class="badge badge-muted" data-i18n-zh="仅用于数字账单格式与测试参考，非真实收件地址" data-i18n-en="Formatted billing/testing reference only — not a physical mail drop"></span>
-  </div>
+  <div id="addr-tax-badge" class="badge badge-ok" style="align-self:flex-start;"></div>
 
-  <div style="overflow-x:auto;">
-    <table class="data-table">
-      <tbody id="addr-rows"></tbody>
-    </table>
-  </div>
+  <div id="addr-rows" class="wt-kv-list"></div>
+
+  <details class="wt-advanced">
+    <summary data-i18n-zh="快捷州切换与 JSON / 生日参考" data-i18n-en="Quick State Chips, JSON & DOB"></summary>
+    <div class="tool-grid-single" style="gap:10px;">
+      <div class="btn-row">
+        <button type="button" class="btn btn-dark btn-sm" data-quick-state="OR">OR</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-quick-state="DE">DE</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-quick-state="NH">NH</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-quick-state="MT">MT</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-quick-state="AK">AK</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="addr-copy-json" data-i18n-zh="复制 JSON" data-i18n-en="Copy JSON"></button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);">
+        <span data-i18n-zh="参考生日：" data-i18n-en="DOB Reference: "></span><span id="addr-dob" class="mono"></span>
+        · <span data-i18n-zh="仅用于数字账单格式与测试参考，非真实收件地址" data-i18n-en="Formatted billing reference only, not a physical mail drop"></span>
+      </div>
+    </div>
+  </details>
 </div>
 
 <script>
@@ -50,7 +48,7 @@
 
   const STATES = {
     OR: {
-      name: "Oregon", abbr: "OR", taxNoteZh: "✅ 0% 州消费税 · 无常规地方消费税（最稳免税州）", taxNoteEn: "✅ 0% state & no general local sales tax",
+      name: "Oregon", abbr: "OR", taxNoteZh: "✅ 0% 州税与地方税（最稳免税州）", taxNoteEn: "✅ 0% state & no general local sales tax",
       cities: [
         { city: "Portland", zips: ["97201", "97205", "97209", "97225"], areas: ["503", "971"] },
         { city: "Salem", zips: ["97301", "97302"], areas: ["503", "971"] },
@@ -59,7 +57,7 @@
       ]
     },
     DE: {
-      name: "Delaware", abbr: "DE", taxNoteZh: "✅ 0% 州消费税 · 无地方消费税", taxNoteEn: "✅ 0% state & 0% local sales tax",
+      name: "Delaware", abbr: "DE", taxNoteZh: "✅ 0% 州税与地方税", taxNoteEn: "✅ 0% state & 0% local sales tax",
       cities: [
         { city: "Wilmington", zips: ["19801", "19805", "19806"], areas: ["302"] },
         { city: "Newark", zips: ["19711", "19713"], areas: ["302"] },
@@ -67,7 +65,7 @@
       ]
     },
     NH: {
-      name: "New Hampshire", abbr: "NH", taxNoteZh: "✅ 0% 州消费税 · 无一般地方消费税", taxNoteEn: "✅ 0% state & no general local sales tax",
+      name: "New Hampshire", abbr: "NH", taxNoteZh: "✅ 0% 州税与常规地方税", taxNoteEn: "✅ 0% state & no general local sales tax",
       cities: [
         { city: "Manchester", zips: ["03101", "03104"], areas: ["603"] },
         { city: "Nashua", zips: ["03060", "03063"], areas: ["603"] },
@@ -75,7 +73,7 @@
       ]
     },
     MT: {
-      name: "Montana", abbr: "MT", taxNoteZh: "✅ 0% 全州销售税（部分旅游度假区除外）", taxNoteEn: "✅ 0% statewide sales tax",
+      name: "Montana", abbr: "MT", taxNoteZh: "✅ 0% 全州销售税（避开旅游度假区）", taxNoteEn: "✅ 0% statewide sales tax",
       cities: [
         { city: "Billings", zips: ["59101", "59102"], areas: ["406"] },
         { city: "Missoula", zips: ["59801", "59802"], areas: ["406"] },
@@ -83,20 +81,20 @@
       ]
     },
     AK: {
-      name: "Alaska", abbr: "AK", taxNoteZh: "✅ 0% 州税 · 安克雷奇无市级销售税", taxNoteEn: "✅ 0% state tax · Anchorage has no city sales tax",
+      name: "Alaska", abbr: "AK", taxNoteZh: "✅ 0% 州税 · 安克雷奇无市级税", taxNoteEn: "✅ 0% state tax · Anchorage 0% city tax",
       cities: [
         { city: "Anchorage", zips: ["99501", "99504"], areas: ["907"] }
       ]
     },
     CA: {
-      name: "California", abbr: "CA", taxNoteZh: "⚠️ 加州有消费税（仅在必须指定加州节点时选用）", taxNoteEn: "⚠️ Sales tax applies in CA",
+      name: "California", abbr: "CA", taxNoteZh: "⚠️ 加州有消费税（仅指定节点时选用）", taxNoteEn: "⚠️ Sales tax applies in CA",
       cities: [
         { city: "San Jose", zips: ["95112", "95113"], areas: ["408"] },
         { city: "Los Angeles", zips: ["90001", "90012"], areas: ["213", "310"] }
       ]
     },
     NY: {
-      name: "New York", abbr: "NY", taxNoteZh: "⚠️ 纽约州有消费税（仅在必须指定纽约节点时选用）", taxNoteEn: "⚠️ Sales tax applies in NY",
+      name: "New York", abbr: "NY", taxNoteZh: "⚠️ 纽约州有消费税（仅指定节点时选用）", taxNoteEn: "⚠️ Sales tax applies in NY",
       cities: [
         { city: "New York", zips: ["10001", "10018"], areas: ["212", "646"] }
       ]
@@ -106,6 +104,7 @@
   const stateEl = document.getElementById("addr-state");
   const rowsEl = document.getElementById("addr-rows");
   const badgeEl = document.getElementById("addr-tax-badge");
+  const dobEl = document.getElementById("addr-dob");
   const quickBtns = Array.from(document.querySelectorAll("[data-quick-state]"));
   let currentProfile = {};
 
@@ -133,10 +132,7 @@
     const zip = pick(cityObj.zips);
     const area = pick(cityObj.areas);
     const phone = `${area}-${validExchange()}-${String(randInt(1000, 9999))}`;
-    const birthYear = randInt(1982, 2004);
-    const birthMonth = String(randInt(1, 12)).padStart(2, "0");
-    const birthDay = String(randInt(1, 28)).padStart(2, "0");
-    const dob = `${birthYear}-${birthMonth}-${birthDay}`;
+    const dob = `${randInt(1982, 2004)}-${String(randInt(1, 12)).padStart(2, "0")}-${String(randInt(1, 28)).padStart(2, "0")}`;
 
     currentProfile = {
       first_name: firstName,
@@ -153,39 +149,37 @@
     };
 
     syncQuickChips();
+    dobEl.textContent = dob;
     badgeEl.textContent = window.WT.t(st.taxNoteZh, st.taxNoteEn);
     badgeEl.className = (st.abbr === "CA" || st.abbr === "NY") ? "badge badge-warn" : "badge badge-ok";
 
     const items = [
       [window.WT.t("名 (First Name)", "First Name"), firstName],
       [window.WT.t("姓 (Last Name)", "Last Name"), lastName],
-      [window.WT.t("街道地址 (Street)", "Street Address"), street],
+      [window.WT.t("街道 (Street)", "Street Address"), street],
       [window.WT.t("城市 (City)", "City"), cityObj.city],
-      [window.WT.t("州 / 缩写 (State)", "State"), `${st.name} (${st.abbr})`],
-      [window.WT.t("邮编 (ZIP Code)", "ZIP Code"), zip],
-      [window.WT.t("电话 (Phone)", "Phone"), phone],
-      [window.WT.t("参考生日 (YYYY-MM-DD)", "DOB Reference"), dob]
+      [window.WT.t("州 (State)", "State"), `${st.name} (${st.abbr})`],
+      [window.WT.t("邮编 (ZIP)", "ZIP Code"), zip],
+      [window.WT.t("电话 (Phone)", "Phone"), phone]
     ];
 
     rowsEl.innerHTML = "";
     items.forEach(([label, val]) => {
-      const tr = document.createElement("tr");
-      const td1 = document.createElement("th");
-      td1.style.width = "32%";
-      td1.textContent = label;
-      const td2 = document.createElement("td");
-      td2.className = "mono";
-      td2.textContent = val;
-      const td3 = document.createElement("td");
-      td3.style.textAlign = "right";
+      const row = document.createElement("div");
+      row.className = "wt-kv-row";
+      const lbl = document.createElement("span");
+      lbl.className = "wt-kv-label";
+      lbl.textContent = label;
+      const valSpan = document.createElement("span");
+      valSpan.className = "wt-kv-val";
+      valSpan.textContent = val;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn btn-ghost btn-sm";
       btn.textContent = window.WT.t("复制", "Copy");
       btn.addEventListener("click", () => window.WT.copyText(val, btn));
-      td3.appendChild(btn);
-      tr.append(td1, td2, td3);
-      rowsEl.appendChild(tr);
+      row.append(lbl, valSpan, btn);
+      rowsEl.appendChild(row);
     });
   }
 

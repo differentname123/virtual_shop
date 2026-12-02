@@ -1,0 +1,64 @@
+<div class="tool-grid-single" data-tool="uuid-generator">
+  <div class="card-head">
+    <div class="btn-row">
+      <label class="field-label" for="uid-count" data-i18n-zh="数量" data-i18n-en="Count"></label>
+      <input id="uid-count" type="number" min="1" max="50" value="5" class="input-number mono" style="width:78px;">
+      <label class="pill-check"><input type="checkbox" id="uid-no-dash"> <span data-i18n-zh="去横线 -" data-i18n-en="No Hyphens"></span></label>
+      <label class="pill-check"><input type="checkbox" id="uid-upper"> <span data-i18n-zh="大写" data-i18n-en="Uppercase"></span></label>
+    </div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost" id="uid-regen" data-i18n-zh="重新生成" data-i18n-en="Regenerate"></button>
+      <button type="button" class="btn btn-primary" id="uid-copy" data-i18n-zh="复制全部" data-i18n-en="Copy All"></button>
+    </div>
+  </div>
+
+  <textarea id="uid-out" class="input-textarea" rows="8" readonly></textarea>
+</div>
+
+<script>
+(function () {
+  const countEl = document.getElementById("uid-count");
+  const noDashEl = document.getElementById("uid-no-dash");
+  const upperEl = document.getElementById("uid-upper");
+  const outEl = document.getElementById("uid-out");
+
+  function uuidv4() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return window.crypto.randomUUID();
+    }
+    const b = new Uint8Array(16);
+    window.crypto.getRandomValues(b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+
+  let current = [];
+
+  function regen() {
+    const count = Math.max(1, Math.min(50, Number(countEl.value) || 5));
+    current = Array.from({ length: count }, () => uuidv4());
+    format();
+  }
+
+  function format() {
+    const lines = current.map((id) => {
+      let s = noDashEl.checked ? id.replace(/-/g, "") : id;
+      return upperEl.checked ? s.toUpperCase() : s.toLowerCase();
+    });
+    outEl.value = lines.join("\n");
+  }
+
+  countEl.addEventListener("input", regen);
+  noDashEl.addEventListener("change", format);
+  upperEl.addEventListener("change", format);
+  document.getElementById("uid-regen").addEventListener("click", regen);
+  document.getElementById("uid-copy").addEventListener("click", function () {
+    window.WT.copyText(outEl.value, this);
+  });
+
+  window.WT.refreshI18n();
+  regen();
+})();
+</script>

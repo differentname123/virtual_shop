@@ -84,6 +84,25 @@
       .replace(/'/g, "&#39;");
   }
 
+  function initSidebar() {
+    const menuBtn = document.getElementById("wt-menu-btn");
+    const sidebar = document.getElementById("wt-sidebar");
+    const backdrop = document.getElementById("wt-sidebar-backdrop");
+    if (!menuBtn || !sidebar || !backdrop) return;
+
+    function setOpen(nextOpen) {
+      sidebar.classList.toggle("open", nextOpen);
+      backdrop.hidden = !nextOpen;
+      menuBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+    }
+
+    menuBtn.addEventListener("click", () => setOpen(!sidebar.classList.contains("open")));
+    backdrop.addEventListener("click", () => setOpen(false));
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && sidebar.classList.contains("open")) setOpen(false);
+    });
+  }
+
   function initSwitcher() {
     const switcher = document.getElementById("wt-switcher");
     if (!switcher) return;
@@ -179,6 +198,7 @@
 
   function boot() {
     applyI18nNodes();
+    initSidebar();
     initSwitcher();
     initHubLiveFilter();
   }

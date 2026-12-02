@@ -1,30 +1,30 @@
 <div class="tool-grid-single" data-tool="llm-vram">
   <div class="tool-two-col">
     <div class="field-group">
-      <label class="field-label" for="vram-model" data-i18n-zh="选择开源模型（或自定义参数）" data-i18n-en="Select Model (or Custom)"></label>
+      <label class="field-label" for="vram-model" data-i18n-zh="开源模型" data-i18n-en="Model"></label>
       <select id="vram-model" class="input-select"></select>
     </div>
     <div class="field-group">
-      <label class="field-label" for="vram-params" data-i18n-zh="模型总参数量 (B / 十亿)" data-i18n-en="Total Parameters (Billions)"></label>
-      <input id="vram-params" type="number" step="0.5" min="0.5" max="1000" value="32" class="input-number mono">
+      <label class="field-label" for="vram-quant" data-i18n-zh="量化精度" data-i18n-en="Quantization"></label>
+      <select id="vram-quant" class="input-select">
+        <option value="16.0" data-i18n-zh="FP16 / BF16 (全精度)" data-i18n-en="FP16 / BF16 (Full Precision)"></option>
+        <option value="8.5" data-i18n-zh="Q8_0 (近无损)" data-i18n-en="Q8_0 (Near Lossless)"></option>
+        <option value="6.56" data-i18n-zh="Q6_K (高保真)" data-i18n-en="Q6_K (High Fidelity)"></option>
+        <option value="5.7" data-i18n-zh="Q5_K_M (均衡)" data-i18n-en="Q5_K_M (Balanced)"></option>
+        <option value="4.85" selected data-i18n-zh="Q4_K_M (主流推荐)" data-i18n-en="Q4_K_M (Sweet Spot)"></option>
+        <option value="3.9" data-i18n-zh="Q3_K_M (低显存)" data-i18n-en="Q3_K_M (Compact)"></option>
+        <option value="3.0" data-i18n-zh="Q2_K (极限压缩)" data-i18n-en="Q2_K (Extreme)"></option>
+      </select>
     </div>
   </div>
 
   <div class="tool-two-col">
     <div class="field-group">
-      <label class="field-label" for="vram-quant" data-i18n-zh="量化精度 (GGUF / FP16)" data-i18n-en="Quantization Level"></label>
-      <select id="vram-quant" class="input-select">
-        <option value="16.0" data-i18n-zh="FP16 / BF16 (16 bpw - 原生全精度)" data-i18n-en="FP16 / BF16 (16 bpw - Full Precision)"></option>
-        <option value="8.5" data-i18n-zh="Q8_0 (8.5 bpw - 近乎无损)" data-i18n-en="Q8_0 (8.5 bpw - Near Lossless)"></option>
-        <option value="6.56" data-i18n-zh="Q6_K (6.56 bpw - 极高保真)" data-i18n-en="Q6_K (6.56 bpw - High Fidelity)"></option>
-        <option value="5.7" data-i18n-zh="Q5_K_M (5.7 bpw - 均衡推荐)" data-i18n-en="Q5_K_M (5.7 bpw - Balanced)"></option>
-        <option value="4.85" selected data-i18n-zh="Q4_K_M (4.85 bpw - 主流本地性价比)" data-i18n-en="Q4_K_M (4.85 bpw - Sweet Spot)"></option>
-        <option value="3.9" data-i18n-zh="Q3_K_M (3.9 bpw - 低显存压缩)" data-i18n-en="Q3_K_M (3.9 bpw - Compact)"></option>
-        <option value="3.0" data-i18n-zh="Q2_K (3.0 bpw - 极限压缩)" data-i18n-en="Q2_K (3.0 bpw - Extreme Compression)"></option>
-      </select>
+      <label class="field-label" for="vram-gpu" data-i18n-zh="目标显卡 / Mac 内存" data-i18n-en="Target GPU / Apple Silicon"></label>
+      <select id="vram-gpu" class="input-select"></select>
     </div>
     <div class="field-group">
-      <label class="field-label" for="vram-ctx" data-i18n-zh="上下文窗口 (Context Length)" data-i18n-en="Context Window"></label>
+      <label class="field-label" for="vram-ctx" data-i18n-zh="上下文长度" data-i18n-en="Context Length"></label>
       <select id="vram-ctx" class="input-select">
         <option value="4096">4K (4,096 tokens)</option>
         <option value="8192" selected>8K (8,192 tokens)</option>
@@ -36,18 +36,37 @@
     </div>
   </div>
 
-  <div class="tool-two-col">
-    <div class="field-group">
-      <label class="field-label" for="vram-kv" data-i18n-zh="KV Cache 缓存精度" data-i18n-en="KV Cache Precision"></label>
-      <select id="vram-kv" class="input-select">
-        <option value="2" data-i18n-zh="FP16 (默认标准 2 bytes)" data-i18n-en="FP16 (Standard 2 bytes)"></option>
-        <option value="1" selected data-i18n-zh="Q8_0 (省一半长上下文显存 1 byte)" data-i18n-en="Q8_0 (Saves 50% Context VRAM - 1 byte)"></option>
-      </select>
+  <div class="wt-hero-output">
+    <div class="wt-hero-output-row">
+      <div>
+        <div class="stat-label" data-i18n-zh="预计需要显存" data-i18n-en="Estimated Total VRAM"></div>
+        <div class="mono" id="vram-total" style="font-size:30px;font-weight:800;color:var(--accent-dark);line-height:1.15;">0 GB</div>
+      </div>
+      <div style="text-align:right;">
+        <div id="vram-verdict" style="font-size:15px;font-weight:700;">-</div>
+        <div id="vram-pct" class="mono" style="font-size:12px;color:var(--muted);margin-top:2px;">0 / 24 GB</div>
+      </div>
     </div>
-    <div class="tool-two-col" style="gap:10px;">
+    <div class="progress-track" style="height:8px;display:flex;">
+      <div id="vram-bar-weights" class="progress-bar" style="width:0%;"></div>
+      <div id="vram-bar-kv" class="progress-bar warn" style="width:0%;"></div>
+    </div>
+    <div id="vram-summary" style="font-size:13px;color:var(--muted);"></div>
+  </div>
+
+  <details class="wt-advanced">
+    <summary data-i18n-zh="高级参数：自定义 B 数、多卡并行与 KV Cache" data-i18n-en="Advanced: Custom Params, Multi-GPU & KV Cache"></summary>
+    <div class="tool-two-col">
       <div class="field-group">
-        <label class="field-label" for="vram-gpu" data-i18n-zh="你的显卡 / Mac 内存配置" data-i18n-en="Target GPU / Apple Silicon"></label>
-        <select id="vram-gpu" class="input-select"></select>
+        <label class="field-label" for="vram-params" data-i18n-zh="参数量 (B)" data-i18n-en="Parameters (Billions)"></label>
+        <input id="vram-params" type="number" step="0.5" min="0.5" max="1000" value="32" class="input-number mono">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="vram-kv" data-i18n-zh="KV Cache 精度" data-i18n-en="KV Cache"></label>
+        <select id="vram-kv" class="input-select">
+          <option value="2" data-i18n-zh="FP16 (标准 2 bytes)" data-i18n-en="FP16 (2 bytes)"></option>
+          <option value="1" selected data-i18n-zh="Q8_0 (省一半显存 1 byte)" data-i18n-en="Q8_0 (1 byte)"></option>
+        </select>
       </div>
       <div class="field-group">
         <label class="field-label" for="vram-gpu-count" data-i18n-zh="并行卡数" data-i18n-en="GPU Count"></label>
@@ -58,45 +77,12 @@
           <option value="8">8×</option>
         </select>
       </div>
+      <div id="vram-custom-row" class="field-group" style="display:none;">
+        <label class="field-label" for="vram-custom-gb" data-i18n-zh="自定义单卡显存 (GB)" data-i18n-en="Custom VRAM (GB)"></label>
+        <input id="vram-custom-gb" type="number" step="1" min="2" max="1024" value="24" class="input-number mono">
+      </div>
     </div>
-  </div>
-
-  <div id="vram-custom-row" class="field-group" style="display:none;max-width:260px;">
-    <label class="field-label" for="vram-custom-gb" data-i18n-zh="自定义单卡可用显存 (GB)" data-i18n-en="Custom Single-GPU VRAM (GB)"></label>
-    <input id="vram-custom-gb" type="number" step="1" min="2" max="1024" value="24" class="input-number mono">
-  </div>
-
-  <div class="stat-grid">
-    <div class="stat-card" style="border-color:var(--accent-border);background:var(--accent-soft);">
-      <div class="stat-label" data-i18n-zh="预计总显存需求" data-i18n-en="Estimated Total VRAM"></div>
-      <div class="stat-value mono" id="vram-total" style="color:var(--accent-dark);">0 GB</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label" data-i18n-zh="模型权重大小" data-i18n-en="Model Weights"></div>
-      <div class="stat-value mono" id="vram-weights">0 GB</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label" data-i18n-zh="KV 缓存 + 运行开销" data-i18n-en="KV Cache + Overhead"></div>
-      <div class="stat-value mono" id="vram-kv-out">0 GB</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label" data-i18n-zh="适配结论" data-i18n-en="Hardware Verdict"></div>
-      <div class="stat-value" id="vram-verdict" style="font-size:15px;">-</div>
-    </div>
-  </div>
-
-  <div class="field-group">
-    <div class="card-head">
-      <span class="field-label" data-i18n-zh="显存占用分布（权重 + 上下文缓存）" data-i18n-en="VRAM Footprint vs Available Capacity"></span>
-      <span class="badge badge-muted mono" id="vram-pct">0%</span>
-    </div>
-    <div class="progress-track" style="height:12px;display:flex;">
-      <div id="vram-bar-weights" class="progress-bar" style="width:0%;"></div>
-      <div id="vram-bar-kv" class="progress-bar warn" style="width:0%;"></div>
-    </div>
-  </div>
-
-  <div id="vram-summary" class="panel" style="margin:0;background:var(--surface-alt);font-size:13px;"></div>
+  </details>
 </div>
 
 <script>
@@ -108,21 +94,21 @@
     { id: "deepseek-32b", zh: "DeepSeek-R1-Distill / Qwen (32B)", en: "DeepSeek-R1-Distill / Qwen (32B)", params: 32, activeParams: 32, gqaRatio: 0.2 },
     { id: "qwen3-30b-moe", zh: "Qwen3-30B-A3B (30B MoE · 3B 激活)", en: "Qwen3-30B-A3B (30B MoE · 3B Active)", params: 30, activeParams: 3, gqaRatio: 0.15 },
     { id: "gemma3-27b", zh: "Gemma 3 (27B)", en: "Gemma 3 (27B)", params: 27, activeParams: 27, gqaRatio: 0.22 },
-    { id: "qwen-14b", zh: "Qwen 2.5 / DeepSeek-Distill (14B)", en: "Qwen 2.5 / DeepSeek-Distill (14B)", params: 14, activeParams: 14, gqaRatio: 0.25 },
-    { id: "llama3-8b", zh: "Llama 3.1 / DeepSeek-Distill (8B)", en: "Llama 3.1 / DeepSeek-Distill (8B)", params: 8, activeParams: 8, gqaRatio: 0.25 },
+    { id: "qwen-14b", zh: "Qwen 2.5 (14B)", en: "Qwen 2.5 (14B)", params: 14, activeParams: 14, gqaRatio: 0.25 },
+    { id: "llama3-8b", zh: "Llama 3.1 (8B)", en: "Llama 3.1 (8B)", params: 8, activeParams: 8, gqaRatio: 0.25 },
     { id: "qwen-7b", zh: "Qwen 2.5 (7B)", en: "Qwen 2.5 (7B)", params: 7, activeParams: 7, gqaRatio: 0.2 },
-    { id: "custom", zh: "自定义参数量 (Custom B)", en: "Custom Parameter Size (B)", params: 32, activeParams: 32, gqaRatio: 0.25 }
+    { id: "custom", zh: "自定义参数量 (Custom)", en: "Custom Size", params: 32, activeParams: 32, gqaRatio: 0.25 }
   ];
 
   const GPUS = [
-    { name: "RTX 3060 / Laptop 4060 (8 GB)", vram: 8, bw: 256 },
-    { name: "RTX 3060 (12 GB) / RTX 4070 (12 GB)", vram: 12, bw: 504 },
+    { name: "RTX 3060 / 4060 Laptop (8 GB)", vram: 8, bw: 256 },
+    { name: "RTX 3060 / 4070 (12 GB)", vram: 12, bw: 504 },
     { name: "RTX 4060 Ti / 5060 Ti (16 GB)", vram: 16, bw: 288 },
     { name: "RTX 3090 / 4090 (24 GB)", vram: 24, bw: 1008 },
     { name: "RTX 5090 (32 GB)", vram: 32, bw: 1792 },
-    { name: "MacBook Pro M-Series (24 GB Unified ~18 GB)", vram: 18, bw: 273 },
-    { name: "Mac M-Max (64 GB Unified ~48 GB usable)", vram: 48, bw: 546 },
-    { name: "Mac Studio M-Ultra (128 GB ~96 GB usable)", vram: 96, bw: 819 },
+    { name: "MacBook Pro 24 GB (~18 GB usable)", vram: 18, bw: 273 },
+    { name: "Mac 64 GB (~48 GB usable)", vram: 48, bw: 546 },
+    { name: "Mac 128 GB (~96 GB usable)", vram: 96, bw: 819 },
     { name: "Cloud A100 / H100 (80 GB)", vram: 80, bw: 2039 },
     { name: window.WT.t("自定义显卡显存 (GB)", "Custom VRAM (GB)"), vram: 24, bw: 500, isCustom: true }
   ];
@@ -176,8 +162,6 @@
     const activeWeightsGB = Math.max(0.4, weightsGB * activeRatio);
     const estTps = Math.max(1, (totalBw * 0.72) / activeWeightsGB);
 
-    document.getElementById("vram-weights").textContent = `${weightsGB.toFixed(1)} GB`;
-    document.getElementById("vram-kv-out").textContent = `${kvPlusOh.toFixed(1)} GB`;
     document.getElementById("vram-total").textContent = `${totalGB.toFixed(1)} GB`;
 
     const pct = (totalGB / availVram) * 100;
@@ -195,33 +179,33 @@
       verdictEl.textContent = window.WT.t("✅ 完全装得下", "✅ Fits Comfortably");
       verdictEl.style.color = "var(--ok-text)";
       summaryEl.textContent = window.WT.t(
-        `预计可全层卸载到 ${count}× 目标显卡，单并发吐字约 ~${estTps.toFixed(0)} tokens/s（剩余约 ${(availVram - totalGB).toFixed(1)} GB 显存余量）。`,
-        `Full GPU offload fits cleanly across ${count}× GPU(s). Estimated single-stream speed: ~${estTps.toFixed(0)} tokens/s (${(availVram - totalGB).toFixed(1)} GB headroom).`
+        `权重 ${weightsGB.toFixed(1)} GB + 缓存 ${kvPlusOh.toFixed(1)} GB · 预估单并发 ~${estTps.toFixed(0)} tok/s`,
+        `Weights ${weightsGB.toFixed(1)} GB + Cache ${kvPlusOh.toFixed(1)} GB · Est. ~${estTps.toFixed(0)} tok/s`
       );
     } else {
       const fitQuant = QUANT_LEVELS.find((q) => calcFootprint(paramsB, q.bpw, selectedModel.gqaRatio, ctx, 1).totalGB <= availVram * 0.92);
       const fitModel = MODELS.filter((m) => m.id !== "custom").find((m) => calcFootprint(m.params, 4.85, m.gqaRatio, 8192, 1).totalGB <= availVram * 0.92);
       const adviceZh = fitQuant
-        ? `可行优化：改用 ${fitQuant.label} + KV Q8_0 即可装入当前 ${availVram} GB 显存。`
-        : (fitModel ? `建议改跑 ${fitModel.zh.split(" (")[0]} Q4_K_M 或按小时租用云端算力。` : "建议直接租用云端多卡算力或使用官方/中转 API。");
+        ? `建议改用 ${fitQuant.label} + KV Q8_0。`
+        : (fitModel ? `建议改跑 ${fitModel.zh.split(" (")[0]} Q4_K_M 或云端算力。` : "建议改用云端多卡或在线 API。");
       const adviceEn = fitQuant
-        ? `Tip: switching to ${fitQuant.label} + Q8_0 KV Cache fits inside ${availVram} GB.`
-        : (fitModel ? `Tip: try ${fitModel.en.split(" (")[0]} (Q4_K_M) or use cloud GPU/API.` : "Consider cloud GPU rental or pay-as-you-go API.");
+        ? `Tip: switch to ${fitQuant.label} + Q8_0 KV.`
+        : (fitModel ? `Tip: try ${fitModel.en.split(" (")[0]} (Q4_K_M) or cloud API.` : "Consider cloud GPU or API.");
 
       if (totalGB <= availVram) {
-        verdictEl.textContent = window.WT.t("⚠️ 极紧凑（需缩上下文）", "⚠️ Tight Fit");
+        verdictEl.textContent = window.WT.t("⚠️ 极紧凑（防爆建议缩上下文）", "⚠️ Tight Fit");
         verdictEl.style.color = "var(--warn-text)";
         summaryEl.textContent = window.WT.t(
-          `刚好卡在 ${availVram} GB 显存边缘，建议保持 KV Q8_0 或缩减上下文，避免桌面渲染抢占引发 OOM。${adviceZh}`,
-          `Right at the ${availVram} GB VRAM ceiling. Keep KV Q8_0 or shorten context to avoid OS display OOM. ${adviceEn}`
+          `权重 ${weightsGB.toFixed(1)} GB + 缓存 ${kvPlusOh.toFixed(1)} GB · ${adviceZh}`,
+          `Weights ${weightsGB.toFixed(1)} GB + Cache ${kvPlusOh.toFixed(1)} GB · ${adviceEn}`
         );
       } else {
         const deficit = (totalGB - availVram).toFixed(1);
         verdictEl.textContent = window.WT.t(`❌ 显存不足 (差 ${deficit} GB)`, `❌ OOM (+${deficit} GB needed)`);
         verdictEl.style.color = "var(--danger-text)";
         summaryEl.textContent = window.WT.t(
-          `超出当前可用显存 ${deficit} GB，会退化为 CPU 内存混跑（< 3 tokens/s）。${adviceZh}`,
-          `Exceeds ${availVram} GB capacity by ${deficit} GB; CPU offloading drops speed below 3 tok/s. ${adviceEn}`
+          `超出可用显存 ${deficit} GB（将混跑 CPU 导致极慢）· ${adviceZh}`,
+          `Exceeds ${availVram} GB by ${deficit} GB (CPU offload < 3 tok/s) · ${adviceEn}`
         );
       }
     }

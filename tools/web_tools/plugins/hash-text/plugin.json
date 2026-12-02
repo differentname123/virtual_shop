@@ -1,0 +1,35 @@
+{
+  "slug": "hash-text",
+  "title": "文本哈希计算",
+  "title_en": "Hash Text (MD5 / SHA)",
+  "summary": "输入任意文本即时算出 MD5、SHA-1、SHA-256 与 SHA-512 摘要，支持逐行一键复制",
+  "summary_en": "Compute MD5, SHA-1, SHA-256, and SHA-512 hashes live in your browser with one-click copy.",
+  "category": "开发编码",
+  "category_en": "Dev Tools",
+  "icon": "#",
+  "group": "开发与编码",
+  "group_en": "Dev & Encoding",
+  "related_slugs": ["base64-url-codec", "password-generator", "jwt-decoder"],
+  "tags": ["MD5", "SHA256", "哈希", "摘要"],
+  "tags_en": ["MD5", "SHA256", "SHA512", "Hash"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 62,
+  "badge": "离线计算",
+  "badge_en": "Offline Ready",
+  "seo": {
+    "title": "在线文本 Hash 摘要计算器 (MD5 / SHA1 / SHA256 / SHA512)",
+    "title_en": "Online Hash Calculator (MD5, SHA-1, SHA-256, SHA-512)",
+    "description": "纯浏览器本地实时计算文本 MD5、SHA-1、SHA-256 与 SHA-512 哈希值，支持 UTF-8 与离线环境。",
+    "description_en": "Calculate MD5, SHA-1, SHA-256, and SHA-512 digests locally for any UTF-8 string.",
+    "keywords": ["hash text", "sha256 generator", "md5 在线加密", "sha256 计算"],
+    "faq": [
+      {
+        "q": "非 HTTPS 的内网 HTTP 地址也能计算 SHA-256 吗？",
+        "q_en": "Does this still work on plain HTTP without WebCrypto?",
+        "a": "支持。工具内置了纯 JS 摘要计算实现，即使在未启用 HTTPS 的局域网 HTTP 环境下也能得出完全标准的结果。",
+        "a_en": "Yes. Built-in pure-JS MD5/SHA fallback routines ensure identical standard digests even on plain HTTP origins."
+      }
+    ]
+  }
+}

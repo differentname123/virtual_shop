@@ -1,0 +1,35 @@
+{
+  "slug": "uuid-generator",
+  "title": "UUID v4 批量生成",
+  "title_en": "UUID v4 Generator",
+  "summary": "批量生成标准 RFC 4122 UUID v4，支持去横线与大小写切换",
+  "summary_en": "Batch generate RFC 4122 v4 UUIDs with hyphen and uppercase toggles.",
+  "category": "开发编码",
+  "category_en": "Dev Tools",
+  "icon": "🆔",
+  "group": "开发与编码",
+  "group_en": "Dev & Encoding",
+  "related_slugs": ["password-generator", "json-formatter", "hash-text"],
+  "tags": ["UUID", "GUID", "批量生成"],
+  "tags_en": ["UUID", "GUID", "Batch"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 65,
+  "badge": "离线可用",
+  "badge_en": "Offline Ready",
+  "seo": {
+    "title": "UUID v4 在线批量生成器（支持去横线与大写）",
+    "title_en": "Bulk UUID v4 Generator Online (Hyphen & Uppercase Options)",
+    "description": "使用密码学安全随机数一键生成 1 到 50 个标准 UUID v4，支持去掉横线与切换大写。",
+    "description_en": "Generate batches of cryptographically random RFC 4122 v4 UUIDs locally in your browser.",
+    "keywords": ["uuid generator", "uuid v4", "guid 生成器", "批量生成 uuid"],
+    "faq": [
+      {
+        "q": "生成的 UUID 在非 HTTPS 环境下也是标准 v4 吗？",
+        "q_en": "Are generated UUIDs standard RFC 4122 v4 on plain HTTP?",
+        "a": "是的。支持 crypto.randomUUID 时直接调用原生方法；若不支持则基于 crypto.getRandomValues 按 RFC 4122 设定版本位与变体位生成标准 v4。",
+        "a_en": "Yes. Uses native crypto.randomUUID when available, and falls back to crypto.getRandomValues with strict RFC 4122 version/variant bits."
+      }
+    ]
+  }
+}

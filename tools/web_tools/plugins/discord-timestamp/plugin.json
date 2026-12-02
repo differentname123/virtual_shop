@@ -1,9 +1,9 @@
 {
   "slug": "discord-timestamp",
-  "title": "Discord 动态本地时间戳生成器",
-  "title_en": "Discord Timestamp Generator",
-  "summary": "一键生成全平台自动适配对方本地时区的 <t:unix:style> 动态时间代码，支持 7 种格式实时预览与 Unix 互转",
-  "summary_en": "Generate dynamic <t:unix:style> codes that auto-adjust to every viewer's local timezone across all 7 Discord styles.",
+  "title": "Discord 时间戳",
+  "title_en": "Discord Timestamp",
+  "summary": "生成自动适配对方时区的 <t:...> 动态时间代码，实时预览 7 种格式",
+  "summary_en": "Generate dynamic <t:...> codes that adapt to every viewer's local timezone.",
   "category": "社群工具",
   "category_en": "Community",
   "icon": "🕒",

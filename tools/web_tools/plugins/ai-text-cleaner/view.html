@@ -1,55 +1,46 @@
 <div class="tool-grid-single" data-tool="ai-text-cleaner">
   <div class="field-group">
-    <label class="field-label" for="cln-in" data-i18n-zh="粘贴待检查或清洗的文本" data-i18n-en="Paste Text to Inspect & Clean"></label>
+    <div class="card-head">
+      <label class="field-label" for="cln-in" data-i18n-zh="粘贴待清洗文本" data-i18n-en="Input Text"></label>
+      <div class="btn-row">
+        <button type="button" class="btn btn-ghost btn-sm" id="cln-sample" data-i18n-zh="填入演示" data-i18n-en="Sample"></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="cln-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+      </div>
+    </div>
     <textarea
       id="cln-in"
       class="input-textarea"
-      rows="6"
+      rows="5"
       placeholder="Paste text from ChatGPT / Claude / DeepSeek..."
-      data-ph-zh="把从 ChatGPT / Claude / DeepSeek 复制出来的文字粘贴到这里，自动揪出隐形字符并清洗..."
-      data-ph-en="Paste text copied from ChatGPT, Claude, or DeepSeek to inspect hidden Unicode and clean formatting..."
+      data-ph-zh="粘贴从 ChatGPT / Claude / DeepSeek 复制的文字..."
+      data-ph-en="Paste text copied from ChatGPT, Claude, or DeepSeek..."
     ></textarea>
   </div>
 
   <div class="btn-row">
-    <label class="pill pill-check"><input type="checkbox" id="opt-invis" checked> <span data-i18n-zh="清除零宽/隐形 Unicode" data-i18n-en="Strip Invisible Unicode"></span></label>
-    <label class="pill pill-check"><input type="checkbox" id="opt-quotes" checked> <span data-i18n-zh="弯引号/长破折号转标准符号" data-i18n-en="Normalize Smart Quotes & Dashes"></span></label>
-    <label class="pill pill-check"><input type="checkbox" id="opt-md"> <span data-i18n-zh="去除 Markdown 格式符" data-i18n-en="Strip Markdown Syntax"></span></label>
-    <label class="pill pill-check"><input type="checkbox" id="opt-pangu"> <span data-i18n-zh="中英混排自动加空格" data-i18n-en="Add CJK-English Spacing"></span></label>
-    <label class="pill pill-check"><input type="checkbox" id="opt-blank"> <span data-i18n-zh="压缩多余空行与行尾空格" data-i18n-en="Collapse Extra Blank Lines"></span></label>
-    <button type="button" class="btn btn-ghost btn-sm" id="cln-sample" data-i18n-zh="填入演示文本" data-i18n-en="Load Sample"></button>
+    <label class="pill-check"><input type="checkbox" id="opt-invis" checked> <span data-i18n-zh="清除零宽字符" data-i18n-en="Strip Zero-Width"></span></label>
+    <label class="pill-check"><input type="checkbox" id="opt-quotes" checked> <span data-i18n-zh="规整引号破折号" data-i18n-en="Normalize Quotes"></span></label>
+    <label class="pill-check"><input type="checkbox" id="opt-md"> <span data-i18n-zh="去 Markdown" data-i18n-en="Strip Markdown"></span></label>
+    <label class="pill-check"><input type="checkbox" id="opt-pangu"> <span data-i18n-zh="中英加空格" data-i18n-en="CJK Spacing"></span></label>
+    <label class="pill-check"><input type="checkbox" id="opt-blank"> <span data-i18n-zh="压空行" data-i18n-en="Trim Blanks"></span></label>
   </div>
 
-  <div class="stat-grid">
-    <div class="stat-card" id="cln-card-invis">
-      <div class="stat-label" data-i18n-zh="发现隐形字符" data-i18n-en="Invisible Chars Found"></div>
-      <div class="stat-value mono" id="cln-cnt-invis">0</div>
+  <div class="field-group">
+    <div class="card-head">
+      <div style="font-size:12px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap;">
+        <span><span data-i18n-zh="隐形字符：" data-i18n-en="Invisible: "></span><strong id="cln-cnt-invis" class="mono">0</strong></span>
+        <span><span data-i18n-zh="特殊空格：" data-i18n-en="Special Spaces: "></span><strong id="cln-cnt-space" class="mono">0</strong></span>
+        <span id="cln-cnt-len" class="mono">0 / 0</span>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" id="cln-copy" data-i18n-zh="复制结果" data-i18n-en="Copy Result"></button>
     </div>
-    <div class="stat-card" id="cln-card-space">
-      <div class="stat-label" data-i18n-zh="特殊空格 (NBSP/U+202F)" data-i18n-en="Special Spaces"></div>
-      <div class="stat-value mono" id="cln-cnt-space">0</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label" data-i18n-zh="原文 / 清洗后字数" data-i18n-en="Before / After Length"></div>
-      <div class="stat-value mono" id="cln-cnt-len" style="font-size:16px;">0 / 0</div>
-    </div>
+    <textarea id="cln-out" class="input-textarea" rows="5" readonly></textarea>
   </div>
 
-  <div class="tool-two-col">
-    <div class="field-group">
-      <label class="field-label" data-i18n-zh="隐形字符透视（红/黄标签标出隐藏位置）" data-i18n-en="Invisible Artifact X-Ray (Highlighted Tags)"></label>
-      <div id="cln-xray" class="panel mono" style="margin:0;min-height:130px;max-height:260px;overflow:auto;font-size:12px;background:var(--surface-alt);white-space:pre-wrap;word-break:break-word;"></div>
-    </div>
-    <div class="field-group">
-      <label class="field-label" for="cln-out" data-i18n-zh="清洗后纯净文本" data-i18n-en="Cleaned Output"></label>
-      <textarea id="cln-out" class="input-textarea" rows="6" readonly></textarea>
-    </div>
-  </div>
-
-  <div class="btn-row">
-    <button type="button" class="btn btn-primary" id="cln-copy" data-i18n-zh="复制清洗后文本" data-i18n-en="Copy Cleaned Text"></button>
-    <button type="button" class="btn btn-ghost" id="cln-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
-  </div>
+  <details id="cln-xray-wrap" class="wt-advanced">
+    <summary data-i18n-zh="隐形字符位置透视（高亮隐藏编码）" data-i18n-en="Invisible Artifact X-Ray"></summary>
+    <div id="cln-xray" class="mono" style="font-size:12px;white-space:pre-wrap;word-break:break-word;"></div>
+  </details>
 </div>
 
 <script>
@@ -57,6 +48,7 @@
   const inputEl = document.getElementById("cln-in");
   const outEl = document.getElementById("cln-out");
   const xrayEl = document.getElementById("cln-xray");
+  const xrayWrap = document.getElementById("cln-xray-wrap");
   const optInvis = document.getElementById("opt-invis");
   const optQuotes = document.getElementById("opt-quotes");
   const optMd = document.getElementById("opt-md");
@@ -86,7 +78,7 @@
     if (!raw) {
       const hint = document.createElement("span");
       hint.style.color = "var(--muted)";
-      hint.textContent = window.WT.t("等待输入文本：检测到零宽或特殊空格时，将在此高亮标出...", "Waiting for text: invisible Unicode & special spaces will be highlighted here...");
+      hint.textContent = window.WT.t("检测到隐形字符时会在此标注位置...", "Hidden characters will be highlighted here when detected...");
       xrayEl.appendChild(hint);
       return;
     }
@@ -110,29 +102,18 @@
     xrayEl.appendChild(frag);
   }
 
-  function tintStatCard(cardId, count, isDanger) {
-    const card = document.getElementById(cardId);
-    if (!card) return;
-    if (!inputEl.value) {
-      card.style.borderColor = "var(--border)";
-      card.style.background = "var(--surface-alt)";
-    } else if (count > 0) {
-      card.style.borderColor = isDanger ? "var(--danger-border)" : "var(--warn-border)";
-      card.style.background = isDanger ? "var(--danger-bg)" : "var(--warn-bg)";
-    } else {
-      card.style.borderColor = "var(--ok-border)";
-      card.style.background = "var(--ok-bg)";
-    }
-  }
-
   function process() {
     const raw = inputEl.value || "";
     const invisMatches = raw.match(INVIS_RE) || [];
     const spaceMatches = raw.match(SPACE_RE) || [];
-    document.getElementById("cln-cnt-invis").textContent = String(invisMatches.length);
-    document.getElementById("cln-cnt-space").textContent = String(spaceMatches.length);
-    tintStatCard("cln-card-invis", invisMatches.length, true);
-    tintStatCard("cln-card-space", spaceMatches.length, false);
+    const cntInvisEl = document.getElementById("cln-cnt-invis");
+    const cntSpaceEl = document.getElementById("cln-cnt-space");
+    cntInvisEl.textContent = String(invisMatches.length);
+    cntSpaceEl.textContent = String(spaceMatches.length);
+    cntInvisEl.style.color = invisMatches.length > 0 ? "var(--danger-text)" : "var(--ok-text)";
+    cntSpaceEl.style.color = spaceMatches.length > 0 ? "var(--warn-text)" : "var(--ok-text)";
+
+    if (invisMatches.length + spaceMatches.length > 0) xrayWrap.open = true;
     renderXray(raw);
 
     let out = raw;
@@ -170,7 +151,7 @@
     }
 
     outEl.value = out;
-    document.getElementById("cln-cnt-len").textContent = `${raw.length} / ${out.length}`;
+    document.getElementById("cln-cnt-len").textContent = `${raw.length} → ${out.length}`;
   }
 
   inputEl.addEventListener("input", process);
@@ -178,7 +159,11 @@
   document.getElementById("cln-copy").addEventListener("click", function () {
     window.WT.copyText(outEl.value, this);
   });
-  document.getElementById("cln-clear").addEventListener("click", () => { inputEl.value = ""; process(); });
+  document.getElementById("cln-clear").addEventListener("click", () => {
+    inputEl.value = "";
+    xrayWrap.open = false;
+    process();
+  });
   document.getElementById("cln-sample").addEventListener("click", () => {
     inputEl.value = window.WT.t(
       "## **核心\u200B结论**\n请用\u202F“ChatGPT”处理\u00A0API\u200D请求—注意检查2026年数据。",
