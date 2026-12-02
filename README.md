@@ -4,6 +4,7 @@
 
 - 最高工程与 AI 协作准则：[`AGENTS.md`](./AGENTS.md)
 - 产品本质、商业闭环与四层业务蓝图：[`BLUEPRINT.md`](./BLUEPRINT.md)
+- 上游货源与承接渠道实证清单：[`supply/UPSTREAM_SOURCES.md`](./supply/UPSTREAM_SOURCES.md)
 
 ---
 
@@ -33,6 +34,7 @@ virtual_shop/
 │       └── antigravity_client.py
 │
 ├── supply/                     # Layer 1: 供给采集与事实归一化层（上游连接器 + AI 规格抽取）
+│   └── UPSTREAM_SOURCES.md     # 上游货源与售卖承接渠道全景清单（实证知识库）
 ├── catalog/                    # Layer 2: 标准选品与智能路由层（Canonical Product + 全成本归一）
 ├── gateway/                    # Layer 3: 意图承接与转化网关层（前端展示 + SEO/JSON-LD + 外跳网关）
 ├── telemetry/                  # Layer 4: 单位经济与实证反馈层（点击/成交/毛利/售后闭环）

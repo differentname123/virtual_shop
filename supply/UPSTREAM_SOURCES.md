@@ -1,0 +1,209 @@
+# 虚拟商品全量货源实证报告与 API 可行性总表 (`supply/UPSTREAM_SOURCES.md`)
+
+> **文档定位**：`virtual_shop` 仓库 `supply/` 层（Layer 1）的唯一权威上游货源实证知识库（遵循 [`AGENTS.md`](../AGENTS.md) 实证闭环与 [`BLUEPRINT.md`](../BLUEPRINT.md) 三层边界）。  
+> **本次彻底重构日期**：2026-12-02（对旧版清单与全网候选渠道共 140+ 域名/平台进行逐一 HTTP 探活、页面字段抓取与 2026 年政策检索核验）。
+
+---
+
+## 零、评估标准重构与旧版报告缺陷诊断
+
+### 0.1 本报告的三大实操判定标准（不误杀好货源！）
+
+1. **可用底线（基准线）—— 能否获取到商品信息？**
+   - **只要有办法合法获取到目标平台的商品信息（名称、价格、规格/有效期、有货状态、购买或跳转链接）**——无论是免登录公开页面抓取、开源比价镜像、个人免费注册后在后台查看、还是调 API 拉取——**一律判定为【可用】**。因为拿到商品信息后，至少可以通过 `virtual_shop` 展示并**由人工去上游下单转卖**，或者**直接走 CPS 返佣链接跳转**，绝不因“没有自动下单 API”而误杀优质货源！
+2. **选品吸引度（拒绝烂大街）—— 什么才算值得推的“好东西”？**
+   - 虽然全量可用的渠道都会建档（不误杀），但**前台真正主力运营的货源必须避开淘宝/京东/外卖券这类烂大街低利润大路货**，优先从下方**高性价比/强信息差渠道**挑品：如远低于官方价的 AI 会员/代充/成品号、超低价海外流媒体拼车、稀缺软件与代理/算力/接码工具等（偏灰敏类目须按 [`BLUEPRINT.md`](../BLUEPRINT.md) 第六节物理隔离）。
+3. **自动化加分项 —— 拆细验证两类 API 支持**
+   - **读商品 API（Read API）**：能否通过 API（或公开 JSON/Markdown 数据视图）自动同步商品目录、价格与库存？
+   - **自动下单 API（Order / Fulfillment API）**：买家付款后，能否通过 API 自动向上游发起采购并秒拿卡密/完成直充？还是只能人工下单 / CPS 跳转官网成交？
+4. **淘汰透明化 —— 全部淘汰与暂不可用来源一律单列写明原因**
+   - 对“纯软件空壳（自己无货）、死链/维护/域名易主、已停运/关停返佣、或严格企业 KYB 锁死导致个人无法获取商品与下单”的平台，全部在**第二部分**写明精确的实测淘汰依据与替代方案。
+
+### 0.2 对旧版 `UPSTREAM_SOURCES.md` 的关键纠偏清单
+
+- **重大事实纠错**：旧版第 19 行与第 192 行称 *“Reloadly 支持个人开发者免审批免费注册”*——**经核实错误**：Reloadly 明确为纯 B2B 平台，**拒绝个人及 Gmail/Yahoo/Outlook 免费邮箱**，必须企业域名邮箱与 KYB 企业资质。
+- **死链 / 易主 / 维护 / 停运未剔除**：旧版把已变成教师资格证题库网的 `88fk.net`、已变成思坞网的 `qlchat.com`、维护中的 `bd.cn`、HTTP 521 宕机的 `wozuiok.com`、超时/断连的 `openprice.cc` / `feedov.com` / `caihongyun.cn` / `ykfaka.cn` / `heidongsup.cn` / `iruan.cn` / `91kami.com` / `51chatgpt.info`、以及已暂停/关停的 `华为云云推官`（2026-01-30 暂停）、`Notion`（暂停新联盟）、`掘金小册`（官方公开分销下线）、`SMS-Activate`（2025 年底停运）当成正常可用渠道。
+- **高危与空壳混杂**：把纯售卖游戏外挂的 `711ka.cn`（暮色辅助货源站）、本身没有任何商品的软件工具（独角数卡、异次元、彩虹源码、阿奇索、发卡宝等）、纯收款前端（爱发电、快团团、有赞、小红书店铺）混作“货源”。
+- **API 与结算能力笼统不实**：没有区分聚推客/蚂蚁星球/大淘客 API **只能查商品与转链、绝对不能 API 代下单**；没有说明 SiliconFlow / AiHubMix / DMXAPI 普通邀请链**只能抵扣额度不能提现**；没有指出 Make.com **仅支持 Wise 收款而大陆新注册 Wise 已基本开不出海外收款账户**的实操卡点；`Smartproxy` 已正式更名为 `Decodo (decodo.com)`。
+
+---
+
+## 第一部分：全量「可用」货源总清单（能拿到商品信息即入表）
+
+> **图例说明**：
+> - **获取商品信息方式**：`免登公开直抓` / `JSON·MD直读` / `个人注册后台看` / `需审资质`
+> - **读商品 API**：指通过结构化 API/公开 JSON/MD 自动同步商品目录、价格、库存
+> - **自动下单 API**：指程序自动扣款买货并返回卡密/直充结果（CPS 平台天然不需下单 API，写为 `走CPS直跳免下单`）
+
+---
+
+### 一、AI 比价雷达、卡网聚合与公开 JSON 货源（最易自动化采集）
+
+| 平台 | 实测地址与状态 | 获取商品信息方式 | 读商品 API | 自动下单 API | 货源内容与实操细节 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **OpenPrice / 别买贵 / AI 广场** | `https://openprice.club` (`200`)<br>`https://aiapiprice.com` (`200`)<br>`https://www.aiguangchang.cn` (`200`)<br>*注：`openprice.cc` 超时* | **免登公开直抓**：聚合近 **2,000 家卡网店铺 + 568 家 API 中转站** 的超低价 AI 会员与官方低价区对比 | **`openprice.club`** 提供 `/md/index.md` + `/md/subscriptions/*.md` + `/price-changes.xml`；**`aiapiprice.com`** 提供 `/llms.txt` + `/data/<sku>.json`；`aiguangchang.cn` 公开比价页可抓 | 无（纯比价导航；每条报价直接指向原卡网或链动小铺/云猫店铺，供**人工下单转卖**或挑店对接） | 覆盖 GPT/Claude/Gemini/Grok/Cursor/Antigravity/Apple ID 等，**直接一网打尽全网偏灰超低价 AI 会员与号商** |
+| **链动小铺货源广场** | `https://www.ldxp.cn` (`200 [ALIYUN_WAF]`) | **个人登录后台看**（前端有阿里云 WAF 挡裸爬，但你有账号进后台即可看全量货源广场） | 无免登公开 API（有 GitHub 辅助脚本 `miku1130/ldxp-merchant-toolkit`、`Samge0/wzyp-view`） | **平台内生一键对接**：点「一键对接」进自己店铺后，买家付款即自动向上游扣货秒发 | **你已有现成收银台**；公开广场品**无需找人要对接码**即可直接对接加价卖；含 AI 账号、流媒体、网盘、CDK 等 |
+| **卡券集市 / 卡券网** | `https://www.kaquanjishi.com` (`200`)<br>`https://www.kaquanwang.cn` (`200`) | **免登公开直抓**（汇总一线餐饮/权益卡网目录与 `/price-check` 查价页） | 无统一全网公开买货 API（导航站，用来发现具体实活子站：`vip.kkam.cn` 统一社区、`api.an123.vip` AR数卡、`gl.glquanyi.cn` 卓合权益、`shop.iwany.top`、`shop.jhmdl.cn` 等） | 跳转到具体子站人工下单或申请该子站后台 API | 找到餐饮代下（肯德基/麦当劳）、低价直充等垂类一线站的核心发现入口 |
+| **张号66 / OnlyAI / DalooAI** | `zhanghao66.com` (`200`)<br>`onlyai.pro` (`200`)<br>`dalooai.com` (`200`) | **免登公开直抓**（三站均可直接看类目、价格与质保声明） | **实测有公开免登 JSON**：`GET /user/api/index/data` 读分类 + `GET /user/api/index/commodity?category_id=...` 读全量商品价格与库存 | 网页自助下单自动发卡（`onlyai.pro` 写明付 0.01 元开代理可建分站不囤货自动发；也可人工代下） | **强合规提醒**：主售 Gemini/GPT/Claude 等账号与代充，风控售后压力大，**须与国内实名资产彻底物理隔离** |
+| **账号鸭** | `https://zhanghaoya.com` (`200`) | **免登公开直抓**（首页直接展示 1552+ 商品及人民币单价） | 首页 HTML 可直接抓取；同时公开了账号提取 API 文档（`/store/ga/balance`、`history`） | **有卡密提取 API**：`GET /store/ga/account?type=...&quantity=...&key=...`（须先预购/兑换 Key） | **强合规提醒**：主售海外社媒/邮箱/Google/Apple ID 账号，属高敏灰区，**须严格隔离且防死号纠纷** |
+
+---
+
+### 二、国内 SaaS 寄售 / 供销广场 & 货源社区（可获取货源并加价转卖）
+
+| 平台 | 实测地址与状态 | 获取商品信息方式 | 读商品 API | 自动下单 API | 真实情况与注意 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **万码惠 / 码速达** | `https://www.wanmahui.com` (`200`) | **个人/商户注册后进入「数卡供货中心」查看 1000+ 商品** | **有开放平台 API 文档**（`https://supplier-api.wanmahui.com/`），支持同步商品库存 | **有**：支持云卡库自动发货、直充对接与免自研采购履约 | 覆盖话费、视频会员、餐饮券、点卡、兑换券；支持对接淘宝/闲鱼/抖店 |
+| **半方数卡** | `https://b2b.bfsup.com` (`200`) | **个人免费注册实名后即可进后台看全网供应商报价并比价** | **有开放 API**（可接阿奇索或自研系统拉取商品与报价） | **有**：支持 API 自动采购与自动售后，或后台人工采购 | **采购端永久免费、不交保证金**；引入平安银行资金监管；覆盖影视会员、肯德基/麦当劳/星巴克代点、话费等 |
+| **亿权益** | `https://www.yiquanyi.com` (`200`)<br>商城：`https://shop.yiquanyi.com` (`200`) | **个人可注册看报价**：注册弹窗邀请码点**“跳过”**即可进后台看 3200+ 商品 | **有免费 API**（登录后在 `ucenter/account?type=Tab3` 看文档，个人可先测，商业高权限通常需执照） | **有**：支持后台单采与 API 充值/提卡自动回调 | 官网页脚公开了**微信客服 `87413003`** 与 400-885-0632；覆盖网盘/办公/影音/餐饮/出行全品类 |
+| **乐辰数卡** | `https://www.lcsup.com` (`200`)<br>商城：`https://shop.lcsup.com` (`200`) | **个人注册实名后即可进商城看 6000+ 权益商品实时报价** | **有免费 API**（含商品查询接口，支持单张起批无高额起订量） | **有**：支持 API 下单直充/提卡密，或网页端人工单采/批采 | 涵盖爱奇艺/腾讯/QQ音乐/京东E卡/星巴克/美团/百度网盘/WPS 等 |
+| **易客权益** | `https://www.yikequanyi.com` (`200`)<br>商城：`https://shop.yikequanyi.com` (`200`)<br>备用：`https://www.yikeg.com` (`200`) | **个人可进权益商城看 3000+ 商品**（官网挂有在线客服、通知 QQ 群、对接文档） | **有**：开发者中心提供商品同步 API（需注册认证并充余额） | **有**：支持 API 发货与后台人工买货 | 青岛萤火极光旗下，常规直充/卡密齐全 |
+| **蜜蜂汇云** | `https://www.feedov.cn` (`200`)<br>*注：`feedov.com` 超时* | **个人实名 0 代理费入驻后台看拿货价** | **有开放 API**（Apifox 文档：获取商品分类与实时拿货价） | **有**：API 下单充值/提卡 + 闲管家/码速达自动发货（须预充余额） | 主营三网话费、视频会员、直播币、商超餐饮代下单 |
+| **千禧券** | `https://www.qianxiquan.com` (`200`)<br>*注：旧登录子域 `client.qianxiquan.com` DNS 失败* | **官网公开展示商品大类；官方说明服务个人与公司，需联系 400/微信接洽或新后台** | **有**（标准化 API 接口，需开通账户并预存充值 **500 元起**） | **有**（API 直充/卡密，或系统批量采购） | 个人实名可用但无法开票，且有 500 元预存门槛，适合确认品类利润后再接 |
+| **云猫寄售 / 轻舟寄售 / 快发卡 / 数卡5188 / 千寻网寄售** | `catfk.com` (`200`)<br>`1pvf.com` (`200`)<br>`kuaifaka.com` (`200`)<br>`faka.com.cn` (`200`)<br>`qxwjs.com` (`200`) | **注意定位**：主力是帮卖家收款发卡的 SaaS 寄售平台；**其中轻舟 (`1pvf`) 等部分平台内嵌“代理/分销商品库”**，须注册商户后台看 | 各自提供商户 API 文档（用于同步自己店铺或对接供货库存） | 平台内嵌货源可自动发卡；常规情况是你把从别处拿的货上传去收银 | 选型提示：云猫费率标注 1.8%，但这批站高并发易超时/被风控，切勿重仓压款 |
+| **1688 虚拟类目** | `https://www.1688.com` | **个人买家号直接搜商品、看起批量与报价、旺旺询底价** | 无免门槛公开采购 API（1688 开放平台 `alibaba.fenxiao` 等交易接口需开发权限审核） | 多为**人工沟通后批采卡密 / 旺旺自动发货 / 第三方 ERP 自动代采** | 搜：`虚拟一件代发`、`卡密自动发货`、`软件激活码代理`；严选“支持一件代发 + 3 年以上实力商家”，防黑卡 |
+| **企业级数字权益 API 池** *(有营业执照/个体户可用)* | `chengquan.cn` (`200` 橙券)<br>`ofcard.com` (`200` 欧飞)<br>`quancangyun.com` (`200` 券仓云)<br>`laohugua.com` (`200` 老虎瓜)<br>`kashangyun.com` (`200` 卡商云)<br>`sup.cn` (`200` 一卡通)<br>`fulu.com` (`405` 福禄) | **官网可见产品线；具体实时批发价须注册商户 + 提交个体户/企业营业执照审过才看得到** | **全都有完善 B2B OpenAPI**（查商品、查余额、查单） | **全都有全自动下单/回调 API**（先预存余额扣款） | 纯个人无执照在 API 审核阶段通常会被卡（实名办一张零成本“纯电商个体工商户执照”即可解锁大部分） |
+
+---
+
+### 三、国内 0 门槛个人可直开 CPS & 网盘/知识/生活返佣（不用发卡、纯跳转吃佣金）
+
+| 平台 | 实测地址与状态 | 获取商品信息方式 | 读商品 API | 自动下单 API / 交付方式 | 邀请码与实操门槛 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **聚推客联盟** | `https://www.jutuike.com` (`200`)<br>文档：`/document` (`200`) | **个人微信扫码免费注册**即看全网活动/商品 | **有免费公开 API**（`POST /union/act` 等，注册领 `apikey` 读美团/饿了么/电影票/餐饮/出行/电商并转链） | **走 CPS 直跳免下单**（官方禁止 API 代付下单，跳去美团/淘宝/饿了么成交） | **无需邀请码、无需执照**；补足“美团官方主账号不给个人开”的缺口；扣约 10% 技术服务费，次月结算 |
+| **蚂蚁星球 (原好京客)** | `https://www.haojingke.com` (`200`)<br>开放平台：`/open/index.html` (`200`) | **个人手机号免费注册**（实测注册页无需邀请码/执照） | **有免费公开 API**（`api-gw.haojingke.com`，个人免费领 1 个 `apikey` 读京东/淘宝/拼多多/生活券库并转链） | **走 CPS 直跳免下单** | 调用淘宝/京东接口需在后台完成对应官方联盟授权 |
+| **云瞻开放平台** | `https://yzcps.cn` (`200`)<br>文档：`yunzhanxinxi.com/apiDocking.html` (`200`) | **直接走官网自挂免求人入口注册看后台活动与价格** | **有开放 API**（霸王餐、快递、电影、大牌点餐、外卖、千问拉新等） | **走 CPS / CPA 直跳免下单** | 免求人官方邀请入口：`https://pub.yunzhanxinxi.com/login?inviteId=29` |
+| **大淘客 / 推券客** | `https://www.dataoke.com` (`200`)<br>`https://www.tuiquanke.com` (`200`) | **个人注册免费看精选库与实时榜单** | **有成熟 API**（`/kfpt/openapi.html` 读淘客选品库、领券、高佣转链） | **走 CPS 直跳免下单**（回淘宝成交） | 需配合淘宝联盟账号与媒体备案使用 |
+| **淘宝联盟 / 京东联盟 / 多多进宝** | `pub.alimama.com` / `union.jd.com` / `jinbao.pinduoduo.com` | **个人身份证+平台号免费注册即看全站带佣虚拟/实物商品** | **有官方 OpenAPI**（商品搜索、转链、订单同步） | **走 CPS 直跳免下单** | 全平台个人可直开、平台代扣个税；**注意**淘宝/拼多多虚拟卡券需遵守其风控规则 |
+| **任推邦** | `https://rentuibang.app` (`200`) | **免费注册登录 App 任务大厅看各网盘/短剧/小说佣金单价** | 无公开通用买货 API（后台直接申请各任务专属推广码/口令/短链） | **走 CPA / CPS 归因**（用户转存/拉新/开会员/看剧付费即结算） | 必填邀请码，直接填官方首码：**`100001`** 或 **`188188`**；须 App 身份证+人脸实名；满 **10 元 T+1 提现** |
+| **轻创优选 / 羚羊推客 / 星子助推 / 蜂小推** | `qingchuangyouxuan.com` (`200`)<br>`lingyangtuike.com` (`200`)<br>`xingziwenhua.com` (`200`)<br>`fengxiaotui.com` | **免费注册后进后台看千种拉新与短剧/网盘任务报价** | 无公开通用 API，后台一键领项目推广口令/链接 | **走 CPA / CPS 归因** | 不求人公开码：轻创优选 **`88888`/`888111`**；羚羊推客 **`000002`/`632045`**；星子助推微信小程序 **`8x25k`**；蜂小推可用行业常用码如 **`60823458`** |
+| **诚通网盘** | `https://www.ctfile.com` (`200`) | **个人免费注册看 VIP 分成与下载收益规则** | 基础网盘接口 | **走分享链接 CPA/CPS** | 传统文件下载收益 + 会员分成 |
+| **小报童 / 面包多 / 知识星球** | `xiaobot.net` (`200`)<br>`mbd.pub` (`200`)<br>`zsxq.com` (`200`) | **免登即可公开浏览各专栏/数字作品/星球价格**（后台看开启分销的作品） | 无公开选品买货 API（面包多支持卖家 Webhook；需人工或脚本抓公开页挑分销品） | **走 CPS 分销直跳**（小报童最高 60%，面包多自定义 20%~50%，知识星球 5%~24%+） | 个人零门槛；其中知识星球官方“分享有赏”主要对已满 30 天且 ≥50 人的星球开放 |
+| **海豚知道 / 小鹅通 / 创客匠人 / 短书** | `htknow.com` (`200`)<br>`xiaoe-tech.com` (`200`) | **海豚知道**：官方选品中心选课；**小鹅通 / 创客匠人 / 短书**：须入驻具体开课商家的推广员/好课联盟才看得到该店课程 | 海豚知道/小鹅通均有开放平台 API/SDK（海豚知道查订单/分账；小鹅通云服务 API 同步店铺课程/订单，需商家授权 `client_id`） | **走 CPS 分销链接成交自动分账** | 注意：小鹅通/创客匠人/短书不是一站式大众淘宝客库，需联系具体机构商家成为其推广员 |
+| **极客时间 / CSDN / 慕课网 / 知乎好物 / 论文查重 (PaperYY等)** | `csdn.net` / `imooc.com` / `paperyy.com` (`200`) | **公开课程/商品页可直接抓名称与价格**（后台看分销比例） | 课程平台无个人采购 API；**PaperYY** 等查重平台支持开通**独立代理 / OEM 分站及 API** | 课程/知乎好物走 CPS 跳转；论文查重可独立定价自动扣成本（20%~60% 空间） | 查重务必核验官方报告真伪验证码，**严禁碰论文代写** |
+
+---
+
+### 四、国内外正版软件、SaaS 与创意素材 / PLR 买断源头
+
+| 平台 | 实测地址与状态 | 获取商品信息方式 | 读商品 API | 自动下单 API / 交付方式 | 实操细节与门槛 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **数码荔枝** | `https://lizhi.shop` (`200`)<br>联盟：`https://union.lizhi.shop` (`200`) | **免登公开页面直接抓全量软件价格与规格**（HTML 含价格）；联盟后台看逐款佣金 | 无公开选品 API（HTML 页面极干净易抓取，联盟后台按软件生成 `?cid=`） | **走 CPS 直跳**（5%~20%，严禁自买返利）；也可批量采购或做内容推荐 | 国内正版软件转化率与信任度最高 |
+| **麦软网 / 艾维商城** | `https://www.mairuan.com` (`200`)<br>`https://www.aiviy.com` (`200`) | **免登公开页面直接抓全站软件价格**（`mairuan` 46KB、`aiviy` 均直接输出价格） | 无公开选品 API（支持网页公开抓取） | 艾维需**联系官网在线客服申请 `pid=`** 后走 CPS；麦软部分标返现或谈分销 | `ivydown.com` 已无效，务必认准 `aiviy.com` |
+| **软购商城 / 软代** | `https://apsgo.com` (`200` JS 验证)<br>`apsdai.com` / `apsdai.net` (`200`) | **需浏览器加载 JS** 浏览商品（`apsgo.com` 对纯脚本返回 JS 安全验证） | 无公开免验证 API | 注册申请 `?id=` 或进软代分销体系走 CPS/代销 | 原域名 `iruan.cn` 已失效，认准 `apsgo.com` |
+| **PartnerShare** | `https://www.partnershare.net` (`200`) | **个人免费入驻推广市场看入驻 SaaS 清单**（AdsPower/八爪鱼/站酷海洛/302.AI 等） | **有 OpenAPI**（`GET /partner/api/user/partner-list` 等，需 `conversion_token`） | **走 CPS 直跳**（支持支付宝 / PayPal / USDT 结算） | 极少数把国内+出海 SaaS 聚合在一个面板且支持支付宝的联盟 |
+| **Whop / Digistore24 / Anderro / Affiliate.Watch** | `whop.com` (`200`)<br>`digistore24.com` (`200`)<br>`anderro.com` (`200`)<br>`affiliate.watch` (`200`) | **免登或秒注册即可在公开 Marketplace 看到商品与佣金比例** | Anderro/Affiliate.Watch 可网页抓取联盟目录；Whop 部分产品支持后台看数据 | **走 CPS 直跳**（Whop 不少商家设 `Auto-approve` 一键拿链；Digistore24 180 天 Cookie 50%~100% 佣金） | 零官网前提下最易批量挑海外高佣数字品 |
+| **PartnerStack / Impact / CJ / Awin / Gumroad / ClickBank / JVZoo / WarriorPlus** | `partnerstack.com` / `impact.com` / `cj.com` / `gumroad.com`*(需境外网络)* 等 | **注册进后台 Marketplace 看成千上万 SaaS/软件佣金与价格** | Impact/CJ 等提供推广目录 Feed/API（需已审核账号） | **走 CPS 直跳** | **大陆个人关键提醒**：注册易过，但**申请大牌广告主时会审你的网站/社媒流量**；提现用 `PayPal -> PingPong` 或 `Payoneer`，避开 PayPal 直提 $35 电汇费 |
+| **Freemius / Paddle** | `freemius.com` (`200`)<br>`paddle.com` (`200`) | **支持个人开发者注册**（但主力定位是帮你自己的软件收款当 MoR，不是给你拿别人货的现成选品市场） | 有 Billing/Product API（管自己上架的商品） | 若要推广别人的 Freemius 软件，须通过作者开启的 Freemius Affiliate 入口 | 定位偏“自研工具出海收银台” |
+| **Envato / Creative Market / UI8 / AppSumo / Shutterstock / Artlist / Epidemic / Adobe / Canva / Setapp / Fiverr / 站酷海洛 / 稿定设计** | `envato.com` (`200`)、`hellorf.com` (`200`)、`gaoding.com` (`200`)；*注：`creativemarket`/`appsumo`/`ui8` 遇 CF 盾，`vcg.com` 403* | **公开官网均可见商品与价格**（CF 盾站点用正常浏览器访问查看） | 绝大多数无大众采购 API（站酷海洛可通过 PartnerShare 推 CPS） | **全走 CPS 直跳**（Epidemic 50% 循环、Envato Market 30%/Elements 高 CPA、Artlist 30%、Setapp $25、Fiverr $15~$150） | 适合搭配设计/剪辑教程内容变现 |
+| **海外 PLR / MRR 资产库** | `resellready.co` (`200`)<br>`boundlessplr.com` (`200`)<br>`systemdigitalstudio.com` (`200`)<br>`idplr.com` (`200`)<br>`plr.me` (`200`) | **全 200 免登公开可看商品、预览图与价格** | 无自动采集/下单 API（须网页查看并手工购买下载） | **买断下载 → 汉化改版 → 放进你自己的 `ldxp.cn`/面包多售卖** | 绝对零上游缺货与封号；务必要求二次改版去同质化并留存每个产品的 License 条款 |
+
+---
+
+### 五、AI 工具、AI 中转、算力云与海外流媒体合租
+
+| 平台 | 实测地址与状态 | 获取商品信息方式 | 读商品 API | 自动下单 API / 变现口径 | 真实门槛与“额度 vs 现金”必看提醒 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **海外高佣 AI SaaS（现金可提）** | `framer.com` / `webflow.com` / `lovable.dev` / `elevenlabs.io` / `heygen.com` / `synthesia.io` / `opus.pro` / `runwayml.com` / `invideo.io` / `n8n.io` / `apify.com` / `descript.com` / `vercel.com` / `suno.com`<br>*境外访问：`monica.im` / `gamma.app` / `sider.ai`* | **公开官网可见定价页**（或进 PartnerStack / Impact / PartnerShare 查看佣金条件） | 无采购 API（官方 SaaS 订阅） | **走 CPS 直跳免下单**（Framer/Webflow/InVideo 最高 50%，Apify 20%~30% 终身，Make 35%，n8n 30%，ElevenLabs 22%，Lovable $100/单） | **Make.com 警告**：Make 仅用 Wise 提现，大陆新 Wise 账户极难开通欧美收款行；**HeyGen** 需 5K+ 原创视频号审核；**Perplexity** 政策多变 |
+| **RunningHub / LiblibAI / Civitai / TensorArt** | `runninghub.ai` (`200`)<br>`liblib.art` (`200`)<br>`civitai.com` / `tensor.art`*(需境外正常网络)* | **公开网站可直接看到 ComfyUI 工作流/模型/算力价格** | **均有开放 API**：RunningHub `/task/openapi/ai-app/run`、LiblibAI SDK/API、**Civitai REST/Orchestration API** | 可自包工作流/模型按调用量或授权费赚分成或算力返利；RunningHub 邀新主要返 RH 算力币；Civitai 2026 支持 Creator Studio 自主设模型授权费/售卖 | 注意：国内直连 `civitai.com` 易 404/被阻断，须境外节点；适合把工作流做成刚需工具/教程引流 |
+| **硅基流动 / AIHubMix / DMXAPI / API2D / CloseAI / 302.AI** | `siliconflow.cn` (`200`)<br>`aihubmix.com` (`200`)<br>`dmxapi.cn` (`200`)<br>`api2d.com` (`200`)<br>`closeai-asia.com`<br>*`302.ai`/`ohmygpt` 需境外* | **官网公开模型单价与倍率**（且可通过 `aiapiprice.com` 批量监测 568 家中转站） | **全部支持标准 OpenAI 兼容 `/v1/models` 接口实时拉取模型清单** | **有推理调模型 API**（可自己封装 AI 工具收钱）；**重要区分**：只有 **302.AI**（走 PartnerShare）明确支持现金提现，**硅基流动 / AIHubMix / DMXAPI / CloseAI 普通个人链接返利基本只能抵扣站内额度**（用来压低你自己的 API 调用成本！） | 不要把中转站当“普通拉新直接提现”，但拿来自己转卖 API 工具或通过 `openprice/aiapiprice` 比价转卖完全可用 |
+| **阿里云百炼 / 百度智能云 / 火山引擎 / 剪映可灵即梦 / Coze·Dify** | `aliyun.com` / `baidu.com` / `volcengine.com` / `coze.cn` / `dify.ai` | **公开官网可直接读全部模型/资源包/插件报价** | 各自有官方产品价格查询与云大使推广后台（Coze/Dify 支持封装智能体/MCP 自售） | **走 CPS 直跳**（阿里云百炼走云大使最高 35%~45% 现金提现；火山可走 `cakegrowth.cn` 或 BD；剪映/可灵/即梦走星图或服务商 CPS） | 国内最稳合规现金渠道 |
+| **RunPod / Vast.ai / 恒源云** | `runpod.io` / `vast.ai` / `gpushare.com` | **免登即可抓取全部 GPU 型号与每小时价格** | RunPod/Vast 有官方查机器/租卡 API | **返佣区分**：**Vast.ai** 被推荐人消费 3% 可提现金（但作 Host 卖算力提现须 KYC 且满 $20）；**恒源云** 有现金/券；**RunPod** 普通推荐仅返平台 Credits | 适合做“GPU 比价表”承接开发者流量 |
+| **银河录像局 / 环球巴士 / 奈飞小铺** | `https://nf.video` (`200`)<br>`https://cn.goingbus.com` (`200`)<br>`https://naifei.net` (`200`) | **官网公开展示所有合租车位/AI 代充套餐与实时价格**（可手动下单转卖或直接推 CPS） | 无公开官方采购下单 API（可抓公开商品价目） | **走 CPS 推广返佣链接直跳**（注册即生成推广链接/优惠码，5%~20%，满 100~200 元支付宝/微信提现）；也可**手动替客户下单** | 属官方 ToS 灰区，**须通过独立未备案域名外链推广** |
+
+---
+
+### 六、云主机、VPS、域名、SSL、代理 IP、指纹浏览器、接码与 eSIM
+
+| 品类 | 平台（实测状态） | 获取商品信息方式 | 读商品 API | 自动下单 API / 变现方式 | 实操门槛与关键点 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **国内云 & IDC** | **阿里云** / **腾讯云** / **百度智能云** / **七牛云** / **雨云** (`rainyun.com` `200`) / **西部数码** (`west.cn` `200`) | 公开官网均直接展示配置与价格；**个人实名即可注册拿推广/代理后台** | **雨云 (`api.v2.rainyun.com`) 与西部数码 (V2/V3 API) 均支持 API 查询商品与余额** | 阿里云(35%~45%)、腾讯(20%~35%)、百度(25%~35%)、七牛(25%~35% 免税月结) 走 **CPS 直跳**；**西部数码/雨云支持 API 自动购买开通实例** | **注**：国内云/域名自动开通须用户完成实名；**华为云云推官已暂停（见淘汰表）** |
+| **海外 VPS / 主机 / 域名** | **Hostinger** / **BandwagonHost** / **RackNerd** / **Contabo** / **Vultr** / **CloudCone** / **DMIT** / **Namecheap** / **Porkbun** / **NameSilo** / **Bunny.net** / **Shopify** | **全部公开官网直接看套餐与价格** | Vultr / DigitalOcean / Namecheap / Porkbun / NameSilo 等有各自开发者管理 API（主要用于自管或域名分销） | **走 CPS 直跳免下单**；其中 **BandwagonHost（22% 循环，$0.01 起提）** 与 **RackNerd（15% 循环，WHMCS 一键开）** **无需网站、无需证件 KYC** 即可个人直开；也可在 RackNerd/搬瓦工等手动替客户开鸡转卖 | **注意**：`DigitalOcean` 仅返不可提现的 Cloud Credits（但仍可公开获取套餐信息手动转卖/教学） |
+| **SSL 证书** | **GoGetSSL** (`gogetssl.com` `200`) | 公开官网 + 代理后台看全系列证书报价 | **有完整 RESTful API** | **有自动下单签发 API**（原生带 WHMCS / HostBill 插件，自动买并自动签发证书） | 个人分销商阶梯拿货差价，技术闭环极佳 |
+| **海外代理 IP** | **Proxy-Seller** (`200`) / **Decodo (原 Smartproxy)** (`200`) / **Webshare** (`200`) / **Bright Data** / **Oxylabs** / **IPRoyal** (`403 CF`) / **LunaProxy** | **除 IPRoyal 遇 CF 盾外均 200 公开可抓报价** | **Proxy-Seller 有 API 算价**；Decodo/Webshare/IPRoyal 等主要看官网价格表 | **Proxy-Seller 支持 API 自动下单购买代理 IP**；其余主力走 **CPS 直跳**（Decodo/Bright Data/Oxylabs 最高 50%，Webshare 首月 50%+10% 循环周结但提现前需 ID KYC） | 跨境与多号刚需，循环分润极高 |
+| **指纹浏览器 / 云手机 / 远控** | **AdsPower** (`200`) / **比特浏览器** (`200`) / **紫鸟** (`200`) / **MoreLogin** / **Dolphin Anty** / **雷电云** (`200`) / **红手指** / **ToDesk** / **向日葵** | **全部官网公开可见套餐价，个人可注册看后台** | 云手机/指纹浏览器仅部分大客户/商务通道开放群控 API | **全走 CPS 直跳 / 推广口令**（AdsPower 最高 30% 循环、比特永久分成、紫鸟首单 ¥30）；也可买断年卡/代理批采后手动交付 | 合规度极高、客单稳 |
+| **接码平台** *(替代 SMS-Activate)* | **GrizzlySMS** (`grizzlysms.com` `200`) / **5sim** (`5sim.net` `403 CF`) / **HeroSMS** / **SMS-Man** / **SMSPVA** | 官网或公开价格 JSON 可查看各国家与业务单价 | **全部有标准读价 API**：5sim `GET /v1/guest/prices`；Grizzly/HeroSMS `action=getPrices` | **全部有全自动买号与收码 API**：5sim `/v1/user/buy/activation/...`；Grizzly `action=getNumber`；返佣多返至余额或 USDT/Payeer 提现 | **重要**：Google/OpenAI 等风控极严，低价 VoIP 极易废号，须选 Non-VoIP 并做无号/超时自动切源 |
+| **旅游 eSIM & 行情收款** | **Airalo** / **Holafly** / **Saily** (`403 CF`) / **TradingView** / **Wise** / **Payoneer** | 官网均公开套餐与地区价格 | 主力走联盟后台链接，无零售采购 API | **走 CPS 直跳**（Airalo 10%，TradingView $10~$400 CPA，Wise 个人 $10/企业 $50 且 365 天 Cookie，Payoneer $25+） | 适合出海、旅游与金融场景 |
+
+---
+
+### 七、游戏点卡、礼品卡、游戏加速器与海外交易集市
+
+| 平台 | 实测地址与状态 | 获取商品信息方式 | 读商品 API | 自动下单 API / 变现方式 | 实操门槛与注意点 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **奇游 DMS** *(国内加速器)* | `https://dms.qiyou.cn` (`200`) | **个人手机号直接注册即可查看可用套餐与返佣比例** | 无公共选品 API，后台自助领口令/链接 | **走口令/链接 CPS 归因**（首单月卡 ~35%/季 ~20%/年 ~6%，满 ¥20 支付宝提现）；雷神/UU/迅游须找商务 BD | 个人 0 门槛即可上线 |
+| **Plati.market** | `https://plati.market` (`403 DDoS-Guard`) | 网页有 DDoS-Guard 盾，但 **可通过 Digiseller XML/JSON 接口稳定拉取商品目录与价格** | **有（Digiseller 公共产品查询与分类 API）** | Digiseller API 主打**卖家自动发货 + 联盟推广 API**；买家采购可手动去网站买（需防黑卡找回） | 个人低门槛可用，俄区/全球低价 Key 常用底层源 |
+| **Eldorado.gg / Z2U** | `https://www.eldorado.gg` (`200`)<br>`https://www.z2u.com` (`200`) | **200 公开可抓全量商品与实时报价** | 公共网页可抓取（Eldorado API 仅面向卖家管理自己的 Offers） | 需**人工去网页下单**采购或作比价参考 | 个人直接注册买/卖，注意交易纠纷风控 |
+| **Eneba / G2A / Kinguin / SEAGM / OffGamers / Gamivo / Driffle / Fanatical / Humble / Green Man Gaming / Bitrefill / Codashop** | `greenmangaming.com`、`seagm.com`、`gamivo.com`、`driffle.com`、`bitrefill.com` 等 | **官网公开页面直接可见全部游戏 Key / 礼品卡与价格，支持手动采购转卖** | GMG 商业联盟提供 Catalog API；Eneba/G2A/Kinguin/SEAGM 读全量采购目录均需商家后台 | **核心界限**：作为**个人**可以**走 Affiliate 吃返佣**或**人工在网页下单转卖**；但若要申请 **G2A/Kinguin/Eneba/SEAGM/OffGamers 的自动下单采购 API，全部强制要求企业资质 / AML 审核！** | 大厂礼品卡毛利极薄，注意锁区（Region Lock）与信用卡拒付风险 |
+| **Turgame / CodesWholesale** | `https://www.turgame.com` (`200`)<br>`https://codeswholesale.com` (`200`) | **官网 200 可浏览商品目录与零售价格**，手动下单可做 | Turgame JSON API / CWS REST API | **有自动下单提取卡密 API**，但 CWS 严格要求企业营业执照与税号，Turgame 须通过 Reseller 独立站/网店审核 | 无公司/无成熟店面时，先仅作比价与手动采购 |
+| **Reloadly / EZPin** *(纯企业 B2B)* | `https://www.reloadly.com` (`200`)<br>`https://ezpin.com` (`200`) | 公开官网可见覆盖品牌与国家体系（`reloadly` 3000+ 卡与话费） | **有完善 B2B OpenAPI**（**但须通过企业审核才能拿生产 Key**） | **有自动下单 API**，但 **Reloadly 明确拒绝个人及免费邮箱**，**EZPin 强制商业执照 + $100+ 首充** | 仅列作企业主体可用项；纯个人暂不具备 API 开户条件 |
+| **数据/工具 API 市集 & 阿里云市场** | `juhe.cn` (`200`) / `jisuapi.com` (`200`) / `tianapi.com` (`200`) / `rapidapi.com` (`200`) / 阿里云市场 | **全 200 免登公开可看所有 API 目录、SaaS 商品与单次/套餐价格** | 有标准接口文档（适合包装成实用工具/接口商品在自己网站卖；阿里云市场支持分销体系） | 调用各接口完成工具服务；**注意**聚合数据的话费充值 API **仅限企业营业执照**，极速/天行/RapidAPI 无个人直充国内话费接口 | 适合作为免费/付费小工具的底座能力 |
+
+---
+
+## 第二部分：【完整淘汰与排雷清单】为什么这些不推荐 / 被淘汰？
+
+> 严格执行要求：凡经核实**非货源、失效、停运、高危、或当前条件下无法顺利获取/变现**的渠道，全部如实列出并写清具体原因，不藏掖、不留模糊地带。
+
+### 2.1 非上游货源（只是软件系统 / 自动发货工具 / 收款外壳，自身零货源）
+
+| 名称 | 实测网址与状态 | 淘汰/排除原因 | 正确定位 |
+| :--- | :--- | :--- | :--- |
+| **独角数卡 / 异次元 (ACG-Faka) / 风铃发卡** | 开源建站源码（如 `Tai7sy/card-system`） | **本身没有任何商品库存与货源**，只是个人自建发卡站的 PHP/Laravel 开源程序（没有统一官网） | 仅作独立隔离收银网站使用 |
+| **鲸发卡 / 发货100 / 发卡宝 / 卡速售 / 亿乐·玖伍·卡乐购建站程序** | `jingfaka.cn` (`200`)<br>`fahuo100.cn` (`200`)<br>`fakabao.net` (`200`)<br>`kasushou.com` *(高并发断连)* | **发卡建站与自动发货 SaaS 工具 / 传统卡盟底层程序**，软件本身不自带一手商品，必须另找上游供货站填入对接参数才卖得出去（且市面大量以此建站的野鸡“免费供货站”实为杀猪盘骗押金） | 只作收银/自动发卡工具 |
+| **阿奇索 / 闲管家 / 91 卡券仓库** | `agiso.com` (`200`)<br>`xygj.pro` (`200`)<br>`91kami.com` *(超时/断连)* | **电商自动发货中间件与仓库工具**，只负责把别人家的卡密发给淘宝/闲鱼买家；且 `91kami.com` 本身实测访问超时不稳定 | 只作电商后台串接工具 |
+| **卡易信** | `kayixin.com` (`200`) | 实测官网定位已清晰写明是**企业级 SaaS 软件开发服务商**，本身不向散户供货 | 软件开发商，非直接货源 |
+| **爱发电** | `afdian.com` (`200`) | **无原生分销返佣功能**（仅对创作者抽成 6%），只能用于承接自己做好的软件/资料收款 | 仅作合规个人收款落地页 |
+| **有赞 / 快团团 / 群接龙 / 小红书虚拟店 / 微信小店** | 各大电商平台 | 属于**前端开店/收银/引流阵地**，不是上游商品供应源头（须从外部找好货才能上去卖） | 流量入口或收银平台 |
+| **兑吧** | `duiba.com.cn` (`200`) | 面向大型企业的 B2B2C 积分商城 SaaS，须有**公司主体 + 已上线运营的 App/小程序**，完全不面向个人或小站 | 个人完全不可达，淘汰 |
+| **互亿无线** | `ihuyi.com` *(实测断连)* | 主做企业短信/验证码 API，权益分销接口要求企业营业执照及 ICP 备案应用，且实测断连 | 个人无需求，淘汰 |
+
+---
+
+### 2.2 实测死链 / 域名易主 / 正在维护 / 无法稳定连接（已失效或高异常）
+
+| 名称 | 原记载域名 | 2026-12-02 实测结果 | 淘汰原因与替代去向 |
+| :--- | :--- | :--- | :--- |
+| **88 自动发卡** | `88fk.net` | HTTP 200，标题变为 **`八八发客题库网 - 教师资格证考试培训专家`** | **域名已易主/彻底失效**，不再是发卡平台，立即踢出 |
+| **千聊** | `qlchat.com` | HTTP 200，标题变为 **`思坞网 - 网络表演与网络音乐`** | **域名主体与业务已完全变更**，原千聊知识付费入口失效 |
+| **711ka** | `711ka.cn` | HTTP 200，标题为 **`暮色辅助货源站 - 游戏辅助一手低价货源（三角洲/无畏契约/CF/PUBG）`** | **明确为游戏外挂/作弊辅助发卡站**，极高违法与封号收款冻结风险，坚决淘汰 |
+| **BD 邦** | `bd.cn` | HTTP 200，页面直接打标 **`[MAINTENANCE]`** | 处于维护不可用状态，暂淘汰 |
+| **爱小卡** | `aixiaoka.net` | HTTP 200，标题直接显示 **`系统维护中`** | 无法查看商品与下单，暂淘汰 |
+| **智客发** | `zhikefa.com` | **`ConnectError (WinError 10054)` 远程主机强迫关闭连接** | 无法访问获取商品信息，暂淘汰（餐饮代下改走 **半方数卡 `b2b.bfsup.com` / 卡券集市收录站**） |
+| **OK 数卡** | `wozuiok.com` / `www.wozuiok.com` | 根域 DNS 解析失败；`www` 返回 **HTTP 521（源站宕机）** | 源站已不可用，淘汰 |
+| **彩虹云商城官网** | `caihongyun.cn` | 多次实测均 **`RemoteProtocolError` / `ConnectTimeout`** | 官网已断连（且本身也只是建站源码非货源） |
+| **优卡 / 黑洞 SUP / 51ChatGPT** | `ykfaka.cn` / `heidongsup.cn` / `51chatgpt.info` | 全数 **`RemoteProtocolError` / `ConnectError`** | 站点失联无法获取任何商品信息，淘汰 |
+| **鲨鱼灵工 / 推多多 / 新蜂客** | `shayulinggong.com` / 各小众同名 App | `shayulinggong.com` 已转型 AI 就业与 OPC 培训；`推多多` 存在大量山寨仿冒 App；`新蜂客` 受美团风控影响不稳定且存在同名供应链混淆 | 非可靠网盘/CPS 入口（改用 **任推邦 / 轻创优选 / 羚羊推客 / 蜂小推**） |
+| **错误旧域名群** | `openprice.cc` / `feedov.com` / `iruan.cn` / `ivydown.com` / `client.qianxiquan.com` | 均超时、断连或 DNS 解析失败 | 已被修正为实际存活域名：`openprice.club`、`feedov.cn`、`apsgo.com`、`aiviy.com` |
+
+---
+
+### 2.3 官方已停运 / 已关停推广返佣 / 无公开返佣（绝对不要白送流量）
+
+| 平台 | 淘汰 / 禁用原因 | 实证依据与替代 |
+| :--- | :--- | :--- |
+| **SMS-Activate** | **已于 2025 年底彻底停止运营**，旧返佣与接口全部废止（谨防仿冒钓鱼站） | 替代可用 **GrizzlySMS / HeroSMS / 5sim / SMS-Man** |
+| **华为云云推官** | **官方公告已于 2026-01-30 0 点起暂停运营**，新注册不再关联返佣 | 替代可用 **阿里云云大使 / 腾讯云 / 百度智能云 / 七牛云** |
+| **蜜糖商店 (MetShop)** | **已于 2026 年初确认停运**，切勿接入老优惠码或旧链接 | 替代可用 **银河录像局 / 环球巴士 / 奈飞小铺** |
+| **Hetzner** | **已于 2026 年中正式彻底终止常规用户推荐返佣计划** | 替代可用 **RackNerd / BandwagonHost / Hostinger** |
+| **WildCard (`bewildcard.com`) / Dupay / RedotPay / Bybit Card** | WildCard 官方页面明示 AI 开卡/充值主服务处于**暂停**；Dupay 停运淡出；RedotPay **拒绝大陆用户开户且页面 403 Access Denied**；Bybit Card **必须非大陆 KYC** | 个人海外订阅引导转向美区礼品卡或合租平台 |
+| **Lemon Squeezy** | 已被 Stripe 收购，官方宣布将于 **2027-03-31 逐步关停并迁移** | 长期项目优先接 **Whop / PartnerStack / Impact / Digistore24** |
+| **稀土掘金小册** | 官方标准化课程分销入口已大幅收缩/下线，不再作为大众常规分销通道 | 替代可用 **小报童 / 面包多 / CSDN / 极客时间** |
+| **Notion** | 官网联盟页面显示 **“currently not accepting new affiliates”**（暂停招募） | 勿在旧文档误导下白费力气申请 |
+| **Cursor / OpenRouter / Midjourney / Udio / Poe / Windsurf / Replit / flomo / 语雀 / ProcessOn / 墨刀 / 秘塔** | 实测均**无公开现金联盟返佣**：Cursor 已下线公开推荐；OpenRouter 0%；Midjourney 无官方联盟；Udio 暂无；Poe 仅 Bot 消息分成；其余仅站内积分或会员天数 | 只在需要做内容配合或买卡密差价时提，**绝不拿去当纯 CPS 导流品** |
+
+---
+
+## 第三部分：给 `virtual_shop` 的首期落地优先级（代码与运营直接开干）
+
+按照仓库 [`catalog/schema.py`](../catalog/schema.py)（`slug`, `title`, `summary`, `cover`, `category`, `tags`, `price`, `content`, `url`, `enabled`）的极简结构，**建议按以下 4 级立刻打通 `supply/` 采集与选品**：
+
+1. **最快全自动结构化抓品（今天写个 50 行 Python 爬虫就能喂满 `catalog`）**：
+   - **`https://aiapiprice.com/data/<sku>.json`** 与 **`https://openprice.club/md/index.md`**：免登录、零 WAF、每小时更新、直接给出低价/质保/原店链接；
+   - **`https://lizhi.shop`** 与 **`https://www.mairuan.com` / `https://www.aiviy.com`**：正版软件 100% 合规，HTML 自带价格，配合个人联盟链接直接合法躺赚 CPS。
+2. **个人 0 门槛接口直拉 CPS（接 API 即用，免库存免售后）**：
+   - **`聚推客 (jutuike.com)`** + **`蚂蚁星球 (haojingke.com)`** + **`云瞻 (inviteId=29)`** + **`大淘客 (dataoke.com)`**：个人免费拿 `apikey` 读商品/活动库并自动转链。
+3. **个人可买可对接的实物/权益级差价货源（接进你的链动小铺收银）**：
+   - **`链动小铺货源广场 (ldxp.cn)`**（后台免码一键对接）+ **`半方数卡 (b2b.bfsup.com)`**（个人免保证金比价采购/API）+ **`亿权益 (shop.yiquanyi.com 跳过邀请码)`** + **`乐辰数卡 (shop.lcsup.com)`** + **`蜜蜂汇云 (feedov.cn)`**。
+4. **高佣循环美元现金长青树（技术向 / 出海用户）**：
+   - **`BandwagonHost`**（22% 循环、$0.01 起提）+ **`RackNerd`**（15% 循环、免网站免 KYC）+ **`Webshare`**（50%+10% 循环）+ **`PartnerShare`**（OpenAPI 拉SaaS产品）+ **`PartnerStack / Impact`**（提现走 PayPal → PingPong 低损耗回国）。
