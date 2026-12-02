@@ -2,8 +2,9 @@
 """极简扁平单文档数据契约（零嵌套，跨品类通用）。"""
 from __future__ import annotations
 
+import math
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -11,7 +12,7 @@ _SLUG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class Item(BaseModel):
-    """通用扁平条目：缩略图用前 7 个字段，详情页多加 content 与 url。"""
+    """通用扁平条目：缩略图用核心字段，详情页附加 content 与 url。"""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -22,6 +23,13 @@ class Item(BaseModel):
     category: str = ""
     tags: list[str] = Field(default_factory=list)
     price: str = ""
+    price_value: Optional[float] = None
+    currency: str = ""
+    original_price: str = ""
+    source_id: str = ""
+    source_label: str = ""
+    rank_score: float = 0.0
+    updated_at: str = ""
     content: str = ""
     url: str = ""
     enabled: bool = True
@@ -42,10 +50,53 @@ class Item(BaseModel):
             raise ValueError("title 不能为空")
         return text
 
-    @field_validator("summary", "cover", "category", "price", "content", mode="before")
+    @field_validator(
+        "summary",
+        "category",
+        "price",
+        "original_price",
+        "source_id",
+        "source_label",
+        "updated_at",
+        "content",
+        mode="before",
+    )
     @classmethod
     def _strip_optional(cls, value: Any) -> str:
         return "" if value is None else str(value).strip()
+
+    @field_validator("currency", mode="before")
+    @classmethod
+    def _normalize_currency(cls, value: Any) -> str:
+        return "" if value is None else str(value).strip().upper()
+
+    @field_validator("cover", mode="before")
+    @classmethod
+    def _validate_cover(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if text and not text.lower().startswith(("http://", "https://", "/static/")):
+            raise ValueError("cover 仅允许 http://、https:// 或 /static/ 路径")
+        return text
+
+    @field_validator("price_value", mode="before")
+    @classmethod
+    def _validate_price_value(cls, value: Any) -> Optional[float]:
+        if value is None or value == "":
+            return None
+        num = float(value)
+        if not math.isfinite(num) or num < 0:
+            raise ValueError("price_value 必须是大于等于 0 的有限数值")
+        return num
+
+    @field_validator("rank_score", mode="before")
+    @classmethod
+    def _validate_rank_score(cls, value: Any) -> float:
+        if value is None or value == "":
+            return 0.0
+        num = float(value)
+        if not math.isfinite(num):
+            raise ValueError("rank_score 必须是有限数值")
+        return num
 
     @field_validator("tags", mode="before")
     @classmethod

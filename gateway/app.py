@@ -8,6 +8,7 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlencode
 
 import markdown
 import uvicorn
@@ -17,13 +18,19 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from catalog.store import ItemStore, ItemStoreProtocol, StoreError
+from catalog.store import (
+    ALLOWED_SORT_MODES,
+    ItemStore,
+    ItemStoreProtocol,
+    StoreError,
+)
 
 logger = logging.getLogger(__name__)
 
 _BASE_DIR = Path(__file__).resolve().parent
 _TEMPLATES_DIR = _BASE_DIR / "templates"
 _STATIC_DIR = _BASE_DIR / "static"
+_DEFAULT_PAGE_SIZE = 24
 
 _UNSAFE_HREF_RE = re.compile(
     r"""href\s*=\s*(["'])\s*(?:javascript|data|vbscript):[^"']*\1""",
@@ -45,6 +52,8 @@ def _sanitize_img_tag(match: re.Match[str]) -> str:
     cleaned_attrs = attrs.rstrip(" /")
     if "loading=" not in cleaned_attrs.lower():
         cleaned_attrs = f'{cleaned_attrs} loading="lazy"'
+    if src_val.lower().startswith(("http://", "https://")) and "referrerpolicy=" not in cleaned_attrs.lower():
+        cleaned_attrs = f'{cleaned_attrs} referrerpolicy="no-referrer"'
     return f"<img{cleaned_attrs} />"
 
 
@@ -65,6 +74,44 @@ def render_safe_markdown(text: str) -> Markup:
 def _cover_palette_index(slug: str) -> int:
     """根据 slug 稳定分配纯色封面配色索引（0~3）。"""
     return sum(ord(ch) for ch in (slug or "a")) % 4
+
+
+def build_index_url(
+    category: str = "",
+    q: str = "",
+    sort: str = "default",
+    page: int = 1,
+) -> str:
+    """拼接规范化的列表页查询 URL，自动省去空值和默认参数。"""
+    params: list[tuple[str, str]] = []
+    if category and category.strip():
+        params.append(("category", category.strip()))
+    if q and q.strip():
+        params.append(("q", q.strip()))
+    if sort and sort in ALLOWED_SORT_MODES and sort not in ("default", "recommended"):
+        params.append(("sort", sort))
+    if page and page > 1:
+        params.append(("page", str(page)))
+    return f"/?{urlencode(params)}" if params else "/"
+
+
+def build_page_numbers(current: int, total_pages: int) -> list[Optional[int]]:
+    """生成带省略号（None）的滑动分页页码列表。"""
+    if total_pages <= 1:
+        return [1]
+    if total_pages <= 7:
+        return list(range(1, total_pages + 1))
+
+    pages: list[Optional[int]] = [1]
+    left = max(2, current - 2)
+    right = min(total_pages - 1, current + 2)
+    if left > 2:
+        pages.append(None)
+    pages.extend(range(left, right + 1))
+    if right < total_pages - 1:
+        pages.append(None)
+    pages.append(total_pages)
+    return pages
 
 
 def create_app(store: Optional[ItemStoreProtocol] = None) -> FastAPI:
@@ -95,6 +142,7 @@ def create_app(store: Optional[ItemStoreProtocol] = None) -> FastAPI:
     templates.env.globals["site_title"] = site_title
     templates.env.globals["render_markdown"] = render_safe_markdown
     templates.env.globals["cover_palette_index"] = _cover_palette_index
+    templates.env.globals["build_index_url"] = build_index_url
 
     def _render_error(
         request: Request,
@@ -129,18 +177,47 @@ def create_app(store: Optional[ItemStoreProtocol] = None) -> FastAPI:
         )
 
     @app.get("/", response_class=HTMLResponse)
-    async def index_page(request: Request, category: str = "") -> HTMLResponse:
+    async def index_page(
+        request: Request,
+        category: str = "",
+        q: str = "",
+        sort: str = "default",
+        page: int = 1,
+    ) -> HTMLResponse:
         selected_category = category.strip()
-        categories = active_store.list_categories()
-        items = active_store.list_items(category=selected_category or None)
+        search_query = q.strip()[:100]
+        selected_sort = sort if sort in ALLOWED_SORT_MODES else "default"
+        if selected_sort == "recommended":
+            selected_sort = "default"
+        current_page = max(1, page)
+
+        category_counts = active_store.list_category_counts()
+        categories = [name for name, _ in category_counts]
+        total_all = sum(count for _, count in category_counts)
+        page_result = active_store.query_items(
+            category=selected_category or None,
+            q=search_query or None,
+            sort=selected_sort,
+            page=current_page,
+            page_size=_DEFAULT_PAGE_SIZE,
+        )
+        page_numbers = build_page_numbers(page_result.page, page_result.total_pages)
+
+        page_title = selected_category or (f"搜索：{search_query}" if search_query else "首页")
         return templates.TemplateResponse(
             request=request,
             name="index.html",
             context={
-                "page_title": selected_category or "首页",
+                "page_title": page_title,
                 "categories": categories,
+                "category_counts": category_counts,
+                "total_all": total_all,
                 "selected_category": selected_category,
-                "items": items,
+                "search_query": search_query,
+                "selected_sort": selected_sort,
+                "items": page_result.items,
+                "page_result": page_result,
+                "page_numbers": page_numbers,
             },
         )
 

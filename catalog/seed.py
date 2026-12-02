@@ -16,6 +16,9 @@ SAMPLE_ITEMS: list[Item] = [
         category="AI服务",
         tags=["自动交付", "个人独享", "月度"],
         price="¥38/月",
+        price_value=38.0,
+        currency="CNY",
+        source_id="seed",
         url="https://example.com/go/chatgpt-plus-solo",
         content=(
             "> **注意事项**：需自备可访问 OpenAI 的网络环境；首登后建议及时修改密码；30天内非违规原因异常可联系处理。\n\n"
@@ -40,6 +43,9 @@ SAMPLE_ITEMS: list[Item] = [
         category="电子书",
         tags=["PDF / EPUB", "含示例源码", "即下即看"],
         price="¥19.9",
+        price_value=19.9,
+        currency="CNY",
+        source_id="seed",
         url="https://example.com/go/python-clean-guide",
         content=(
             "> 包含 **PDF / EPUB** 双格式及配套示例源码，适合有基础 Python 语法的开发者阅读。\n\n"
@@ -75,6 +81,9 @@ SAMPLE_ITEMS: list[Item] = [
         category="在线工具",
         tags=["免费", "免登录", "浏览器直用"],
         price="免费",
+        price_value=0.0,
+        currency="CNY",
+        source_id="seed",
         url="https://example.com/go/json-format-tool",
         content=(
             "> 所有解析与对比都在本地浏览器完成，不会上传任何文本内容。\n\n"
@@ -103,6 +112,9 @@ SAMPLE_ITEMS: list[Item] = [
         category="小说",
         tags=["长篇完结", "精校排版", "多端阅读"],
         price="¥9.9 全集",
+        price_value=9.9,
+        currency="CNY",
+        source_id="seed",
         url="https://example.com/go/sci-fi-anthology",
         content=(
             "> 全本约 **18 万字**，包含 TXT 与 EPUB 两种精校排版格式，手机与电纸书均可直接阅读。\n\n"

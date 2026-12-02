@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
-"""MongoDB 极简条目仓储（同步 pymongo，异常显式 Fail-Closed）。"""
+"""MongoDB 极简条目仓储（同步 pymongo，支持分页/检索/真实币种分组排序，异常显式 Fail-Closed）。"""
 from __future__ import annotations
 
+import math
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Optional, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
-from pymongo import MongoClient
+from pymongo import MongoClient, ReplaceOne
 from pymongo.errors import PyMongoError
 
 from catalog.schema import Item, item_from_doc, item_to_doc
@@ -16,6 +18,10 @@ from core.config_loader import get_config
 DEFAULT_MONGO_URI = "mongodb://127.0.0.1:27017"
 DEFAULT_MONGO_DB = "virtual_shop"
 DEFAULT_MONGO_COLLECTION = "products"
+
+ALLOWED_SORT_MODES: tuple[str, ...] = ("default", "recommended", "price_asc", "price_desc")
+_BULK_BATCH_SIZE = 500
+_MAX_PAGE_SIZE = 60
 
 
 class StoreError(RuntimeError):
@@ -31,12 +37,33 @@ class MongoConfig:
     collection: str
 
 
+@dataclass(frozen=True)
+class CatalogPage:
+    """分页查询结果。"""
+
+    items: list[Item]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
 class ItemStoreProtocol(Protocol):
     """仓储抽象接口，便于网关测试与实现解耦。"""
 
     def ping(self) -> None: ...
     def list_items(self, category: Optional[str] = None) -> list[Item]: ...
     def list_categories(self) -> list[str]: ...
+    def list_category_counts(self) -> list[tuple[str, int]]: ...
+    def query_items(
+        self,
+        *,
+        category: Optional[str] = None,
+        q: Optional[str] = None,
+        sort: str = "default",
+        page: int = 1,
+        page_size: int = 24,
+    ) -> CatalogPage: ...
     def get_by_slug(self, slug: str) -> Optional[Item]: ...
 
 
@@ -77,6 +104,35 @@ def resolve_mongo_config() -> MongoConfig:
     return MongoConfig(uri=uri, db=db, collection=collection)
 
 
+def build_search_query(category: Optional[str] = None, q: Optional[str] = None) -> dict[str, Any]:
+    """构建带分类过滤与多词正则检索的 MongoDB 查询条件。"""
+    query: dict[str, Any] = {"enabled": True}
+    if category and category.strip():
+        query["category"] = category.strip()
+
+    cleaned_q = (q or "").strip()[:100]
+    if cleaned_q:
+        tokens = [tok for tok in cleaned_q.split() if tok][:5]
+        token_clauses = []
+        for tok in tokens:
+            pattern = re.escape(tok)
+            regex_cond = {"$regex": pattern, "$options": "i"}
+            token_clauses.append({
+                "$or": [
+                    {"title": regex_cond},
+                    {"summary": regex_cond},
+                    {"category": regex_cond},
+                    {"tags": regex_cond},
+                    {"source_label": regex_cond},
+                ]
+            })
+        if len(token_clauses) == 1:
+            query.update(token_clauses[0])
+        elif token_clauses:
+            query["$and"] = token_clauses
+    return query
+
+
 class ItemStore:
     """基于 pymongo 的单集合扁平仓储。"""
 
@@ -86,7 +142,7 @@ class ItemStore:
             self.config.uri,
             serverSelectionTimeoutMS=3000,
             connectTimeoutMS=3000,
-            socketTimeoutMS=5000,
+            socketTimeoutMS=10000,
         )
         self._db = self._client[self.config.db]
         self._collection = self._db[self.config.collection]
@@ -99,32 +155,129 @@ class ItemStore:
             raise StoreError(f"MongoDB ping failed ({mask_mongo_uri(self.config.uri)}): {exc}") from exc
 
     def ensure_indexes(self) -> None:
-        """创建 slug 唯一索引；失败抛出 StoreError。"""
+        """创建 slug 唯一索引及前后台查询复合索引；失败抛出 StoreError。"""
         try:
             self._collection.create_index("slug", unique=True)
+            self._collection.create_index([("enabled", 1), ("rank_score", -1), ("slug", 1)])
+            self._collection.create_index([("enabled", 1), ("category", 1), ("rank_score", -1), ("slug", 1)])
+            self._collection.create_index([("enabled", 1), ("currency", 1), ("price_value", 1), ("slug", 1)])
+            self._collection.create_index([("enabled", 1), ("category", 1), ("currency", 1), ("price_value", 1), ("slug", 1)])
+            self._collection.create_index([("source_id", 1), ("enabled", 1)])
         except PyMongoError as exc:
             raise StoreError(f"MongoDB ensure_indexes failed: {exc}") from exc
 
     def list_items(self, category: Optional[str] = None) -> list[Item]:
-        """查询已上架列表，投影去掉 content 正文。"""
+        """查询已上架列表（保留向后兼容接口），按轮循权重排序。"""
         query: dict[str, Any] = {"enabled": True}
         if category and category.strip():
             query["category"] = category.strip()
 
         try:
-            cursor = self._collection.find(query, {"content": 0})
+            cursor = self._collection.find(query, {"content": 0}).sort([("rank_score", -1), ("slug", 1)])
             return [item_from_doc(doc) for doc in cursor]
         except PyMongoError as exc:
             raise StoreError(f"MongoDB list_items failed: {exc}") from exc
 
     def list_categories(self) -> list[str]:
-        """获取已上架条目的去重分类列表。"""
+        """获取已上架条目的去重分类列表（按商品数客观降序）。"""
+        return [cat for cat, _ in self.list_category_counts()]
+
+    def list_category_counts(self) -> list[tuple[str, int]]:
+        """聚合统计各已上架分类的商品数量（按实际在架数量降序，同数按名称排序）。"""
         try:
-            raw_categories = self._collection.distinct("category", {"enabled": True})
-            cleaned = {str(c).strip() for c in raw_categories if c and str(c).strip()}
-            return sorted(cleaned)
+            rows = self._collection.aggregate([
+                {"$match": {"enabled": True, "category": {"$nin": ["", None]}}},
+                {"$group": {"_id": "$category", "count": {"$sum": 1}}},
+            ])
+            counts: list[tuple[str, int]] = []
+            for row in rows:
+                name = str(row.get("_id") or "").strip()
+                count = int(row.get("count") or 0)
+                if name and count > 0:
+                    counts.append((name, count))
+            counts.sort(key=lambda pair: (-pair[1], pair[0]))
+            return counts
         except PyMongoError as exc:
-            raise StoreError(f"MongoDB list_categories failed: {exc}") from exc
+            raise StoreError(f"MongoDB list_category_counts failed: {exc}") from exc
+
+    def query_items(
+        self,
+        *,
+        category: Optional[str] = None,
+        q: Optional[str] = None,
+        sort: str = "default",
+        page: int = 1,
+        page_size: int = 24,
+    ) -> CatalogPage:
+        """按分类、关键词与真实原币种分组价格分页查询已上架商品（无 content 正文）。"""
+        safe_page_size = min(max(1, int(page_size)), _MAX_PAGE_SIZE)
+        safe_page = max(1, int(page))
+        safe_sort = sort if sort in ALLOWED_SORT_MODES else "default"
+        if safe_sort == "recommended":
+            safe_sort = "default"
+        query = build_search_query(category=category, q=q)
+
+        try:
+            total = int(self._collection.count_documents(query))
+            total_pages = max(1, math.ceil(total / safe_page_size)) if total > 0 else 1
+            if total > 0:
+                safe_page = min(safe_page, total_pages)
+            else:
+                safe_page = 1
+            skip = (safe_page - 1) * safe_page_size
+
+            if total == 0:
+                docs: list[dict[str, Any]] = []
+            elif safe_sort in ("price_asc", "price_desc"):
+                price_dir = 1 if safe_sort == "price_asc" else -1
+                # 不捏造跨币种汇率，按真实币种分组后按数值排序；缺失价格统一沉底
+                pipeline = [
+                    {"$match": query},
+                    {
+                        "$addFields": {
+                            "_price_missing": {
+                                "$cond": [
+                                    {"$in": [{"$type": "$price_value"}, ["double", "int", "long", "decimal"]]},
+                                    0,
+                                    1,
+                                ]
+                            },
+                            "_cur_rank": {
+                                "$switch": {
+                                    "branches": [
+                                        {"case": {"$in": ["$currency", ["CNY", "RMB", ""]]}, "then": 0},
+                                        {"case": {"$eq": ["$currency", "USD"]}, "then": 1},
+                                        {"case": {"$eq": ["$currency", "EUR"]}, "then": 2},
+                                        {"case": {"$eq": ["$currency", "GBP"]}, "then": 3},
+                                    ],
+                                    "default": 4,
+                                }
+                            },
+                        }
+                    },
+                    {"$sort": {"_price_missing": 1, "_cur_rank": 1, "currency": 1, "price_value": price_dir, "slug": 1}},
+                    {"$skip": skip},
+                    {"$limit": safe_page_size},
+                    {"$project": {"content": 0, "_price_missing": 0, "_cur_rank": 0}},
+                ]
+                docs = list(self._collection.aggregate(pipeline))
+            else:
+                docs = list(
+                    self._collection.find(query, {"content": 0})
+                    .sort([("rank_score", -1), ("slug", 1)])
+                    .skip(skip)
+                    .limit(safe_page_size)
+                )
+
+            return CatalogPage(
+                items=[item_from_doc(doc) for doc in docs],
+                total=total,
+                page=safe_page,
+                page_size=safe_page_size,
+                total_pages=total_pages,
+            )
+        except PyMongoError as exc:
+            raise StoreError(f"MongoDB query_items failed: {exc}") from exc
 
     def get_by_slug(self, slug: str) -> Optional[Item]:
         """按 slug 查询完整已上架文档（含 content）。"""
@@ -141,20 +294,37 @@ class ItemStore:
 
     def upsert_items(self, items: list[Item]) -> int:
         """按 slug 幂等写入文档，返回写入数量。"""
+        upserted, _ = self.bulk_upsert_items(items, deactivate_missing=False)
+        return upserted
+
+    def bulk_upsert_items(
+        self,
+        items: list[Item],
+        *,
+        deactivate_missing: bool = False,
+    ) -> tuple[int, int]:
+        """按 slug 批量幂等写入；deactivate_missing=True 时下线不在本次集合中的旧商品。"""
         if not items:
-            return 0
+            return (0, 0)
         try:
-            count = 0
-            for item in items:
-                self._collection.replace_one(
-                    {"slug": item.slug},
-                    item_to_doc(item),
-                    upsert=True,
+            deduped: dict[str, Item] = {item.slug: item for item in items}
+            ops = [
+                ReplaceOne({"slug": item.slug}, item_to_doc(item), upsert=True)
+                for item in deduped.values()
+            ]
+            for idx in range(0, len(ops), _BULK_BATCH_SIZE):
+                self._collection.bulk_write(ops[idx : idx + _BULK_BATCH_SIZE], ordered=False)
+
+            deactivated = 0
+            if deactivate_missing:
+                res = self._collection.update_many(
+                    {"slug": {"$nin": list(deduped.keys())}, "enabled": True},
+                    {"$set": {"enabled": False}},
                 )
-                count += 1
-            return count
+                deactivated = int(res.modified_count)
+            return (len(deduped), deactivated)
         except PyMongoError as exc:
-            raise StoreError(f"MongoDB upsert_items failed: {exc}") from exc
+            raise StoreError(f"MongoDB bulk_upsert_items failed: {exc}") from exc
 
     def clear_collection(self) -> int:
         """清空当前集合中的全部文档（仅用于显式 --reset 重置测试数据）。"""

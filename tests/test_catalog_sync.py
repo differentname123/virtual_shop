@@ -1,0 +1,166 @@
+# -*- coding: utf-8 -*-
+"""Layer 2 catalog/sync 离线回归测试：通用契约 1:1 映射、原币种保留、无特殊处理、等权轮循与架构边界。"""
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+from catalog.sync import (
+    build_catalog_items,
+    format_authentic_original_price,
+    format_authentic_price,
+    is_offer_eligible,
+)
+from supply.schema import SupplyOffer
+
+
+def _make_offer(**overrides) -> SupplyOffer:
+    base = {
+        "source_id": "openprice",
+        "external_id": "item-1",
+        "title": "ChatGPT Plus 月卡",
+        "fetched_at": "2026-12-02T01:00:00+00:00",
+        "summary": "月卡官方代充",
+        "category": "ai_subscription",
+        "price": 29.0,
+        "currency": "CNY",
+        "price_text": "¥29",
+        "billing_cycle": "monthly",
+        "in_stock": True,
+        "delivery_mode": "auto_api",
+        "monetization_mode": "radar_reference",
+        "compliance_zone": "isolated_grey",
+        "url": "https://example.com/offer/1",
+        "warranty": "未标注",
+        "tags": ["status:in", "ChatGPT"],
+        "specs": {"sku": "gpt-plus", "duration": "30d"},
+        "active": True,
+    }
+    base.update(overrides)
+    return SupplyOffer(**base)
+
+
+def test_authentic_currency_and_unit_formatting() -> None:
+    assert format_authentic_price(_make_offer(price=29.0, currency="CNY", billing_cycle="monthly", price_text="¥29")) == "¥29/月"
+    assert format_authentic_price(_make_offer(price=19.99, currency="USD", billing_cycle="monthly", price_text="$19.99")) == "$19.99/月"
+    assert format_authentic_price(_make_offer(price=0.0081, currency="USD", billing_cycle="", price_text="$0.0081")) == "$0.0081"
+    assert format_authentic_price(_make_offer(price=2.0, currency="USD", billing_cycle="", price_text="$2/GB")) == "$2/GB"
+    assert format_authentic_price(_make_offer(price=2.0, currency="CNY", billing_cycle="", price_text="¥2/百万tokens")) == "¥2/百万tokens"
+    assert format_authentic_price(_make_offer(price=130.0, price_max=5000.0, currency="INR", billing_cycle="", price_text="130")) == "INR 130 起"
+    assert format_authentic_price(_make_offer(price=0.0, currency="USD", billing_cycle="monthly", price_text="$0/mo")) == "$0/mo"
+    assert format_authentic_price(_make_offer(price=0.0, currency="CNY", billing_cycle="", price_text="")) == "免费"
+
+    assert format_authentic_original_price(_make_offer(price=29.0, original_price=59.0, currency="CNY", billing_cycle="monthly")) == "¥59/月"
+    assert format_authentic_original_price(_make_offer(price=29.0, original_price=20.0, currency="CNY")) == ""
+
+
+def test_universal_eligibility_and_strict_1to1_preservation() -> None:
+    assert is_offer_eligible(_make_offer()) is True
+    assert is_offer_eligible(_make_offer(in_stock=False)) is False
+    assert is_offer_eligible(_make_offer(active=False)) is False
+    assert is_offer_eligible(_make_offer(price=None)) is False
+    assert is_offer_eligible(_make_offer(url="")) is False
+
+    # 同名不同价/不同 external_id 的报价严格 1:1 保留，绝不猜测合并（例如 claude max ¥9.5 与 ¥2100）
+    offers = [
+        _make_offer(
+            external_id="cm-low",
+            source_id="aiapiprice",
+            title="claude max",
+            price=9.5,
+            warranty="这是一个非常长的免责声明段落，不应该出现在商品短标签中" * 2,
+        ),
+        _make_offer(
+            external_id="cm-high",
+            source_id="aiapiprice",
+            title="claude max",
+            price=2100.0,
+            warranty="",
+        ),
+    ]
+    items = build_catalog_items(offers, source_display_names={"aiapiprice": "别买贵 (aiapiprice.com)"})
+    assert len(items) == 2
+
+    # 长段落与内部术语绝不污染 tags 或生成空洞套话
+    for item in items:
+        assert all(len(t) <= 12 for t in item.tags)
+        assert "质保说明" not in item.content or "免责声明" in item.content
+        assert "参考汇率" not in item.content
+        assert "平台风控" not in item.content
+        for tok in ("isolated_grey", "compliant", "auto_api", "cps_redirect", "status:in", "ai_subscription"):
+            assert tok not in item.content
+            assert tok not in " ".join(item.tags)
+
+
+def test_detail_markdown_and_specs_fallback_passthrough() -> None:
+    rich_offer = _make_offer(
+        external_id="rich-1",
+        detail_markdown="#### 注意事项\n> 需要海外原生网络，拍后不退款\n\n- 支持网页端与客户端",
+        specs={"duration": "30d"},
+    )
+    specs_only_offer = _make_offer(
+        external_id="spec-1",
+        detail_markdown="",
+        specs={"model_count": 26, "domain": "relay.example"},
+    )
+    items = build_catalog_items([rich_offer, specs_only_offer], source_display_names={"openprice": "OpenPrice"})
+    by_title = {i.slug.split("-")[-1]: i for i in items}
+    assert len(by_title) == 2
+
+    rich_item = next(i for i in items if "注意事项" in i.content)
+    assert "### 原始商品详情与说明" in rich_item.content
+    assert "需要海外原生网络，拍后不退款" in rich_item.content
+
+    spec_item = next(i for i in items if "附带参数" in i.content)
+    assert "| model_count | 26 |" in spec_item.content
+    assert "| domain | relay.example |" in spec_item.content
+
+
+def test_equal_weight_round_robin_ranking() -> None:
+    offers = [
+        _make_offer(external_id=f"a-{idx}", source_id="big_source", title=f"Big {idx}", price=float(idx + 1))
+        for idx in range(50)
+    ]
+    offers.append(
+        _make_offer(
+            external_id="b-0",
+            source_id="small_source",
+            title="Small 1",
+            category="esim_travel",
+            price=5.0,
+            currency="USD",
+        )
+    )
+    items = build_catalog_items(
+        offers,
+        source_display_names={"big_source": "大源", "small_source": "小源"},
+    )
+    assert len(items) == 51
+    # 每个源第 0 条 rank_score 均为 0.0，因此小源第 0 条必在前 2 位
+    top2_sources = {item.source_id for item in items[:2]}
+    assert top2_sources == {"big_source", "small_source"}
+
+
+def test_layer_architecture_import_boundaries() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+
+    def _collect_imports(directory: Path) -> set[str]:
+        roots: set[str] = set()
+        for py_file in directory.rglob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        roots.add(alias.name.split(".")[0])
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    roots.add(node.module.split(".")[0])
+        return roots
+
+    gateway_imports = _collect_imports(repo_root / "gateway")
+    assert "supply" not in gateway_imports
+    assert "tools" not in gateway_imports
+
+    catalog_imports = _collect_imports(repo_root / "catalog")
+    assert "gateway" not in catalog_imports
+    assert "telemetry" not in catalog_imports
+    assert "tools" not in catalog_imports

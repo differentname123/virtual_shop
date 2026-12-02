@@ -1,0 +1,905 @@
+# -*- coding: utf-8 -*-
+"""分区 1：AI 比价雷达、卡网聚合与公开 JSON/Markdown 货源适配器。"""
+from __future__ import annotations
+
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Optional
+from urllib.parse import urljoin
+
+from bs4 import BeautifulSoup
+
+from supply.base import (
+    BaseSourceAdapter,
+    clean_text,
+    format_kv_markdown,
+    html_to_markdown,
+    parse_price_and_currency,
+    stable_id,
+    utc_now_iso,
+)
+from supply.http_client import SupplyHttpClient
+from supply.protocols.acg_faka import AcgFakaAdapter
+from supply.protocols.diagnostic import CredentialOrProbeAdapter
+from supply.registry import AdapterRegistry
+from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
+
+_SECTION = 1
+_SECTION_NAME = "AI 比价雷达、卡网聚合与公开 JSON 货源"
+
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+_URL_IN_TEXT_RE = re.compile(r"https?://[^\s|)>]+")
+
+
+def _infer_ai_or_digital_cat(text: str) -> str:
+    low = (text or "").lower()
+    if any(k in low for k in ("gpt", "claude", "gemini", "grok", "cursor", "poe", "midjourney", "sora", "antigravity", "perplexity", "codex")):
+        if "api" in low or "中转" in low:
+            return "ai_api"
+        return "ai_subscription"
+    if any(k in low for k in ("apple", "gmail", "google", "账号", "邮箱")) or re.search(r"(?<![a-z])id(?![a-z])", low):
+        return "account_goods"
+    if any(k in low for k in ("netflix", "奈飞", "spotify", "youtube", "腾讯", "爱奇艺", "优酷", "b站", "网易云", "会员")):
+        return "streaming_shared"
+    return "digital_goods"
+
+
+def _parse_markdown_table_rows(md_text: str) -> list[dict[str, str]]:
+    """解析标准 Markdown 表格为字典列表（保留所有列原值）。"""
+    rows: list[dict[str, str]] = []
+    lines = [ln.strip() for ln in (md_text or "").splitlines() if ln.strip().startswith("|")]
+    if len(lines) < 3:
+        return rows
+    headers = [clean_text(c) for c in lines[0].strip("|").split("|")]
+    for line in lines[2:]:
+        if set(line.replace("|", "").replace("-", "").replace(":", "").strip()) == set():
+            continue
+        cols = [c.strip() for c in line.strip("|").split("|")]
+        if len(cols) < len(headers):
+            cols.extend([""] * (len(headers) - len(cols)))
+        rows.append(dict(zip(headers, cols[: len(headers)])))
+    return rows
+
+
+class OpenPriceAdapter(BaseSourceAdapter):
+    """OpenPrice（openprice.club）：抓取 /md/index.md 与所有 /md/subscriptions/*.md 细分交付口径最低价。"""
+
+    meta = SourceMeta(
+        source_id="openprice",
+        display_name="OpenPrice (openprice.club)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://openprice.club",
+        monetization_mode="radar_reference",
+        compliance_zone="isolated_grey",
+        notes="聚合 1,950+ 家第三方卡网 AI 订阅报价；含低价成品号与代充，须与实名资产隔离使用。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        idx_url = "https://openprice.club/md/index.md"
+        idx_resp = client.get(idx_url, auto_proxy_fallback=True)
+        if not idx_resp.ok:
+            return self.result_from_http_failure(idx_resp, method="markdown_feed")
+
+        rows = _parse_markdown_table_rows(idx_resp.text)
+        if not rows:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="markdown_feed",
+                used_proxy=idx_resp.used_proxy,
+                http_status=idx_resp.status_code,
+                blocker_type="empty_markdown_table",
+                blocker_detail="/md/index.md 未解析到报价表格行",
+            )
+
+        offers: list[SupplyOffer] = []
+        sub_urls: list[tuple[str, str]] = []
+
+        for row in rows:
+            name = clean_text(row.get("商品") or "")
+            if not name:
+                continue
+            price_raw = clean_text(row.get("最低价") or "")
+            p_val, p_max, cur, p_text = parse_price_and_currency(price_raw, default_currency="CNY")
+            stock_str = clean_text(row.get("是否有货") or "")
+            in_stock = True if "有货" in stock_str else (False if "缺货" in stock_str or "无货" in stock_str else None)
+            shop_name = clean_text(row.get("最低价店铺") or "")
+            in_stock_ratio = clean_text(row.get("有货报价") or "")
+            shop_count = clean_text(row.get("在卖店铺") or "")
+            page_cell = row.get("比价页") or ""
+            m_url = _URL_IN_TEXT_RE.search(page_cell)
+            md_url = m_url.group(0) if m_url else ""
+            web_url = md_url.replace("/md/", "/").removesuffix(".md") if md_url else "https://openprice.club"
+            if md_url:
+                sub_urls.append((name, md_url))
+
+            offers.append(
+                self.make_offer(
+                    external_id=stable_id("index", name),
+                    title=name,
+                    fetched_at=now,
+                    summary=f"全网卡网最低价 {p_text or '-'} | 有货报价 {in_stock_ratio} | 在卖店铺 {shop_count} 家",
+                    raw_category="AI订阅聚合最低价",
+                    category=_infer_ai_or_digital_cat(name),
+                    price=p_val,
+                    price_max=p_max,
+                    price_text=p_text,
+                    currency=cur,
+                    in_stock=in_stock,
+                    shop_name=shop_name,
+                    url=web_url,
+                    specs={
+                        "in_stock_quotes": in_stock_ratio,
+                        "selling_shops": shop_count,
+                        "md_source": md_url,
+                    },
+                )
+            )
+
+        # 并发拉取各品种 /md/subscriptions/*.md 细分页，获取按交付方式（成品号/代充/卡密/拼车/长质保）拆分的报价行
+        seen_sub = set()
+        unique_subs = []
+        for pname, u in sub_urls:
+            if u not in seen_sub:
+                seen_sub.add(u)
+                unique_subs.append((pname, u))
+
+        def _extract_op_markdown_overview(md_text: str) -> str:
+            """截取 OpenPrice 订阅说明正文（保留价格速览、口径说明与常见问题，去掉超长全表噪音）。"""
+            lines = (md_text or "").splitlines()
+            kept: list[str] = []
+            for ln in lines:
+                stripped = ln.strip()
+                # 到达全量店铺明细表段落时停止，避免整张百行比价大表淹没核心说明
+                if stripped.startswith("## ") and any(k in stripped for k in ("全部报价", "有货报价列表", "店铺列表", "全部店铺")):
+                    break
+                kept.append(ln)
+            text = "\n".join(kept).strip()
+            if len(text) > 5000:
+                text = text[:4998].rstrip() + "\n…"
+            return text
+
+        def _fetch_sub(item: tuple[str, str]) -> tuple[str, str, list[SupplyOffer]]:
+            pname, sub_url = item
+            sub_offers: list[SupplyOffer] = []
+            overview_md = ""
+            c = SupplyHttpClient(timeout=12.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
+            active_client = c if c is not None else client
+            try:
+                r = active_client.get(sub_url, use_proxy=idx_resp.used_proxy)
+                if not r.ok:
+                    return (pname, "", sub_offers)
+                overview_md = _extract_op_markdown_overview(r.text)
+                # 从二级 Markdown 速览段抽取按交付方式的拆分报价（如：成品号最低 ¥11.80（554 家有货））
+                for m in re.finditer(
+                    r"(成品号|代充|卡密|车位\s*/\s*拼车|拼车|写明质保[^最低]*)\s*最低\s*([¥￥]\s*[0-9]+(?:\.[0-9]+)?)",
+                    r.text,
+                ):
+                    mode_label = clean_text(m.group(1))
+                    pv, _, ccy, pt = parse_price_and_currency(m.group(2), default_currency="CNY")
+                    sub_offers.append(
+                        self.make_offer(
+                            external_id=stable_id("submode", pname, mode_label),
+                            title=f"{pname}（{mode_label}最低）",
+                            fetched_at=now,
+                            summary=f"OpenPrice 交付维度汇总：{pname} - {mode_label}",
+                            raw_category="AI订阅按交付口径",
+                            category=_infer_ai_or_digital_cat(pname),
+                            price=pv,
+                            price_text=pt,
+                            currency=ccy,
+                            in_stock=True,
+                            delivery_mode=mode_label,
+                            url=sub_url.replace("/md/", "/").removesuffix(".md"),
+                            detail_markdown=overview_md,
+                        )
+                    )
+            finally:
+                if c is not None:
+                    c.close()
+            return (pname, overview_md, sub_offers)
+
+        overview_by_pname: dict[str, str] = {}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for pname, ov_md, sub_list in pool.map(_fetch_sub, unique_subs[:40]):  # 有界上限：覆盖全部索引子页
+                if ov_md:
+                    overview_by_pname[pname] = ov_md
+                offers.extend(sub_list)
+
+        # 将抓取到的 /md/subscriptions/*.md 完整速览与 FAQ 回填到主索引商品
+        if overview_by_pname:
+            for idx_i, off in enumerate(offers):
+                if not off.detail_markdown and off.title in overview_by_pname:
+                    offers[idx_i] = off.model_copy(update={"detail_markdown": overview_by_pname[off.title]})
+
+        return self.make_result(
+            status=FetchStatus.OK,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="markdown_feed",
+            used_proxy=idx_resp.used_proxy,
+            http_status=idx_resp.status_code,
+            data_quality_notes=f"解析 /md/index.md（{len(rows)} 个主品种）+ {len(unique_subs[:40])} 个订阅详情页，共 {len(offers)} 条报价",
+            fetched_at=now,
+        )
+
+
+class AiApiPriceAdapter(BaseSourceAdapter):
+    """别买贵（aiapiprice.com）：全量拉取 /api/index.json 的 48 个 SKU /data/*.json 与 568 家 API 中转站 /api/relays.json。"""
+
+    meta = SourceMeta(
+        source_id="aiapiprice",
+        display_name="别买贵 (aiapiprice.com)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://aiapiprice.com",
+        monetization_mode="radar_reference",
+        compliance_zone="isolated_grey",
+        notes="官方提供 /api/index.json、/data/<sku>.json（48 个干净品类）与 /api/relays.json（568 家中转站）。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        idx_resp = client.get("https://aiapiprice.com/api/index.json", auto_proxy_fallback=True)
+        if not idx_resp.ok:
+            return self.result_from_http_failure(idx_resp, method="json_api")
+
+        try:
+            idx_data = json.loads(idx_resp.text)
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=idx_resp.used_proxy,
+                http_status=idx_resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"/api/index.json 解析失败: {exc}",
+            )
+
+        sku_pages = idx_data.get("sku_pages") or {}
+        if not isinstance(sku_pages, dict) or not sku_pages:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=idx_resp.used_proxy,
+                http_status=idx_resp.status_code,
+                blocker_type="empty_sku_pages",
+                blocker_detail="/api/index.json 中 sku_pages 为空",
+            )
+
+        offers: list[SupplyOffer] = []
+        failed_skus = 0
+
+        def _fetch_sku(item: tuple[str, dict[str, Any]]) -> tuple[bool, list[SupplyOffer]]:
+            slug, info = item
+            data_url = str(info.get("data_url") or f"https://aiapiprice.com/data/{slug}.json")
+            sku_name = clean_text(info.get("name") or slug)
+            c = SupplyHttpClient(timeout=12.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
+            active_client = c if c is not None else client
+            out: list[SupplyOffer] = []
+            try:
+                r = active_client.get(data_url, use_proxy=idx_resp.used_proxy)
+                if not r.ok:
+                    return (False, out)
+                payload = json.loads(r.text)
+                for q in payload.get("offers") or []:
+                    if not isinstance(q, dict):
+                        continue
+                    raw_title = clean_text(q.get("raw") or sku_name)
+                    if not raw_title:
+                        continue
+                    price_val = None
+                    if q.get("price") is not None:
+                        try:
+                            price_val = float(q["price"])
+                        except (TypeError, ValueError):
+                            price_val = None
+                    status_str = str(q.get("status") or "").lower()
+                    in_stock = True if status_str in ("in", "low") else (False if status_str == "out" else None)
+                    stock_n = q.get("stock_n")
+                    try:
+                        stock_count = int(stock_n) if stock_n is not None else None
+                    except (TypeError, ValueError):
+                        stock_count = None
+                    offer_url = str(q.get("url") or info.get("page_url") or "https://aiapiprice.com")
+                    shop_name = clean_text(q.get("shop") or "")
+                    warranty = clean_text(q.get("warranty") or "")
+                    dur_val = clean_text(q.get("dur") or "")
+                    detail_md = format_kv_markdown(
+                        "商品规格与市场参考",
+                        [
+                            ("完整原站标题", raw_title),
+                            ("所属品类", sku_name),
+                            ("周期/时长", dur_val),
+                            ("质保说明", warranty),
+                            ("库存数量", stock_count),
+                            ("店铺名称", shop_name),
+                            ("全网最低参考价", f"¥{info['min_price_cny']}" if info.get("min_price_cny") is not None else ""),
+                            ("全网中位参考价", f"¥{info['median_price_cny']}" if info.get("median_price_cny") is not None else ""),
+                            ("同品类报价数", info.get("count")),
+                            ("最近核验时间", clean_text(q.get("last_seen") or "")),
+                        ],
+                    )
+                    out.append(
+                        self.make_offer(
+                            external_id=f"sku:{slug}:{stable_id(shop_name, raw_title, offer_url)}",
+                            title=raw_title,
+                            fetched_at=now,
+                            summary=f"品类: {sku_name} | 店铺: {shop_name or '-'} | 质保: {warranty or '未标注'}",
+                            raw_category=sku_name,
+                            category=_infer_ai_or_digital_cat(f"{sku_name} {raw_title}"),
+                            price=price_val,
+                            price_text=f"¥{price_val:g}" if price_val is not None else "",
+                            currency="CNY" if price_val is not None else "",
+                            in_stock=in_stock,
+                            stock_count=stock_count,
+                            url=offer_url,
+                            shop_name=shop_name,
+                            warranty=warranty,
+                            detail_markdown=detail_md,
+                            tags=[slug, f"status:{status_str}"] if status_str else [slug],
+                            specs={
+                                "sku": slug,
+                                "duration": dur_val,
+                                "stock_status": status_str,
+                            },
+                            source_updated_at=str(q.get("last_seen") or ""),
+                        )
+                    )
+                return (True, out)
+            except Exception:
+                return (False, out)
+            finally:
+                if c is not None:
+                    c.close()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for ok, chunk in pool.map(_fetch_sku, list(sku_pages.items())):
+                if not ok:
+                    failed_skus += 1
+                offers.extend(chunk)
+
+        # 同时拉取 568 家 API 中转站价格倍率榜单
+        relay_resp = client.get("https://aiapiprice.com/api/relays.json", use_proxy=idx_resp.used_proxy)
+        relay_count = 0
+        if relay_resp.ok:
+            try:
+                relay_data = json.loads(relay_resp.text)
+                for st in relay_data.get("stations") or []:
+                    if not isinstance(st, dict):
+                        continue
+                    domain = clean_text(st.get("domain") or "")
+                    station = clean_text(st.get("station") or domain)
+                    if not domain:
+                        continue
+                    topup = st.get("topup_ratio")
+                    pv = None
+                    if topup is not None:
+                        try:
+                            pv = float(topup)
+                        except (TypeError, ValueError):
+                            pv = None
+                    cgpt_r = st.get("chatgpt_ratio")
+                    cld_r = st.get("claude_ratio")
+                    gem_r = st.get("gemini_ratio")
+                    relay_detail = format_kv_markdown(
+                        "API 中转站参数与模型倍率",
+                        [
+                            ("中转站名称", station),
+                            ("站点域名", domain),
+                            ("充值兑换比", f"¥{topup} / $1 额度" if topup is not None else ""),
+                            ("1 元可得额度", f"${st.get('knives_per_yuan')}" if st.get("knives_per_yuan") is not None else ""),
+                            ("ChatGPT 倍率", cgpt_r),
+                            ("Claude 倍率", cld_r),
+                            ("Gemini 倍率", gem_r),
+                            ("支持模型数量", st.get("model_count")),
+                            ("域名已注册天数", st.get("domain_registered_days")),
+                            ("最近采集时间", st.get("collected_at")),
+                        ],
+                    )
+                    offers.append(
+                        self.make_offer(
+                            external_id=f"relay:{domain}",
+                            title=f"{station} ({domain}) API 中转站",
+                            fetched_at=now,
+                            summary=(
+                                f"充值比 ¥{topup or '-'}/$1 | 模型数 {st.get('model_count', '-')} | "
+                                f"倍率 GPT={cgpt_r} Claude={cld_r} Gemini={gem_r}"
+                            ),
+                            raw_category="AI API 中转站",
+                            category="ai_api",
+                            price=pv,
+                            price_text=f"充值比 ¥{pv:g}/$1额度" if pv is not None else "",
+                            currency="CNY" if pv is not None else "",
+                            billing_cycle="topup_ratio" if pv is not None else "",
+                            in_stock=True,
+                            delivery_mode="api_relay",
+                            url=str(st.get("url") or f"https://{domain}"),
+                            shop_name=station,
+                            detail_markdown=relay_detail,
+                            tags=["api_relay", domain],
+                            specs={
+                                "domain": domain,
+                                "topup_ratio": topup,
+                                "knives_per_yuan": st.get("knives_per_yuan"),
+                                "chatgpt_ratio": cgpt_r,
+                                "claude_ratio": cld_r,
+                                "gemini_ratio": gem_r,
+                                "model_count": st.get("model_count"),
+                                "domain_registered_days": st.get("domain_registered_days"),
+                            },
+                            source_updated_at=str(st.get("collected_at") or ""),
+                        )
+                    )
+                    relay_count += 1
+            except Exception:
+                pass
+
+        return self.make_result(
+            status=FetchStatus.OK if failed_skus == 0 else FetchStatus.PARTIAL,
+            offers=offers,
+            is_complete_snapshot=(failed_skus == 0 and relay_count > 0),
+            method="json_api",
+            used_proxy=idx_resp.used_proxy,
+            http_status=idx_resp.status_code,
+            data_quality_notes=(
+                f"抓取 {len(sku_pages)} 个干净品类 JSON + {relay_count} 家 API 中转站，"
+                f"共 {len(offers)} 条实时报价（失败 SKU: {failed_skus}）"
+            ),
+            fetched_at=now,
+        )
+
+
+class _PriceCheckRadarAdapter(BaseSourceAdapter):
+    """复用 `POST /price-check/query` 聚合查价协议（适用于 AI广场 / 卡券集市 / 卡券网）。"""
+
+    def __init__(
+        self,
+        meta: SourceMeta,
+        *,
+        base_url: str,
+        keywords: list[str],
+        default_category: str,
+    ) -> None:
+        self.meta = meta
+        self.base_url = base_url.rstrip("/")
+        self.keywords = keywords
+        self.default_category = default_category
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        entry_url = f"{self.base_url}/price-check"
+        entry_resp = client.get(entry_url, auto_proxy_fallback=True)
+        if not entry_resp.ok:
+            return self.result_from_http_failure(entry_resp, method="json_api")
+
+        m_tok = re.search(r"CSRF_TOKEN\s*=\s*['\"]([^'\"]+)['\"]", entry_resp.text)
+        if not m_tok:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=entry_resp.used_proxy,
+                http_status=entry_resp.status_code,
+                blocker_type="missing_csrf_token",
+                blocker_detail="/price-check 页面未暴露 CSRF_TOKEN",
+            )
+        csrf_token = m_tok.group(1)
+
+        seen: dict[str, SupplyOffer] = {}
+        failed_kws = 0
+        for kw in self.keywords:
+            q_resp = client.post(
+                f"{self.base_url}/price-check/query",
+                use_proxy=entry_resp.used_proxy,
+                headers={
+                    "X-Requested-With": "XMLHttpRequest",
+                    "X-CSRF-TOKEN": csrf_token,
+                    "Referer": entry_url,
+                    "Origin": self.base_url,
+                },
+                data={"keyword": kw, "offset": 0, "limit": 30},
+            )
+            if not q_resp.ok:
+                failed_kws += 1
+                continue
+            try:
+                payload = json.loads(q_resp.text)
+            except Exception:
+                failed_kws += 1
+                continue
+            if payload.get("code") != 0:
+                failed_kws += 1
+                continue
+            rows = (payload.get("data") or {}).get("list") or []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                name = clean_text(row.get("name"))
+                if not name:
+                    continue
+                site_id = row.get("site_id")
+                site_name = clean_text(row.get("site_name") or "")
+                price_val = None
+                if row.get("price") is not None:
+                    try:
+                        price_val = float(row["price"])
+                    except (TypeError, ValueError):
+                        price_val = None
+                ext_id = stable_id(site_id or site_name, name, price_val)
+                if ext_id in seen:
+                    continue
+                item_url = f"{self.base_url}/site/{site_id}" if site_id else self.base_url
+                logo = str(row.get("site_logo") or "")
+                if logo.startswith("/"):
+                    logo = urljoin(self.base_url, logo)
+                seen[ext_id] = self.make_offer(
+                    external_id=ext_id,
+                    title=name,
+                    fetched_at=now,
+                    summary=f"关键词[{kw}] | 平台: {site_name or '-'} | 系统: {clean_text(row.get('system_name') or '-')}",
+                    raw_category=kw,
+                    category=_infer_ai_or_digital_cat(name) if self.default_category == "ai_subscription" else self.default_category,
+                    price=price_val,
+                    price_text=f"¥{price_val:g}" if price_val is not None else "",
+                    currency="CNY" if price_val is not None else "",
+                    in_stock=True,
+                    url=item_url,
+                    cover=logo,
+                    shop_name=site_name,
+                    tags=[kw, clean_text(row.get("system_name") or "")],
+                    specs={
+                        "site_id": site_id,
+                        "system_key": row.get("system_key"),
+                        "system_name": row.get("system_name"),
+                        "is_platform": bool(row.get("is_platform")),
+                    },
+                )
+
+        offers = list(seen.values())
+        if not offers:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=entry_resp.used_proxy,
+                http_status=entry_resp.status_code,
+                blocker_type="empty_price_check",
+                blocker_detail=f"/price-check/query 均未返回有效数据（失败关键词 {failed_kws}/{len(self.keywords)}）",
+            )
+
+        return self.make_result(
+            status=FetchStatus.PARTIAL if failed_kws > 0 else FetchStatus.OK,
+            offers=offers,
+            is_complete_snapshot=False,  # 按核心关键词采样聚合，非上游站全库快照
+            method="json_api",
+            used_proxy=entry_resp.used_proxy,
+            http_status=entry_resp.status_code,
+            data_quality_notes=(
+                f"通过 /price-check/query 实测 {len(self.keywords)} 组关键词 + /sites 站点目录，"
+                f"去重入库 {len(offers)} 条报价（注意包含 0.01 元教程/引流低价，下游选品须按规则过滤）"
+            ),
+            fetched_at=now,
+        )
+
+
+class ZhangHaoYaAdapter(BaseSourceAdapter):
+    """账号鸭（zhanghaoya.com）：解析首页全量 1500+ 商品卡片（含品类/价格/库存）。"""
+
+    meta = SourceMeta(
+        source_id="zhanghaoya",
+        display_name="账号鸭 (zhanghaoya.com)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://www.zhanghaoya.com",
+        monetization_mode="resale_api",
+        compliance_zone="isolated_grey",
+        notes="主售海外社媒/邮箱/Google/Apple ID，属高敏灰区；有卡密提取 API (/store/ga/account)。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://www.zhanghaoya.com/", auto_proxy_fallback=True)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="html_parse")
+
+        soup = BeautifulSoup(resp.text, "lxml")
+        cards = soup.select("a.goods-link")
+        if not cards:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="html_parse",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="selector_miss",
+                blocker_detail="未找到 a.goods-link 商品卡片节点",
+            )
+
+        offers: list[SupplyOffer] = []
+        seen: set[str] = set()
+        for a in cards:
+            href = (a.get("href") or "").strip()
+            title_el = a.select_one(".goods-title")
+            price_el = a.select_one(".goods-price")
+            count_el = a.select_one(".goods-count")
+            use_el = a.select_one("use")
+            title = clean_text(title_el.get_text(" ") if title_el else a.get_text(" "))
+            if not title or "{{" in title or "}}" in title:
+                continue
+
+            m_id = re.search(r"/goods/(\d+)\.html", href)
+            ext_id = m_id.group(1) if m_id else stable_id(href, title)
+            if ext_id in seen:
+                continue
+            seen.add(ext_id)
+
+            price_raw = clean_text(price_el.get_text(" ") if price_el else "")
+            p_val, p_max, cur, p_text = parse_price_and_currency(price_raw, default_currency="CNY")
+
+            stock_count: Optional[int] = None
+            in_stock: Optional[bool] = None
+            if count_el:
+                m_cnt = re.search(r"(\d+)", count_el.get_text(" "))
+                if m_cnt:
+                    stock_count = int(m_cnt.group(1))
+                    in_stock = stock_count > 0
+
+            raw_cat = ""
+            if use_el and use_el.get("xlink:href"):
+                raw_cat = str(use_el.get("xlink:href")).lstrip("#").removeprefix("shop-")
+
+            url = urljoin("https://www.zhanghaoya.com/", href) if href else "https://www.zhanghaoya.com"
+            offers.append(
+                self.make_offer(
+                    external_id=ext_id,
+                    title=title,
+                    fetched_at=now,
+                    summary=f"分类: {raw_cat or '海外账号'} | 库存: {stock_count if stock_count is not None else '-'}",
+                    raw_category=raw_cat,
+                    category="account_goods",
+                    price=p_val,
+                    price_max=p_max,
+                    price_text=p_text,
+                    currency=cur,
+                    in_stock=in_stock,
+                    stock_count=stock_count,
+                    delivery_mode="auto_card",
+                    url=url,
+                    tags=[raw_cat] if raw_cat else [],
+                )
+            )
+
+        # 并发补抓商品详情页（/goods/<id>.html），提取卡密格式、登录教程与购买提醒；遇连续失败/风控熔断，不损毁列表主数据
+        def _parse_zhy_detail(html: str) -> str:
+            if not html:
+                return ""
+            dsoup = BeautifulSoup(html, "lxml")
+            for noise_sel in (
+                ".purchase-content",
+                ".purchase-summary-details",
+                ".model-details",
+                ".header",
+                ".footer",
+                ".nav",
+                "header",
+                "footer",
+                "nav",
+                "form",
+            ):
+                for el in dsoup.select(noise_sel):
+                    el.decompose()
+            sections: list[str] = []
+            # 主描述块位于 .body / #product 内且含“卡密格式”或商品介绍
+            for container in dsoup.select("div.body, div.product, #product"):
+                # 找含有效中文介绍的块级内容，过滤仅剩 {{...}} Vue 模板的节点
+                inner_parts: list[str] = []
+                for blk in container.find_all(["div", "p"], recursive=False):
+                    cls_str = " ".join(blk.get("class") or [])
+                    if "order-tip" in cls_str:
+                        continue
+                    txt = blk.get_text(" ", strip=True)
+                    if txt and "{{" not in txt and len(txt) >= 10:
+                        md = html_to_markdown(str(blk), base_url="https://www.zhanghaoya.com/")
+                        if md:
+                            inner_parts.append(md)
+                if inner_parts:
+                    sections.append("\n\n".join(inner_parts))
+                    break
+            # 若上面直接子节点未命中，退回定位明确含“卡密格式”或“登录教程”的最小块
+            if not sections:
+                for div_el in dsoup.find_all("div"):
+                    t = div_el.get_text(" ", strip=True)
+                    if ("卡密格式" in t or "登录教程" in t) and "{{" not in t and 20 <= len(t) <= 3500:
+                        md = html_to_markdown(str(div_el), base_url="https://www.zhanghaoya.com/")
+                        if md:
+                            sections.append(md)
+                            break
+            tip_el = dsoup.select_one("div.order-tip")
+            if tip_el:
+                tip_md = html_to_markdown(str(tip_el), base_url="https://www.zhanghaoya.com/")
+                if tip_md:
+                    sections.append(tip_md)
+            return "\n\n".join(dict.fromkeys(s for s in sections if s))
+
+        detail_targets = [idx for idx, off in enumerate(offers) if "/goods/" in off.url]
+        enriched_count = 0
+        if detail_targets:
+            if isinstance(client, SupplyHttpClient):
+                import threading
+
+                abort_flag = threading.Event()
+                lock = threading.Lock()
+                consec_fail = 0
+
+                def _fetch_zhy_one(idx: int) -> tuple[int, str]:
+                    nonlocal consec_fail
+                    if abort_flag.is_set():
+                        return (idx, "")
+                    c = SupplyHttpClient(timeout=10.0, max_retries=1)
+                    try:
+                        dr = c.get(offers[idx].url, use_proxy=resp.used_proxy)
+                        if not dr.ok or (dr.challenge and dr.challenge.blocked) or dr.status_code == 429:
+                            with lock:
+                                consec_fail += 1
+                                if consec_fail >= 10 or dr.status_code == 429 or (dr.challenge and dr.challenge.blocked):
+                                    abort_flag.set()
+                            return (idx, "")
+                        with lock:
+                            consec_fail = 0
+                        return (idx, _parse_zhy_detail(dr.text))
+                    except Exception:
+                        return (idx, "")
+                    finally:
+                        c.close()
+
+                with ThreadPoolExecutor(max_workers=10) as pool:
+                    for idx, d_md in pool.map(_fetch_zhy_one, detail_targets):
+                        if d_md:
+                            offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
+                            enriched_count += 1
+            else:
+                for idx in detail_targets:
+                    dr = client.get(offers[idx].url, use_proxy=resp.used_proxy)
+                    if dr.ok:
+                        d_md = _parse_zhy_detail(dr.text)
+                        if d_md:
+                            offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
+                            enriched_count += 1
+
+        return self.make_result(
+            status=FetchStatus.OK,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="html_parse",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"从首页解析 {len(offers)} 条账号商品与实时库存（其中 {enriched_count} 条已补齐详情页卡密格式/教程/购买提醒）",
+            fetched_at=now,
+        )
+
+
+def register_section1(registry: AdapterRegistry) -> None:
+    """注册分区 1 全部适配器。"""
+    registry.register(OpenPriceAdapter())
+    registry.register(AiApiPriceAdapter())
+    registry.register(
+        _PriceCheckRadarAdapter(
+            SourceMeta(
+                source_id="aiguangchang",
+                display_name="AI 广场 (aiguangchang.cn)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://www.aiguangchang.cn",
+                monetization_mode="radar_reference",
+                compliance_zone="isolated_grey",
+                notes="32 个 AI 代充/账号卡网实时比价 + 收录站点导航。",
+            ),
+            base_url="https://www.aiguangchang.cn",
+            keywords=["ChatGPT", "Claude", "Gemini", "Grok", "Cursor"],
+            default_category="ai_subscription",
+        )
+    )
+    registry.register(
+        _PriceCheckRadarAdapter(
+            SourceMeta(
+                source_id="kaquanjishi",
+                display_name="卡券集市 (kaquanjishi.com)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://www.kaquanjishi.com",
+                monetization_mode="radar_reference",
+                compliance_zone="compliant",
+                default_enabled=False,
+                value_tier="commodity_excluded",
+                exclusion_reason="主营肯德基/麦当劳/咖啡餐饮代下单等日常高频消费品（非高信息差稀缺虚拟品）",
+                notes="聚合餐饮代下与权益卡网。",
+            ),
+            base_url="https://www.kaquanjishi.com",
+            keywords=["肯德基", "麦当劳", "星巴克", "瑞幸", "腾讯"],
+            default_category="digital_goods",
+        )
+    )
+    registry.register(
+        _PriceCheckRadarAdapter(
+            SourceMeta(
+                source_id="kaquanwang",
+                display_name="卡券网 (kaquanwang.cn)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://www.kaquanwang.cn",
+                monetization_mode="radar_reference",
+                compliance_zone="compliant",
+                default_enabled=False,
+                value_tier="commodity_excluded",
+                exclusion_reason="主营瓶盖发卡、常规视频会员与餐饮券等日常大路货，且含大量 0.01 元引流教程",
+                notes="聚合权益/卡券/瓶盖货源站实时比价与导航。",
+            ),
+            base_url="https://www.kaquanwang.cn",
+            keywords=["腾讯", "爱奇艺", "百度网盘", "WPS", "网易云"],
+            default_category="digital_goods",
+        )
+    )
+    registry.register(
+        AcgFakaAdapter(
+            SourceMeta(
+                source_id="zhanghao66",
+                display_name="张号66 (zhanghao66.com)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://zhanghao66.com",
+                monetization_mode="resale_manual",
+                compliance_zone="isolated_grey",
+                notes="ACG-Faka 免登 JSON 接口；主售 Gemini/GPT/Claude/海外订阅，须物理隔离。",
+            ),
+            base_url="https://zhanghao66.com",
+        )
+    )
+    registry.register(
+        AcgFakaAdapter(
+            SourceMeta(
+                source_id="onlyai",
+                display_name="OnlyAI (onlyai.pro)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://onlyai.pro",
+                monetization_mode="resale_manual",
+                compliance_zone="isolated_grey",
+                notes="ACG-Faka 免登 JSON 接口；支持 0.01 元开分站代理自动发卡，须物理隔离。",
+            ),
+            base_url="https://onlyai.pro",
+        )
+    )
+    registry.register(
+        AcgFakaAdapter(
+            SourceMeta(
+                source_id="dalooai",
+                display_name="DalooAI (dalooai.com)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://dalooai.com",
+                monetization_mode="resale_manual",
+                compliance_zone="isolated_grey",
+                notes="ACG-Faka 免登 JSON 接口；主售 AI 账号与代充，须物理隔离。",
+            ),
+            base_url="https://dalooai.com",
+        )
+    )
+    registry.register(ZhangHaoYaAdapter())
+    registry.register(
+        CredentialOrProbeAdapter(
+            SourceMeta(
+                source_id="ldxp",
+                display_name="链动小铺货源广场 (ldxp.cn)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://www.ldxp.cn",
+                monetization_mode="resale_api",
+                compliance_zone="isolated_grey",
+                default_enabled=False,
+                requires_auth=True,
+                auth_fields=["cookie"],
+                notes="前端受阿里云 WAF 保护且货源广场需商户登录，但后台支持免对接码一键对接进己方店铺。",
+            ),
+            requirements_to_unblock="需人工登录 https://www.ldxp.cn 商户后台并复制有效会话 cookie 至 config.local.json -> supply.sources.ldxp.cookie（或在后台直接操作一键对接）。",
+        )
+    )

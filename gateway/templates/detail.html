@@ -6,6 +6,12 @@
 <a class="back-link" href="/">← 返回列表</a>
 
 <section class="panel">
+  {% if item.cover %}
+  <div class="detail-cover-wrap">
+    <img src="{{ item.cover }}" alt="{{ item.title }}" referrerpolicy="no-referrer" onerror="this.parentElement.style.display='none';">
+  </div>
+  {% endif %}
+
   {% if item.category or item.tags %}
   <div class="tags" style="margin-bottom: 10px;">
     {% if item.category %}
@@ -21,12 +27,25 @@
   {% if item.summary %}
   <p class="detail-sub">{{ item.summary }}</p>
   {% endif %}
+  {% if item.source_label or item.updated_at %}
+  <div class="detail-meta">
+    {% if item.source_label %}
+    <span>渠道：{{ item.source_label }}</span>
+    {% endif %}
+    {% if item.updated_at %}
+    <span>采集日期：{{ item.updated_at[:10] }}</span>
+    {% endif %}
+  </div>
+  {% endif %}
 
   {% if item.price or item.url %}
   <div class="detail-action-row">
-    <div>
+    <div class="price-group">
       {% if item.price %}
       <span class="price" style="font-size: 24px;">{{ item.price }}</span>
+      {% endif %}
+      {% if item.original_price %}
+      <span class="price-orig" style="font-size: 14px;">{{ item.original_price }}</span>
       {% endif %}
     </div>
 

@@ -207,3 +207,28 @@
    - **`链动小铺货源广场 (ldxp.cn)`**（后台免码一键对接）+ **`半方数卡 (b2b.bfsup.com)`**（个人免保证金比价采购/API）+ **`亿权益 (shop.yiquanyi.com 跳过邀请码)`** + **`乐辰数卡 (shop.lcsup.com)`** + **`蜜蜂汇云 (feedov.cn)`**。
 4. **高佣循环美元现金长青树（技术向 / 出海用户）**：
    - **`BandwagonHost`**（22% 循环、$0.01 起提）+ **`RackNerd`**（15% 循环、免网站免 KYC）+ **`Webshare`**（50%+10% 循环）+ **`PartnerShare`**（OpenAPI 拉SaaS产品）+ **`PartnerStack / Impact`**（提现走 PayPal → PingPong 低损耗回国）。
+
+---
+
+## 第四部分：2026-12-02 适配器实采接口与风控边界实证补录
+
+> 对应已落地的统一适配器框架 [`supply/`](./) 与全量采集报告 [`supply/SOURCE_INGESTION_REPORT.md`](./SOURCE_INGESTION_REPORT.md)，以下为本次 199 个数据源实跑后回写的精确技术实证：
+
+1. **新确认可直接免登结构化拉取的高价值接口**：
+   - **`aiapiprice.com`**：除 `/data/<sku>.json` 外，`/api/index.json` 索引全部 48 个 SKU，`/api/relays.json` 结构化公开 568 家 API 中转站的真实 `topup_ratio`（充值比）与三大家模型倍率。
+   - **`aiguangchang.cn` / `kaquanjishi.com` / `kaquanwang.cn`**：三站共用 `POST /price-check/query` 聚合比价接口（需携带首页 `CSRF_TOKEN`、Session Cookie 及 `Referer: <base>/price-check`）。
+   - **`resellready.co` & `systemdigitalstudio.com`**：支持 Shopify 标准 `/products.json` + `/cart.js`（须携带 `Cookie: cart_currency=USD; localization=US` 防止代理 IP 触发本地化币种换算失真）。
+   - **`nf.video`（银河录像局）& `cn.goingbus.com`（环球巴士）**：`nf.video/8081/api/applets/goods/get/homePage` 与 `categoryGoods` 公开返回全量 SKU（注意必须携带 `Accept: application/json`，否则 Spring Boot 默认返回 XML；`price` 字段以人民币**分**为单位需除以 100）；`cn.goingbus.com/api/product/platforms/best/seller` 公开返回热销车位价格。
+   - **`airalo.com` / `eldorado.gg` / `bwh81.net` / `gogetssl.com` / `z2u.com`**：`airalo.com/api/v2/countries` 公开返回各国 eSIM 套餐、`eldorado.gg/api/flexibleOffers` 公开返回游戏账号与点卡报价、`bwh81.net/cart.php`、`gogetssl.com/dv-ssl/` 等均免登直接解析价格。
+   - **`5sim.net` & `grizzlysms.com` 币种实证**：两站公开 `getPrices` / `/v1/guest/prices` 返回的数值单位经对照网页与单价核算确认为 **USD（美元）** 而非 RUB。
+   - **`vast.ai` / `runpod.io` / `vultr.com` / `porkbun.com` / `bitrefill.com` / `plati.io` / `driffle.com`**：均已通过官方公开 JSON / GraphQL / `__NEXT_DATA__` 稳定入库。
+2. **高竞争力选品分层与反爬/证书边界（严格 Fail-Closed 不绕过）**：
+   - **选品分层（`value_tier`）**：已在适配器层区分 `core_high_value` 与 `commodity_excluded`（日常餐饮外卖、话费油卡、淘宝/京东/拼多多大路货电商返利及普通商超卡默认跳过），并通过 `supply/quality_filter.py` 自动过滤引流 `¥0.01` 教程、未渲染模板与无价条目。
+   - **SSL 证书异常**：`www.feedov.cn`（证书已过期）、`ofcard.com` / `www.ofcard.com`（证书域名不匹配）、`www.laohugua.com`（SSL 验证异常）。
+   - **子域 vs 根域差异**：`www.catfk.com` DNS 失败，但根域 `https://catfk.com` HTTP 200 可达。
+   - **人机校验 / JS 挑战拦截（不破解不绕过）**：`apsgo.com`（SHA-256 工作量证明 PoW）、`edu.csdn.net`（HTTP 521 JS WAF）、`coding.imooc.com` / `gaoding.com`（混淆 JS 挑战）、以及 `racknerd` / `dmit` / `contabo` / `namecheap` / `namesilo` / `iproyal` / `saily` / `sms_man` / `fanatical` / `gamivo` / `kinguin` / `appsumo` / `creativemarket` / `artlist` / `canva` / `ui8` / `warriorplus` / `gamma` / `tensorart` / `adobe` / `shutterstock` / `fiverr` 等（Cloudflare / 403 / CAPTCHA）。
+   - **HTTP 451 / 405 / 断连**：`time.geekbang.org/serv/v3/product/list` 返回 `451`、`www.fulu.com` 返回 `405`、`boundlessplr.com` 服务端断连、`freemius.com` 返回 `520`。
+3. **统一适配器按源调度入口**：
+   - 运行 `python -m supply.cli list` 查看全部 199 个适配器与状态；
+   - 运行 `python -m supply.cli fetch --all` 默认仅拉取高竞争力核心源（`core_high_value`），或用 `--sources <id1,id2>` / `--section <1-7>` 按需拉取；
+   - 运行 `python -m supply.cli enable/disable <source_id>` 灵活控制默认启停。

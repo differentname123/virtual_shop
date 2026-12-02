@@ -7,6 +7,22 @@
     "db": "virtual_shop",
     "collection": "products"
   },
+  "supply": {
+    "sources": {
+      "jutuike": {
+        "enabled": true,
+        "api_key": ""
+      },
+      "haojingke": {
+        "enabled": true,
+        "api_key": ""
+      },
+      "ldxp": {
+        "enabled": false,
+        "cookie": ""
+      }
+    }
+  },
   "cloud_ai": {
     "api_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
     "api_keys": [],

@@ -1,0 +1,334 @@
+# -*- coding: utf-8 -*-
+"""Layer 1 (supply) 统一数据契约：数据源元信息、标准归一化商品报价、抓取结果与运行状态。"""
+from __future__ import annotations
+
+import re
+from enum import Enum
+from typing import Any, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+_SOURCE_ID_RE = re.compile(r"^[a-z0-9_]+$")
+
+ALLOWED_CATEGORIES = frozenset({
+    "ai_subscription",
+    "ai_api",
+    "software",
+    "digital_goods",
+    "account_goods",
+    "streaming_shared",
+    "vps_cloud",
+    "domain_ssl",
+    "proxy_ip",
+    "sms_verify",
+    "esim_travel",
+    "gpu_compute",
+    "plr_assets",
+    "game_giftcard",
+    "cps_promo",
+    "knowledge_course",
+    "api_tool",
+    "other",
+})
+
+ALLOWED_MONETIZATION_MODES = frozenset({
+    "cps_affiliate",
+    "resale_api",
+    "resale_manual",
+    "radar_reference",
+    "buyout_plr",
+    "tool_backend",
+    "mixed",
+})
+
+ALLOWED_COMPLIANCE_ZONES = frozenset({
+    "compliant",
+    "isolated_grey",
+})
+
+ALLOWED_VALUE_TIERS = frozenset({
+    "core_high_value",
+    "commodity_excluded",
+})
+
+
+class FetchStatus(str, Enum):
+    """单个数据源采集/探测结果状态（显式 Fail-Closed 语义）。"""
+
+    OK = "ok"
+    PARTIAL = "partial"
+    AUTH_REQUIRED = "auth_required"
+    CHALLENGE_BLOCKED = "challenge_blocked"
+    NO_PUBLIC_CATALOG = "no_public_catalog"
+    UNREACHABLE = "unreachable"
+    DISABLED = "disabled"
+    ERROR = "error"
+
+
+class SourceMeta(BaseModel):
+    """上游数据源静态元信息（每个适配器唯一注册）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    source_id: str
+    display_name: str
+    section: int = Field(ge=1, le=7)
+    section_name: str
+    homepage: str
+    monetization_mode: str = "mixed"
+    compliance_zone: str = "compliant"
+    default_enabled: bool = True
+    value_tier: str = "core_high_value"
+    exclusion_reason: str = ""
+    requires_proxy: bool = False
+    requires_auth: bool = False
+    auth_fields: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+    @field_validator("value_tier", mode="before")
+    @classmethod
+    def _validate_value_tier(cls, value: Any) -> str:
+        text = "core_high_value" if value is None or not str(value).strip() else str(value).strip()
+        if text not in ALLOWED_VALUE_TIERS:
+            raise ValueError(f"不支持的 value_tier: {text}")
+        return text
+
+    @field_validator("source_id", mode="before")
+    @classmethod
+    def _validate_source_id(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if not text or not _SOURCE_ID_RE.match(text):
+            raise ValueError("source_id 仅允许小写字母、数字和下划线，且不能为空")
+        return text
+
+    @field_validator("monetization_mode", mode="before")
+    @classmethod
+    def _validate_monetization_mode(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if text not in ALLOWED_MONETIZATION_MODES:
+            raise ValueError(f"不支持的 monetization_mode: {text}")
+        return text
+
+    @field_validator("compliance_zone", mode="before")
+    @classmethod
+    def _validate_compliance_zone(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if text not in ALLOWED_COMPLIANCE_ZONES:
+            raise ValueError(f"不支持的 compliance_zone: {text}")
+        return text
+
+    @field_validator("homepage", mode="before")
+    @classmethod
+    def _validate_homepage(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if not text.startswith(("http://", "https://")):
+            raise ValueError("homepage 必须以 http:// 或 https:// 开头")
+        return text
+
+
+class SupplyOffer(BaseModel):
+    """跨数据源归一化上游报价模型（严禁捏造缺失字段，缺失保持 None 或空串）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    source_id: str
+    external_id: str
+    title: str
+    fetched_at: str
+
+    summary: str = ""
+    raw_category: str = ""
+    category: str = "other"
+
+    price: Optional[float] = None
+    price_max: Optional[float] = None
+    price_text: str = ""
+    currency: str = ""
+    original_price: Optional[float] = None
+    billing_cycle: str = ""
+
+    in_stock: Optional[bool] = None
+    stock_count: Optional[int] = None
+    delivery_mode: str = ""
+    monetization_mode: str = ""
+    compliance_zone: str = "compliant"
+
+    url: str = ""
+    cover: str = ""
+    shop_name: str = ""
+    warranty: str = ""
+    detail_markdown: str = ""
+    tags: list[str] = Field(default_factory=list)
+    specs: dict[str, Any] = Field(default_factory=dict)
+    source_updated_at: str = ""
+    active: bool = True
+
+    @field_validator("source_id", mode="before")
+    @classmethod
+    def _validate_source_id(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if not text or not _SOURCE_ID_RE.match(text):
+            raise ValueError("source_id 仅允许小写字母、数字和下划线")
+        return text
+
+    @field_validator("external_id", "title", "fetched_at", mode="before")
+    @classmethod
+    def _require_non_empty(cls, value: Any, info: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if not text:
+            raise ValueError(f"{info.field_name} 不能为空")
+        return text
+
+    @field_validator(
+        "summary",
+        "raw_category",
+        "price_text",
+        "currency",
+        "billing_cycle",
+        "delivery_mode",
+        "monetization_mode",
+        "cover",
+        "shop_name",
+        "warranty",
+        "source_updated_at",
+        mode="before",
+    )
+    @classmethod
+    def _strip_optional(cls, value: Any) -> str:
+        return "" if value is None else str(value).strip()
+
+    @field_validator("detail_markdown", mode="before")
+    @classmethod
+    def _clean_detail_markdown(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if len(text) > 16000:
+            return text[:15999].rstrip() + "…"
+        return text
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def _validate_category(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if not text:
+            return "other"
+        if text not in ALLOWED_CATEGORIES:
+            raise ValueError(f"不支持的 category: {text}")
+        return text
+
+    @field_validator("compliance_zone", mode="before")
+    @classmethod
+    def _validate_compliance(cls, value: Any) -> str:
+        text = "compliant" if value is None or not str(value).strip() else str(value).strip()
+        if text not in ALLOWED_COMPLIANCE_ZONES:
+            raise ValueError(f"不支持的 compliance_zone: {text}")
+        return text
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _validate_url(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if text and not text.startswith(("http://", "https://")):
+            raise ValueError("url 必须以 http:// 或 https:// 开头")
+        return text
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _clean_tags(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("tags 必须是列表")
+        seen: set[str] = set()
+        out: list[str] = []
+        for item in value:
+            s = str(item).strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+        return out
+
+
+class SourceFetchResult(BaseModel):
+    """适配器单次执行返回结果。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    meta: SourceMeta
+    status: FetchStatus
+    offers: list[SupplyOffer] = Field(default_factory=list)
+    filtered_out_count: int = 0
+    is_complete_snapshot: bool = False
+    method: str = ""
+    used_proxy: bool = False
+    http_status: Optional[int] = None
+    duration_ms: int = 0
+    blocker_type: str = ""
+    blocker_detail: str = ""
+    requirements_to_unblock: str = ""
+    data_quality_notes: str = ""
+    fetched_at: str = ""
+
+
+class SourceStatusRecord(BaseModel):
+    """写入 MongoDB `supply_sources` 的单源状态与数据质量摘要（不含全量 offers 数组）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    source_id: str
+    display_name: str
+    section: int
+    section_name: str
+    homepage: str
+    monetization_mode: str
+    compliance_zone: str
+    default_enabled: bool
+    enabled_effective: bool
+    value_tier: str = "core_high_value"
+    exclusion_reason: str = ""
+    requires_proxy: bool
+    requires_auth: bool
+    auth_fields: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+    status: FetchStatus
+    method: str = ""
+    used_proxy: bool = False
+    http_status: Optional[int] = None
+    duration_ms: int = 0
+    is_complete_snapshot: bool = False
+
+    fetched_count: int = 0
+    filtered_out_count: int = 0
+    upserted_count: int = 0
+    deactivated_count: int = 0
+    active_db_count: int = 0
+
+    sample_titles: list[str] = Field(default_factory=list)
+    sample_offers: list[dict[str, Any]] = Field(default_factory=list)
+    price_range_summary: str = ""
+    currencies: list[str] = Field(default_factory=list)
+    categories_found: list[str] = Field(default_factory=list)
+    fields_coverage: dict[str, float] = Field(default_factory=dict)
+
+    blocker_type: str = ""
+    blocker_detail: str = ""
+    requirements_to_unblock: str = ""
+    data_quality_notes: str = ""
+    fetched_at: str = ""
+
+
+class RunSummary(BaseModel):
+    """单次批量采集任务审计记录（写入 `supply_runs`）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    run_id: str
+    started_at: str
+    finished_at: str
+    duration_ms: int
+    dry_run: bool = False
+    total_selected: int = 0
+    counts_by_status: dict[str, int] = Field(default_factory=dict)
+    total_fetched_offers: int = 0
+    total_upserted_offers: int = 0
+    source_ids: list[str] = Field(default_factory=list)
