@@ -182,6 +182,23 @@ class ItemStore:
         """获取已上架条目的去重分类列表（按商品数客观降序）。"""
         return [cat for cat, _ in self.list_category_counts()]
 
+    def list_sitemap_entries(self, *, limit: int = 5000) -> list[tuple[str, str]]:
+        """轻量读取用于 /sitemap.xml 的 (slug, updated_at) 列表。"""
+        cap = min(max(1, int(limit)), 10000)
+        try:
+            cursor = (
+                self._collection.find({"enabled": True}, {"_id": 0, "slug": 1, "updated_at": 1})
+                .sort([("rank_score", -1), ("slug", 1)])
+                .limit(cap)
+            )
+            return [
+                (str(d["slug"]), str(d.get("updated_at") or ""))
+                for d in cursor
+                if d.get("slug")
+            ]
+        except PyMongoError as exc:
+            raise StoreError(f"MongoDB list_sitemap_entries failed: {exc}") from exc
+
     def list_category_counts(self) -> list[tuple[str, int]]:
         """聚合统计各已上架分类的商品数量（按实际在架数量降序，同数按名称排序）。"""
         try:

@@ -13,13 +13,14 @@ from supply.base import (
     clean_text,
     format_kv_markdown,
     html_to_markdown,
+    infer_digital_category,
     parse_price_and_currency,
     stable_id,
     utc_now_iso,
 )
 from supply.http_client import HttpResponse, SupplyHttpClient
 from supply.protocols.diagnostic import CredentialOrProbeAdapter
-from supply.protocols.html_catalog import PricingPageAdapter
+from supply.protocols.html_catalog import PricingPageAdapter, extract_nuxt_data, resolve_nuxt_ref
 from supply.registry import AdapterRegistry
 from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
 
@@ -743,6 +744,369 @@ def _fetch_openai_compat_models(adapter: BaseSourceAdapter, client: SupplyHttpCl
     )
 
 
+class OpenRouterAdapter(BaseSourceAdapter):
+    """OpenRouter：通过免登 `/api/v1/models` 纯 JSON 接口拉取全球主流 LLM 公开标价基准。"""
+
+    meta = SourceMeta(
+        source_id="openrouter",
+        display_name="OpenRouter (openrouter.ai)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://openrouter.ai/models",
+        monetization_mode="tool_backend",
+        compliance_zone="compliant",
+        requires_proxy=True,
+        notes="全球最大 LLM 路由聚合，/api/v1/models 公开全量模型按百万 Token 美元官方计价基准，兼容 OpenAI API。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://openrouter.ai/api/v1/models", use_proxy=True, timeout=20.0)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="json_api")
+        try:
+            models = json.loads(resp.text).get("data") or []
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"OpenRouter /api/v1/models 解析失败: {exc}",
+            )
+
+        priority_prefixes = ("openai/", "anthropic/", "google/", "deepseek/", "x-ai/", "qwen/", "meta-llama/", "mistralai/")
+        priced_rows: list[tuple[int, str, dict[str, Any], float, float]] = []
+        for m in models:
+            if not isinstance(m, dict) or not m.get("id"):
+                continue
+            mid = str(m["id"]).strip()
+            pricing = m.get("pricing") if isinstance(m.get("pricing"), dict) else {}
+            try:
+                p_in = float(pricing.get("prompt") or 0) * 1_000_000.0
+                p_out = float(pricing.get("completion") or 0) * 1_000_000.0
+            except (TypeError, ValueError):
+                continue
+            # 跳过免费测试与负数占位，保留真实计费模型入库参与跨源费率对标
+            if p_in <= 0:
+                continue
+            prio = 0 if mid.startswith(priority_prefixes) else 1
+            priced_rows.append((prio, mid, m, round(p_in, 4), round(p_out, 4)))
+
+        priced_rows.sort(key=lambda r: (r[0], r[1]))
+        # 保留前 350 个主流付费模型，避免数百个低使用率冷门开源微调变体刷屏
+        kept = priced_rows[:350]
+        offers: list[SupplyOffer] = []
+        for _, mid, m, p_in, p_out in kept:
+            name = clean_text(m.get("name") or mid)
+            ctx = m.get("context_length")
+            detail_sections: list[str] = []
+            desc = clean_text(m.get("description") or "")
+            if desc:
+                detail_sections.append(desc)
+            kv = format_kv_markdown(
+                "OpenRouter 模型与计价基准",
+                [
+                    ("模型 ID", f"`{mid}`"),
+                    ("输入单价", f"${p_in:g} USD / 1M tokens"),
+                    ("输出单价", f"${p_out:g} USD / 1M tokens"),
+                    ("上下文窗口", ctx),
+                    ("OpenAI 兼容接口", "POST https://openrouter.ai/api/v1/chat/completions"),
+                ],
+            )
+            if kv:
+                detail_sections.append(kv)
+            offers.append(
+                self.make_offer(
+                    external_id=mid,
+                    title=name,
+                    fetched_at=now,
+                    summary=f"输入 ${p_in:g} / 输出 ${p_out:g} USD 每百万 tokens | 上下文 {ctx or '-'}",
+                    raw_category="全球LLM路由API",
+                    category="ai_api",
+                    price=p_in,
+                    price_max=p_out if p_out > p_in else None,
+                    price_text=f"${p_in:g}/1M tokens",
+                    currency="USD",
+                    in_stock=True,
+                    delivery_mode="api_call",
+                    url=f"https://openrouter.ai/{mid}",
+                    detail_markdown="\n\n".join(detail_sections),
+                    tags=["openrouter", mid.split("/")[0]],
+                    specs={
+                        "model_id": mid,
+                        "prompt_usd_per_1m": p_in,
+                        "completion_usd_per_1m": p_out,
+                        "context_length": ctx,
+                    },
+                )
+            )
+        return self.make_result(
+            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            offers=offers,
+            is_complete_snapshot=False,
+            method="json_api",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"通过 OpenRouter /api/v1/models 拉取 {len(priced_rows)} 个付费模型，收录主流前 {len(offers)} 个",
+            fetched_at=now,
+        )
+
+
+class HappyApiAdapter(BaseSourceAdapter):
+    """Happy API（happyapi.org）：直连 `/api/status` 充值系数与 `/api/pricing` 340+ 模型实时费率。"""
+
+    meta = SourceMeta(
+        source_id="happyapi",
+        display_name="Happy API (happyapi.org)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://happyapi.org",
+        monetization_mode="resale_api",
+        compliance_zone="isolated_grey",
+        notes="站龄 817 天老牌 AI API 中转站，兼容 OpenAI 接口；须小额充测稳定性后再规模调用。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        st_resp = client.get("https://happyapi.org/api/status", auto_proxy_fallback=True)
+        if not st_resp.ok:
+            return self.result_from_http_failure(st_resp, method="json_api")
+        topup_ratio: float = 0.0
+        try:
+            st_data = (json.loads(st_resp.text) or {}).get("data") or {}
+            topup_ratio = float(st_data.get("price") or 0)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            topup_ratio = 0.0
+        if topup_ratio <= 0:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=st_resp.used_proxy,
+                http_status=st_resp.status_code,
+                blocker_type="missing_topup_ratio",
+                blocker_detail="/api/status 未返回有效的充值系数 price",
+            )
+
+        pr_resp = client.get("https://happyapi.org/api/pricing", auto_proxy_fallback=True, timeout=20.0)
+        if not pr_resp.ok:
+            return self.result_from_http_failure(pr_resp, method="json_api")
+        try:
+            pr_payload = json.loads(pr_resp.text)
+            rows = pr_payload.get("data") or []
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=pr_resp.used_proxy,
+                http_status=pr_resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"HappyAPI /api/pricing 解析失败: {exc}",
+            )
+
+        offers: list[SupplyOffer] = []
+        seen: set[str] = set()
+        for m in rows:
+            if not isinstance(m, dict) or not m.get("model_name"):
+                continue
+            mname = clean_text(m["model_name"])
+            if not mname or mname in seen:
+                continue
+            seen.add(mname)
+            qtype = int(m.get("quota_type") or 0)
+            mratio = float(m.get("model_ratio") or 0)
+            cratio = float(m.get("completion_ratio") or 1)
+            mprice = float(m.get("model_price") or 0)
+
+            if qtype == 0:
+                if mratio <= 0:
+                    continue
+                # One-API / New-API 标准：model_ratio=1 对应 $2 API 额度/1M 输入 Tokens，再乘以人民币充值系数 topup_ratio
+                in_cny = round(mratio * 2.0 * topup_ratio, 4)
+                out_cny = round(in_cny * cratio, 4)
+                price_text = f"¥{in_cny:g}/百万tokens"
+                p_max = out_cny if out_cny > in_cny else None
+            else:
+                if mprice <= 0:
+                    continue
+                in_cny = round(mprice * topup_ratio, 4)
+                out_cny = in_cny
+                price_text = f"¥{in_cny:g}/次"
+                p_max = None
+
+            if in_cny <= 0:
+                continue
+            groups = [str(g) for g in (m.get("enable_groups") or []) if str(g).strip()]
+            endpoints = [str(e) for e in (m.get("supported_endpoint_types") or []) if str(e).strip()]
+            detail_md = "\n\n".join(
+                s
+                for s in (
+                    format_kv_markdown(
+                        "HappyAPI 真实折算成本与参数",
+                        [
+                            ("模型名称", f"`{mname}`"),
+                            ("平台充值系数", f"¥{topup_ratio:g} / $1 API 额度"),
+                            ("计费模式", "按百万 Token" if qtype == 0 else "按次固定计费"),
+                            ("模型倍率 / 补全倍率", f"{mratio:g} / {cratio:g}"),
+                            ("真实输入/单次成本", price_text),
+                            ("可用分组", groups),
+                            ("支持协议", endpoints),
+                            ("API 接口基地址", "https://happyapi.org/v1"),
+                        ],
+                    ),
+                    "> **风控与稳定提示**：超低折中转通常包含逆向或特惠池，正式转售或高频调用前请先小额充值实测响应速度与上下文完整性。",
+                )
+                if s
+            )
+            offers.append(
+                self.make_offer(
+                    external_id=mname,
+                    title=f"{mname} (HappyAPI)",
+                    fetched_at=now,
+                    summary=f"真实折算 {price_text} | 充值系数 ¥{topup_ratio:g}/$1 | 分组 {','.join(groups[:3]) or 'default'}",
+                    raw_category="AI API 中转",
+                    category="ai_api",
+                    price=in_cny,
+                    price_max=p_max,
+                    price_text=price_text,
+                    currency="CNY",
+                    in_stock=True,
+                    delivery_mode="api_call",
+                    url="https://happyapi.org/pricing",
+                    detail_markdown=detail_md,
+                    tags=groups[:4],
+                    specs={
+                        "model_name": mname,
+                        "quota_type": qtype,
+                        "model_ratio": mratio,
+                        "completion_ratio": cratio,
+                        "topup_ratio": topup_ratio,
+                    },
+                )
+            )
+
+        return self.make_result(
+            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="json_api",
+            used_proxy=pr_resp.used_proxy,
+            http_status=pr_resp.status_code,
+            data_quality_notes=f"已结合充值系数 ¥{topup_ratio:g}/$1 拉取 HappyAPI {len(offers)} 个模型真实人民币调用价",
+            fetched_at=now,
+        )
+
+
+class GamsGoAdapter(BaseSourceAdapter):
+    """GamsGo（gamsgo.com）：解析首页 `__NUXT_DATA__` 全量 AI 与流媒体合租车位价格（保留页面实际结算币种）。"""
+
+    meta = SourceMeta(
+        source_id="gamsgo",
+        display_name="GamsGo (gamsgo.com)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://www.gamsgo.com",
+        monetization_mode="cps_affiliate",
+        compliance_zone="isolated_grey",
+        requires_proxy=True,
+        notes="全球头部 AI 与流媒体合租平台（支持中文，GPT/Netflix/YouTube/Spotify/Suno/Adobe 带联盟分润）。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://www.gamsgo.com/", use_proxy=True)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="html_parse")
+        nuxt = extract_nuxt_data(resp.text)
+        if not nuxt:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="html_parse",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="missing_nuxt_data",
+                blocker_detail="未找到 __NUXT_DATA__ 序列化载荷",
+            )
+
+        seen: dict[str, SupplyOffer] = {}
+        for idx, raw_node in enumerate(nuxt):
+            if not isinstance(raw_node, dict) or "detailRoute" not in raw_node or "minPrice" not in raw_node:
+                continue
+            obj = resolve_nuxt_ref(nuxt, idx, max_depth=4)
+            if not isinstance(obj, dict):
+                continue
+            route = str(obj.get("detailRoute") or "").strip().strip("/")
+            name = clean_text(obj.get("typeName") or route)
+            if not route or not name or route in seen:
+                continue
+            try:
+                pv = float(str(obj.get("minPrice") or "0").replace(",", "").strip())
+            except (TypeError, ValueError):
+                pv = 0.0
+            if pv <= 0:
+                continue
+
+            disp_cur = clean_text(obj.get("displayCurrency") or "")
+            m_cur = re.match(r"([A-Z]{3})", disp_cur.upper())
+            currency = m_cur.group(1) if m_cur else "USD"
+
+            desc_raw = obj.get("description")
+            bullets = [clean_text(x) for x in desc_raw if isinstance(x, str) and clean_text(x)] if isinstance(desc_raw, list) else []
+            desc_md = "\n".join(f"- {b}" for b in bullets)
+            kv = format_kv_markdown(
+                "GamsGo 合租方案参数",
+                [
+                    ("平台项目", name),
+                    ("页面结算币种", disp_cur or currency),
+                    ("最低起价", f"{currency} {pv:g}"),
+                    ("交付与定位", "CPS 官方合租代充跳转"),
+                ],
+            )
+            detail_md = "\n\n".join(s for s in (desc_md, kv) if s)
+            cover = str(obj.get("image") or "") if isinstance(obj.get("image"), str) else ""
+            seen[route] = self.make_offer(
+                external_id=route,
+                title=f"GamsGo - {name}",
+                fetched_at=now,
+                summary=clean_text(" | ".join(bullets[:2]) or f"GamsGo {name} 合租/官方充值", max_len=240),
+                raw_category="海外AI与流媒体合租",
+                category=infer_digital_category(f"{name} {' '.join(bullets)}", default="streaming_shared"),
+                price=pv,
+                price_text=f"{currency} {pv:g}",
+                currency=currency,
+                billing_cycle="monthly",
+                in_stock=True,
+                delivery_mode="cps_redirect",
+                url=f"https://www.gamsgo.com/sid/{route}",
+                cover=cover,
+                detail_markdown=detail_md,
+                tags=[route, "gamsgo"],
+                specs={"detail_route": route, "display_currency": disp_cur},
+            )
+
+        offers = list(seen.values())
+        if not offers:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="html_parse",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="empty_nuxt_spu",
+                blocker_detail="未能从 __NUXT_DATA__ 解码出带价格的 SPU 套餐",
+            )
+        return self.make_result(
+            status=FetchStatus.OK,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="html_parse",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"从 GamsGo SSR __NUXT_DATA__ 解码 {len(offers)} 个高性价比 AI/流媒体合租方案",
+            fetched_at=now,
+        )
+
+
 def register_section5(registry: AdapterRegistry) -> None:
     """注册分区 5 全部适配器（34 个来源）。"""
     registry.register(VastAiAdapter())
@@ -900,10 +1264,12 @@ def register_section5(registry: AdapterRegistry) -> None:
             )
         )
 
-    # 全球 AI API/GPU 算力聚合基准站与海外头部拼车合租平台（2026-12-02 并发探活 HTTP 200 验证，先建档备查）
+    registry.register(OpenRouterAdapter())
+    registry.register(HappyApiAdapter())
+    registry.register(GamsGoAdapter())
+
+    # 全球算力聚合与开源模型 API（已保留为扩展候选，default_enabled=False 备查）
     extra_ai_and_carpool = [
-        ("openrouter", "OpenRouter (openrouter.ai)", "https://openrouter.ai/api/v1/models", "tool_backend", "compliant",
-         "全球最大 LLM 路由聚合，/api/v1/models 免登直出 908KB 纯 JSON 300+ 模型公开定价基准。"),
         ("deepinfra", "DeepInfra (deepinfra.com)", "https://deepinfra.com/pricing", "tool_backend", "compliant",
          "全球最低价开源大模型（DeepSeek/Llama/Qwen）推理 API 之一（实测 HTTP 200 639KB）。"),
         ("together_ai", "Together AI (together.ai)", "https://www.together.ai/pricing", "tool_backend", "compliant",
@@ -912,8 +1278,6 @@ def register_section5(registry: AdapterRegistry) -> None:
          "全球多云 GPU 算力实时比价与一键调度聚合平台（实测 HTTP 200 766KB）。"),
         ("salad", "SaladCloud (salad.com)", "https://salad.com/pricing", "tool_backend", "compliant",
          "全球分布式消费级 GPU 算力云，低至 $0.015/小时（实测 HTTP 200 40KB）。"),
-        ("gamsgo", "GamsGo (gamsgo.com)", "https://www.gamsgo.com", "cps_affiliate", "isolated_grey",
-         "全球头部 AI + 流媒体合租平台（中文直出，GPT/Midjourney/Netflix/YouTube/Spotify 最高省 85%，带联盟返佣，实测 HTTP 200 597KB）。"),
         ("spliiit", "Spliiit (spliiit.com)", "https://www.spliiit.com/en", "cps_affiliate", "isolated_grey",
          "欧洲大型订阅合租拼车平台（覆盖影音/软件/AI 家庭车位，实测 HTTP 200 139KB）。"),
     ]

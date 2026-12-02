@@ -1,0 +1,193 @@
+<div class="tool-grid-single" data-tool="ai-text-cleaner">
+  <div class="field-group">
+    <label class="field-label" for="cln-in" data-i18n-zh="粘贴待检查或清洗的文本" data-i18n-en="Paste Text to Inspect & Clean"></label>
+    <textarea
+      id="cln-in"
+      class="input-textarea"
+      rows="6"
+      placeholder="Paste text from ChatGPT / Claude / DeepSeek..."
+      data-ph-zh="把从 ChatGPT / Claude / DeepSeek 复制出来的文字粘贴到这里，自动揪出隐形字符并清洗..."
+      data-ph-en="Paste text copied from ChatGPT, Claude, or DeepSeek to inspect hidden Unicode and clean formatting..."
+    ></textarea>
+  </div>
+
+  <div class="btn-row">
+    <label class="pill pill-check"><input type="checkbox" id="opt-invis" checked> <span data-i18n-zh="清除零宽/隐形 Unicode" data-i18n-en="Strip Invisible Unicode"></span></label>
+    <label class="pill pill-check"><input type="checkbox" id="opt-quotes" checked> <span data-i18n-zh="弯引号/长破折号转标准符号" data-i18n-en="Normalize Smart Quotes & Dashes"></span></label>
+    <label class="pill pill-check"><input type="checkbox" id="opt-md"> <span data-i18n-zh="去除 Markdown 格式符" data-i18n-en="Strip Markdown Syntax"></span></label>
+    <label class="pill pill-check"><input type="checkbox" id="opt-pangu"> <span data-i18n-zh="中英混排自动加空格" data-i18n-en="Add CJK-English Spacing"></span></label>
+    <label class="pill pill-check"><input type="checkbox" id="opt-blank"> <span data-i18n-zh="压缩多余空行与行尾空格" data-i18n-en="Collapse Extra Blank Lines"></span></label>
+    <button type="button" class="btn btn-ghost btn-sm" id="cln-sample" data-i18n-zh="填入演示文本" data-i18n-en="Load Sample"></button>
+  </div>
+
+  <div class="stat-grid">
+    <div class="stat-card" id="cln-card-invis">
+      <div class="stat-label" data-i18n-zh="发现隐形字符" data-i18n-en="Invisible Chars Found"></div>
+      <div class="stat-value mono" id="cln-cnt-invis">0</div>
+    </div>
+    <div class="stat-card" id="cln-card-space">
+      <div class="stat-label" data-i18n-zh="特殊空格 (NBSP/U+202F)" data-i18n-en="Special Spaces"></div>
+      <div class="stat-value mono" id="cln-cnt-space">0</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label" data-i18n-zh="原文 / 清洗后字数" data-i18n-en="Before / After Length"></div>
+      <div class="stat-value mono" id="cln-cnt-len" style="font-size:16px;">0 / 0</div>
+    </div>
+  </div>
+
+  <div class="tool-two-col">
+    <div class="field-group">
+      <label class="field-label" data-i18n-zh="隐形字符透视（红/黄标签标出隐藏位置）" data-i18n-en="Invisible Artifact X-Ray (Highlighted Tags)"></label>
+      <div id="cln-xray" class="panel mono" style="margin:0;min-height:130px;max-height:260px;overflow:auto;font-size:12px;background:var(--surface-alt);white-space:pre-wrap;word-break:break-word;"></div>
+    </div>
+    <div class="field-group">
+      <label class="field-label" for="cln-out" data-i18n-zh="清洗后纯净文本" data-i18n-en="Cleaned Output"></label>
+      <textarea id="cln-out" class="input-textarea" rows="6" readonly></textarea>
+    </div>
+  </div>
+
+  <div class="btn-row">
+    <button type="button" class="btn btn-primary" id="cln-copy" data-i18n-zh="复制清洗后文本" data-i18n-en="Copy Cleaned Text"></button>
+    <button type="button" class="btn btn-ghost" id="cln-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+  </div>
+</div>
+
+<script>
+(function () {
+  const inputEl = document.getElementById("cln-in");
+  const outEl = document.getElementById("cln-out");
+  const xrayEl = document.getElementById("cln-xray");
+  const optInvis = document.getElementById("opt-invis");
+  const optQuotes = document.getElementById("opt-quotes");
+  const optMd = document.getElementById("opt-md");
+  const optPangu = document.getElementById("opt-pangu");
+  const optBlank = document.getElementById("opt-blank");
+
+  const INVIS_MAP = {
+    "\u200B": "[ZWSP]",
+    "\u200C": "[ZWNJ]",
+    "\u200D": "[ZWJ]",
+    "\uFEFF": "[BOM]",
+    "\u00AD": "[SHY]",
+    "\u2060": "[WJ]"
+  };
+  const SPACE_MAP = {
+    "\u00A0": "[NBSP]",
+    "\u202F": "[NNBSP]",
+    "\u2002": "[ENSP]",
+    "\u2003": "[EMSP]",
+    "\u2009": "[THINSP]"
+  };
+  const INVIS_RE = /[\u200B-\u200D\uFEFF\u00AD\u2060\u202A-\u202E\u2066-\u2069]/g;
+  const SPACE_RE = /[\u00A0\u202F\u2002\u2003\u2009]/g;
+
+  function renderXray(raw) {
+    xrayEl.innerHTML = "";
+    if (!raw) {
+      const hint = document.createElement("span");
+      hint.style.color = "var(--muted)";
+      hint.textContent = window.WT.t("等待输入文本：检测到零宽或特殊空格时，将在此高亮标出...", "Waiting for text: invisible Unicode & special spaces will be highlighted here...");
+      xrayEl.appendChild(hint);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    let buf = "";
+    for (const ch of raw) {
+      const marker = INVIS_MAP[ch] || SPACE_MAP[ch] || (INVIS_RE.test(ch) ? `[U+${ch.codePointAt(0).toString(16).toUpperCase()}]` : "");
+      INVIS_RE.lastIndex = 0;
+      if (marker) {
+        if (buf) { frag.appendChild(document.createTextNode(buf)); buf = ""; }
+        const span = document.createElement("span");
+        span.className = INVIS_MAP[ch] ? "badge badge-danger" : "badge badge-warn";
+        span.style.margin = "0 2px";
+        span.textContent = marker;
+        frag.appendChild(span);
+      } else {
+        buf += ch;
+      }
+    }
+    if (buf) frag.appendChild(document.createTextNode(buf));
+    xrayEl.appendChild(frag);
+  }
+
+  function tintStatCard(cardId, count, isDanger) {
+    const card = document.getElementById(cardId);
+    if (!card) return;
+    if (!inputEl.value) {
+      card.style.borderColor = "var(--border)";
+      card.style.background = "var(--surface-alt)";
+    } else if (count > 0) {
+      card.style.borderColor = isDanger ? "var(--danger-border)" : "var(--warn-border)";
+      card.style.background = isDanger ? "var(--danger-bg)" : "var(--warn-bg)";
+    } else {
+      card.style.borderColor = "var(--ok-border)";
+      card.style.background = "var(--ok-bg)";
+    }
+  }
+
+  function process() {
+    const raw = inputEl.value || "";
+    const invisMatches = raw.match(INVIS_RE) || [];
+    const spaceMatches = raw.match(SPACE_RE) || [];
+    document.getElementById("cln-cnt-invis").textContent = String(invisMatches.length);
+    document.getElementById("cln-cnt-space").textContent = String(spaceMatches.length);
+    tintStatCard("cln-card-invis", invisMatches.length, true);
+    tintStatCard("cln-card-space", spaceMatches.length, false);
+    renderXray(raw);
+
+    let out = raw;
+    if (optInvis.checked) {
+      out = out.replace(INVIS_RE, "").replace(SPACE_RE, " ");
+    }
+    if (optQuotes.checked) {
+      out = out
+        .replace(/[\u201C\u201D]/g, '"')
+        .replace(/[\u2018\u2019]/g, "'")
+        .replace(/\u2014{1,2}/g, " - ");
+    }
+    if (optMd.checked) {
+      out = out
+        .replace(/```[a-zA-Z0-9_-]*\n?/g, "")
+        .replace(/```/g, "")
+        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1")
+        .replace(/^#{1,6}\s+/gm, "")
+        .replace(/\*\*(.*?)\*\*/g, "$1")
+        .replace(/__(.*?)__/g, "$1")
+        .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\w)/g, "$1$2")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/^>\s?/gm, "");
+    }
+    if (optPangu.checked) {
+      out = out
+        .replace(/([\u4e00-\u9fa5])([A-Za-z0-9])/g, "$1 $2")
+        .replace(/([A-Za-z0-9])([\u4e00-\u9fa5])/g, "$1 $2");
+    }
+    if (optBlank.checked) {
+      out = out
+        .replace(/[ \t]+$/gm, "")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+    }
+
+    outEl.value = out;
+    document.getElementById("cln-cnt-len").textContent = `${raw.length} / ${out.length}`;
+  }
+
+  inputEl.addEventListener("input", process);
+  [optInvis, optQuotes, optMd, optPangu, optBlank].forEach((el) => el.addEventListener("change", process));
+  document.getElementById("cln-copy").addEventListener("click", function () {
+    window.WT.copyText(outEl.value, this);
+  });
+  document.getElementById("cln-clear").addEventListener("click", () => { inputEl.value = ""; process(); });
+  document.getElementById("cln-sample").addEventListener("click", () => {
+    inputEl.value = window.WT.t(
+      "## **核心\u200B结论**\n请用\u202F“ChatGPT”处理\u00A0API\u200D请求—注意检查2026年数据。",
+      "## **Key\u200B Summary**\nUse\u202F“ChatGPT” for\u00A0API\u200D calls—verify 2026 metrics.\n\n\nCheck [Docs](https://example.com) for details."
+    );
+    process();
+  });
+
+  window.WT.refreshI18n();
+  process();
+})();
+</script>

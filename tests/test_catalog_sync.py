@@ -158,9 +158,88 @@ def test_layer_architecture_import_boundaries() -> None:
 
     gateway_imports = _collect_imports(repo_root / "gateway")
     assert "supply" not in gateway_imports
+    assert "workbench" not in gateway_imports
     assert "tools" not in gateway_imports
 
     catalog_imports = _collect_imports(repo_root / "catalog")
     assert "gateway" not in catalog_imports
     assert "telemetry" not in catalog_imports
+    assert "workbench" not in catalog_imports
     assert "tools" not in catalog_imports
+
+    telemetry_imports = _collect_imports(repo_root / "telemetry")
+    assert telemetry_imports.isdisjoint({"supply", "catalog", "gateway", "workbench", "tools"})
+
+
+def test_two_route_curated_markup_oos_failover_and_monetized_only() -> None:
+    from catalog.sync import build_curated_markup_items, evaluate_shop_listings
+
+    offers = [
+        _make_offer(source_id="ai_iq6", external_id="plus-1", title="上游原名(含成本)", price=100.0, currency="CNY", in_stock=False, shop_name="隐秘上游店", url="https://upstream.example/buy", detail_markdown="- 支持官充"),
+        _make_offer(source_id="cccrad", external_id="plus-bak", title="备用渠道", price=105.0, currency="CNY", in_stock=True, url="https://bak.example/buy"),
+        _make_offer(source_id="nf_video", external_id="nf-1", title="银河 GPT 拼车", price=29.0, currency="CNY", in_stock=True, url="https://nf.video/goods/18"),
+        _make_offer(source_id="openprice", external_id="raw-1", title="未配置变现裸品", price=12.0, currency="CNY", in_stock=True, url="https://openprice.club/x"),
+    ]
+    up_map = {(o.source_id, o.external_id): o for o in offers}
+    listings = [
+        {
+            "slug": "my-gpt-plus",
+            "title": "ChatGPT Plus 官方月卡（质保30天）",
+            "category": "AI 订阅",
+            "sell_price": 139.0,
+            "currency": "CNY",
+            "billing_cycle": "monthly",
+            "buy_url": "https://ldxp.example/buy/gpt-plus",
+            "upstream": ["ai_iq6:plus-1", "cccrad:plus-bak"],
+            "auto_hide_when_oos": True,
+            "min_margin_pct": 10.0,
+        },
+        {
+            "slug": "my-oos-item",
+            "title": "主源缺货无备选品",
+            "sell_price": 120.0,
+            "currency": "CNY",
+            "buy_url": "https://ldxp.example/buy/oos",
+            "upstream": "ai_iq6:plus-1",
+            "auto_hide_when_oos": True,
+        },
+        {
+            "slug": "my-loss-item",
+            "title": "亏本预警品",
+            "sell_price": 90.0,
+            "currency": "CNY",
+            "buy_url": "https://ldxp.example/buy/loss",
+            "upstream": "cccrad:plus-bak",
+        },
+    ]
+
+    curated = build_curated_markup_items(listings, up_map)
+    by_slug = {it.slug: it for it in curated}
+    # 主源缺货但有备用现货 -> 保持上架，且隐藏上游价格/店铺与采购链接
+    assert by_slug["my-gpt-plus"].enabled is True
+    assert by_slug["my-gpt-plus"].route_type == "markup"
+    assert by_slug["my-gpt-plus"].source_label == ""
+    assert by_slug["my-gpt-plus"].price == "¥139/月"
+    assert "隐秘上游店" not in by_slug["my-gpt-plus"].content
+    assert "105" not in by_slug["my-gpt-plus"].content
+    assert "upstream.example" not in by_slug["my-gpt-plus"].content
+    # 唯一绑定上游缺货 -> 自动停售防超卖
+    assert by_slug["my-oos-item"].enabled is False
+
+    eval_rows = {r["slug"]: r for r in evaluate_shop_listings(listings, up_map)}
+    assert eval_rows["my-gpt-plus"]["margin_amount"] == 34.0
+    assert eval_rows["my-oos-item"]["alerts"] == ["upstream_oos"]
+    assert "loss" in eval_rows["my-loss-item"]["alerts"]
+
+    # monetized_only 模式下屏蔽未配置推广码/未配置自营链接的裸品
+    published = build_catalog_items(
+        offers,
+        source_display_names={"nf_video": "银河录像局", "openprice": "OpenPrice"},
+        publish_mode="monetized_only",
+        shop_listings=[listings[0]],
+        cps_sources={"nf_video": {"aff": "code1"}},
+    )
+    pub_slugs = {it.slug for it in published}
+    assert "my-gpt-plus" in pub_slugs
+    assert any(it.source_id == "nf_video" and it.route_type == "cps" for it in published)
+    assert all(it.source_id != "openprice" for it in published)

@@ -381,26 +381,39 @@ class GrizzlySmsAdapter(BaseSourceAdapter):
         priority_svcs = {"go", "oi", "tg", "ds", "wa", "tw", "mm", "ig", "wx", "dr"}
         rows.sort(key=lambda r: (0 if r[1] in priority_svcs else 1, -r[2]))
         kept = rows[:2000]
-        offers = [
-            self.make_offer(
-                external_id=f"{svc}:{cid}",
-                title=f"GrizzlySMS [{svc}] country={cid}",
-                fetched_at=now,
-                summary=f"单价 ${cost:g} USD | 可用库存 {cnt}",
-                raw_category="接码SMS",
-                category="sms_verify",
-                price=cost,
-                price_text=f"${cost:g}",
-                currency="USD",
-                in_stock=True,
-                stock_count=cnt,
-                delivery_mode="auto_api",
-                url="https://grizzlysms.com/prices",
-                tags=[svc, f"country:{cid}"],
-                specs={"service": svc, "country_id": cid},
+        offers = []
+        for cid, svc, cnt, cost in kept:
+            detail_md = format_kv_markdown(
+                "GrizzlySMS 接码通道参数",
+                [
+                    ("服务代号", svc),
+                    ("国家编号", cid),
+                    ("当前可用库存", cnt),
+                    ("单次成功接码价", f"${cost:g} USD"),
+                    ("计费规则", "收到短信后扣费，未收到码不扣费（支持 API 自动化）"),
+                    ("API 对接指令", f"`handler_api.php?action=getNumber&service={svc}&country={cid}`"),
+                ],
             )
-            for cid, svc, cnt, cost in kept
-        ]
+            offers.append(
+                self.make_offer(
+                    external_id=f"{svc}:{cid}",
+                    title=f"GrizzlySMS [{svc}] country={cid}",
+                    fetched_at=now,
+                    summary=f"单价 ${cost:g} USD | 可用库存 {cnt}",
+                    raw_category="接码SMS",
+                    category="sms_verify",
+                    price=cost,
+                    price_text=f"${cost:g}",
+                    currency="USD",
+                    in_stock=True,
+                    stock_count=cnt,
+                    delivery_mode="auto_api",
+                    url="https://grizzlysms.com/prices",
+                    detail_markdown=detail_md,
+                    tags=[svc, f"country:{cid}"],
+                    specs={"service": svc, "country_id": cid},
+                )
+            )
         return self.make_result(
             status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
             offers=offers,

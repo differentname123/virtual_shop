@@ -1,0 +1,50 @@
+{
+  "slug": "discord-timestamp",
+  "title": "Discord 动态本地时间戳生成器",
+  "title_en": "Discord Timestamp Generator",
+  "summary": "一键生成全平台自动适配对方本地时区的 <t:unix:style> 动态时间代码，支持 7 种格式实时预览与 Unix 互转",
+  "summary_en": "Generate dynamic <t:unix:style> codes that auto-adjust to every viewer's local timezone across all 7 Discord styles.",
+  "category": "社群工具",
+  "category_en": "Community",
+  "icon": "🕒",
+  "group": "社群与游戏工具",
+  "group_en": "Community & Gaming",
+  "related_slugs": ["discord-embed", "fps-sensitivity", "ai-text-cleaner"],
+  "tags": ["Discord", "免登录", "时区转换"],
+  "tags_en": ["Discord", "Zero Login", "Timezone"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 10,
+  "badge": "实时同步",
+  "badge_en": "Live Sync",
+  "seo": {
+    "title": "Discord 动态本地时间戳生成器 | Discord Timestamp Generator",
+    "title_en": "Discord Timestamp Generator (All 7 Formats & Countdown)",
+    "description": "免费在线生成 Discord 相对倒计时与本地时区时间戳代码，支持 7 种内置格式一键复制，纯浏览器本地运行。",
+    "description_en": "Free online Discord timestamp converter with live preview for relative countdowns, short/long dates, and Unix epoch conversion.",
+    "keywords": ["discord timestamp", "discord timestamp generator", "discord 时间戳", "unix timestamp"],
+    "faq": [
+      {
+        "q": "为什么发出的 <t:...> 代码在别人电脑上会自动变成对方时区？",
+        "q_en": "How do Discord timestamps adapt to everyone's local timezone?",
+        "a": "Discord 客户端会自动读取消息中的 Unix 秒级时间戳，并根据每位群成员设备的系统时区和语言偏好在本地渲染对应时间。",
+        "a_en": "Discord reads the Unix epoch seconds inside <t:timestamp:style> and automatically formats it using each reader's local device timezone and locale."
+      },
+      {
+        "q": "可以在公告、群规和 Webhook 里使用吗？",
+        "q_en": "Can I use these codes in Discord Embeds and Webhooks?",
+        "a": "完全支持。普通频道消息、机器人 Embed 描述、字段值以及 Webhook 文本均原生支持解析。",
+        "a_en": "Yes. Standard channel messages, Embed descriptions, field values, and bot messages all render dynamic timestamps natively."
+      }
+    ]
+  },
+  "bridge": {
+    "title": "需要稳定托管 Discord 机器人或海外游戏加速？",
+    "title_en": "Hosting a Discord Bot or Running Community Tools?",
+    "description": "查看高性价比海外 VPS 服务器与游戏点卡精选方案。",
+    "description_en": "Explore reliable low-cost VPS hosting and gaming gift cards in our curated catalog.",
+    "cta_label": "查看云服务器与游戏权益",
+    "cta_label_en": "Browse VPS & Gaming",
+    "category_hint": "云服务器"
+  }
+}

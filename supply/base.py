@@ -120,6 +120,92 @@ def _symbol_to_currency(sym: str) -> str:
     return ""
 
 
+CANONICAL_DELIVERY_MODES = frozenset({
+    "auto_api",
+    "auto_card",
+    "cps_redirect",
+    "api_relay",
+    "api_call",
+    "manual",
+    "digital_download",
+})
+
+_DELIVERY_MODE_ALIASES: dict[str, str] = {
+    "auto": "auto_card",
+    "auto_delivery": "auto_card",
+    "cdk": "auto_card",
+    "卡密": "auto_card",
+    "自动发卡": "auto_card",
+    "成品": "auto_card",
+    "成品号": "auto_card",
+    "代充": "manual",
+    "人工": "manual",
+    "拼车": "manual",
+    "车位": "manual",
+    "车位 / 拼车": "manual",
+    "cps": "cps_redirect",
+    "affiliate": "cps_redirect",
+    "download": "digital_download",
+}
+
+
+def normalize_delivery_mode(raw: Any, *, default: str = "") -> str:
+    """将各上游非标交付标识归一化为封闭枚举值（单一真源）。"""
+    text = clean_text(raw).lower()
+    if not text:
+        return default
+    if text in CANONICAL_DELIVERY_MODES:
+        return text
+    if text in _DELIVERY_MODE_ALIASES:
+        return _DELIVERY_MODE_ALIASES[text]
+    if any(k in text for k in ("卡密", "成品", "cdk", "自动发")):
+        return "auto_card"
+    if any(k in text for k in ("代充", "拼车", "车位", "人工", "代过")):
+        return "manual"
+    if "api" in text:
+        return "auto_api"
+    return default
+
+
+def infer_digital_category(text: str, *, default: str = "digital_goods") -> str:
+    """基于词边界将 AI/流媒体/账号/软件/API 文本统一映射到标准分类（SSOT）。"""
+    low = (text or "").lower()
+    if any(
+        k in low
+        for k in (
+            "gpt",
+            "claude",
+            "gemini",
+            "grok",
+            "cursor",
+            "poe",
+            "midjourney",
+            "sora",
+            "antigravity",
+            "perplexity",
+            "codex",
+            "copilot",
+            "windsurf",
+            "suno",
+            "runway",
+        )
+    ) or re.search(r"(?<![a-z])ai(?![a-z])", low):
+        if re.search(r"(?<![a-z])(api|token|tokens|llm)(?![a-z])", low) or any(k in low for k in ("中转", "额度")):
+            return "ai_api"
+        return "ai_subscription"
+    if any(k in low for k in ("netflix", "奈飞", "spotify", "youtube", "disney", "hbo", "capcut", "剪映", "twitch", "tidal")):
+        return "streaming_shared"
+    if any(k in low for k in ("windows", "office", "adobe", "vpn", "adguard", "jetbrains", "setapp", "notion", "software")):
+        return "software"
+    if any(k in low for k in ("apple", "gmail", "google", "outlook", "hotmail", "twitter", "facebook", "telegram", "discord", "账号", "邮箱")) or re.search(
+        r"(?<![a-z])id(?![a-z])", low
+    ):
+        return "account_goods"
+    if "会员" in low:
+        return "streaming_shared"
+    return default
+
+
 def _resolve_abs_url(raw: str, base_url: str) -> str:
     val = (raw or "").strip()
     if not val or val.startswith(("#", "javascript:", "data:", "mailto:", "tel:")):
@@ -345,7 +431,7 @@ class BaseSourceAdapter(ABC):
             billing_cycle=clean_text(billing_cycle, max_len=40),
             in_stock=in_stock,
             stock_count=stock_count,
-            delivery_mode=clean_text(delivery_mode, max_len=60),
+            delivery_mode=normalize_delivery_mode(delivery_mode),
             monetization_mode=self.meta.monetization_mode,
             compliance_zone=self.meta.compliance_zone,
             url=clean_url,

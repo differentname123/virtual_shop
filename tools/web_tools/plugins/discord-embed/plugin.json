@@ -1,0 +1,44 @@
+{
+  "slug": "discord-embed",
+  "title": "Discord Embed 富文本卡片构建器",
+  "title_en": "Discord Embed Visual Builder & JSON Generator",
+  "summary": "所见即所得可视化编排 Discord 公告与机器人 Embed 卡片，实时导出 JSON、cURL、discord.js 与 discord.py 代码",
+  "summary_en": "Design rich Discord Embed messages visually with live dark-mode preview and export clean JSON, Webhook cURL, discord.js, and discord.py code.",
+  "category": "社群工具",
+  "category_en": "Community",
+  "icon": "🎨",
+  "group": "社群与游戏工具",
+  "group_en": "Community & Gaming",
+  "related_slugs": ["discord-timestamp", "fps-sensitivity", "ai-text-cleaner"],
+  "tags": ["Discord", "Embed", "Bot", "JSON"],
+  "tags_en": ["Discord", "Embed", "Webhook", "Bot"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 60,
+  "badge": "可视化导出",
+  "badge_en": "Visual Export",
+  "seo": {
+    "title": "Discord Embed 可视化构建器 & Webhook JSON 代码生成器",
+    "title_en": "Discord Embed Builder & JSON Generator (discord.js / discord.py)",
+    "description": "在线可视化制作 Discord 彩色边框富文本卡片，实时预览并一键复制标准 Embed JSON 及 cURL / 机器人代码。",
+    "description_en": "Visual Discord Embed generator with dark-theme preview, custom color bar, fields, and ready-to-use JSON, cURL, and bot code.",
+    "keywords": ["discord embed builder", "discord embed generator", "discord webhook json", "discord 卡片生成器"],
+    "faq": [
+      {
+        "q": "为什么提供 cURL 命令而不是直接从浏览器按钮发到 Discord Webhook？",
+        "q_en": "Why export cURL / JSON instead of sending directly from the browser?",
+        "a": "Discord Webhook 接口会拦截第三方网页的跨域请求（CORS），且在网页里粘贴真实 Webhook 密钥存在泄露风险。复制生成的 JSON 或 cURL 到服务端/终端发送最安全可靠。",
+        "a_en": "Discord blocks direct browser CORS requests to webhooks and pasting live webhook tokens on third-party sites risks leaks. Running the generated cURL or bot snippet locally keeps your token safe."
+      }
+    ]
+  },
+  "bridge": {
+    "title": "7×24 小时托管你的 Discord 机器人或 Webhook 服务？",
+    "title_en": "Need Always-On Hosting for Your Discord Bot?",
+    "description": "查看低成本高稳定的海外 VPS 服务器与开发 API 工具。",
+    "description_en": "Compare affordable reliable VPS providers and AI APIs for running community bots 24/7.",
+    "cta_label": "查看云服务器与开发工具",
+    "cta_label_en": "Browse VPS & APIs",
+    "category_hint": "云服务器"
+  }
+}

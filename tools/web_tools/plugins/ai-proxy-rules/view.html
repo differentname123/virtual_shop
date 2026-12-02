@@ -1,0 +1,194 @@
+<div class="tool-grid-single" data-tool="ai-proxy-rules">
+  <div class="tool-two-col">
+    <div class="field-group">
+      <label class="field-label" for="apr-client" data-i18n-zh="目标客户端格式" data-i18n-en="Target Client Format"></label>
+      <select id="apr-client" class="input-select">
+        <option value="clash" selected>Clash / Mihomo / Clash Verge Rev (YAML)</option>
+        <option value="shadowrocket" data-i18n-zh="Shadowrocket 小火箭 (.conf [Rule])" data-i18n-en="Shadowrocket (.conf [Rule])"></option>
+        <option value="singbox">Sing-box (JSON route.rules)</option>
+      </select>
+    </div>
+    <div class="tool-two-col" style="gap:10px;">
+      <div class="field-group">
+        <label class="field-label" for="apr-mode" data-i18n-zh="规则输出模式" data-i18n-en="Rule Mode"></label>
+        <select id="apr-mode" class="input-select">
+          <option value="ruleset" selected data-i18n-zh="远程规则集 (RULE-SET 自动更新)" data-i18n-en="Remote Auto-Update (RULE-SET)"></option>
+          <option value="inline" data-i18n-zh="纯离线内联域名 (无需拉取外部链接)" data-i18n-en="Self-Contained Inline (Offline Safe)"></option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="apr-group" data-i18n-zh="目标策略组 / 出站标签" data-i18n-en="Target Policy Group / Outbound"></label>
+        <input id="apr-group" type="text" class="input-text" value="AI-Clean-Node" maxlength="40">
+      </div>
+    </div>
+  </div>
+
+  <div class="btn-row">
+    <span class="field-label" data-i18n-zh="需要分流保护的服务：" data-i18n-en="Services to Route:"></span>
+    <label class="pill pill-check"><input type="checkbox" class="apr-svc" value="openai" checked> OpenAI / ChatGPT</label>
+    <label class="pill pill-check"><input type="checkbox" class="apr-svc" value="claude" checked> Claude / Anthropic</label>
+    <label class="pill pill-check"><input type="checkbox" class="apr-svc" value="gemini" checked> Gemini / Google AI</label>
+    <label class="pill pill-check"><input type="checkbox" class="apr-svc" value="cursor" checked> Cursor / Copilot</label>
+    <label class="pill pill-check"><input type="checkbox" class="apr-svc" value="netflix"> Netflix</label>
+    <label class="pill pill-check"><input type="checkbox" class="apr-svc" value="tiktok"> TikTok</label>
+  </div>
+
+  <div class="btn-row">
+    <button type="button" class="btn btn-primary" id="apr-copy" data-i18n-zh="复制配置片段" data-i18n-en="Copy Config Snippet"></button>
+    <button type="button" class="btn btn-ghost" id="apr-download" data-i18n-zh="⬇ 下载配置文件" data-i18n-en="⬇ Download Snippet"></button>
+    <button type="button" class="btn btn-ghost btn-sm" id="apr-ai-only" data-i18n-zh="仅选 AI" data-i18n-en="AI Only"></button>
+    <button type="button" class="btn btn-ghost btn-sm" id="apr-select-all" data-i18n-zh="全选" data-i18n-en="Select All"></button>
+  </div>
+
+  <pre id="apr-out" class="code-output"></pre>
+
+  <div class="panel" style="margin:0;background:var(--surface-alt);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;font-size:12px;">
+    <div>
+      <strong data-i18n-zh="出站 IP 验真命令：" data-i18n-en="Verify Exit IP Command:"></strong>
+      <code class="mono">curl https://claude.ai/cdn-cgi/trace</code>
+      <span style="color:var(--muted);" data-i18n-zh="（检查返回的 loc= 国家代码是否落在纯净支持区，确保分流真正生效）" data-i18n-en="(Verify loc= returns your clean target region after applying rules)"></span>
+    </div>
+    <button type="button" class="btn btn-ghost btn-sm" id="apr-copy-curl" data-i18n-zh="复制验真命令" data-i18n-en="Copy IP Trace Command"></button>
+  </div>
+</div>
+
+<script>
+(function () {
+  const RULESETS = {
+    openai: {
+      name: "OpenAI",
+      clash: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/OpenAI/OpenAI.yaml",
+      sr: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Shadowrocket/OpenAI/OpenAI.list",
+      domains: ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com"]
+    },
+    claude: {
+      name: "Claude",
+      clash: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Claude/Claude.yaml",
+      sr: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Shadowrocket/Claude/Claude.list",
+      domains: ["claude.ai", "anthropic.com"]
+    },
+    gemini: {
+      name: "Gemini",
+      clash: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Gemini/Gemini.yaml",
+      sr: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Shadowrocket/Gemini/Gemini.list",
+      domains: ["gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com"]
+    },
+    cursor: {
+      name: "Copilot-Cursor",
+      clash: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Copilot/Copilot.yaml",
+      sr: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Shadowrocket/Copilot/Copilot.list",
+      domains: ["cursor.sh", "cursor.com", "api2.cursor.sh", "copilot-proxy.githubusercontent.com"]
+    },
+    netflix: {
+      name: "Netflix",
+      clash: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Netflix/Netflix.yaml",
+      sr: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Shadowrocket/Netflix/Netflix.list",
+      domains: ["netflix.com", "nflxvideo.net"]
+    },
+    tiktok: {
+      name: "TikTok",
+      clash: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/TikTok/TikTok.yaml",
+      sr: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Shadowrocket/TikTok/TikTok.list",
+      domains: ["tiktok.com", "tiktokv.com", "tiktokcdn.com"]
+    }
+  };
+
+  const clientEl = document.getElementById("apr-client");
+  const modeEl = document.getElementById("apr-mode");
+  const groupEl = document.getElementById("apr-group");
+  const outEl = document.getElementById("apr-out");
+  const svcBoxes = Array.from(document.querySelectorAll(".apr-svc"));
+
+  function sanitizeGroup(raw) {
+    return (raw || "AI-Clean-Node").replace(/[\r\n"'\\,{}\[\]:]/g, "").trim() || "AI-Clean-Node";
+  }
+
+  function render() {
+    const client = clientEl.value;
+    const ruleMode = modeEl.value;
+    const group = sanitizeGroup(groupEl.value);
+    const chosen = svcBoxes.filter((c) => c.checked).map((c) => c.value);
+
+    if (!chosen.length) {
+      outEl.textContent = window.WT.t("# 请至少勾选一个服务", "# Select at least one service");
+      return;
+    }
+
+    if (client === "clash") {
+      if (ruleMode === "inline") {
+        const lines = chosen.flatMap((k) => RULESETS[k].domains).map((d) => `  - DOMAIN-SUFFIX,${d},${group}`);
+        outEl.textContent =
+          `${window.WT.t(`# 1) 在 proxy-groups 中确保存在策略组 "${group}"`, `# 1) Ensure policy group "${group}" exists under proxy-groups`)}\n` +
+          `${window.WT.t("# 2) 将以下内联域名规则置顶放在 GEOIP,CN 与 MATCH 之前：", "# 2) Place these inline domain rules above GEOIP,CN and MATCH:")}\nrules:\n${lines.join("\n")}`;
+        return;
+      }
+      const providers = chosen.map((k) => {
+        const r = RULESETS[k];
+        return `  ${k}-rules:\n    type: http\n    behavior: classical\n    url: "${r.clash}"\n    path: ./ruleset/${k}.yaml\n    interval: 86400`;
+      }).join("\n");
+      const rules = chosen.map((k) => `  - RULE-SET,${k}-rules,${group}`).join("\n");
+      outEl.textContent =
+        `${window.WT.t(`# 1) 在 proxy-groups 中确保存在策略组 "${group}"`, `# 1) Ensure policy group "${group}" exists under proxy-groups`)}\nrule-providers:\n${providers}\n\n` +
+        `${window.WT.t("# 2) 将以下 rules 置顶放在 GEOIP,CN 与 MATCH 之前：", "# 2) Place these rules above GEOIP,CN and MATCH:")}\nrules:\n${rules}`;
+    } else if (client === "shadowrocket") {
+      if (ruleMode === "inline") {
+        const lines = chosen.flatMap((k) => RULESETS[k].domains).map((d) => `DOMAIN-SUFFIX,${d},${group}`);
+        outEl.textContent = `${window.WT.t("# 放入 Shadowrocket 配置文件 [Rule] 段落最上方：", "# Place at top of [Rule] in Shadowrocket config:")}\n${lines.join("\n")}`;
+        return;
+      }
+      const lines = chosen.map((k) => `RULE-SET,${RULESETS[k].sr},${group}`);
+      outEl.textContent = `${window.WT.t("# 放入 Shadowrocket 配置文件 [Rule] 段落最上方：", "# Place at top of [Rule] in Shadowrocket config:")}\n${lines.join("\n")}`;
+    } else {
+      const allDomains = chosen.flatMap((k) => RULESETS[k].domains);
+      const obj = {
+        route: {
+          rules: [
+            {
+              domain_suffix: allDomains,
+              outbound: group
+            }
+          ]
+        }
+      };
+      outEl.textContent = JSON.stringify(obj, null, 2);
+    }
+  }
+
+  clientEl.addEventListener("change", render);
+  modeEl.addEventListener("change", render);
+  groupEl.addEventListener("input", render);
+  svcBoxes.forEach((c) => c.addEventListener("change", render));
+
+  document.getElementById("apr-ai-only").addEventListener("click", () => {
+    const aiSet = new Set(["openai", "claude", "gemini", "cursor"]);
+    svcBoxes.forEach((c) => { c.checked = aiSet.has(c.value); });
+    render();
+  });
+  document.getElementById("apr-select-all").addEventListener("click", () => {
+    svcBoxes.forEach((c) => { c.checked = true; });
+    render();
+  });
+  document.getElementById("apr-copy").addEventListener("click", function () {
+    window.WT.copyText(outEl.textContent, this);
+  });
+  document.getElementById("apr-copy-curl").addEventListener("click", function () {
+    window.WT.copyText("curl https://claude.ai/cdn-cgi/trace", this);
+  });
+  document.getElementById("apr-download").addEventListener("click", () => {
+    const client = clientEl.value;
+    const ext = client === "clash" ? "yaml" : (client === "shadowrocket" ? "conf" : "json");
+    const blob = new Blob([outEl.textContent + "\n"], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ai-routing-${client}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  window.WT.refreshI18n();
+  render();
+})();
+</script>

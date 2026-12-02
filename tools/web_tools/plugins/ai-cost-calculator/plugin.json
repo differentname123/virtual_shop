@@ -1,0 +1,44 @@
+{
+  "slug": "ai-cost-calculator",
+  "title": "「AI 包月会员 vs API 按量 vs 合租」盈亏平衡计算器",
+  "title_en": "AI Subscription vs. Pay-As-You-Go API Break-Even Calculator",
+  "summary": "把多轮上下文重复计费算清楚：对比官方 $20 包月、官方 API、低倍率中转与合租方案谁最省钱",
+  "summary_en": "Compare flat $20/mo subscriptions against pay-as-you-go API costs including multi-turn conversation token accumulation.",
+  "category": "AI 选型",
+  "category_en": "AI Selection",
+  "icon": "🧮",
+  "group": "AI 算力与效率",
+  "group_en": "AI Compute & Productivity",
+  "related_slugs": ["llm-vram", "ai-text-cleaner", "ai-proxy-rules"],
+  "tags": ["比价", "Token成本", "防买贵"],
+  "tags_en": ["Pricing", "Break-Even", "Tokens"],
+  "compliance_zone": "isolated_grey",
+  "default_enabled": true,
+  "order": 35,
+  "badge": "省钱必算",
+  "badge_en": "Cost Compare",
+  "seo": {
+    "title": "ChatGPT Plus / Claude 包月 vs API 按量费用计算器",
+    "title_en": "ChatGPT Plus / Claude Pro vs. API Cost Calculator",
+    "description": "输入每日提问次数、单次字数与对话轮数，真实核算多轮上下文叠加后的 API 月度费用与 $20 包月会员对比。",
+    "description_en": "Calculate whether a $20/month AI subscription or pay-as-you-go API is cheaper based on your daily messages and multi-turn length.",
+    "keywords": ["chatgpt plus vs api calculator", "ai 会员还是api", "大模型费用计算", "api 成本对比"],
+    "faq": [
+      {
+        "q": "为什么多轮对话时 API 费用比想象中贵很多？",
+        "q_en": "Why does multi-turn chat cost more via pay-as-you-go API?",
+        "a": "因为第 k 轮提问时，模型接口需要把前面 k-1 轮的全部历史问答作为 Input Token 重新发送计费（总输入开销近似按轮数 N×(N+1)/2 增长）。重度长对话往往包月更划算，而轻量零碎问答 API 便宜得多。",
+        "a_en": "On each turn k of a chat, the API re-sends all k-1 previous messages as input tokens, growing input volume quadratically as N×(N+1)/2."
+      }
+    ]
+  },
+  "bridge": {
+    "title": "算清楚了哪档最划算？立刻查看对应严选渠道",
+    "title_en": "Found Your Best-Value Tier?",
+    "description": "按实际使用频次挑选透明口径的 AI 独享会员、合租车位或低倍率 API 方案。",
+    "description_en": "Browse transparent AI subscriptions and API plans matched to your exact monthly budget.",
+    "cta_label": "查看推荐 AI 方案",
+    "cta_label_en": "Browse AI Plans",
+    "category_hint": "AI 订阅"
+  }
+}

@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid-4">
+  <div class="stat-box">
+    <div class="muted">当前公开站发布模式</div>
+    <div class="stat-num" style="font-size:18px;">{{ publish_mode }}</div>
+    <div class="muted">{% if publish_mode == 'monetized_only' %}仅发布已变现条目（严格防漏流量）{% else %}预览全量模式（自营置顶 + 全部原站对照）{% endif %}</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">路线 1 · 己方加价商品</div>
+    <div class="stat-num">{{ evaluated | length }} 条</div>
+    <div class="muted">需关注告警：{{ alert_count }} 条</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">路线 2 · 已配 CPS 返佣源</div>
+    <div class="stat-num">{{ cps_sources | length }} 个</div>
+    <div class="muted">在 settings.py -> CPS_SOURCES 中增改</div>
+  </div>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
+  <h3 style="margin-top:0;">路线 1：己方平台（链动小铺等）加价商品毛利与防缺货巡检</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>前台 Slug / 标题</th>
+        <th>你的售价</th>
+        <th>绑定上游与底价</th>
+        <th>单件毛利</th>
+        <th>上架状态 / 告警</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in evaluated %}
+      <tr>
+        <td>
+          <div><strong>{{ r.title }}</strong></div>
+          <div class="mono muted">/p/{{ r.slug }} · 收款跳转：<a href="{{ r.buy_url }}" target="_blank" rel="noopener">{{ r.buy_url[:48] }}</a></div>
+        </td>
+        <td class="mono"><strong>{{ r.currency }} {{ r.sell_price if r.sell_price is not none else '-' }}</strong></td>
+        <td class="mono">
+          <div>{{ r.primary_upstream or '未绑定上游' }}</div>
+          {% if r.upstream_found %}
+          <div class="muted">成本: {{ r.upstream_currency }} {{ r.upstream_price }} · {% if r.upstream_in_stock %}有货{% else %}缺货/下线{% endif %}</div>
+          {% endif %}
+        </td>
+        <td class="mono">
+          {% if r.margin_amount is not none %}
+          <strong>{{ r.currency }} {{ r.margin_amount }}</strong> ({{ r.margin_pct }}%)
+          {% else %}-{% endif %}
+        </td>
+        <td>
+          {% if r.effective_enabled %}<span class="badge badge-ok">前台在售</span>{% else %}<span class="badge badge-err">已自动隐藏/停售</span>{% endif %}
+          {% for al in r.alerts %}
+          <div style="margin-top:4px;"><span class="badge {% if al in ('loss','upstream_oos') %}badge-err{% else %}badge-warn{% endif %}">{{ alert_labels.get(al, al) }}</span></div>
+          {% endfor %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">暂未在 settings.py -> SHOP_LISTINGS 中配置己方加价商品。可在「上游选品比价」页点「复制上架代码」快速添加。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h3 style="margin-top:0;">路线 2：已配置推广参数的 CPS 纯佣金联盟（共 {{ cps_sources | length }} 个）</h3>
+  {% if cps_sources %}
+  <table>
+    <thead><tr><th>source_id / 域名</th><th>自动追加推广参数</th></tr></thead>
+    <tbody>
+      {% for key, params in cps_sources.items() %}
+      <tr><td class="mono"><strong>{{ key }}</strong></td><td class="mono">{{ params }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">暂未配置推广码；可在 settings.py -> CPS_SOURCES 中填入对应推广参数字典。</p>
+  {% endif %}
+</div>
+{% endblock %}

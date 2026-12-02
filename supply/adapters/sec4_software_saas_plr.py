@@ -13,14 +13,16 @@ from bs4 import BeautifulSoup
 from supply.base import (
     BaseSourceAdapter,
     clean_text,
+    format_kv_markdown,
     html_to_markdown,
+    infer_digital_category,
     parse_price_and_currency,
     stable_id,
     utc_now_iso,
 )
 from supply.http_client import HttpResponse, SupplyHttpClient
 from supply.protocols.diagnostic import CredentialOrProbeAdapter
-from supply.protocols.html_catalog import PricingPageAdapter
+from supply.protocols.html_catalog import PricingPageAdapter, extract_next_rsc_payloads
 from supply.protocols.shopify import ShopifyProductsAdapter
 from supply.registry import AdapterRegistry
 from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
@@ -539,6 +541,128 @@ def _parse_envato_pricing(adapter: BaseSourceAdapter, resp: HttpResponse, now: s
     return offers
 
 
+class StackSocialAdapter(BaseSourceAdapter):
+    """StackSocial：解析 Next.js RSC 内嵌特惠软件 / AI 工具终身买断（LTD）折扣商品与官方划线原价。"""
+
+    meta = SourceMeta(
+        source_id="stacksocial",
+        display_name="StackSocial (stacksocial.com)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://www.stacksocial.com",
+        monetization_mode="cps_affiliate",
+        compliance_zone="compliant",
+        requires_proxy=True,
+        notes="欧美正版软件/VPN/AI 工具 1~2 折终身买断官方合作平台，信息差大且带 CPS 联盟。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        found_sales: dict[str, dict[str, Any]] = {}
+        last_resp: HttpResponse | None = None
+
+        def _walk(node: Any) -> None:
+            if isinstance(node, dict):
+                slug = node.get("slug")
+                cents = node.get("priceInCents")
+                title = node.get("name") or node.get("title") or node.get("shortTitle")
+                if isinstance(slug, str) and slug.strip() and isinstance(cents, int) and cents > 0 and isinstance(title, str) and title.strip():
+                    found_sales.setdefault(slug.strip(), node)
+                for val in node.values():
+                    _walk(val)
+            elif isinstance(node, list):
+                for val in node:
+                    _walk(val)
+
+        for path in ("/", "/collections/software", "/collections/ai-tools"):
+            resp = client.get(f"https://www.stacksocial.com{path}", use_proxy=True, timeout=15.0)
+            if last_resp is None:
+                last_resp = resp
+            if not resp.ok:
+                if path == "/":
+                    return self.result_from_http_failure(resp, method="html_parse")
+                continue
+            for root in extract_next_rsc_payloads(resp.text):
+                _walk(root)
+
+        offers: list[SupplyOffer] = []
+        for slug, obj in found_sales.items():
+            title = clean_text(obj.get("name") or obj.get("title") or obj.get("shortTitle"))
+            if not title:
+                continue
+            price_usd = round(int(obj["priceInCents"]) / 100.0, 2)
+            ret_cents = obj.get("retailPriceInCents")
+            orig_usd = round(int(ret_cents) / 100.0, 2) if isinstance(ret_cents, int) and ret_cents > int(obj["priceInCents"]) else None
+            disc_pct = obj.get("priceDiscountPercentage")
+            if disc_pct is None and orig_usd:
+                disc_pct = round((1.0 - price_usd / orig_usd) * 100)
+
+            cover = ""
+            img_tag = obj.get("img_tag")
+            if isinstance(img_tag, dict) and img_tag.get("src"):
+                cover = str(img_tag["src"])
+            elif isinstance(obj.get("imageCollection"), dict):
+                nodes = obj["imageCollection"].get("nodes") or []
+                if nodes and isinstance(nodes[0], dict):
+                    cover = str((nodes[0].get("img_tag") or {}).get("src") or nodes[0].get("url") or "")
+
+            disc_hint = f"立省 {disc_pct}%" if disc_pct else "正版特惠"
+            orig_hint = f" | 原价 ${orig_usd:g}" if orig_usd else ""
+            kv = format_kv_markdown(
+                "StackSocial 正版特惠详情",
+                [
+                    ("商品名称", title),
+                    ("现价", f"${price_usd:g} USD"),
+                    ("官方原价", f"${orig_usd:g} USD" if orig_usd else ""),
+                    ("折扣幅度", disc_hint),
+                    ("交付方式", "付款后发放官方兑换码 / 激活指引"),
+                    ("合规属性", "100% 官方授权正版合作渠道"),
+                ],
+            )
+            offers.append(
+                self.make_offer(
+                    external_id=slug,
+                    title=title,
+                    fetched_at=now,
+                    summary=f"{disc_hint}{orig_hint} | 欧美正版激活/终身买断",
+                    raw_category="正版特惠与终身买断",
+                    category=infer_digital_category(title, default="software"),
+                    price=price_usd,
+                    price_text=f"${price_usd:g}",
+                    currency="USD",
+                    original_price=orig_usd,
+                    billing_cycle="lifetime" if "lifetime" in title.lower() else "",
+                    in_stock=True,
+                    delivery_mode="digital_download",
+                    url=f"https://www.stacksocial.com/sales/{slug}",
+                    cover=cover,
+                    detail_markdown=kv,
+                    tags=["stacksocial", f"off:{disc_pct}%" if disc_pct else "deal"],
+                    specs={"slug": slug, "discount_pct": disc_pct, "retail_usd": orig_usd},
+                )
+            )
+
+        if not offers and last_resp is not None:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="html_parse",
+                used_proxy=last_resp.used_proxy,
+                http_status=last_resp.status_code,
+                blocker_type="empty_rsc_sales",
+                blocker_detail="未从 StackSocial Next.js RSC 提取到带价特惠商品",
+            )
+        return self.make_result(
+            status=FetchStatus.OK,
+            offers=offers,
+            is_complete_snapshot=False,
+            method="html_parse",
+            used_proxy=True,
+            http_status=last_resp.status_code if last_resp else 200,
+            data_quality_notes=f"从 StackSocial 首页及 Software/AI 栏目解析 {len(offers)} 款正版特惠/买断商品",
+            fetched_at=now,
+        )
+
+
 def register_section4(registry: AdapterRegistry) -> None:
     """注册分区 4 全部适配器（37 个来源）。"""
     registry.register(LizhiAdapter())
@@ -798,30 +922,25 @@ def register_section4(registry: AdapterRegistry) -> None:
             )
         )
 
-    # 海外高折扣正版终身买断（LTD）特惠站（2026-12-02 并发探活 HTTP 200 验证，先建档备查）
-    ltd_deal_sites = [
-        ("stacksocial", "StackSocial (stacksocial.com)", "https://www.stacksocial.com",
-         "欧美最大正版软件/VPN/AI 工具 1~2 折终身买断（LTD）官方合作大站，带 CPS 联盟（实测 HTTP 200 986KB）。"),
-        ("dealmirror", "DealMirror (dealmirror.com)", "https://dealmirror.com",
-         "海外 SaaS 与 AI 工具终身买断特惠站，高佣 CPS（实测 HTTP 200 488KB）。"),
-    ]
-    for sid, name, url, notes in ltd_deal_sites:
-        registry.register(
-            CredentialOrProbeAdapter(
-                SourceMeta(
-                    source_id=sid,
-                    display_name=name,
-                    section=_SECTION,
-                    section_name=_SECTION_NAME,
-                    homepage=url,
-                    monetization_mode="cps_affiliate",
-                    compliance_zone="compliant",
-                    default_enabled=False,
-                    requires_proxy=True,
-                    requires_auth=False,
-                    notes=notes,
-                ),
-                requirements_to_unblock="已通过并发探活建档备查；后续可补齐公开特惠列表解析器并启用。",
-                default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
-            )
+    registry.register(StackSocialAdapter())
+
+    # 海外高折扣正版终身买断（LTD）特惠站（stacksocial 已启用专用解析器；dealmirror 先建档备查）
+    registry.register(
+        CredentialOrProbeAdapter(
+            SourceMeta(
+                source_id="dealmirror",
+                display_name="DealMirror (dealmirror.com)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://dealmirror.com",
+                monetization_mode="cps_affiliate",
+                compliance_zone="compliant",
+                default_enabled=False,
+                requires_proxy=True,
+                requires_auth=False,
+                notes="海外 SaaS 与 AI 工具终身买断特惠站，高佣 CPS（实测 HTTP 200 488KB）。",
+            ),
+            requirements_to_unblock="已通过并发探活建档备查；后续可补齐公开特惠列表解析器并启用。",
+            default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
         )
+    )

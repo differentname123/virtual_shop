@@ -1,0 +1,282 @@
+<div class="tool-grid-single" data-tool="image-compress-kb">
+  <div id="img-drop" class="dropzone">
+    <input id="img-file" type="file" accept="image/*" style="display:none;">
+    <div id="img-drop-title" style="font-size:15px;font-weight:700;margin-bottom:4px;" data-i18n-zh="点击选择、拖入图片，或直接 Ctrl+V 粘贴截图" data-i18n-en="Click, Drop an Image, or Press Ctrl+V to Paste"></div>
+    <div id="img-drop-sub" style="font-size:12px;color:var(--muted);" data-i18n-zh="支持 JPG / PNG / WebP / GIF（纯浏览器本地处理，绝不上传）" data-i18n-en="Supports JPG / PNG / WebP — processed strictly locally in your browser"></div>
+  </div>
+
+  <div id="img-err" class="badge badge-danger" style="display:none;align-self:flex-start;"></div>
+
+  <div class="tool-two-col">
+    <div class="field-group">
+      <label class="field-label" for="img-target-kb" data-i18n-zh="目标体积上限 (KB，按 1000 Bytes 严格换算)" data-i18n-en="Target Max Size (KB, strict 1000B)"></label>
+      <input id="img-target-kb" type="number" min="5" max="10240" value="100" class="input-number mono">
+    </div>
+    <div class="tool-two-col" style="gap:10px;">
+      <div class="field-group">
+        <label class="field-label" for="img-mime" data-i18n-zh="输出格式" data-i18n-en="Output Format"></label>
+        <select id="img-mime" class="input-select">
+          <option value="image/jpeg" selected data-i18n-zh="JPEG (.jpg) — 报名/签证通用" data-i18n-en="JPEG (.jpg) — Universal Forms"></option>
+          <option value="image/webp" data-i18n-zh="WebP (.webp) — 同画质体积更小" data-i18n-en="WebP (.webp) — Smaller File Size"></option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="img-max-side" data-i18n-zh="最大边长限制" data-i18n-en="Max Dimension Cap"></label>
+        <select id="img-max-side" class="input-select">
+          <option value="1920" selected data-i18n-zh="1920 px (防手机内存溢出)" data-i18n-en="1920 px (Mobile Safe)"></option>
+          <option value="1280" data-i18n-zh="1280 px" data-i18n-en="1280 px"></option>
+          <option value="800" data-i18n-zh="800 px" data-i18n-en="800 px"></option>
+          <option value="0" data-i18n-zh="保持原始分辨率" data-i18n-en="Keep Original Size"></option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div class="btn-row">
+    <span class="field-label" data-i18n-zh="常用上限：" data-i18n-en="Presets:"></span>
+    <button type="button" class="btn btn-ghost btn-sm" data-kb="20">20 KB</button>
+    <button type="button" class="btn btn-ghost btn-sm" data-kb="50">50 KB</button>
+    <button type="button" class="btn btn-ghost btn-sm" data-kb="100">100 KB</button>
+    <button type="button" class="btn btn-ghost btn-sm" data-kb="200">200 KB</button>
+    <button type="button" class="btn btn-ghost btn-sm" data-kb="500">500 KB</button>
+    <button type="button" class="btn btn-primary" id="img-run" disabled data-i18n-zh="重新压缩" data-i18n-en="Compress Now"></button>
+    <button type="button" class="btn btn-ghost btn-sm" id="img-clear" style="display:none;" data-i18n-zh="清除图片" data-i18n-en="Clear"></button>
+  </div>
+
+  <div id="img-result-box" style="display:none;" class="tool-grid-single">
+    <div id="img-status-badge" class="badge badge-ok" style="align-self:flex-start;"></div>
+    <div class="stat-grid">
+      <div class="stat-card">
+        <div class="stat-label" data-i18n-zh="原始大小" data-i18n-en="Original Size"></div>
+        <div class="stat-value mono" id="img-orig-kb">-</div>
+      </div>
+      <div class="stat-card" style="border-color:var(--accent-border);background:var(--accent-soft);">
+        <div class="stat-label" data-i18n-zh="压缩后体积" data-i18n-en="Compressed Size"></div>
+        <div class="stat-value mono" id="img-new-kb" style="color:var(--accent-dark);">-</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label" data-i18n-zh="尺寸变化与画质" data-i18n-en="Dimensions & Quality"></div>
+        <div class="stat-value mono" id="img-meta-out" style="font-size:15px;">-</div>
+      </div>
+    </div>
+
+    <div class="tool-two-col">
+      <div>
+        <div class="field-label" style="margin-bottom:6px;" data-i18n-zh="压缩后预览" data-i18n-en="Compressed Preview"></div>
+        <img id="img-preview" alt="Compressed preview" style="max-width:100%;max-height:280px;border-radius:10px;border:1px solid var(--border);display:block;">
+      </div>
+      <div class="field-group" style="justify-content:center;">
+        <a id="img-download" class="btn btn-primary" download="compressed.jpg" href="#" data-i18n-zh="⬇ 下载压缩图片" data-i18n-en="⬇ Download Compressed Image"></a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const drop = document.getElementById("img-drop");
+  const dropTitle = document.getElementById("img-drop-title");
+  const dropSub = document.getElementById("img-drop-sub");
+  const fileInput = document.getElementById("img-file");
+  const kbInput = document.getElementById("img-target-kb");
+  const mimeSelect = document.getElementById("img-mime");
+  const maxSideSelect = document.getElementById("img-max-side");
+  const runBtn = document.getElementById("img-run");
+  const clearBtn = document.getElementById("img-clear");
+  const errEl = document.getElementById("img-err");
+  const resultBox = document.getElementById("img-result-box");
+  const statusBadge = document.getElementById("img-status-badge");
+  let activeFile = null;
+  let activeObjectUrl = "";
+  let currentJob = 0;
+
+  async function decodeImage(file) {
+    if (typeof createImageBitmap === "function") {
+      try {
+        return await createImageBitmap(file, { imageOrientation: "from-image" });
+      } catch (_err) { /* fallback to Image element */ }
+    }
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("decode_failed")); };
+      img.src = url;
+    });
+  }
+
+  async function encodeCanvas(src, width, height, mime, quality) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, width, height);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(src, 0, 0, width, height);
+    return new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
+  }
+
+  async function compressCurrent() {
+    if (!activeFile) return;
+    const jobId = ++currentJob;
+    resultBox.dataset.status = "running";
+    errEl.style.display = "none";
+    runBtn.disabled = true;
+    runBtn.textContent = window.WT.t("正在压缩计算...", "Compressing...");
+
+    const targetKB = Math.max(5, Number(kbInput.value) || 100);
+    const targetBytes = targetKB * 1000;
+    const mime = mimeSelect.value;
+    const maxSide = Number(maxSideSelect.value) || 0;
+
+    let src = null;
+    try {
+      src = await decodeImage(activeFile);
+      if (jobId !== currentJob) return;
+      const origW = src.width;
+      const origH = src.height;
+      let w = origW;
+      let h = origH;
+      if (maxSide > 0 && Math.max(w, h) > maxSide) {
+        const ratio = maxSide / Math.max(w, h);
+        w = Math.max(1, Math.round(w * ratio));
+        h = Math.max(1, Math.round(h * ratio));
+      }
+
+      let bestBlob = null;
+      let usedQuality = 0.95;
+
+      // Allow up to 12 downscale passes (~48px floor) so high-entropy PNGs converge to strict KB caps
+      for (let scaleStep = 0; scaleStep < 12; scaleStep++) {
+        if (jobId !== currentJob) return;
+        const probeHigh = await encodeCanvas(src, w, h, mime, 0.95);
+        if (probeHigh && probeHigh.size <= targetBytes) {
+          bestBlob = probeHigh;
+          usedQuality = 0.95;
+          break;
+        }
+        let low = 0.05;
+        let high = 0.95;
+        let stepBest = null;
+        let stepBestQ = 0.05;
+        for (let i = 0; i < 7; i++) {
+          const mid = (low + high) / 2;
+          const blob = await encodeCanvas(src, w, h, mime, mid);
+          if (blob && blob.size <= targetBytes) {
+            stepBest = blob;
+            stepBestQ = mid;
+            low = mid;
+          } else {
+            high = mid;
+          }
+        }
+        if (stepBest) {
+          bestBlob = stepBest;
+          usedQuality = stepBestQ;
+          break;
+        }
+        const probeMin = await encodeCanvas(src, w, h, mime, 0.05);
+        bestBlob = probeMin;
+        usedQuality = 0.05;
+        if (w <= 48 && h <= 48) break;
+        w = Math.max(48, Math.round(w * 0.78));
+        h = Math.max(48, Math.round(h * 0.78));
+      }
+
+      if (jobId !== currentJob || !bestBlob) return;
+
+      if (activeObjectUrl) URL.revokeObjectURL(activeObjectUrl);
+      activeObjectUrl = URL.createObjectURL(bestBlob);
+
+      const savedPct = activeFile.size > 0 ? Math.round((1 - bestBlob.size / activeFile.size) * 100) : 0;
+      const savedStr = savedPct >= 0 ? `(-${savedPct}%)` : `(+${Math.abs(savedPct)}%)`;
+      dropTitle.textContent = activeFile.name || window.WT.t("已载入剪贴板图片", "Clipboard Image Loaded");
+      dropSub.textContent = `${origW}×${origH} · ${(activeFile.size / 1000).toFixed(1)} KB · ${window.WT.t("点击可更换图片", "Click to swap image")}`;
+
+      document.getElementById("img-orig-kb").textContent = `${(activeFile.size / 1000).toFixed(1)} KB`;
+      document.getElementById("img-new-kb").textContent = `${(bestBlob.size / 1000).toFixed(1)} KB ${savedStr}`;
+      document.getElementById("img-meta-out").textContent = `${w}×${h} · Q=${Math.round(usedQuality * 100)}%`;
+      document.getElementById("img-preview").src = activeObjectUrl;
+
+      if (bestBlob.size <= targetBytes) {
+        statusBadge.className = "badge badge-ok";
+        statusBadge.textContent = window.WT.t(`✅ 已精准控制在 ${targetKB} KB 以内`, `✅ Within ${targetKB} KB target`);
+      } else {
+        statusBadge.className = "badge badge-warn";
+        statusBadge.textContent = window.WT.t(`⚠️ 已达当前格式最低画质极限，建议改用 WebP 或调大 KB 上限`, `⚠️ Minimum quality reached; try WebP or a higher KB limit`);
+      }
+
+      const ext = mime === "image/webp" ? "webp" : "jpg";
+      const baseName = (activeFile.name || "image").replace(/\.[^.]+$/, "");
+      const dl = document.getElementById("img-download");
+      dl.href = activeObjectUrl;
+      dl.download = `${baseName}-${targetKB}kb.${ext}`;
+      resultBox.style.display = "flex";
+      resultBox.dataset.status = "done";
+      resultBox.dataset.job = String(jobId);
+    } catch (_err) {
+      resultBox.style.display = "none";
+      resultBox.dataset.status = "error";
+      errEl.textContent = window.WT.t("无法解析该图片文件，请确认选择了有效的 JPG / PNG / WebP / GIF 图片。", "Could not decode this file. Please choose a valid JPG, PNG, WebP, or GIF image.");
+      errEl.style.display = "inline-flex";
+    } finally {
+      if (src && typeof src.close === "function") src.close();
+      if (jobId === currentJob) {
+        runBtn.disabled = !activeFile;
+        runBtn.textContent = window.WT.t("重新压缩", "Compress Now");
+      }
+    }
+  }
+
+  function handleFile(file) {
+    if (!file) return;
+    activeFile = file;
+    clearBtn.style.display = "inline-flex";
+    compressCurrent();
+  }
+
+  drop.addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", () => handleFile(fileInput.files[0]));
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("dragover"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("dragover"));
+  drop.addEventListener("drop", (e) => {
+    e.preventDefault();
+    drop.classList.remove("dragover");
+    if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+  });
+
+  document.addEventListener("paste", (e) => {
+    const items = e.clipboardData && e.clipboardData.items ? Array.from(e.clipboardData.items) : [];
+    const imgItem = items.find((it) => it.type && it.type.startsWith("image/"));
+    if (imgItem) {
+      const f = imgItem.getAsFile();
+      if (f) handleFile(f);
+    }
+  });
+
+  document.querySelectorAll("[data-kb]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      kbInput.value = btn.getAttribute("data-kb");
+      if (activeFile) compressCurrent();
+    });
+  });
+  kbInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && activeFile) compressCurrent();
+  });
+  runBtn.addEventListener("click", compressCurrent);
+  clearBtn.addEventListener("click", () => {
+    activeFile = null;
+    fileInput.value = "";
+    runBtn.disabled = true;
+    clearBtn.style.display = "none";
+    resultBox.style.display = "none";
+    errEl.style.display = "none";
+    if (activeObjectUrl) { URL.revokeObjectURL(activeObjectUrl); activeObjectUrl = ""; }
+    dropTitle.textContent = window.WT.t("点击选择、拖入图片，或直接 Ctrl+V 粘贴截图", "Click, Drop an Image, or Press Ctrl+V to Paste");
+    dropSub.textContent = window.WT.t("支持 JPG / PNG / WebP / GIF（纯浏览器本地处理，绝不上传）", "Supports JPG / PNG / WebP — processed strictly locally in your browser");
+  });
+  [mimeSelect, maxSideSelect].forEach((el) => el.addEventListener("change", () => { if (activeFile) compressCurrent(); }));
+  window.WT.refreshI18n();
+})();
+</script>

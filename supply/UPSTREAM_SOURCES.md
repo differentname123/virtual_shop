@@ -251,3 +251,16 @@
      - **已停运 / 404**：`daisysms.com`（已确认停运）、`pitchground.com`（HTTP 404）。
      - **WAF / Cloudflare / 403 拦截（不破解不绕过）**：`difmark.com`、`hrkgame.com`、`cdkeys.com`、`gg.deals`、`bundlehunt.com`、`sharesub.com`、`smspool.net`、`oyunfor.com`、`dundle.com`、`hstock.org`（HTTP 403）。
      - **连接超时 / 断连**：`coosub.com`、`kopeechka.store`、`hotmailbox.me`。
+6. **第一批实测协议突破、统一契约与极简代码化闭环**：
+   - **Dujiao-Next 统一卡网引擎（`supply/protocols/dujiao_next.py`）**：实测确认 `cccrad.uk`、`ai.iq6.cn`、`shop.qifeng-ai.com`（及同系 `aivora.cn`、`pay.gogo77.top`）均基于 Dujiao-Next，免鉴权开放 `/api/v1/public/config` 与 `/api/v1/public/products` JSON（含精确库存 `stock`、SKU 规格、`fulfillment_type` 与 `/products/<slug>` 直达链接）；同源 `ccdawang.win` 触发 Cloudflare 403（`Just a moment...`），严格遵循不绕过原则，保留通过 `aiapiprice` 间接监控。
+   - **同批直连协议打通与简化边界实证**：
+     - `catcard.uk`（`catcard`）：Express JSON `/api/products` 免鉴权可用，剔除 `supply_paused` 后稳定输出直充/KYC 普号（URL `/products/<id>`）；
+     - `stacksocial.com`（`stacksocial`）：Next.js App Router RSC payload (`self.__next_f.push`) 解析 `/collections/software` 与 `/collections/ai-tools`；
+     - `gamsgo.com`（`gamsgo`）：Nuxt3 `__NUXT_DATA__` 数组引用解析 `product_list`，按实际出口 IP 返回真实币种（如韩元 `KRW`）且不伪造汇率折算；
+     - `happyapi.org`（`happyapi`）：`/api/status` 返回 `topup_ratio=0.2` 与 `/api/pricing` 返回 343 个模型倍率（`quota_type=0` 按 `model_ratio * 2 * topup_ratio` 元/百万 token，`quota_type=1` 按次计费）；
+     - **首期不直接纳入后台自动拉取的候选实证**：`apppricelens.com`（纯参考定价多页 HTML 爬虫且不直接卖货，置为 `default_enabled=False`）、`funpay.com`（`/en/lots/?q=` 404，按品类数字 ID 组织）、`accsmarket.com`（`/en/catalog/chatgpt` 404）、`royalcdkeys.com`（Shopify `/products.json` 抽样 424/500 为 PC 游戏，仅 7 软件/2 订阅，已被 `stacksocial` + `driffle` 覆盖）、`textverified.com`（`/api/pub/v2/pricing` 404 需登录鉴权）、`firstmail.ltd`（`api.firstmail.ltd/v1/market/info` 返回 403 Blocked）、`k4g.com`（`/api/v1/products` 500）、`wmcentre.net`（与已跑通纯 JSON `plati_market` 重叠）；
+     - **`zhanghaoya` 并发防护**：实测全量 1,500+ 商品并发补抓详情页耗时 ~66s 并触发 Cloudflare Origin `HTTP 520`，已将详情补抓上限收口为前 40 条高曝光商品以保护源站与执行稳定。
+   - **代码即配置与极简运行闭环 (`settings.py` / `run.py` / `gateway/app.py`)**：
+     - 全适配器由 `BaseSourceAdapter.make_offer()` 通过 `normalize_delivery_mode()` 统一归一为封闭 `delivery_mode` 枚举，分类统一走单一真源 `infer_digital_category()`；
+     - 全部运行配置集中收口至根目录 `settings.py`（改代码重运行 `python run.py` 即生效，零命令行依赖），`run.py` 集成后台定时拉取与同步前台守护线程；`gateway/app.py` 的 `/go/<slug>` 支持通过 `CUSTOM_OUTBOUND_URLS`（跳转己方发卡/收款链接）与 `AFFILIATE_QUERY_PARAMS`（追加 CPS 推广参数）直接闭合外跳链路；
+     - `ellaixshop.com` 在 `aiapiprice` 中存在人民币币种错标，选品时需注意甄别。

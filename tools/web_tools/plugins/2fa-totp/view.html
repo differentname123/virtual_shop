@@ -1,0 +1,434 @@
+<div class="tool-grid-single" data-tool="2fa-totp">
+  <div class="btn-row">
+    <button type="button" class="btn btn-dark btn-sm" id="tfa-tab-single" data-i18n-zh="单条快速取码" data-i18n-en="Single Secret"></button>
+    <button type="button" class="btn btn-ghost btn-sm" id="tfa-tab-bulk" data-i18n-zh="批量多账号看板" data-i18n-en="Bulk Multi-Account Board"></button>
+    <button type="button" class="btn btn-ghost btn-sm" id="tfa-sample-btn" data-i18n-zh="填入演示密钥" data-i18n-en="Load Demo Secret"></button>
+    <button type="button" class="btn btn-ghost btn-sm" id="tfa-clear-btn" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+  </div>
+
+  <div id="tfa-pane-single" class="tool-grid-single">
+    <div class="field-group">
+      <label class="field-label" for="tfa-secret" data-i18n-zh="粘贴 2FA Base32 密钥或 otpauth://totp/... 链接" data-i18n-en="Paste Base32 Secret Key or otpauth://totp/... URI"></label>
+      <input
+        id="tfa-secret"
+        type="text"
+        class="input-text mono"
+        placeholder="e.g. JBSWY3DPEHPK3PXP or otpauth://totp/..."
+        data-ph-zh="例如 JBSWY3DPEHPK3PXP（自动忽略空格横杠）或 otpauth://totp/..."
+        data-ph-en="e.g. JBSWY3DPEHPK3PXP (spaces ignored) or otpauth://totp/..."
+      >
+    </div>
+
+    <div class="panel" style="margin:0;background:var(--accent-soft);border-color:var(--accent-border);display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;">
+        <div>
+          <div class="stat-label" id="tfa-single-label" data-i18n-zh="当前 6 位动态验证码" data-i18n-en="Current TOTP Code"></div>
+          <div
+            id="tfa-single-code"
+            class="mono"
+            style="font-size:36px;font-weight:800;letter-spacing:0.1em;color:var(--accent-dark);cursor:pointer;"
+            data-title-zh="点击直接复制纯数字验证码"
+            data-title-en="Click to copy raw digits"
+          >------</div>
+        </div>
+        <div class="btn-row">
+          <span class="badge badge-muted mono" id="tfa-countdown">30s</span>
+          <button type="button" class="btn btn-primary" id="tfa-copy-single" data-i18n-zh="点击复制验证码" data-i18n-en="Copy Code"></button>
+        </div>
+      </div>
+      <div class="progress-track">
+        <div id="tfa-progress" class="progress-bar" style="width:100%;"></div>
+      </div>
+    </div>
+    <div id="tfa-single-err" class="badge badge-danger" style="display:none;align-self:flex-start;"></div>
+  </div>
+
+  <div id="tfa-pane-bulk" class="tool-grid-single" style="display:none;">
+    <div class="field-group">
+      <label class="field-label" for="tfa-bulk-input" data-i18n-zh="每行粘贴一条（支持 密钥 / 备注----密钥 / 账号----密码----密钥 / otpauth://，上限 50 条）" data-i18n-en="One per line (secret / label----secret / email----pass----secret / otpauth://, up to 50)"></label>
+      <textarea
+        id="tfa-bulk-input"
+        class="input-textarea"
+        rows="5"
+        data-ph-zh="account1@example.com----JBSWY3DPEHPK3PXP&#10;GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        data-ph-en="account1@example.com----JBSWY3DPEHPK3PXP&#10;GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+      ></textarea>
+    </div>
+    <div id="tfa-bulk-grid" class="grid"></div>
+  </div>
+
+  <div class="btn-row" style="justify-content:space-between;">
+    <label class="pill pill-check" style="font-size:12px;">
+      <input type="checkbox" id="tfa-remember">
+      <span data-i18n-zh="仅在本机浏览器记住当前输入（默认关闭，不上传）" data-i18n-en="Remember inputs in this browser only (off by default)"></span>
+    </label>
+  </div>
+</div>
+
+<script>
+(function () {
+  const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const STORAGE_KEY = "wt_2fa_saved";
+
+  function formatDisplayCode(rawCode) {
+    if (rawCode.length === 6) return `${rawCode.slice(0, 3)} ${rawCode.slice(3)}`;
+    if (rawCode.length === 8) return `${rawCode.slice(0, 4)} ${rawCode.slice(4)}`;
+    return rawCode;
+  }
+
+  function decodeBase32(raw) {
+    const clean = String(raw || "").toUpperCase().replace(/[\s\-=]+/g, "");
+    if (!clean) throw new Error(window.WT.t("密钥为空", "Empty secret"));
+    let bits = 0;
+    let val = 0;
+    const out = [];
+    for (let i = 0; i < clean.length; i++) {
+      const idx = BASE32_ALPHABET.indexOf(clean[i]);
+      if (idx === -1) {
+        throw new Error(
+          window.WT.t(
+            `包含无效字符 "${clean[i]}"（Base32 仅支持 A-Z 与 2-7，不含 0/1/8/9）`,
+            `Invalid char "${clean[i]}" (Base32 allows A-Z and 2-7 only)`
+          )
+        );
+      }
+      val = (val << 5) | idx;
+      bits += 5;
+      if (bits >= 8) {
+        out.push((val >>> (bits - 8)) & 0xff);
+        bits -= 8;
+      }
+    }
+    if (!out.length) throw new Error(window.WT.t("密钥长度过短", "Secret too short"));
+    return new Uint8Array(out);
+  }
+
+  function sha1Sync(bytes) {
+    const len = bytes.length;
+    const words = [];
+    for (let i = 0; i < len; i++) {
+      words[i >> 2] = (words[i >> 2] || 0) | (bytes[i] << (24 - (i % 4) * 8));
+    }
+    words[len >> 2] = (words[len >> 2] || 0) | (0x80 << (24 - (len % 4) * 8));
+    words[(((len + 8) >> 6) + 1) * 16 - 1] = len * 8;
+    const w = new Array(80);
+    let h0 = 0x67452301, h1 = 0xefcdab89, h2 = 0x98badcfe, h3 = 0x10325476, h4 = 0xc3d2e1f0;
+    const rotl = (n, s) => (n << s) | (n >>> (32 - s));
+    for (let i = 0; i < words.length; i += 16) {
+      for (let j = 0; j < 16; j++) w[j] = words[i + j] | 0;
+      for (let j = 16; j < 80; j++) w[j] = rotl(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16], 1);
+      let a = h0, b = h1, c = h2, d = h3, e = h4;
+      for (let j = 0; j < 80; j++) {
+        let f, k;
+        if (j < 20) { f = (b & c) | (~b & d); k = 0x5a827999; }
+        else if (j < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
+        else if (j < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+        else { f = b ^ c ^ d; k = 0xca62c1d6; }
+        const temp = (rotl(a, 5) + f + e + k + w[j]) | 0;
+        e = d; d = c; c = rotl(b, 30); b = a; a = temp;
+      }
+      h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0; h4 = (h4 + e) | 0;
+    }
+    const out = new Uint8Array(20);
+    [h0, h1, h2, h3, h4].forEach((h, idx) => {
+      out[idx * 4] = (h >>> 24) & 0xff;
+      out[idx * 4 + 1] = (h >>> 16) & 0xff;
+      out[idx * 4 + 2] = (h >>> 8) & 0xff;
+      out[idx * 4 + 3] = h & 0xff;
+    });
+    return out;
+  }
+
+  function hmacSha1Fallback(keyBytes, msgBytes) {
+    let key = keyBytes;
+    if (key.length > 64) key = sha1Sync(key);
+    const ipad = new Uint8Array(64 + msgBytes.length);
+    const opad = new Uint8Array(64 + 20);
+    for (let i = 0; i < 64; i++) {
+      const kb = i < key.length ? key[i] : 0;
+      ipad[i] = kb ^ 0x36;
+      opad[i] = kb ^ 0x5c;
+    }
+    ipad.set(msgBytes, 64);
+    opad.set(sha1Sync(ipad), 64);
+    return sha1Sync(opad);
+  }
+
+  async function computeTotp(entry, epochSec) {
+    const keyBytes = decodeBase32(entry.secret);
+    const period = entry.period || 30;
+    const digits = entry.digits || 6;
+    const algo = entry.algorithm || "SHA-1";
+    const counter = Math.floor(epochSec / period);
+    const counterBytes = new Uint8Array(8);
+    const dv = new DataView(counterBytes.buffer);
+    dv.setUint32(0, Math.floor(counter / 0x100000000), false);
+    dv.setUint32(4, counter >>> 0, false);
+
+    let hash;
+    if (window.crypto && window.crypto.subtle) {
+      const key = await window.crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: algo }, false, ["sign"]);
+      const sig = await window.crypto.subtle.sign("HMAC", key, counterBytes);
+      hash = new Uint8Array(sig);
+    } else {
+      if (algo !== "SHA-1") throw new Error(window.WT.t("SHA-256/512 需在 HTTPS 下使用", "HTTPS required for SHA-256/512"));
+      hash = hmacSha1Fallback(keyBytes, counterBytes);
+    }
+
+    const offset = hash[hash.length - 1] & 0x0f;
+    const bin =
+      ((hash[offset] & 0x7f) << 24) |
+      ((hash[offset + 1] & 0xff) << 16) |
+      ((hash[offset + 2] & 0xff) << 8) |
+      (hash[offset + 3] & 0xff);
+    const code = String(bin % (10 ** digits)).padStart(digits, "0");
+    const remain = period - (epochSec % period);
+    return { code, remain, period };
+  }
+
+  function parseEntry(rawLine, defaultLabel = "") {
+    const trimmed = String(rawLine || "").trim();
+    if (!trimmed) return null;
+    if (/^otpauth:\/\/totp\//i.test(trimmed)) {
+      const url = new URL(trimmed);
+      const secret = url.searchParams.get("secret") || "";
+      const issuer = url.searchParams.get("issuer") || "";
+      const rawAlgo = (url.searchParams.get("algorithm") || "SHA1").toUpperCase();
+      const algoMap = { SHA1: "SHA-1", SHA256: "SHA-256", SHA512: "SHA-512" };
+      return {
+        label: issuer || decodeURIComponent(url.pathname.replace(/^\/+/, "")) || defaultLabel,
+        secret,
+        digits: Number(url.searchParams.get("digits")) === 8 ? 8 : 6,
+        period: Math.max(10, Number(url.searchParams.get("period")) || 30),
+        algorithm: algoMap[rawAlgo] || "SHA-1"
+      };
+    }
+    const parts = trimmed.split(/----|[|,:;\t]/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      let secIdx = parts.length - 1;
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const norm = parts[i].toUpperCase().replace(/[\s\-=]+/g, "");
+        if (norm.length >= 16 && /^[A-Z2-7]+$/.test(norm)) {
+          secIdx = i;
+          break;
+        }
+      }
+      const sec = parts[secIdx];
+      const labelParts = parts.filter((_, idx) => idx !== secIdx);
+      return { label: labelParts.join(" · ") || defaultLabel, secret: sec, digits: 6, period: 30, algorithm: "SHA-1" };
+    }
+    return { label: defaultLabel, secret: trimmed, digits: 6, period: 30, algorithm: "SHA-1" };
+  }
+
+  const secretIn = document.getElementById("tfa-secret");
+  const codeOut = document.getElementById("tfa-single-code");
+  const cdOut = document.getElementById("tfa-countdown");
+  const progressOut = document.getElementById("tfa-progress");
+  const errOut = document.getElementById("tfa-single-err");
+  const labelOut = document.getElementById("tfa-single-label");
+  const copySingleBtn = document.getElementById("tfa-copy-single");
+  const bulkIn = document.getElementById("tfa-bulk-input");
+  const bulkGrid = document.getElementById("tfa-bulk-grid");
+  const rememberCb = document.getElementById("tfa-remember");
+
+  let mode = "single";
+  let lastSingleCode = "";
+  let lastBulkRaw = null;
+  let bulkRows = [];
+
+  function syncStorage() {
+    try {
+      if (rememberCb.checked) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          mode,
+          single: secretIn.value,
+          bulk: bulkIn.value
+        }));
+      } else {
+        localStorage.removeItem(STORAGE_KEY);
+      }
+    } catch (_err) { /* ignore storage restrictions */ }
+  }
+
+  function applyProgressVisual(barEl, cdEl, remain, period) {
+    const pct = Math.max(0, Math.min(100, (remain / period) * 100));
+    barEl.style.width = `${pct.toFixed(1)}%`;
+    if (remain <= 5) {
+      barEl.className = "progress-bar danger";
+      if (cdEl) {
+        cdEl.className = "badge badge-danger mono";
+        cdEl.textContent = `${remain}s · ${window.WT.t("即将刷新", "Expiring")}`;
+      }
+    } else if (remain <= 10) {
+      barEl.className = "progress-bar warn";
+      if (cdEl) {
+        cdEl.className = "badge badge-warn mono";
+        cdEl.textContent = `${remain}s`;
+      }
+    } else {
+      barEl.className = "progress-bar";
+      if (cdEl) {
+        cdEl.className = "badge badge-muted mono";
+        cdEl.textContent = `${remain}s`;
+      }
+    }
+  }
+
+  function rebuildBulkBoard(rawText) {
+    lastBulkRaw = rawText;
+    bulkGrid.innerHTML = "";
+    bulkRows = [];
+    const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 50);
+    lines.forEach((line, idx) => {
+      const card = document.createElement("div");
+      card.className = "stat-card";
+      try {
+        const entry = parseEntry(line, `#${idx + 1}`);
+        const head = document.createElement("div");
+        head.className = "card-head";
+        const lbl = document.createElement("span");
+        lbl.className = "stat-label";
+        lbl.textContent = entry.label;
+        const rem = document.createElement("span");
+        rem.className = "badge badge-muted mono";
+        rem.textContent = `${entry.period || 30}s`;
+        head.append(lbl, rem);
+
+        const row = document.createElement("div");
+        row.className = "card-head";
+        row.style.marginTop = "6px";
+        const codeEl = document.createElement("span");
+        codeEl.className = "stat-value mono";
+        codeEl.style.color = "var(--accent-dark)";
+        codeEl.textContent = "------";
+        const cp = document.createElement("button");
+        cp.type = "button";
+        cp.className = "btn btn-ghost btn-sm";
+        cp.textContent = window.WT.t("复制", "Copy");
+        const rowRef = { entry, codeEl, remEl: rem, rawCode: "", barEl: null };
+        cp.addEventListener("click", () => window.WT.copyText(rowRef.rawCode, cp));
+
+        const track = document.createElement("div");
+        track.className = "progress-track";
+        track.style.marginTop = "8px";
+        track.style.height = "5px";
+        const bar = document.createElement("div");
+        bar.className = "progress-bar";
+        track.appendChild(bar);
+        rowRef.barEl = bar;
+
+        row.append(codeEl, cp);
+        card.append(head, row, track);
+        bulkRows.push(rowRef);
+      } catch (err) {
+        const e = document.createElement("div");
+        e.className = "badge badge-danger";
+        e.textContent = `#${idx + 1}: ${err.message}`;
+        card.appendChild(e);
+      }
+      bulkGrid.appendChild(card);
+    });
+  }
+
+  async function tick() {
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (mode === "single") {
+      const raw = secretIn.value.trim();
+      if (!raw) {
+        codeOut.textContent = "------";
+        codeOut.dataset.rawCode = "";
+        cdOut.className = "badge badge-muted mono";
+        cdOut.textContent = "30s";
+        progressOut.className = "progress-bar";
+        progressOut.style.width = "100%";
+        labelOut.textContent = window.WT.t("当前 6 位动态验证码", "Current TOTP Code");
+        errOut.style.display = "none";
+        lastSingleCode = "";
+        return;
+      }
+      try {
+        const entry = parseEntry(raw, window.WT.t("当前密钥", "Current Secret"));
+        const res = await computeTotp(entry, nowSec);
+        codeOut.textContent = formatDisplayCode(res.code);
+        codeOut.dataset.rawCode = res.code;
+        labelOut.textContent = entry.label;
+        errOut.style.display = "none";
+        lastSingleCode = res.code;
+        applyProgressVisual(progressOut, cdOut, res.remain, res.period);
+      } catch (err) {
+        codeOut.textContent = "------";
+        codeOut.dataset.rawCode = "";
+        lastSingleCode = "";
+        errOut.textContent = window.WT.t("密钥格式有误：", "Invalid secret: ") + err.message;
+        errOut.style.display = "inline-flex";
+      }
+    } else {
+      if (bulkIn.value !== lastBulkRaw) {
+        rebuildBulkBoard(bulkIn.value);
+      }
+      for (let i = 0; i < bulkRows.length; i++) {
+        const ref = bulkRows[i];
+        try {
+          const res = await computeTotp(ref.entry, nowSec);
+          ref.rawCode = res.code;
+          ref.codeEl.textContent = formatDisplayCode(res.code);
+          applyProgressVisual(ref.barEl, ref.remEl, res.remain, res.period);
+        } catch (err) {
+          ref.rawCode = "";
+          ref.codeEl.textContent = "ERR";
+          ref.remEl.className = "badge badge-danger";
+          ref.remEl.textContent = err.message.slice(0, 18);
+        }
+      }
+    }
+  }
+
+  function switchMode(nextMode) {
+    mode = nextMode;
+    document.getElementById("tfa-pane-single").style.display = mode === "single" ? "flex" : "none";
+    document.getElementById("tfa-pane-bulk").style.display = mode === "bulk" ? "flex" : "none";
+    document.getElementById("tfa-tab-single").className = mode === "single" ? "btn btn-dark btn-sm" : "btn btn-ghost btn-sm";
+    document.getElementById("tfa-tab-bulk").className = mode === "bulk" ? "btn btn-dark btn-sm" : "btn btn-ghost btn-sm";
+    syncStorage();
+    tick();
+  }
+
+  document.getElementById("tfa-tab-single").addEventListener("click", () => switchMode("single"));
+  document.getElementById("tfa-tab-bulk").addEventListener("click", () => switchMode("bulk"));
+  document.getElementById("tfa-sample-btn").addEventListener("click", () => {
+    if (mode === "single") secretIn.value = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    else bulkIn.value = "RFC-Test----GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ\nDemoAccount----JBSWY3DPEHPK3PXP";
+    syncStorage();
+    tick();
+  });
+  document.getElementById("tfa-clear-btn").addEventListener("click", () => {
+    if (mode === "single") secretIn.value = "";
+    else bulkIn.value = "";
+    syncStorage();
+    tick();
+  });
+  copySingleBtn.addEventListener("click", () => window.WT.copyText(lastSingleCode, copySingleBtn));
+  codeOut.addEventListener("click", () => window.WT.copyText(lastSingleCode, copySingleBtn));
+  secretIn.addEventListener("input", () => { syncStorage(); tick(); });
+  bulkIn.addEventListener("input", () => { syncStorage(); tick(); });
+  rememberCb.addEventListener("change", syncStorage);
+
+  try {
+    const savedRaw = localStorage.getItem(STORAGE_KEY);
+    if (savedRaw) {
+      const saved = JSON.parse(savedRaw);
+      rememberCb.checked = true;
+      if (saved.single) secretIn.value = saved.single;
+      if (saved.bulk) bulkIn.value = saved.bulk;
+      if (saved.mode === "bulk") mode = "bulk";
+    }
+  } catch (_err) { /* ignore storage errors */ }
+
+  window.__WT_TOTP_COMPUTE = computeTotp;
+  window.__WT_TOTP_PARSE = parseEntry;
+
+  if (mode === "bulk") switchMode("bulk");
+  else tick();
+  setInterval(tick, 1000);
+})();
+</script>

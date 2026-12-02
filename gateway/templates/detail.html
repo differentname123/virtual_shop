@@ -1,5 +1,11 @@
 {% extends "base.html" %}
 
+{% block extra_head %}
+{% if jsonld_script %}
+<script type="application/ld+json">{{ jsonld_script | safe }}</script>
+{% endif %}
+{% endblock %}
+
 {% block main_class %}{% if item.url %}has-sticky-bar{% endif %}{% endblock %}
 
 {% block content %}
@@ -27,9 +33,9 @@
   {% if item.summary %}
   <p class="detail-sub">{{ item.summary }}</p>
   {% endif %}
-  {% if item.source_label or item.updated_at %}
+  {% if (item.source_label and item.route_type != 'markup') or item.updated_at %}
   <div class="detail-meta">
-    {% if item.source_label %}
+    {% if item.source_label and item.route_type != 'markup' %}
     <span>渠道：{{ item.source_label }}</span>
     {% endif %}
     {% if item.updated_at %}

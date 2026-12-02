@@ -1,0 +1,44 @@
+{
+  "slug": "ai-text-cleaner",
+  "title": "AI 文本隐形零宽字符 & 格式清洗器",
+  "title_en": "AI Invisible Character & Format Cleaner",
+  "summary": "高亮揪出并一键清除从 ChatGPT/Claude 复制的隐形零宽空格（U+200B/U+202F/BOM）、冗余星号（**）及异常引号，支持中英混排自动加空格",
+  "summary_en": "Detect and strip hidden Unicode zero-width spaces (U+200B, U+202F, BOM), stray Markdown markers (** / ###), and smart quotes pasted from AI chats.",
+  "category": "AI 效率",
+  "category_en": "AI Utilities",
+  "icon": "✨",
+  "group": "AI 算力与效率",
+  "group_en": "AI Compute & Productivity",
+  "related_slugs": ["ai-cost-calculator", "llm-vram", "image-compress-kb"],
+  "tags": ["零宽字符", "去Markdown", "盘古空格"],
+  "tags_en": ["Zero-Width", "Clean Text", "Unicode"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 50,
+  "badge": "一键净化",
+  "badge_en": "Instant Clean",
+  "seo": {
+    "title": "AI 隐形字符清除器 (去除零宽空格 U+200B & 多余星号) · 在线文本净化",
+    "title_en": "AI Invisible Character Remover & Zero-Width Space Cleaner",
+    "description": "纯浏览器本地检测并清除 AI 对话复制带来的零宽字符、窄不换行空格、BOM 与多余 Markdown 星号，防止代码和排版错乱。",
+    "description_en": "Inspect and remove invisible Unicode artifacts, zero-width spaces, smart quotes, and leftover Markdown syntax copied from LLMs.",
+    "keywords": ["invisible character cleaner", "zero width space remover", "ai水印清除", "去掉复制的星号"],
+    "faq": [
+      {
+        "q": "为什么从 AI 网页复制的文本会导致代码或表单报错？",
+        "q_en": "Why does text pasted from chatbots break code or CMS forms?",
+        "a": "富文本粘贴常夹带 U+200B（零宽空格）、U+202F（窄不换行空格）、U+00A0（不换行空格）及弯引号，肉眼不可见但会让代码解析或字符串比对失败。",
+        "a_en": "Copy-pasting from rich web UIs often injects U+200B, U+202F, U+00A0, or directional marks that look blank on screen yet break parsers and exact matches."
+      }
+    ]
+  },
+  "bridge": {
+    "title": "高频用 AI 写作与办公，希望更稳定低价？",
+    "title_en": "Writing & Coding Daily with AI?",
+    "description": "查看高稳定 AI 会员、高性价比 API 中转与正版效率软件推荐。",
+    "description_en": "Check transparent AI subscriptions, API relays, and productivity software deals in our catalog.",
+    "cta_label": "查看 AI 会员与效率工具",
+    "cta_label_en": "Browse AI & Productivity",
+    "category_hint": "AI 订阅"
+  }
+}

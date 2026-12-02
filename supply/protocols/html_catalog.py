@@ -22,6 +22,8 @@ from supply.http_client import HttpResponse, SupplyHttpClient, is_benign_spa_she
 from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
 
 _NEXT_DATA_RE = re.compile(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S | re.I)
+_NUXT_DATA_RE = re.compile(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>', re.S | re.I)
+_NEXT_RSC_CHUNK_RE = re.compile(r'self\.__next_f\.push\(\[1,"(.*?)"\]\)</script>', re.S)
 
 
 def extract_next_data(html: str) -> Optional[dict[str, Any]]:
@@ -34,6 +36,58 @@ def extract_next_data(html: str) -> Optional[dict[str, Any]]:
         return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def extract_nuxt_data(html: str) -> Optional[list[Any]]:
+    """安全提取 Nuxt 3 SSR 页面内嵌 `__NUXT_DATA__` 扁平引用数组。"""
+    m = _NUXT_DATA_RE.search(html or "")
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(1).strip())
+        return data if isinstance(data, list) else None
+    except Exception:
+        return None
+
+
+def resolve_nuxt_ref(pool: list[Any], idx: Any, *, max_depth: int = 5) -> Any:
+    """将 Nuxt 3 `__NUXT_DATA__` 扁平索引结构按有界深度展开为普通 Python 对象。"""
+    if max_depth <= 0 or not isinstance(idx, int) or isinstance(idx, bool):
+        return idx
+    if idx < 0 or idx >= len(pool):
+        return idx
+    val = pool[idx]
+    if isinstance(val, dict):
+        return {k: resolve_nuxt_ref(pool, v, max_depth=max_depth - 1) for k, v in val.items()}
+    if isinstance(val, list):
+        if len(val) == 2 and val[0] in ("ShallowReactive", "Reactive", "ShallowRef", "Ref"):
+            return resolve_nuxt_ref(pool, val[1], max_depth=max_depth - 1)
+        return [resolve_nuxt_ref(pool, v, max_depth=max_depth - 1) for v in val[:60]]
+    return val
+
+
+def extract_next_rsc_payloads(html: str) -> list[Any]:
+    """提取 Next.js App Router (`self.__next_f.push`) 中的全部 JSON 负载块。"""
+    chunks: list[str] = []
+    for raw in _NEXT_RSC_CHUNK_RE.findall(html or ""):
+        try:
+            chunks.append(json.loads(f'"{raw}"'))
+        except Exception:
+            continue
+    combined = "".join(chunks)
+    parsed: list[Any] = []
+    for line in combined.splitlines():
+        colon = line.find(":")
+        if colon <= 0:
+            continue
+        body = line[colon + 1 :].lstrip()
+        if not body or body[0] not in "[{":
+            continue
+        try:
+            parsed.append(json.loads(body))
+        except Exception:
+            continue
+    return parsed
 
 
 def extract_json_ld_objects(html: str) -> list[dict[str, Any]]:

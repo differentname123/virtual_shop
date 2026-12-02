@@ -1,0 +1,44 @@
+{
+  "slug": "image-compress-kb",
+  "title": "图片精准压缩至指定 KB 工具",
+  "title_en": "Compress Image to Exact Target KB",
+  "summary": "纯浏览器 Canvas 二分查找精确逼近 20KB / 50KB / 100KB / 200KB 上限，报考、签证、简历上传刚需（文件绝不上传）",
+  "summary_en": "Binary-search image compression directly in your browser to stay strictly under 50KB / 100KB / 200KB portal limits with zero server uploads.",
+  "category": "图片工具",
+  "category_en": "Image Tools",
+  "icon": "🖼️",
+  "group": "图片与文件处理",
+  "group_en": "Image & Media",
+  "related_slugs": ["ai-text-cleaner", "discord-embed", "us-address-generator"],
+  "tags": ["精确KB", "零上传", "考公签证"],
+  "tags_en": ["Exact KB", "Privacy", "JPEG / WebP"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 40,
+  "badge": "精准控体积",
+  "badge_en": "Exact KB Cap",
+  "seo": {
+    "title": "图片精准压缩到 100KB / 200KB / 50KB · 纯本地免上传",
+    "title_en": "Compress Image to 100KB / 200KB / 50KB Online (100% Client-Side)",
+    "description": "输入目标 KB 大小（如 100KB、200KB、50KB），自动二分搜索最佳画质输出 JPEG/WebP，绝不上传图片。",
+    "description_en": "Automatically compress images to hit exact 50KB, 100KB, or 200KB upload size limits right in your browser without uploading files.",
+    "keywords": ["compress image to 100kb", "compress image to 200kb", "图片压缩到200kb", "图片压缩到100kb"],
+    "faq": [
+      {
+        "q": "为什么输出格式仅提供 JPEG 与 WebP，没有 PNG？",
+        "q_en": "Why are outputs JPEG or WebP instead of PNG?",
+        "a": "浏览器的 PNG 导出是无损压缩，不支持按质量百分比调节文件大小。为保证精准低于目标 KB 上限，工具将透明区域安全铺白底后以高质量 JPEG 或 WebP 二分搜索压出精确体积。",
+        "a_en": "Browser Canvas PNG encoding is lossless and ignores quality parameters. Exporting as JPEG or WebP (with clean white background fill) guarantees exact KB compliance."
+      }
+    ]
+  },
+  "bridge": {
+    "title": "正在办理出国签证、留学申请或海外认证？",
+    "title_en": "Preparing Travel, Visas, or Overseas Applications?",
+    "description": "提前查看支持各国免插卡流量的海外 eSIM 套餐与学术效率工具。",
+    "description_en": "Explore travel eSIM data plans across 200+ countries and productivity tools in our store.",
+    "cta_label": "查看全球 eSIM 与效率工具",
+    "cta_label_en": "Explore eSIM & Tools",
+    "category_hint": "全球 eSIM"
+  }
+}

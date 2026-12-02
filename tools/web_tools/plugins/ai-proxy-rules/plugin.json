@@ -1,0 +1,44 @@
+{
+  "slug": "ai-proxy-rules",
+  "title": "Clash / 小火箭 AI 防封分流规则生成器",
+  "title_en": "Clash & Shadowrocket AI Proxy Rule Generator",
+  "summary": "勾选需要走纯净节点的 AI 与流媒体服务，一键生成防降智/防封号的 Clash (Mihomo) YAML、Shadowrocket 或 Sing-box 分流片段",
+  "summary_en": "Generate clean Clash (Mihomo), Shadowrocket, or Sing-box routing rulesets to isolate OpenAI, Claude, Gemini, and Cursor onto clean residential nodes.",
+  "category": "网络规则",
+  "category_en": "Proxy Rules",
+  "icon": "🧭",
+  "group": "账号配置与安全",
+  "group_en": "Account Setup & Security",
+  "related_slugs": ["2fa-totp", "us-address-generator", "ai-cost-calculator"],
+  "tags": ["Clash", "小火箭", "AI防封"],
+  "tags_en": ["Clash", "Mihomo", "Shadowrocket"],
+  "compliance_zone": "isolated_grey",
+  "default_enabled": true,
+  "order": 45,
+  "badge": "多端通用",
+  "badge_en": "Multi-Client",
+  "seo": {
+    "title": "Clash / Mihomo / Shadowrocket AI 防封分流规则在线生成器",
+    "title_en": "Clash / Mihomo / Shadowrocket AI Routing Rule Generator",
+    "description": "免费在线生成 OpenAI、Claude、Gemini、Cursor 独立分流规则与策略组模板，避免混用普通机房节点导致账号封禁或降智。",
+    "description_en": "Generate ready-to-paste Clash YAML, Shadowrocket, and Sing-box rulesets to route AI services through clean IP nodes.",
+    "keywords": ["clash openai 分流规则", "shadowrocket claude 规则", "ai分流配置生成"],
+    "faq": [
+      {
+        "q": "为什么必须把 AI 规则放在 GEOIP,CN 与 MATCH 之前？",
+        "q_en": "Why must AI rules be placed before MATCH / FINAL?",
+        "a": "客户端自上而下顺序匹配规则。若放在兜底规则之后会被普通节点规则提前吞掉，导致 Claude 或 ChatGPT 飘到杂乱机房节点触发封号。",
+        "a_en": "Proxy clients evaluate rules top-down. Placing AI rules above catch-all rules prevents traffic from falling into noisy datacenter nodes."
+      }
+    ]
+  },
+  "bridge": {
+    "title": "还缺干净不降智的双 ISP / 原生住宅 IP 节点？",
+    "title_en": "Looking for Clean Residential / ISP Proxy Nodes?",
+    "description": "查看代理网络、VPS 与指纹浏览器等防风控基础设施。",
+    "description_en": "Explore residential proxies, clean VPS hosting, and anti-detect browsers in our catalog.",
+    "cta_label": "查看代理与 VPS 资源",
+    "cta_label_en": "Browse Proxies & VPS",
+    "category_hint": "代理网络"
+  }
+}

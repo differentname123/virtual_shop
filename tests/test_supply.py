@@ -12,8 +12,21 @@ from pydantic import ValidationError
 
 from core.paths import PROJECT_ROOT
 from supply.adapters import build_default_registry
-from supply.adapters.sec1_radar_cardnets import AiApiPriceAdapter, OpenPriceAdapter, _infer_ai_or_digital_cat
-from supply.adapters.sec5_ai_compute_stream import GoingBusAdapter, NfVideoAdapter
+from supply.adapters.sec1_radar_cardnets import (
+    AiApiPriceAdapter,
+    AppPriceLensAdapter,
+    CatCardAdapter,
+    OpenPriceAdapter,
+    _infer_ai_or_digital_cat,
+)
+from supply.adapters.sec4_software_saas_plr import StackSocialAdapter
+from supply.adapters.sec5_ai_compute_stream import (
+    GamsGoAdapter,
+    GoingBusAdapter,
+    HappyApiAdapter,
+    NfVideoAdapter,
+    OpenRouterAdapter,
+)
 from supply.adapters.sec6_cloud_proxy_sms import (
     AiraloAdapter,
     FiveSimAdapter,
@@ -24,9 +37,11 @@ from supply.adapters.sec6_cloud_proxy_sms import (
     _parse_gogetssl,
 )
 from supply.adapters.sec7_gaming_gift_apis import BitrefillAdapter, EldoradoAdapter
-from supply.base import BaseSourceAdapter, html_to_markdown, parse_price_and_currency
+from supply.base import BaseSourceAdapter, html_to_markdown, normalize_delivery_mode, parse_price_and_currency
+from supply.fulfillment import BATCH1_SOURCE_IDS, classify_workflow, get_auto_provider
 from supply.http_client import HttpResponse, decode_html_bytes, detect_challenge, is_benign_spa_shell
 from supply.protocols.acg_faka import AcgFakaAdapter, infer_acg_category
+from supply.protocols.dujiao_next import DujiaoNextAdapter
 from supply.protocols.html_catalog import extract_generic_pricing_cards
 from supply.protocols.shopify import ShopifyProductsAdapter
 from supply.quality_filter import filter_competitive_offers
@@ -474,8 +489,8 @@ def test_runner_fault_isolation_and_deactivation_safety() -> None:
 
 
 def test_supply_layer_import_boundaries() -> None:
-    """严格架构检查：supply/ 严禁反向或横向导入 catalog / gateway / telemetry / tools。"""
-    forbidden_roots = {"catalog", "gateway", "telemetry", "tools"}
+    """严格架构检查：supply/ 严禁反向或横向导入 catalog / gateway / telemetry / workbench / tools。"""
+    forbidden_roots = {"catalog", "gateway", "telemetry", "workbench", "tools"}
     supply_dir = PROJECT_ROOT / "supply"
     for py_file in supply_dir.rglob("*.py"):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
@@ -644,3 +659,179 @@ def test_quality_filter_and_unlocked_adapters_offline() -> None:
     reg = build_default_registry()
     assert len(reg.select(value_tier="commodity_excluded", include_disabled=True)) >= 45
     assert all(a.meta.value_tier == "core_high_value" for a in reg.select(value_tier="core_high_value", include_disabled=True))
+
+
+def test_batch1_uniform_normalization_new_adapters_and_auto_providers() -> None:
+    # 1. 交付方式与工作流统一归一校验
+    assert normalize_delivery_mode("成品号") == "auto_card"
+    assert normalize_delivery_mode("卡密") == "auto_card"
+    assert normalize_delivery_mode("代充") == "manual"
+    assert normalize_delivery_mode("auto_api") == "auto_api"
+    assert classify_workflow(source_id="fivesim", monetization_mode="resale_api") == "api_auto"
+    assert classify_workflow(source_id="cccrad", monetization_mode="resale_manual") == "manual_relist"
+    assert classify_workflow(source_id="nf_video", monetization_mode="cps_affiliate") == "cps_redirect"
+
+    reg = build_default_registry()
+    for sid in BATCH1_SOURCE_IDS:
+        assert reg.get(sid) is not None, f"Batch 1 source missing: {sid}"
+
+    # 2. DujiaoNextAdapter 离线契约与 HTML 详情提取
+    dj = DujiaoNextAdapter(
+        SourceMeta(
+            source_id="cccrad",
+            display_name="CC",
+            section=1,
+            section_name="S1",
+            homepage="https://cc.example",
+            monetization_mode="resale_manual",
+            compliance_zone="isolated_grey",
+        ),
+        base_url="https://cc.example",
+    )
+    dj_res = dj.fetch(
+        _StubHttpClient({
+            "https://cc.example/api/v1/public/config": HttpResponse(
+                url="https://cc.example/api/v1/public/config",
+                status_code=200,
+                text=json.dumps({"data": {"currency": "CNY"}}),
+            ),
+            "https://cc.example/api/v1/public/products": HttpResponse(
+                url="https://cc.example/api/v1/public/products",
+                status_code=200,
+                text=json.dumps({
+                    "data": [{
+                        "id": 1,
+                        "slug": "gpt-plus",
+                        "title": {"zh-CN": "ChatGPT Plus 菲区官充"},
+                        "description": {"zh-CN": "24h自助"},
+                        "content": {"zh-CN": "<p>只质保30天订阅</p>"},
+                        "fulfillment_type": "auto",
+                        "category": {"name": {"zh-CN": "AI"}},
+                        "skus": [{"sku_code": "M1", "price_amount": "109.0", "auto_stock_available": 5, "is_sold_out": False}],
+                    }]
+                }),
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert dj_res.status == FetchStatus.OK and dj_res.offers[0].price == 109.0
+    assert dj_res.offers[0].delivery_mode == "auto_card"
+    assert dj_res.offers[0].stock_count == 5
+    assert "30天" in dj_res.offers[0].warranty
+
+    # 3. CatCardAdapter + AppPriceLensAdapter
+    cat_res = CatCardAdapter().fetch(
+        _StubHttpClient({
+            "https://catcard.uk/api/products": HttpResponse(
+                url="https://catcard.uk/api/products",
+                status_code=200,
+                text=json.dumps([
+                    {"id": 84, "name": "Claude 过KYC普号", "price": 90, "stock": 12, "description": "独享", "usage_guide": "<p>带教程</p>"},
+                    {"id": 99, "name": "下架品", "price": 10, "supply_paused": True},
+                ]),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert cat_res.status == FetchStatus.OK and len(cat_res.offers) == 1 and cat_res.offers[0].url == "https://catcard.uk/products/84"
+
+    apl_res = AppPriceLensAdapter().fetch(
+        _StubHttpClient({
+            "https://apppricelens.com/apps": HttpResponse(
+                url="https://apppricelens.com/apps",
+                status_code=200,
+                text='<a href="/app/game-1">Game Free Games </a><a href="/app/chatgpt-1">ChatGPT OpenAI Productivity</a>',
+            ),
+            "https://apppricelens.com/app/chatgpt-1": HttpResponse(
+                url="https://apppricelens.com/app/chatgpt-1",
+                status_code=200,
+                text='<h1>ChatGPT</h1><table><tr><td>1</td><td>Indonesia</td><td>Rp75,000</td><td>$4.09</td><td>Lowest</td><td>Low</td></tr><tr><td>5</td><td>United States</td><td>$19.99</td><td>$19.99</td><td>US</td><td>Low</td></tr></table>',
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert apl_res.status == FetchStatus.OK and len(apl_res.offers) == 1
+    assert apl_res.offers[0].price == 4.09 and apl_res.offers[0].original_price == 19.99
+
+    # 4. StackSocialAdapter + OpenRouterAdapter + HappyApiAdapter + GamsGoAdapter
+    ss_payload = json.dumps({"slug": "office-2024", "name": "Office 2024 Pro Plus", "priceInCents": 3997, "retailPriceInCents": 24999})
+    ss_escaped = json.dumps(f"10:{ss_payload}")[1:-1]
+    ss_html = f'<script>self.__next_f.push([1,"{ss_escaped}"])</script>'
+    ss_res = StackSocialAdapter().fetch(
+        _StubHttpClient({"https://www.stacksocial.com": HttpResponse(url="https://www.stacksocial.com", status_code=200, text=ss_html)}),  # type: ignore[arg-type]
+        {},
+    )
+    assert ss_res.status == FetchStatus.OK and ss_res.offers[0].price == 39.97 and ss_res.offers[0].original_price == 249.99
+
+    or_res = OpenRouterAdapter().fetch(
+        _StubHttpClient({
+            "https://openrouter.ai/api/v1/models": HttpResponse(
+                url="https://openrouter.ai/api/v1/models",
+                status_code=200,
+                text=json.dumps({"data": [{"id": "openai/gpt-4o-mini", "name": "GPT-4o mini", "pricing": {"prompt": "0.00000015", "completion": "0.0000006"}}]}),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert or_res.status == FetchStatus.OK and or_res.offers[0].price == 0.15 and or_res.offers[0].currency == "USD"
+
+    hp_res = HappyApiAdapter().fetch(
+        _StubHttpClient({
+            "https://happyapi.org/api/status": HttpResponse(url="https://happyapi.org/api/status", status_code=200, text=json.dumps({"data": {"price": 0.2}})),
+            "https://happyapi.org/api/pricing": HttpResponse(
+                url="https://happyapi.org/api/pricing",
+                status_code=200,
+                text=json.dumps({"data": [{"model_name": "gpt-4o", "quota_type": 0, "model_ratio": 1.25, "completion_ratio": 4}]}),
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert hp_res.status == FetchStatus.OK and hp_res.offers[0].price == 0.5 and hp_res.offers[0].currency == "CNY"
+
+    nuxt_pool = [{"detailRoute": 1, "minPrice": 2, "displayCurrency": 3, "description": 4}, "chatgpt", "6416", "KRW(원)", ["官方 Plus 合租"]]
+    gg_res = GamsGoAdapter().fetch(
+        _StubHttpClient({"https://www.gamsgo.com/": HttpResponse(url="https://www.gamsgo.com/", status_code=200, text=f'<script id="__NUXT_DATA__">{json.dumps(nuxt_pool)}</script>')}),  # type: ignore[arg-type]
+        {},
+    )
+    assert gg_res.status == FetchStatus.OK and gg_res.offers[0].price == 6416.0 and gg_res.offers[0].currency == "KRW"
+
+    # 5. API 全自动统一服务接口校验（Fail-Closed 缺密钥 + dry_run 预览 + 真实模拟提货）
+    zhy = get_auto_provider("zhanghaoya")
+    assert zhy is not None
+    stub_zhy = _StubHttpClient({
+        "https://www.zhanghaoya.com/store/ga/account": HttpResponse(url="https://www.zhanghaoya.com/store/ga/account", status_code=200, text="user1@outlook.com----tok"),
+    })
+    assert zhy.execute(stub_zhy, {}, target="1142", dry_run=False).ok is False  # type: ignore[arg-type]
+    ok_exec = zhy.execute(stub_zhy, {"extract_key": "k-demo"}, target="1142", dry_run=False)  # type: ignore[arg-type]
+    assert ok_exec.ok is True and "user1@outlook.com" in ok_exec.payload["raw"]
+
+    # 6. 代码内总配置 settings.py 与启用清单自洽校验（不依赖 CLI 或外部 JSON）
+    import settings as app_settings
+    from core.config_loader import load_config_dict
+
+    for sid in app_settings.ENABLED_SOURCES:
+        assert reg.get(sid) is not None, f"settings.ENABLED_SOURCES invalid id: {sid}"
+    assert app_settings.PORT > 0
+    assert isinstance(load_config_dict(), dict)
+
+    # 7. 上游价格涨跌与库存异动计算（冷启动防刷屏 + 涨跌/缺货/下线 + 数量有界上限）
+    from supply.store import compute_offer_events
+
+    now_iso = "2026-12-02T00:00:00+00:00"
+    new_list = [
+        SupplyOffer(source_id="cccrad", external_id="p1", title="Plus 涨价", price=120.0, currency="CNY", in_stock=True, url="https://cc.example/1", fetched_at=now_iso),
+        SupplyOffer(source_id="cccrad", external_id="p2", title="Pro 降价", price=90.0, currency="CNY", in_stock=False, url="https://cc.example/2", fetched_at=now_iso),
+        SupplyOffer(source_id="cccrad", external_id="p3", title="Go 补货", price=30.0, currency="CNY", in_stock=True, url="https://cc.example/3", fetched_at=now_iso),
+    ]
+    assert compute_offer_events("cccrad", {}, new_list, []) == []
+    old_map = {
+        "p1": {"external_id": "p1", "title": "Plus", "price": 100.0, "currency": "CNY", "in_stock": True, "active": True},
+        "p2": {"external_id": "p2", "title": "Pro", "price": 100.0, "currency": "CNY", "in_stock": True, "active": True},
+        "p3": {"external_id": "p3", "title": "Go", "price": 30.0, "currency": "CNY", "in_stock": False, "active": True},
+    }
+    deactivated = [{"external_id": "gone1", "title": "停售品", "price": 50.0, "currency": "CNY", "in_stock": True, "url": "https://cc.example/g"}]
+    evs = compute_offer_events("cccrad", old_map, new_list, deactivated)
+    ev_types = [e["event_type"] for e in evs]
+    assert ev_types == ["price_up", "price_down", "stock_out", "stock_back", "deactivated"]
+    assert evs[0]["delta_pct"] == 20.0
+    assert len(compute_offer_events("cccrad", old_map, new_list, deactivated, max_events=2)) == 2

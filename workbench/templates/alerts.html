@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel">
+  <form class="filters" method="get" action="/alerts">
+    <select name="event_type">
+      <option value="">全部异动类型</option>
+      {% for ek, el in event_labels.items() %}
+      <option value="{{ ek }}" {% if event_type == ek %}selected{% endif %}>{{ el }}</option>
+      {% endfor %}
+    </select>
+    <input type="text" name="source_id" value="{{ source_id }}" placeholder="按 source_id 过滤...">
+    <button class="btn btn-primary" type="submit">过滤</button>
+    <a class="btn" href="/alerts">重置</a>
+    <span class="muted">记录保留 30 天（每源每次抓取最多记录 100 条高价值异动）</span>
+  </form>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
+  <table>
+    <thead>
+      <tr>
+        <th>时间</th>
+        <th>类型</th>
+        <th>来源 / 商品</th>
+        <th>价格变化</th>
+        <th>关联自营</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for ev in events %}
+      <tr>
+        <td class="mono muted">{{ ev.time_text }}</td>
+        <td>
+          <span class="badge {% if ev.event_type in ('price_up','stock_out','deactivated') %}badge-err{% elif ev.event_type in ('price_down','stock_back') %}badge-ok{% endif %}">
+            {{ event_labels.get(ev.event_type, ev.event_type) }}
+          </span>
+        </td>
+        <td>
+          <div class="mono muted">{{ ev.source_id }}:{{ ev.external_id }}</div>
+          <div><strong>{{ ev.title }}</strong></div>
+        </td>
+        <td class="mono">
+          {% if ev.old_price is not none and ev.new_price is not none %}
+            {{ ev.currency }} {{ ev.old_price }} → <strong>{{ ev.new_price }}</strong>
+            {% if ev.delta_pct is not none %}({{ '+' if ev.delta_pct > 0 else '' }}{{ ev.delta_pct }}%){% endif %}
+          {% elif ev.old_price is not none %}
+            原价 {{ ev.currency }} {{ ev.old_price }}
+          {% else %}-{% endif %}
+        </td>
+        <td>{% if ev.is_bound %}<span class="badge badge-warn">影响已绑定自营品</span>{% else %}<span class="muted">-</span>{% endif %}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">暂无价格或库存异动记录（新入库基线之后再抓更新才会产生对比异动）。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

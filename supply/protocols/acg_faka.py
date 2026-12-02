@@ -7,25 +7,14 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
-from supply.base import BaseSourceAdapter, clean_text, html_to_markdown, utc_now_iso
+from supply.base import BaseSourceAdapter, clean_text, html_to_markdown, infer_digital_category, utc_now_iso
 from supply.http_client import SupplyHttpClient
 from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
 
 
 def infer_acg_category(title: str, raw_cat: str) -> str:
-    """将 ACG-Faka 原始类目/标题映射到标准分类。"""
-    text = f"{raw_cat} {title}".lower()
-    if any(k in text for k in ("gpt", "claude", "gemini", "grok", "cursor", "poe", "midjourney", "perplexity")) or re.search(
-        r"(?<![a-z])ai(?![a-z])", text
-    ):
-        if re.search(r"(?<![a-z])(api|key)(?![a-z])", text) or "额度" in text:
-            return "ai_api"
-        return "ai_subscription"
-    if any(k in text for k in ("netflix", "奈飞", "spotify", "youtube", "disney", "hbo", "capcut", "剪映")):
-        return "streaming_shared"
-    if any(k in text for k in ("google", "apple", "gmail", "twitter", "facebook", "telegram", "discord", "账号", "邮箱")):
-        return "account_goods"
-    return "digital_goods"
+    """将 ACG-Faka 原始类目/标题映射到标准分类（复用 SSOT infer_digital_category）。"""
+    return infer_digital_category(f"{raw_cat} {title}", default="digital_goods")
 
 
 class AcgFakaAdapter(BaseSourceAdapter):

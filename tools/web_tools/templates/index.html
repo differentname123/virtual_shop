@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+
+{% block topbar_extra %}
+<form class="search-form" method="get" action="/">
+  {% if selected_group %}
+  <input type="hidden" name="group" value="{{ selected_group }}">
+  {% endif %}
+  {% if selected_category %}
+  <input type="hidden" name="category" value="{{ selected_category }}">
+  {% endif %}
+  {% if lang == 'en' %}
+  <input type="hidden" name="lang" value="en">
+  {% endif %}
+  <input
+    id="hub-search-input"
+    class="input-text"
+    type="search"
+    name="q"
+    value="{{ search_query or '' }}"
+    placeholder="{{ 'Search tools (2FA, Discord, VRAM, FPS, Compress...)' if lang == 'en' else '搜索工具：2FA、时间戳、显存、灵敏度、压图、去隐形字符...' }}"
+    autocomplete="off"
+  >
+  <button class="btn btn-dark" type="submit">{{ 'Search' if lang == 'en' else '搜索' }}</button>
+  {% if is_filtered %}
+  <a class="btn btn-ghost btn-sm" href="{{ build_tools_index_url('', '', lang, '') }}">{{ 'Reset' if lang == 'en' else '重置' }}</a>
+  {% endif %}
+</form>
+{% endblock %}
+
+{% block content %}
+<section class="hero">
+  <div>
+    <h1>{{ 'Free Client-Side Web Utilities' if lang == 'en' else '免费公用在线工具导航台' }}</h1>
+    <p>
+      {{ 'No login, no server uploads, zero ads. Click any block below to jump straight into the tool you need.'
+         if lang == 'en'
+         else '免登录、无弹窗广告、100% 浏览器本地运行不上传数据 · 点击下方任意工具板块即可直达使用。' }}
+    </p>
+  </div>
+  <span class="badge">{{ total_enabled }} {{ 'tools ready' if lang == 'en' else '个工具已就绪' }}</span>
+</section>
+
+{% if group_counts %}
+<nav class="pill-list" aria-label="{{ 'Tool categories' if lang == 'en' else '工具场景板块' }}">
+  <a class="pill {% if not selected_group and not selected_category %}active{% endif %}"
+     href="{{ build_tools_index_url('', search_query, lang, '') }}">
+    <span>{{ 'All Blocks' if lang == 'en' else '全部板块' }}</span>
+    <span class="pill-count">{{ total_enabled }}</span>
+  </a>
+  {% for grp_name, cnt in group_counts %}
+  <a class="pill {% if selected_group == grp_name %}active{% endif %}"
+     href="{{ build_tools_index_url('', search_query, lang, grp_name) }}">
+    <span>{{ grp_name }}</span>
+    <span class="pill-count">{{ cnt }}</span>
+  </a>
+  {% endfor %}
+</nav>
+{% endif %}
+
+{% if grouped_plugins %}
+  {% for grp_name, grp_items in grouped_plugins %}
+  <section class="hub-section" id="block-{{ loop.index }}">
+    <div class="hub-section-head">
+      <div class="hub-section-title">
+        <h2>{{ grp_name }}</h2>
+        <span class="badge badge-muted">{{ grp_items|length }}</span>
+      </div>
+      {% if not selected_group and group_counts|length > 1 %}
+      <a class="hub-section-more" href="{{ build_tools_index_url('', '', lang, grp_name) }}">
+        {{ 'Focus block' if lang == 'en' else '只看此板块' }} →
+      </a>
+      {% endif %}
+    </div>
+
+    <div class="grid">
+      {% for plugin in grp_items %}
+      {% set m = plugin.manifest %}
+      {% set t_title = m.title_en if lang == 'en' and m.title_en else m.title %}
+      {% set t_summary = m.summary_en if lang == 'en' and m.summary_en else m.summary %}
+      {% set t_cat = m.category_en if lang == 'en' and m.category_en else m.category %}
+      {% set t_badge = m.badge_en if lang == 'en' and m.badge_en else m.badge %}
+      {% set t_tags = m.tags_en if lang == 'en' and m.tags_en else m.tags %}
+      <a
+        class="card tool-card"
+        href="/t/{{ m.slug }}{% if lang == 'en' %}?lang=en{% endif %}"
+        data-search="{{ m.slug }} {{ m.title }} {{ m.title_en }} {{ m.summary }} {{ m.summary_en }} {{ grp_name }} {{ t_cat }} {{ m.tags|join(' ') }} {{ m.tags_en|join(' ') }}"
+      >
+        <div class="card-head">
+          <div class="card-head-left">
+            <span class="card-icon">{{ m.icon or '🧰' }}</span>
+            <span class="badge badge-muted">{{ t_cat }}</span>
+          </div>
+          {% if t_badge %}
+          <span class="badge">{{ t_badge }}</span>
+          {% endif %}
+        </div>
+        <h3 class="card-title">{{ t_title }}</h3>
+        <p class="card-desc">{{ t_summary }}</p>
+        <div class="card-foot">
+          <div class="tags">
+            {% for tag in t_tags[:3] %}
+            <span class="tag">{{ tag }}</span>
+            {% endfor %}
+          </div>
+          <span class="card-cta">{{ 'Open' if lang == 'en' else '立即使用' }} →</span>
+        </div>
+      </a>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+
+  <div id="hub-empty-live" class="panel" style="display:none;text-align:center;color:var(--muted);padding:36px;">
+    {{ 'No matching tools found for your current keywords.' if lang == 'en' else '当前关键词未匹配到工具，请清空搜索词试试。' }}
+  </div>
+{% else %}
+<div class="panel" style="text-align:center;color:var(--muted);padding:36px;">
+  <p style="margin:0 0 12px;">
+    {{ 'No matching tools found.' if lang == 'en' else '未找到匹配的工具，请清空关键词或切换其他场景板块。' }}
+  </p>
+  <a class="btn btn-ghost btn-sm" href="{{ build_tools_index_url('', '', lang, '') }}">
+    {{ 'View All Tools' if lang == 'en' else '查看全部工具' }}
+  </a>
+</div>
+{% endif %}
+{% endblock %}

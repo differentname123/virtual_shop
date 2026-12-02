@@ -357,3 +357,100 @@ def test_store_error_fails_closed_with_503() -> None:
     health = client.get("/healthz")
     assert health.status_code == 503
     assert health.json() == {"status": "degraded"}
+
+
+def test_outbound_custom_override_and_affiliate_params() -> None:
+    nf_item = Item(
+        slug="s-nf-1",
+        title="银河录像局合租",
+        source_id="nf_video",
+        url="https://nf.video/goods/18?from=list",
+    )
+    gpt_item = Item(
+        slug="s-iq6-1",
+        title="GPT Plus 月卡",
+        source_id="ai_iq6",
+        url="https://ai.iq6.cn/products/gpt",
+    )
+    app = create_app(
+        store=FakeItemStore([nf_item, gpt_item]),
+        custom_outbound_urls={"ai.iq6.cn/products/gpt": "https://myshop.example/buy/gpt"},
+        affiliate_query_params={"nf_video": {"aff": "mycode88"}},
+    )
+    client = TestClient(app)
+
+    r_custom = client.get("/go/s-iq6-1", follow_redirects=False)
+    assert r_custom.status_code == 302
+    assert r_custom.headers["location"] == "https://myshop.example/buy/gpt"
+
+    r_aff = client.get("/go/s-nf-1", follow_redirects=False)
+    assert r_aff.status_code == 302
+    assert r_aff.headers["location"] == "https://nf.video/goods/18?from=list&aff=mycode88"
+
+
+def test_seo_endpoints_markup_privacy_and_telemetry_resilience() -> None:
+    class _FakeTelemetry:
+        def __init__(self, fail: bool = False) -> None:
+            self.fail = fail
+            self.events: list[dict[str, str]] = []
+
+        def record_event(self, **kwargs: str) -> None:
+            if self.fail:
+                raise RuntimeError("telemetry db down")
+            self.events.append(kwargs)
+
+        def get_summary(self, *, days: int = 7) -> dict:
+            return {"days": days, "total_views": len(self.events), "total_clicks": 0, "by_route": {}, "top_clicked": [], "top_viewed": []}
+
+    markup_item = Item(
+        slug="self-gpt-plus",
+        title="GPT Plus 自营月卡",
+        summary="30天质保",
+        category="AI 订阅",
+        price="¥139/月",
+        price_value=139.0,
+        currency="CNY",
+        source_id="self",
+        source_label="不应暴露的上游标签",
+        route_type="markup",
+        url="https://ldxp.example/buy/gpt",
+        updated_at="2026-12-02T00:00:00+00:00",
+    )
+    cps_item = Item(
+        slug="cps-nf",
+        title="银河 GPT 拼车",
+        source_id="nf_video",
+        source_label="银河录像局",
+        route_type="cps",
+        url="https://nf.video/goods/18",
+    )
+    tel = _FakeTelemetry()
+    client = TestClient(create_app(store=FakeItemStore([markup_item, cps_item]), telemetry=tel))
+
+    robots = client.get("/robots.txt")
+    assert robots.status_code == 200
+    assert "Sitemap:" in robots.text and "/sitemap.xml" in robots.text
+
+    sitemap = client.get("/sitemap.xml")
+    assert sitemap.status_code == 200
+    assert "application/xml" in sitemap.headers.get("content-type", "")
+    assert "/p/self-gpt-plus" in sitemap.text
+    assert "/p/cps-nf" in sitemap.text
+
+    det = client.get("/p/self-gpt-plus")
+    assert det.status_code == 200
+    assert 'type="application/ld+json"' in det.text
+    assert '"@type": "Product"' in det.text
+    assert "渠道：不应暴露的上游标签" not in det.text
+
+    go = client.get("/go/self-gpt-plus", follow_redirects=False)
+    assert go.status_code == 302
+    assert [(e["event_type"], e["route_type"], e["slug"]) for e in tel.events] == [
+        ("view", "markup", "self-gpt-plus"),
+        ("outbound_click", "markup", "self-gpt-plus"),
+    ]
+
+    # telemetry 异常时绝对不阻断正常详情页与 302 跳转
+    broken_tel_client = TestClient(create_app(store=FakeItemStore([cps_item]), telemetry=_FakeTelemetry(fail=True)))
+    assert broken_tel_client.get("/p/cps-nf").status_code == 200
+    assert broken_tel_client.get("/go/cps-nf", follow_redirects=False).status_code == 302

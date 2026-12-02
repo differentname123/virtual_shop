@@ -1,0 +1,52 @@
+{
+  "slug": "2fa-totp",
+  "title": "2FA 双重验证纯本地取码台（单条 + 批量看板）",
+  "title_en": "Local 2FA / TOTP Authenticator (Single & Bulk)",
+  "summary": "输入 TOTP Base32 密钥或 otpauth:// 链接实时算出 6/8 位动态验证码，支持多账号同屏批量倒计时（零网络请求）",
+  "summary_en": "Compute 6/8-digit RFC 6238 TOTP codes locally in your browser from Base32 secrets or otpauth:// URIs with single and bulk multi-account modes.",
+  "category": "账号安全",
+  "category_en": "Account Security",
+  "icon": "🔐",
+  "group": "账号配置与安全",
+  "group_en": "Account Setup & Security",
+  "related_slugs": ["us-address-generator", "ai-proxy-rules", "ai-cost-calculator"],
+  "tags": ["2FA", "TOTP", "批量取码", "零上传"],
+  "tags_en": ["2FA", "TOTP", "RFC 6238", "Zero Upload"],
+  "compliance_zone": "isolated_grey",
+  "default_enabled": true,
+  "order": 15,
+  "badge": "离线可用",
+  "badge_en": "Offline Ready",
+  "privacy_note": "严格 100% 浏览器本地 WebCrypto / 纯 JS 计算，密钥绝不经网络外发（可按 F12 Network 验证）",
+  "privacy_note_en": "Computed 100% locally in browser memory — zero network calls (verify via DevTools Network tab).",
+  "seo": {
+    "title": "2FA 在线双重验证码生成器（单条 + 批量看板 · 纯本地零上传）",
+    "title_en": "Free Online 2FA TOTP Code Generator (Single & Bulk Local Authenticator)",
+    "description": "输入 2FA 密钥或批量粘贴账号密钥列表，浏览器本地遵循 RFC 6238 标准实时计算动态验证码与倒计时。",
+    "description_en": "Generate RFC 6238 2FA TOTP verification codes securely inside your browser without uploading secrets to any server.",
+    "keywords": ["2fa generator", "totp authenticator online", "2fa 在线取码", "批量2fa"],
+    "faq": [
+      {
+        "q": "把 2FA 密钥粘贴到这里安全吗？",
+        "q_en": "Is it safe to paste my 2FA secret here?",
+        "a": "所有 Base32 解码与 HMAC-SHA1 计算均在您的浏览器本地完成，不会向服务器发送任何密钥，断网状态同样可正常出码。",
+        "a_en": "All Base32 decoding and HMAC-SHA1 hashing execute locally inside your browser tab; nothing leaves your device even if you go offline."
+      },
+      {
+        "q": "批量看板支持哪些粘贴格式？",
+        "q_en": "What input formats does Bulk Mode support?",
+        "a": "每行一条即可，支持纯密钥、账号----密钥、备注:密钥、逗号分隔，或直接粘贴 otpauth://totp/... 链接。",
+        "a_en": "One per line: raw Base32 secret, label----secret, label:secret, label,secret, or full otpauth://totp/... URIs."
+      }
+    ]
+  },
+  "bridge": {
+    "title": "需要稳定独享海外账号、AI 会员或接码服务？",
+    "title_en": "Need Reliable AI Accounts or Verification Services?",
+    "description": "查看现货透明口径的 AI 订阅、独享账号与接码渠道汇总。",
+    "description_en": "Browse verified accounts, AI subscriptions, and verification services in our catalog.",
+    "cta_label": "查看 AI 与账号精选",
+    "cta_label_en": "Browse Catalog",
+    "category_hint": "AI 订阅"
+  }
+}

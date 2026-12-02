@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="panel" style="text-align:center;padding:44px 20px;">
+  <div style="font-size:36px;font-weight:800;color:var(--muted);margin-bottom:8px;">{{ status_code }}</div>
+  <h1 style="margin:0 0 8px;font-size:20px;">{{ error_title }}</h1>
+  <p style="margin:0 0 20px;color:var(--muted);font-size:14px;">{{ error_message }}</p>
+  <a class="btn btn-primary" href="{{ '/?lang=en' if lang == 'en' else '/' }}">
+    {{ 'Back to Tools' if lang == 'en' else '返回工具列表' }}
+  </a>
+</div>
+{% endblock %}

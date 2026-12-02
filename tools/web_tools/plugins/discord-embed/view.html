@@ -1,0 +1,345 @@
+<div class="tool-grid-single" data-tool="discord-embed">
+  <div class="tool-two-col">
+    <div class="tool-grid-single" style="gap:10px;">
+      <div class="tool-two-col" style="gap:10px;">
+        <div class="field-group">
+          <label class="field-label" for="emb-author" data-i18n-zh="作者名 (Author)" data-i18n-en="Author Name"></label>
+          <input id="emb-author" type="text" class="input-text" value="Community Bot">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="emb-color"><span data-i18n-zh="左侧边框颜色" data-i18n-en="Accent Color"></span> <span id="emb-color-hex" class="mono" style="color:var(--muted);">#0F766E</span></label>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <input id="emb-color" type="color" value="#0f766e" style="width:54px;height:38px;border:1px solid var(--border);border-radius:10px;background:#fff;padding:3px;flex-shrink:0;">
+            <div class="btn-row" style="gap:6px;">
+              <button type="button" class="swatch-btn" data-swatch="#5865F2" style="background:#5865F2;" title="Discord Blurple"></button>
+              <button type="button" class="swatch-btn" data-swatch="#57F287" style="background:#57F287;" title="Green"></button>
+              <button type="button" class="swatch-btn" data-swatch="#FEE75C" style="background:#FEE75C;" title="Yellow"></button>
+              <button type="button" class="swatch-btn" data-swatch="#ED4245" style="background:#ED4245;" title="Red"></button>
+              <button type="button" class="swatch-btn" data-swatch="#0F766E" style="background:#0F766E;" title="Teal"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="emb-title" data-i18n-zh="卡片标题 (Title · 限256字)" data-i18n-en="Title (Max 256)"></label>
+        <input id="emb-title" type="text" class="input-text" value="Server Rules & Quick Links">
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="emb-url" data-i18n-zh="标题跳转链接 (仅支持 https:// 或 http://)" data-i18n-en="Title URL (http/https only)"></label>
+        <input id="emb-url" type="url" class="input-text" placeholder="https://example.com">
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="emb-desc" data-i18n-zh="正文描述 (Description · 限4096字)" data-i18n-en="Description (Max 4096)"></label>
+        <textarea id="emb-desc" class="input-textarea" rows="3">Welcome! Read the guidelines below and check the #announcements channel for updates.</textarea>
+      </div>
+
+      <div class="tool-two-col" style="gap:10px;">
+        <div class="field-group">
+          <label class="field-label" for="emb-thumb" data-i18n-zh="右上缩略图 URL (可选)" data-i18n-en="Thumbnail URL (Optional)"></label>
+          <input id="emb-thumb" type="url" class="input-text" placeholder="https://.../icon.png">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="emb-image" data-i18n-zh="底部大图 Banner URL (可选)" data-i18n-en="Banner Image URL (Optional)"></label>
+          <input id="emb-image" type="url" class="input-text" placeholder="https://.../banner.png">
+        </div>
+      </div>
+      <div id="emb-url-warn" class="badge badge-warn" style="display:none;align-self:flex-start;"></div>
+
+      <div class="tool-two-col" style="gap:10px;">
+        <div class="field-group">
+          <label class="field-label" for="emb-footer" data-i18n-zh="页脚文本 (Footer)" data-i18n-en="Footer Text"></label>
+          <input id="emb-footer" type="text" class="input-text" value="Updated today">
+        </div>
+        <div class="field-group" style="justify-content:flex-end;">
+          <label class="pill pill-check"><input type="checkbox" id="emb-ts" checked> <span data-i18n-zh="附带当前时间戳" data-i18n-en="Include Timestamp"></span></label>
+        </div>
+      </div>
+
+      <div class="panel" style="margin:0;padding:12px;background:var(--surface-alt);">
+        <div class="card-head" style="margin-bottom:8px;">
+          <span class="field-label" data-i18n-zh="自定义字段 (Fields · 最多25组)" data-i18n-en="Embed Fields (Max 25)"></span>
+          <div class="btn-row">
+            <button type="button" class="btn btn-ghost btn-sm" id="emb-add-field" data-i18n-zh="+ 添加字段" data-i18n-en="+ Add Field"></button>
+            <button type="button" class="btn btn-ghost btn-sm" id="emb-reset" data-i18n-zh="恢复示例" data-i18n-en="Reset"></button>
+            <button type="button" class="btn btn-ghost btn-sm" id="emb-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+          </div>
+        </div>
+        <div id="emb-fields" class="tool-grid-single" style="gap:8px;"></div>
+      </div>
+    </div>
+
+    <div class="tool-grid-single" style="gap:12px;">
+      <div>
+        <div class="card-head" style="margin-bottom:6px;">
+          <span class="field-label" data-i18n-zh="Discord 暗色实时预览" data-i18n-en="Discord Live Preview"></span>
+          <span id="emb-char-count" class="badge badge-muted mono">0 / 6000</span>
+        </div>
+        <div style="background:#313338;color:#dbdee1;border-radius:12px;padding:16px;font-size:14px;">
+          <div id="emb-preview-card" style="background:#2b2d31;border-left:4px solid #0f766e;border-radius:4px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+              <div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:6px;">
+                <div id="prev-author" style="font-size:12px;font-weight:600;color:#ffffff;"></div>
+                <div id="prev-title" style="font-size:15px;font-weight:700;color:#00a8fc;"></div>
+                <div id="prev-desc" style="font-size:13px;line-height:1.45;white-space:pre-wrap;"></div>
+                <div id="prev-fields" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:4px;"></div>
+              </div>
+              <img id="prev-thumb" alt="" style="display:none;width:64px;height:64px;object-fit:cover;border-radius:6px;flex-shrink:0;">
+            </div>
+            <img id="prev-image" alt="" style="display:none;max-width:100%;max-height:200px;object-fit:cover;border-radius:6px;margin-top:4px;">
+            <div id="prev-footer" style="font-size:11px;color:#949ba4;margin-top:4px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" class="btn btn-dark btn-sm" data-fmt="json">JSON</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-fmt="curl">Webhook cURL</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-fmt="djs">discord.js</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-fmt="dpy">discord.py</button>
+        <button type="button" class="btn btn-primary btn-sm" id="emb-copy" data-i18n-zh="复制代码" data-i18n-en="Copy Code"></button>
+      </div>
+      <pre id="emb-code" class="code-output"></pre>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const fieldsContainer = document.getElementById("emb-fields");
+  const codeOut = document.getElementById("emb-code");
+  const charBadge = document.getElementById("emb-char-count");
+  const urlWarnEl = document.getElementById("emb-url-warn");
+  const colorEl = document.getElementById("emb-color");
+  const colorHexEl = document.getElementById("emb-color-hex");
+  let outputFmt = "json";
+
+  const DEFAULT_FIELDS = () => [
+    { name: "Rule #1", value: "Be respectful and constructive.", inline: true },
+    { name: "Support", value: "Open a ticket in #help-desk.", inline: true }
+  ];
+  let fields = DEFAULT_FIELDS();
+
+  function isSafeHttpUrl(val) {
+    return /^https?:\/\/\S+/i.test(String(val || "").trim());
+  }
+
+  function renderFieldEditors() {
+    fieldsContainer.innerHTML = "";
+    fields.forEach((f, idx) => {
+      const row = document.createElement("div");
+      row.style.cssText = "display:grid;grid-template-columns:1fr 1.4fr auto auto;gap:6px;align-items:center;";
+
+      const nameIn = document.createElement("input");
+      nameIn.className = "input-text";
+      nameIn.style.height = "32px";
+      nameIn.placeholder = window.WT.t("字段名", "Field name");
+      nameIn.value = f.name;
+      nameIn.addEventListener("input", () => { f.name = nameIn.value; renderAll(); });
+
+      const valIn = document.createElement("input");
+      valIn.className = "input-text";
+      valIn.style.height = "32px";
+      valIn.placeholder = window.WT.t("字段值", "Field value");
+      valIn.value = f.value;
+      valIn.addEventListener("input", () => { f.value = valIn.value; renderAll(); });
+
+      const inlineLabel = document.createElement("label");
+      inlineLabel.style.cssText = "font-size:11px;display:flex;align-items:center;gap:3px;white-space:nowrap;";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = f.inline;
+      cb.addEventListener("change", () => { f.inline = cb.checked; renderAll(); });
+      inlineLabel.append(cb, document.createTextNode(window.WT.t("并排", "Inline")));
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-ghost btn-sm";
+      delBtn.textContent = "×";
+      delBtn.addEventListener("click", () => { fields.splice(idx, 1); renderFieldEditors(); renderAll(); });
+
+      row.append(nameIn, valIn, inlineLabel, delBtn);
+      fieldsContainer.appendChild(row);
+    });
+  }
+
+  function buildPayload() {
+    const colorHex = colorEl.value || "#0f766e";
+    colorHexEl.textContent = colorHex.toUpperCase();
+    const colorInt = parseInt(colorHex.replace("#", ""), 16);
+    const author = document.getElementById("emb-author").value.trim();
+    const title = document.getElementById("emb-title").value.trim();
+    const url = document.getElementById("emb-url").value.trim();
+    const thumb = document.getElementById("emb-thumb").value.trim();
+    const image = document.getElementById("emb-image").value.trim();
+    const desc = document.getElementById("emb-desc").value;
+    const footer = document.getElementById("emb-footer").value.trim();
+    const includeTs = document.getElementById("emb-ts").checked;
+
+    const badUrls = [];
+    if (url && !isSafeHttpUrl(url)) badUrls.push("Title URL");
+    if (thumb && !isSafeHttpUrl(thumb)) badUrls.push("Thumbnail URL");
+    if (image && !isSafeHttpUrl(image)) badUrls.push("Image URL");
+    if (badUrls.length) {
+      urlWarnEl.textContent = window.WT.t(`以下链接须以 http:// 或 https:// 开头：${badUrls.join(", ")}`, `Must start with http:// or https://: ${badUrls.join(", ")}`);
+      urlWarnEl.style.display = "inline-flex";
+    } else {
+      urlWarnEl.style.display = "none";
+    }
+
+    const embed = { color: Number.isFinite(colorInt) ? colorInt : 1013358 };
+    if (author) embed.author = { name: author };
+    if (title) embed.title = title;
+    if (isSafeHttpUrl(url)) embed.url = url;
+    if (desc.trim()) embed.description = desc;
+    const cleanFields = fields.filter((f) => f.name.trim() || f.value.trim()).slice(0, 25).map((f) => ({
+      name: f.name.trim() || "-",
+      value: f.value.trim() || "-",
+      inline: Boolean(f.inline)
+    }));
+    if (cleanFields.length) embed.fields = cleanFields;
+    if (isSafeHttpUrl(thumb)) embed.thumbnail = { url: thumb };
+    if (isSafeHttpUrl(image)) embed.image = { url: image };
+    if (footer) embed.footer = { text: footer };
+    if (includeTs) embed.timestamp = new Date().toISOString();
+    return { colorHex, embed };
+  }
+
+  function renderAll() {
+    const { colorHex, embed } = buildPayload();
+    document.getElementById("emb-preview-card").style.borderLeftColor = colorHex;
+    document.getElementById("prev-author").textContent = embed.author ? embed.author.name : "";
+    const titleEl = document.getElementById("prev-title");
+    titleEl.textContent = embed.title || "";
+    titleEl.style.color = embed.url ? "#00a8fc" : "#ffffff";
+    document.getElementById("prev-desc").textContent = embed.description || "";
+
+    const thumbEl = document.getElementById("prev-thumb");
+    if (embed.thumbnail && embed.thumbnail.url) {
+      thumbEl.src = embed.thumbnail.url;
+      thumbEl.style.display = "block";
+    } else {
+      thumbEl.style.display = "none";
+      thumbEl.removeAttribute("src");
+    }
+
+    const imgEl = document.getElementById("prev-image");
+    if (embed.image && embed.image.url) {
+      imgEl.src = embed.image.url;
+      imgEl.style.display = "block";
+    } else {
+      imgEl.style.display = "none";
+      imgEl.removeAttribute("src");
+    }
+
+    const pf = document.getElementById("prev-fields");
+    pf.innerHTML = "";
+    (embed.fields || []).forEach((f) => {
+      const box = document.createElement("div");
+      box.style.gridColumn = f.inline ? "span 1" : "1 / -1";
+      const n = document.createElement("div");
+      n.style.cssText = "font-size:12px;font-weight:700;color:#ffffff;";
+      n.textContent = f.name;
+      const v = document.createElement("div");
+      v.style.cssText = "font-size:12px;color:#dbdee1;margin-top:2px;";
+      v.textContent = f.value;
+      box.append(n, v);
+      pf.appendChild(box);
+    });
+
+    const footerParts = [];
+    if (embed.footer) footerParts.push(embed.footer.text);
+    if (embed.timestamp) footerParts.push(new Date(embed.timestamp).toLocaleTimeString());
+    document.getElementById("prev-footer").textContent = footerParts.join(" • ");
+
+    // Official Discord Embed character budget calculation
+    const totalChars =
+      (embed.title ? embed.title.length : 0) +
+      (embed.description ? embed.description.length : 0) +
+      (embed.author ? embed.author.name.length : 0) +
+      (embed.footer ? embed.footer.text.length : 0) +
+      (embed.fields || []).reduce((acc, f) => acc + f.name.length + f.value.length, 0);
+    const overLimit =
+      totalChars > 6000 ||
+      (embed.title && embed.title.length > 256) ||
+      (embed.description && embed.description.length > 4096) ||
+      (embed.footer && embed.footer.text.length > 2048) ||
+      (embed.fields || []).some((f) => f.name.length > 256 || f.value.length > 1024);
+    charBadge.className = overLimit ? "badge badge-danger mono" : "badge badge-muted mono";
+    charBadge.textContent = overLimit
+      ? `${totalChars} / 6000 · ${window.WT.t("超出 Discord 字数上限", "Exceeds Limit")}`
+      : `${totalChars} / 6000`;
+
+    const webhookBody = JSON.stringify({ embeds: [embed] }, null, 2);
+    if (outputFmt === "json") {
+      codeOut.textContent = webhookBody;
+    } else if (outputFmt === "curl") {
+      codeOut.textContent = `curl -X POST "https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '${webhookBody.replace(/'/g, "'\\''")}'`;
+    } else if (outputFmt === "djs") {
+      codeOut.textContent = `const { EmbedBuilder } = require("discord.js");\nconst embed = EmbedBuilder.from(${JSON.stringify(embed, null, 2)});\nawait channel.send({ embeds: [embed] });`;
+    } else {
+      codeOut.textContent = `import discord\nembed = discord.Embed.from_dict(${JSON.stringify(embed, null, 2)})\nawait channel.send(embed=embed)`;
+    }
+  }
+
+  ["emb-author", "emb-color", "emb-title", "emb-url", "emb-thumb", "emb-image", "emb-desc", "emb-footer", "emb-ts"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", renderAll);
+  });
+  document.querySelectorAll("[data-swatch]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      colorEl.value = btn.getAttribute("data-swatch");
+      renderAll();
+    });
+  });
+  document.getElementById("emb-add-field").addEventListener("click", () => {
+    if (fields.length >= 25) return;
+    fields.push({ name: `Field ${fields.length + 1}`, value: "Value", inline: false });
+    renderFieldEditors();
+    renderAll();
+  });
+  document.getElementById("emb-reset").addEventListener("click", () => {
+    document.getElementById("emb-author").value = "Community Bot";
+    colorEl.value = "#0f766e";
+    document.getElementById("emb-title").value = "Server Rules & Quick Links";
+    document.getElementById("emb-url").value = "";
+    document.getElementById("emb-thumb").value = "";
+    document.getElementById("emb-image").value = "";
+    document.getElementById("emb-desc").value = "Welcome! Read the guidelines below and check the #announcements channel for updates.";
+    document.getElementById("emb-footer").value = "Updated today";
+    document.getElementById("emb-ts").checked = true;
+    fields = DEFAULT_FIELDS();
+    renderFieldEditors();
+    renderAll();
+  });
+  document.getElementById("emb-clear").addEventListener("click", () => {
+    document.getElementById("emb-author").value = "";
+    document.getElementById("emb-title").value = "";
+    document.getElementById("emb-url").value = "";
+    document.getElementById("emb-thumb").value = "";
+    document.getElementById("emb-image").value = "";
+    document.getElementById("emb-desc").value = "";
+    document.getElementById("emb-footer").value = "";
+    fields = [];
+    renderFieldEditors();
+    renderAll();
+  });
+  document.querySelectorAll("[data-fmt]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      outputFmt = btn.getAttribute("data-fmt");
+      document.querySelectorAll("[data-fmt]").forEach((b) => {
+        b.className = b === btn ? "btn btn-dark btn-sm" : "btn btn-ghost btn-sm";
+      });
+      renderAll();
+    });
+  });
+  document.getElementById("emb-copy").addEventListener("click", function () {
+    window.WT.copyText(codeOut.textContent, this);
+  });
+
+  window.WT.refreshI18n();
+  renderFieldEditors();
+  renderAll();
+})();
+</script>

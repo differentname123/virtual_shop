@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel">
+  <form class="filters" method="get" action="/">
+    <input type="text" name="q" value="{{ q }}" placeholder="搜索商品标题 / 货号 / 店铺..." style="min-width:240px;">
+    <select name="source_id">
+      <option value="">全部来源</option>
+      {% for sid in source_options %}
+      <option value="{{ sid }}" {% if source_id == sid %}selected{% endif %}>{{ sid }}</option>
+      {% endfor %}
+    </select>
+    <select name="category">
+      <option value="">全部分类</option>
+      {% for ck, cl in category_labels.items() %}
+      <option value="{{ ck }}" {% if category == ck %}selected{% endif %}>{{ cl }}</option>
+      {% endfor %}
+    </select>
+    <select name="sort">
+      <option value="price_asc" {% if sort == 'price_asc' %}selected{% endif %}>按进货底价升序</option>
+      <option value="price_desc" {% if sort == 'price_desc' %}selected{% endif %}>按进货底价降序</option>
+      <option value="newest" {% if sort == 'newest' %}selected{% endif %}>按最新抓取时间</option>
+    </select>
+    <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;">
+      <input type="checkbox" name="in_stock" value="1" {% if in_stock_only %}checked{% endif %} style="height:auto;"> 仅看有货
+    </label>
+    <button class="btn btn-primary" type="submit">筛选</button>
+    <a class="btn" href="/">重置</a>
+    <span class="muted">命中 <strong>{{ result.total }}</strong> 条底价记录</span>
+  </form>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
+  <table>
+    <thead>
+      <tr>
+        <th>来源 / 编号</th>
+        <th>商品名称与摘要</th>
+        <th>分类</th>
+        <th>进货底价</th>
+        <th>交付 / 质保</th>
+        <th>库存</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      {% set o = row.offer %}
+      <tr>
+        <td class="mono">
+          <div><strong>{{ o.source_id }}</strong></div>
+          <div class="muted">{{ o.external_id[:28] }}</div>
+        </td>
+        <td style="max-width:380px;">
+          <div><strong>{{ o.title }}</strong></div>
+          {% if o.summary %}<div class="muted">{{ o.summary }}</div>{% endif %}
+          {% if o.shop_name %}<div class="muted">商家：{{ o.shop_name }}</div>{% endif %}
+        </td>
+        <td><span class="badge">{{ row.cat_label }}</span></td>
+        <td class="mono">
+          <strong>{% if o.price is not none %}{{ o.currency }} {{ o.price }}{% else %}{{ o.price_text or '-' }}{% endif %}</strong>
+        </td>
+        <td>
+          <div>{{ o.delivery_mode or '-' }}</div>
+          {% if o.warranty %}<div class="muted">质保: {{ o.warranty[:30] }}</div>{% endif %}
+        </td>
+        <td>
+          {% if o.in_stock is sameas true %}<span class="badge badge-ok">有货{% if o.stock_count is not none %} ({{ o.stock_count }}){% endif %}</span>
+          {% elif o.in_stock is sameas false %}<span class="badge badge-err">缺货</span>
+          {% else %}<span class="badge">未知</span>{% endif %}
+        </td>
+        <td style="white-space:nowrap;">
+          {% if o.url %}<a class="btn btn-sm" href="{{ o.url }}" target="_blank" rel="noopener">原站链接</a>{% endif %}
+          <button class="btn btn-primary btn-sm" type="button" data-snippet="{{ row.snippet | e }}" onclick="copySnippet(this)">复制上架代码</button>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">暂无匹配的供货报价</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% if result.total_pages > 1 %}
+  <div class="pager">
+    {% if result.page > 1 %}
+    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
+    {% endif %}
+    <span class="muted">第 {{ result.page }} / {{ result.total_pages }} 页</span>
+    {% if result.page < result.total_pages %}
+    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+<script>
+  function copySnippet(btn) {
+    const code = btn.getAttribute('data-snippet') || '';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).then(() => {
+        const old = btn.textContent;
+        btn.textContent = '已复制，去粘贴进 settings.py';
+        setTimeout(() => { btn.textContent = old; }, 1800);
+      });
+    } else {
+      window.prompt('复制以下配置粘贴到 settings.py -> SHOP_LISTINGS 中：', code);
+    }
+  }
+</script>
+{% endblock %}

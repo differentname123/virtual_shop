@@ -1,0 +1,224 @@
+<div class="tool-grid-single" data-tool="ai-cost-calculator">
+  <div class="btn-row">
+    <span class="field-label" data-i18n-zh="典型场景预设：" data-i18n-en="Usage Presets:"></span>
+    <button type="button" class="btn btn-ghost btn-sm" data-preset="light" data-i18n-zh="轻度查资料 (每日2次)" data-i18n-en="Light Q&A (2/day)"></button>
+    <button type="button" class="btn btn-ghost btn-sm" data-preset="dev" data-i18n-zh="日常写代码/办公 (每日8次)" data-i18n-en="Daily Coding/Work (8/day)"></button>
+    <button type="button" class="btn btn-ghost btn-sm" data-preset="heavy" data-i18n-zh="重度研报/长对话 (每日20次)" data-i18n-en="Heavy Research (20/day)"></button>
+  </div>
+
+  <div class="tool-two-col">
+    <div class="field-group">
+      <label class="field-label" for="aic-model" data-i18n-zh="对标模型单价 ($/百万 Token)" data-i18n-en="Target Model Pricing ($/1M tokens)"></label>
+      <select id="aic-model" class="input-select">
+        <option value="2.5,10" selected data-i18n-zh="GPT-4o 均衡旗舰 ($2.5 In / $10 Out)" data-i18n-en="GPT-4o Flagship ($2.5 In / $10 Out)"></option>
+        <option value="3,15" data-i18n-zh="Claude Sonnet 系列 ($3 In / $15 Out)" data-i18n-en="Claude Sonnet ($3 In / $15 Out)"></option>
+        <option value="1.25,10" data-i18n-zh="Gemini 2.5 Pro ($1.25 In / $10 Out)" data-i18n-en="Gemini 2.5 Pro ($1.25 In / $10 Out)"></option>
+        <option value="15,75" data-i18n-zh="Claude Opus 高阶推理 ($15 In / $75 Out)" data-i18n-en="Claude Opus ($15 In / $75 Out)"></option>
+        <option value="0.27,1.1" data-i18n-zh="DeepSeek V3 开源高性价比 ($0.27 In / $1.10 Out)" data-i18n-en="DeepSeek V3 ($0.27 In / $1.10 Out)"></option>
+      </select>
+    </div>
+    <div class="tool-two-col" style="gap:10px;">
+      <div class="field-group">
+        <label class="field-label" for="aic-lang-mix" data-i18n-zh="对话语种 (影响字数折算 Token)" data-i18n-en="Prompt Language Mix"></label>
+        <select id="aic-lang-mix" class="input-select">
+          <option value="0.75" data-i18n-zh="中文为主 (~0.75 tok/字)" data-i18n-en="CJK / Chinese Heavy (~0.75 tok/char)"></option>
+          <option value="0.50" data-i18n-zh="中英/代码混排 (~0.50 tok/字)" data-i18n-en="Mixed Code & Text (~0.50 tok/char)"></option>
+          <option value="0.28" data-i18n-zh="纯英文 (~0.28 tok/字符)" data-i18n-en="English (~0.28 tok/char)"></option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="aic-fx" data-i18n-zh="汇率 (USD → CNY)" data-i18n-en="USD → CNY Rate"></label>
+        <input id="aic-fx" type="number" step="0.1" min="1" value="7.2" class="input-number mono">
+      </div>
+    </div>
+  </div>
+
+  <div class="tool-two-col">
+    <div class="field-group">
+      <label class="field-label"><span data-i18n-zh="每天对话会话数：" data-i18n-en="Conversations / Day: "></span><strong id="lbl-sessions" class="mono">5</strong></label>
+      <input id="aic-sessions" type="range" min="1" max="50" value="5">
+    </div>
+    <div class="field-group">
+      <label class="field-label"><span data-i18n-zh="每个会话平均几轮追问：" data-i18n-en="Turns / Conversation: "></span><strong id="lbl-turns" class="mono">6</strong></label>
+      <input id="aic-turns" type="range" min="1" max="30" value="6">
+    </div>
+  </div>
+
+  <div class="tool-two-col">
+    <div class="field-group">
+      <label class="field-label"><span data-i18n-zh="每轮单次提示词长度（字符）：" data-i18n-en="Avg Prompt Length (chars): "></span><strong id="lbl-in" class="mono">400</strong></label>
+      <input id="aic-in" type="range" min="50" max="8000" step="50" value="400">
+    </div>
+    <div class="field-group">
+      <label class="field-label"><span data-i18n-zh="AI 每次平均回复长度（字符）：" data-i18n-en="Avg Reply Length (chars): "></span><strong id="lbl-out" class="mono">1000</strong></label>
+      <input id="aic-out" type="range" min="100" max="6000" step="100" value="1000">
+    </div>
+  </div>
+
+  <div class="tool-two-col">
+    <div class="field-group">
+      <label class="field-label"><span data-i18n-zh="每月使用天数：" data-i18n-en="Active Days / Month: "></span><strong id="lbl-days" class="mono">22</strong></label>
+      <input id="aic-days" type="range" min="1" max="30" value="22">
+    </div>
+    <div class="tool-two-col" style="gap:10px;">
+      <div class="field-group">
+        <label class="field-label" for="aic-sub-price" data-i18n-zh="包月会员价格 ($/月)" data-i18n-en="Monthly Plan ($/mo)"></label>
+        <input id="aic-sub-price" type="number" step="1" min="1" max="500" value="20" class="input-number mono">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="aic-relay-mult" data-i18n-zh="中转折扣倍率 (0.5=五折)" data-i18n-en="Relay Multiplier (0.5 = 50%)"></label>
+        <input id="aic-relay-mult" type="number" step="0.05" min="0.05" max="2" value="0.5" class="input-number mono">
+      </div>
+    </div>
+  </div>
+
+  <div class="stat-grid">
+    <div class="stat-card">
+      <div class="stat-label" id="lbl-sub-title" data-i18n-zh="包月会员 ($20/月)" data-i18n-en="Flat Subscription ($20/mo)"></div>
+      <div class="stat-value mono" id="res-sub">$20.00</div>
+      <div class="stat-label mono" id="res-sub-cny">¥144/月</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label" data-i18n-zh="官方 API 按量预估" data-i18n-en="Official Pay-As-You-Go API"></div>
+      <div class="stat-value mono" id="res-api">$0.00</div>
+      <div class="stat-label mono" id="res-api-cny">¥0/月</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label" data-i18n-zh="折扣中转 API 预估" data-i18n-en="Discount Relay API Est."></div>
+      <div class="stat-value mono" id="res-relay">$0.00</div>
+      <div class="stat-label mono" id="res-relay-cny">¥0/月</div>
+    </div>
+    <div class="stat-card" style="border-color:var(--accent-border);background:var(--accent-soft);">
+      <div class="stat-label" data-i18n-zh="月度推荐最优方案" data-i18n-en="Best-Value Verdict"></div>
+      <div class="stat-value" id="res-verdict" style="font-size:15px;color:var(--accent-dark);">-</div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin:0;background:var(--surface-alt);display:flex;flex-direction:column;gap:8px;font-size:12px;">
+    <div style="display:grid;grid-template-columns:110px 1fr 70px;align-items:center;gap:8px;">
+      <span data-i18n-zh="包月会员" data-i18n-en="Flat Plan"></span>
+      <div class="progress-track"><div id="bar-sub" class="progress-bar" style="width:0%;background:#6b7280;"></div></div>
+      <span class="mono" id="bar-sub-val">$20</span>
+    </div>
+    <div style="display:grid;grid-template-columns:110px 1fr 70px;align-items:center;gap:8px;">
+      <span data-i18n-zh="官方按量 API" data-i18n-en="Official API"></span>
+      <div class="progress-track"><div id="bar-api" class="progress-bar" style="width:0%;"></div></div>
+      <span class="mono" id="bar-api-val">$0</span>
+    </div>
+    <div style="display:grid;grid-template-columns:110px 1fr 70px;align-items:center;gap:8px;">
+      <span data-i18n-zh="折扣中转 API" data-i18n-en="Relay API"></span>
+      <div class="progress-track"><div id="bar-relay" class="progress-bar warn" style="width:0%;"></div></div>
+      <span class="mono" id="bar-relay-val">$0</span>
+    </div>
+  </div>
+
+  <div id="aic-tokens-detail" class="panel" style="margin:0;background:var(--surface-alt);font-size:13px;"></div>
+</div>
+
+<script>
+(function () {
+  const modelEl = document.getElementById("aic-model");
+  const langMixEl = document.getElementById("aic-lang-mix");
+  const fxEl = document.getElementById("aic-fx");
+  const sessionsEl = document.getElementById("aic-sessions");
+  const turnsEl = document.getElementById("aic-turns");
+  const inEl = document.getElementById("aic-in");
+  const outEl = document.getElementById("aic-out");
+  const daysEl = document.getElementById("aic-days");
+  const subPriceEl = document.getElementById("aic-sub-price");
+  const relayEl = document.getElementById("aic-relay-mult");
+
+  langMixEl.value = window.WT.lang === "en" ? "0.28" : "0.75";
+
+  const PRESETS = {
+    light: { sessions: 2, turns: 3, charsIn: 250, charsOut: 600, days: 20 },
+    dev: { sessions: 8, turns: 6, charsIn: 500, charsOut: 1200, days: 22 },
+    heavy: { sessions: 20, turns: 12, charsIn: 1000, charsOut: 2200, days: 28 }
+  };
+
+  function recalc() {
+    const [inPrice, outPrice] = modelEl.value.split(",").map(Number);
+    const charToTok = Number(langMixEl.value) || 0.5;
+    const fx = Math.max(1, Number(fxEl.value) || 7.2);
+    const sessions = Number(sessionsEl.value);
+    const turns = Number(turnsEl.value);
+    const charsIn = Number(inEl.value);
+    const charsOut = Number(outEl.value);
+    const days = Number(daysEl.value);
+    const subUsd = Math.max(1, Number(subPriceEl.value) || 20);
+    const relayMult = Math.max(0.05, Number(relayEl.value) || 0.5);
+
+    document.getElementById("lbl-sessions").textContent = String(sessions);
+    document.getElementById("lbl-turns").textContent = String(turns);
+    document.getElementById("lbl-in").textContent = String(charsIn);
+    document.getElementById("lbl-out").textContent = String(charsOut);
+    document.getElementById("lbl-days").textContent = String(days);
+    document.getElementById("lbl-sub-title").textContent = window.WT.t(`包月会员 ($${subUsd}/月)`, `Flat Plan ($${subUsd}/mo)`);
+
+    const turnInTok = charsIn * charToTok;
+    const turnOutTok = charsOut * charToTok;
+
+    const convInputTokens = (turns * (turns + 1) / 2) * turnInTok + (turns * (turns - 1) / 2) * turnOutTok;
+    const convOutputTokens = turns * turnOutTok;
+    const perSessionUsd = (convInputTokens / 1e6) * inPrice + (convOutputTokens / 1e6) * outPrice;
+
+    const monthlyInM = (convInputTokens * sessions * days) / 1e6;
+    const monthlyOutM = (convOutputTokens * sessions * days) / 1e6;
+
+    const apiUsd = monthlyInM * inPrice + monthlyOutM * outPrice;
+    const relayUsd = apiUsd * relayMult;
+    const breakEvenSessions = subUsd / Math.max(1e-6, perSessionUsd * days);
+    const unitSuffix = window.WT.t("/月", "/mo");
+
+    document.getElementById("res-sub").textContent = `$${subUsd.toFixed(2)}`;
+    document.getElementById("res-sub-cny").textContent = `¥${Math.round(subUsd * fx)}${unitSuffix}`;
+    document.getElementById("res-api").textContent = `$${apiUsd.toFixed(2)}`;
+    document.getElementById("res-api-cny").textContent = `¥${(apiUsd * fx).toFixed(1)}${unitSuffix}`;
+    document.getElementById("res-relay").textContent = `$${relayUsd.toFixed(2)}`;
+    document.getElementById("res-relay-cny").textContent = `¥${(relayUsd * fx).toFixed(1)}${unitSuffix}`;
+
+    const maxCost = Math.max(subUsd, apiUsd, relayUsd, 1);
+    document.getElementById("bar-sub").style.width = `${(subUsd / maxCost * 100).toFixed(1)}%`;
+    document.getElementById("bar-api").style.width = `${(apiUsd / maxCost * 100).toFixed(1)}%`;
+    document.getElementById("bar-api").className = apiUsd > subUsd ? "progress-bar danger" : "progress-bar";
+    document.getElementById("bar-relay").style.width = `${(relayUsd / maxCost * 100).toFixed(1)}%`;
+    document.getElementById("bar-sub-val").textContent = `$${subUsd.toFixed(1)}`;
+    document.getElementById("bar-api-val").textContent = `$${apiUsd.toFixed(1)}`;
+    document.getElementById("bar-relay-val").textContent = `$${relayUsd.toFixed(1)}`;
+
+    const verdictEl = document.getElementById("res-verdict");
+    if (apiUsd <= subUsd * 0.65) {
+      verdictEl.textContent = window.WT.t("✅ 按量 API 极省钱（无需包月）", "✅ Official Pay-As-You-Go Wins");
+    } else if (relayUsd < subUsd * 0.75) {
+      verdictEl.textContent = window.WT.t("✅ 折扣中转 / 合租性价比最高", "✅ Relay API / Shared Tier Wins");
+    } else {
+      verdictEl.textContent = window.WT.t(`✅ $${subUsd} 包月更稳（防 Token 超标）`, `✅ $${subUsd} Flat Plan Wins`);
+    }
+
+    const beLabel = breakEvenSessions > 200 ? ">200" : breakEvenSessions.toFixed(1);
+    document.getElementById("aic-tokens-detail").textContent = window.WT.t(
+      `月度累计吞吐（含多轮上下文重发）：输入 ${monthlyInM.toFixed(2)}M · 输出 ${monthlyOutM.toFixed(2)}M tokens。当前深度下，官方 API 的盈亏平衡点约每日 ${beLabel} 次对话（低于此值用 API 更省，高于此值包月划算）。`,
+      `Monthly volume (with multi-turn context re-sends): ${monthlyInM.toFixed(2)}M input · ${monthlyOutM.toFixed(2)}M output tokens. Official API break-even point is ~${beLabel} conversations/day.`
+    );
+  }
+
+  document.querySelectorAll("[data-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = PRESETS[btn.getAttribute("data-preset")];
+      if (!p) return;
+      sessionsEl.value = String(p.sessions);
+      turnsEl.value = String(p.turns);
+      inEl.value = String(p.charsIn);
+      outEl.value = String(p.charsOut);
+      daysEl.value = String(p.days);
+      recalc();
+    });
+  });
+
+  [modelEl, langMixEl, fxEl, sessionsEl, turnsEl, inEl, outEl, daysEl, subPriceEl, relayEl].forEach((el) => {
+    el.addEventListener("input", recalc);
+  });
+  window.WT.refreshI18n();
+  recalc();
+})();
+</script>

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
+from urllib.parse import urlsplit
 
 from catalog.schema import Item
 from catalog.store import ItemStore, mask_mongo_uri
@@ -240,22 +242,261 @@ def _build_detail_markdown(
     return "\n\n".join(sections)
 
 
+def normalize_upstream_keys(raw: Any) -> list[tuple[str, str]]:
+    """将 'source_id:external_id' 字符串或列表解析为规范化的上游键元组列表。"""
+    entries: list[str] = []
+    if isinstance(raw, str):
+        entries = [raw]
+    elif isinstance(raw, (list, tuple)):
+        entries = [str(x) for x in raw if x is not None]
+    out: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in entries:
+        text = item.strip()
+        if ":" not in text:
+            continue
+        sid, eid = text.split(":", 1)
+        pair = (sid.strip(), eid.strip())
+        if pair[0] and pair[1] and pair not in seen:
+            seen.add(pair)
+            out.append(pair)
+    return out
+
+
+def matches_cps_source(
+    offer: SupplyOffer,
+    cps_sources: Optional[Mapping[str, Mapping[str, str]]],
+) -> bool:
+    """判断一条供给报价是否命中已配置的非空 CPS 返佣联盟参数。"""
+    if not cps_sources:
+        return False
+    cleaned: dict[str, Mapping[str, str]] = {}
+    for k, v in cps_sources.items():
+        if not isinstance(v, Mapping):
+            continue
+        if any(str(pk).strip() and str(pv).strip() for pk, pv in v.items()):
+            cleaned[str(k).strip().lower().removeprefix("www.")] = v
+    if not cleaned:
+        return False
+
+    sid = (offer.source_id or "").strip().lower()
+    if sid and sid in cleaned:
+        return True
+    host = (urlsplit(offer.url or "").hostname or "").lower().removeprefix("www.")
+    if host:
+        if host in cleaned:
+            return True
+        for key in cleaned:
+            if "." in key and host.endswith(f".{key}"):
+                return True
+    return False
+
+
+def _format_curated_price(sell_price: float, currency: str, billing_cycle: str) -> str:
+    cur = (currency or "CNY").strip().upper()
+    cycle_suffix = CYCLE_LABELS.get((billing_cycle or "").strip().lower(), "")
+    if sell_price == 0:
+        return f"免费{cycle_suffix}" if cycle_suffix else "免费"
+    return f"{_format_currency_amount(sell_price, cur)}{cycle_suffix}"
+
+
+def _pick_upstream_status(
+    keys: list[tuple[str, str]],
+    upstream_map: Mapping[tuple[str, str], SupplyOffer],
+) -> tuple[Optional[SupplyOffer], list[SupplyOffer]]:
+    """从绑定的上游列表中挑出当前最佳可用备选，并返回全部已命中的上游快照。"""
+    found: list[SupplyOffer] = [upstream_map[k] for k in keys if k in upstream_map]
+    available = [o for o in found if o.active and o.in_stock is not False]
+    return (available[0] if available else (found[0] if found else None), found)
+
+
+def evaluate_shop_listings(
+    shop_listings: list[Mapping[str, Any]],
+    upstream_map: Mapping[tuple[str, str], SupplyOffer],
+) -> list[dict[str, Any]]:
+    """纯函数：计算每条自营加价配置与绑定上游之间的毛利、缺货状态及异常告警（SSOT）。"""
+    rows: list[dict[str, Any]] = []
+    for raw in shop_listings:
+        if not isinstance(raw, Mapping):
+            continue
+        slug = str(raw.get("slug") or "").strip()
+        title = str(raw.get("title") or "").strip()
+        buy_url = str(raw.get("buy_url") or "").strip()
+        currency = str(raw.get("currency") or "CNY").strip().upper() or "CNY"
+        configured_enabled = bool(raw.get("enabled", True))
+        auto_hide_oos = bool(raw.get("auto_hide_when_oos", True))
+        min_margin_pct = float(raw.get("min_margin_pct", 10.0) or 0.0)
+
+        try:
+            sell_price = float(raw["sell_price"]) if raw.get("sell_price") not in (None, "") else None
+        except (TypeError, ValueError):
+            sell_price = None
+
+        keys = normalize_upstream_keys(raw.get("upstream"))
+        chosen, found = _pick_upstream_status(keys, upstream_map)
+        any_available = any(o.active and o.in_stock is not False for o in found)
+
+        alerts: list[str] = []
+        if not configured_enabled:
+            alerts.append("disabled")
+        if keys and not found:
+            alerts.append("upstream_missing")
+        elif found and not any_available:
+            alerts.append("upstream_oos")
+
+        up_price = chosen.price if chosen else None
+        up_cur = (chosen.currency or "").strip().upper() if chosen else ""
+        margin_amount: Optional[float] = None
+        margin_pct: Optional[float] = None
+        if sell_price is not None and up_price is not None:
+            if up_cur and currency != up_cur:
+                alerts.append("currency_mismatch")
+            else:
+                margin_amount = round(sell_price - up_price, 4)
+                if sell_price > 0:
+                    margin_pct = round(margin_amount * 100.0 / sell_price, 2)
+                if margin_amount <= 0:
+                    alerts.append("loss")
+                elif margin_pct is not None and margin_pct < min_margin_pct:
+                    alerts.append("margin_low")
+
+        effective_enabled = (
+            configured_enabled
+            and bool(slug)
+            and bool(title)
+            and buy_url.startswith(("http://", "https://"))
+            and sell_price is not None
+            and sell_price >= 0
+            and not (auto_hide_oos and bool(found) and not any_available)
+        )
+
+        rows.append({
+            "slug": slug,
+            "title": title,
+            "sell_price": sell_price,
+            "currency": currency,
+            "buy_url": buy_url,
+            "configured_enabled": configured_enabled,
+            "auto_hide_when_oos": auto_hide_oos,
+            "min_margin_pct": min_margin_pct,
+            "upstream_keys": [f"{s}:{e}" for s, e in keys],
+            "primary_upstream": f"{chosen.source_id}:{chosen.external_id}" if chosen else (f"{keys[0][0]}:{keys[0][1]}" if keys else ""),
+            "upstream_found": bool(found),
+            "upstream_title": chosen.title if chosen else "",
+            "upstream_price": up_price,
+            "upstream_currency": up_cur,
+            "upstream_in_stock": (chosen.active and chosen.in_stock is not False) if chosen else None,
+            "upstream_url": chosen.url if chosen else "",
+            "margin_amount": margin_amount,
+            "margin_pct": margin_pct,
+            "effective_enabled": effective_enabled,
+            "alerts": alerts,
+        })
+    return rows
+
+
+def build_curated_markup_items(
+    shop_listings: list[Mapping[str, Any]],
+    upstream_map: Mapping[tuple[str, str], SupplyOffer],
+) -> list[Item]:
+    """根据用户配置的 SHOP_LISTINGS 生成己方加价上架条目，隐藏上游成本并在上游全部缺货时自动停售。"""
+    items: list[Item] = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for idx, raw in enumerate(shop_listings):
+        if not isinstance(raw, Mapping):
+            continue
+        slug = str(raw.get("slug") or "").strip()
+        title = _WS_RE.sub(" ", str(raw.get("title") or "").strip())
+        buy_url = str(raw.get("buy_url") or "").strip()
+        if not slug or not title or not buy_url.startswith(("http://", "https://")):
+            continue
+        try:
+            sell_price = float(raw["sell_price"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if sell_price < 0:
+            continue
+
+        currency = str(raw.get("currency") or "CNY").strip().upper() or "CNY"
+        billing_cycle = str(raw.get("billing_cycle") or "").strip().lower()
+        category = str(raw.get("category") or "AI 订阅").strip() or "AI 订阅"
+        configured_enabled = bool(raw.get("enabled", True))
+        auto_hide_oos = bool(raw.get("auto_hide_when_oos", True))
+
+        keys = normalize_upstream_keys(raw.get("upstream"))
+        chosen, found = _pick_upstream_status(keys, upstream_map)
+        any_available = any(o.active and o.in_stock is not False for o in found)
+        effective_enabled = configured_enabled and not (auto_hide_oos and bool(found) and not any_available)
+
+        display_price = _format_curated_price(sell_price, currency, billing_cycle)
+        summary = _WS_RE.sub(" ", str(raw.get("summary") or (chosen.summary if chosen else "")).strip())[:160]
+        raw_tags = raw.get("tags")
+        tags = [str(t).strip() for t in raw_tags if str(t).strip()][:3] if isinstance(raw_tags, (list, tuple)) else []
+
+        # 严禁向买家侧泄露上游进货价、上游渠道名或原采购链接，仅保留商品说明与可用须知
+        custom_md = str(raw.get("content") or "").strip()
+        if custom_md:
+            content_md = custom_md
+        elif chosen and chosen.detail_markdown.strip():
+            content_md = f"### 商品说明与使用须知\n\n{chosen.detail_markdown.strip()}"
+        else:
+            content_md = f"### 商品说明\n\n{summary}" if summary else ""
+
+        items.append(
+            Item(
+                slug=slug,
+                title=title,
+                summary=summary,
+                cover=str(raw.get("cover") or "").strip(),
+                category=category,
+                tags=tags,
+                price=display_price,
+                price_value=sell_price,
+                currency=currency,
+                original_price=str(raw.get("original_price") or "").strip(),
+                source_id="self",
+                source_label="",
+                route_type="markup",
+                rank_score=1000.0 - float(idx),
+                updated_at=(chosen.fetched_at if chosen and chosen.fetched_at else now_iso),
+                content=content_md,
+                url=buy_url,
+                enabled=effective_enabled,
+            )
+        )
+    return items
+
+
 def build_catalog_items(
     offers: list[SupplyOffer],
     source_display_names: Optional[Mapping[str, str]] = None,
+    *,
+    publish_mode: str = "preview_all",
+    shop_listings: Optional[list[Mapping[str, Any]]] = None,
+    cps_sources: Optional[Mapping[str, Mapping[str, str]]] = None,
+    extra_upstream_map: Optional[Mapping[tuple[str, str], SupplyOffer]] = None,
 ) -> list[Item]:
-    """将 SupplyOffer 列表按通用契约 1:1 转为标准 Item 列表，并做无偏见多源轮循排序。"""
+    """将自营加价商品与上游报价按双闭环规则转为标准 Item 列表。"""
     raw_names = source_display_names or {}
     clean_names = {sid: clean_source_label(name, sid) for sid, name in raw_names.items()}
+    mode = (publish_mode or "preview_all").strip().lower()
+
+    upstream_map: dict[tuple[str, str], SupplyOffer] = dict(extra_upstream_map or {})
+    for o in offers:
+        upstream_map[(o.source_id, o.external_id)] = o
+
+    curated_items = build_curated_markup_items(list(shop_listings or []), upstream_map)
 
     eligible = [offer for offer in offers if is_offer_eligible(offer)]
-    if not eligible:
-        return []
-
     by_source: dict[str, list[Item]] = defaultdict(list)
     now_iso = datetime.now(timezone.utc).isoformat()
 
     for offer in eligible:
+        is_cps = matches_cps_source(offer, cps_sources)
+        if mode == "monetized_only" and not is_cps:
+            continue
+
         title = _WS_RE.sub(" ", offer.title.strip())
         summary = _WS_RE.sub(" ", (offer.summary or "").strip())[:160]
         category_label = CATEGORY_LABELS.get(offer.category, "其他虚拟品")
@@ -287,6 +528,7 @@ def build_catalog_items(
             original_price=orig_price,
             source_id=offer.source_id,
             source_label=source_label,
+            route_type="cps" if is_cps else "",
             rank_score=0.0,
             updated_at=offer.fetched_at or now_iso,
             content=_build_detail_markdown(
@@ -302,14 +544,38 @@ def build_catalog_items(
         by_source[offer.source_id].append(item)
 
     # 无偏见等权轮循：每个来源内部按 slug 确定性排序并赋 rank_score = -pos，各来源完全平权交替展现
-    final_items: list[Item] = []
+    raw_items: list[Item] = []
     for source_items in by_source.values():
         source_items.sort(key=lambda item: item.slug)
         for pos, item in enumerate(source_items):
-            final_items.append(item.model_copy(update={"rank_score": float(-pos)}))
+            raw_items.append(item.model_copy(update={"rank_score": float(-pos)}))
 
+    final_items = curated_items + raw_items
     final_items.sort(key=lambda item: (-item.rank_score, item.slug))
     return final_items
+
+
+def _load_publish_settings() -> tuple[str, list[Mapping[str, Any]], dict[str, Mapping[str, str]]]:
+    """从根目录 settings.py 读取发布模式、加价清单与 CPS 参数（测试隔离模式下退化为空）。"""
+    if os.environ.get("VIRTUAL_SHOP_CONFIG_FILE"):
+        return ("preview_all", [], {})
+    try:
+        import settings as app_settings  # type: ignore[import-not-found]
+    except Exception:
+        return ("preview_all", [], {})
+
+    mode = str(getattr(app_settings, "PUBLISH_MODE", "preview_all") or "preview_all").strip().lower()
+    raw_listings = getattr(app_settings, "SHOP_LISTINGS", [])
+    listings = [x for x in raw_listings if isinstance(x, Mapping)] if isinstance(raw_listings, (list, tuple)) else []
+
+    cps_merged: dict[str, Mapping[str, str]] = {}
+    for attr in ("AFFILIATE_QUERY_PARAMS", "CPS_SOURCES"):
+        val = getattr(app_settings, attr, None)
+        if isinstance(val, Mapping):
+            for k, p in val.items():
+                if isinstance(p, Mapping):
+                    cps_merged[str(k)] = p
+    return (mode, listings, cps_merged)
 
 
 def sync_supply_to_catalog(
@@ -317,8 +583,16 @@ def sync_supply_to_catalog(
     keep_existing: bool = False,
     dry_run: bool = False,
     limit: Optional[int] = None,
+    publish_mode: Optional[str] = None,
+    shop_listings: Optional[list[Mapping[str, Any]]] = None,
+    cps_sources: Optional[Mapping[str, Mapping[str, str]]] = None,
 ) -> dict[str, Any]:
-    """从 supply_offers 读取活跃供给，按通用契约同步发布到 products 集合。"""
+    """从 supply_offers 读取活跃供给，按双闭环规则发布到 products 集合。"""
+    cfg_mode, cfg_listings, cfg_cps = _load_publish_settings()
+    active_mode = (publish_mode if publish_mode is not None else cfg_mode) or "preview_all"
+    active_listings = list(shop_listings) if shop_listings is not None else cfg_listings
+    active_cps = cps_sources if cps_sources is not None else cfg_cps
+
     supply_store = SupplyStore()
     item_store = ItemStore()
     try:
@@ -327,6 +601,11 @@ def sync_supply_to_catalog(
 
         raw_offers = list(supply_store._offers.find({"active": True}, {"_id": 0}))
         offers = [SupplyOffer.model_validate(doc) for doc in raw_offers]
+
+        bound_keys: list[tuple[str, str]] = []
+        for entry in active_listings:
+            bound_keys.extend(normalize_upstream_keys(entry.get("upstream")))
+        extra_upstream = supply_store.get_offers_by_keys(bound_keys) if bound_keys else {}
 
         source_docs = list(
             supply_store._sources.find({}, {"_id": 0, "source_id": 1, "display_name": 1})
@@ -337,29 +616,43 @@ def sync_supply_to_catalog(
             if d.get("source_id")
         }
 
-        items = build_catalog_items(offers, source_display_names=source_names)
+        items = build_catalog_items(
+            offers,
+            source_display_names=source_names,
+            publish_mode=active_mode,
+            shop_listings=active_listings,
+            cps_sources=active_cps,
+            extra_upstream_map=extra_upstream,
+        )
         if limit is not None and limit > 0:
             items = items[:limit]
 
         category_dist: dict[str, int] = defaultdict(int)
         for item in items:
-            category_dist[item.category] += 1
+            if item.enabled:
+                category_dist[item.category] += 1
 
         upserted = 0
         deactivated = 0
-        if not dry_run and items:
+        if not dry_run:
             item_store.ensure_indexes()
-            upserted, deactivated = item_store.bulk_upsert_items(
-                items,
-                deactivate_missing=not keep_existing,
-            )
+            if items:
+                upserted, deactivated = item_store.bulk_upsert_items(
+                    items,
+                    deactivate_missing=not keep_existing,
+                )
+            elif active_mode == "monetized_only" and not keep_existing:
+                # 正式仅变现模式下若尚未配置任何上架品或 CPS 参数，必须显式下线旧未变现展示条目
+                res = item_store._collection.update_many({"enabled": True}, {"$set": {"enabled": False}})
+                deactivated = int(res.modified_count)
 
         return {
             "mongo_uri": mask_mongo_uri(item_store.config.uri),
             "db": item_store.config.db,
             "collection": item_store.config.collection,
+            "publish_mode": active_mode,
             "source_offers_read": len(offers),
-            "canonical_items": len(items),
+            "canonical_items": sum(1 for i in items if i.enabled),
             "upserted": upserted,
             "deactivated": deactivated,
             "dry_run": dry_run,

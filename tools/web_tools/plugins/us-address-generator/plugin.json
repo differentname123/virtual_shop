@@ -1,0 +1,44 @@
+{
+  "slug": "us-address-generator",
+  "title": "美国免税州账单地址 & 注册资料生成器",
+  "title_en": "US Tax-Free Billing Address Generator",
+  "summary": "生成符合真实邮政区号匹配规则的美国五大免税州（OR / DE / MT / NH / AK）账单地址、邮编与本地电话格式",
+  "summary_en": "Generate formatted billing addresses with matched city, state, ZIP code, and area codes across all 5 US sales-tax-free states (OR, DE, MT, NH, AK).",
+  "category": "注册辅助",
+  "category_en": "Account Setup",
+  "icon": "📮",
+  "group": "账号配置与安全",
+  "group_en": "Account Setup & Security",
+  "related_slugs": ["2fa-totp", "ai-proxy-rules", "ai-cost-calculator"],
+  "tags": ["免税州", "Apple ID", "账单地址"],
+  "tags_en": ["Tax-Free States", "Billing", "ZIP Codes"],
+  "compliance_zone": "isolated_grey",
+  "default_enabled": true,
+  "order": 25,
+  "badge": "5大免税州",
+  "badge_en": "5 Tax-Free States",
+  "seo": {
+    "title": "美国免税州地址生成器 (OR/DE/MT/NH/AK) · Apple ID / 订阅账单",
+    "title_en": "US Tax-Free State Address Generator (Oregon, Delaware, Montana, NH, Alaska)",
+    "description": "一键生成俄勒冈、特拉华、蒙大拿、新罕布什尔、阿拉斯加等五大免税州匹配城市邮编与区号资料。",
+    "description_en": "Generate matched US city, state, ZIP code, and phone formats for sales-tax-free states (OR, DE, NH, MT, AK).",
+    "keywords": ["美国免税州地址生成器", "fake address generator", "俄勒冈地址", "apple id 美国地址"],
+    "faq": [
+      {
+        "q": "美国 5 个免税州到底该优先选哪几个？",
+        "q_en": "Which US tax-free states have zero local sales tax too?",
+        "a": "俄勒冈（OR）、特拉华（DE）、新罕布什尔（NH）既无州销售税也无常规地方销售税；阿拉斯加（AK）仅安克雷奇（99501/99504）无市级税，其他部分市镇可能收 1%–7% 地方税。建议优先使用 OR / DE / NH。",
+        "a_en": "Oregon (OR), Delaware (DE), and New Hampshire (NH) have 0% state and no general local sales tax. In Alaska (AK), Anchorage has no city sales tax, whereas other cities may charge 1-7% local tax."
+      }
+    ]
+  },
+  "bridge": {
+    "title": "绑卡失败或懒得折腾外区注册？",
+    "title_en": "Billing Declined or Want a Ready-to-Use Setup?",
+    "description": "查看高稳定成品号、美区礼品卡与 AI 订阅代充比价方案。",
+    "description_en": "Browse ready-to-use AI subscriptions, gift cards, and verified accounts in our catalog.",
+    "cta_label": "查看礼品卡与 AI 账号",
+    "cta_label_en": "Browse Catalog",
+    "category_hint": "AI 订阅"
+  }
+}

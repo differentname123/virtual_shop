@@ -16,7 +16,9 @@ virtual_shop/
 ├── AGENTS.md                   # 全局最高工程约束与变更自检清单
 ├── BLUEPRINT.md                # 产品第一性原理与四层业务架构蓝图
 ├── README.md                   # 本文件：目录边界、依赖方向、配置与切换指引
-├── config.example.json         # 配置模板（复制为 config.local.json 填真实密钥，不入 git）
+├── settings.py                 # 纯代码总配置（改后重启 run.py 即生效：货源/链动小铺加价清单/CPS参数/定时同步）
+├── run.py                      # 单入口启动脚本（同时拉起前台展示站 8888、内部工作台 8889 与后台刷新线程）
+├── config.example.json         # 可选本地密钥模板（如数据库账密 config.local.json，不入 git）
 ├── pytest.ini                  # 测试配置（pythonpath = .）
 ├── requirements.txt            # 运行与测试依赖
 │
@@ -25,7 +27,7 @@ virtual_shop/
 │   ├── runtime_io.py           # 原子写盘、有界 JSONL、提示词热缓存、无盘测试保护
 │   ├── process_context.py      # 进程角色标识（用于多进程统计/日志物理隔离）
 │   ├── logging_utils.py        # Windows 安全滚动日志、异常脱敏、VIRTUAL_SHOP_LOG_DIR='-' 禁盘
-│   ├── config_loader.py        # 配置与代理地址加载器（mtime+size 缓存）
+│   ├── config_loader.py        # 配置与代理地址加载器（合并 settings.py 与可选本地密钥）
 │   └── ai/                     # 通用 AI 能力底座
 │       ├── __init__.py         # 轻量懒加载门面（generate_content / call_llm_json 等）
 │       ├── model_api.py        # 多模型权重路由、单 Key 429/连续失败熔断、图片压缩编码
@@ -34,16 +36,20 @@ virtual_shop/
 │       ├── usage_tracker.py    # 按进程角色无锁分片统计
 │       └── antigravity_client.py
 │
-├── supply/                     # Layer 1: 供给采集与事实归一化层（上游连接器 + AI 规格抽取）
+├── supply/                     # Layer 1: 供给采集、异动追踪与事实归一化层
 │   └── UPSTREAM_SOURCES.md     # 上游货源与售卖承接渠道全景清单（实证知识库）
-├── catalog/                    # Layer 2: 标准选品与智能路由层（Canonical Product + 全成本归一）
-├── gateway/                    # Layer 3: 意图承接与转化网关层（前端展示 + SEO/JSON-LD + 外跳网关）
-├── telemetry/                  # Layer 4: 单位经济与实证反馈层（点击/成交/毛利/售后闭环）
+├── catalog/                    # Layer 2: 标准选品、加价防超卖与双闭环发布层
+├── gateway/                    # Layer 3: 公开意图承接与转化网关层（前端展示 + SEO/JSON-LD + 外跳统计）
+├── telemetry/                  # Layer 4: 按日浏览与外跳转化统计层（MongoDB telemetry_daily）
+├── workbench/                  # 本地内部运营工作台（仅限本机 127.0.0.1:8889：比价/代码生成/毛利巡检/告警）
 ├── prompts/                    # 全仓 LLM 提示词模板单一真源（严禁硬编码在业务代码里）
 │
 ├── tools/                      # 独立实用工具区（与主商店进程及重依赖物理隔离）
 │   ├── TRAFFIC_TOOLS_CATALOG.md # 全球+中文 150 个公用引流工具全景百科与落地路线图
 │   ├── _browser_lock.py        # 跨线程/跨进程可重入 user_data_dir 文件锁
+│   ├── web_tools/              # 可拔插公用在线工具箱（支持目录热插拔、配置启停、双合规域隔离）
+│   │   ├── app.py / cli.py / registry.py / schema.py
+│   │   └── plugins/<slug>/     # 单个工具独立目录（plugin.json + view.html + 可选 assets/）
 │   └── google_login/           # Google 账号安全验证工具（独立运行）
 │       ├── static/index.html   # 前端验证页（保持原样）
 │       ├── tunnel/frpc.example.toml
@@ -59,10 +65,10 @@ virtual_shop/
 ## 二、依赖方向与“后续加新东西放哪”铁律
 
 1. **`core/` 保持绝对中立，禁止反向依赖**：
-   - `core/`（含 `core/ai/`）**严禁**导入 `supply/`、`catalog/`、`gateway/`、`telemetry/` 或 `tools/`。
-2. **主业务四层保持单向依赖，严禁混入 `tools/` 重依赖**：
-   - 依赖方向严格单向：`supply` $\rightarrow$ `catalog` $\rightarrow$ `gateway` $\rightarrow$ `telemetry`（下层可调用 `core/`，绝不逆向污染上层）；
-   - 主商店进程**严禁**导入 `tools/`（避免把浏览器、代理守护、内网穿透等重依赖带入轻量化主站点）。
+   - `core/`（含 `core/ai/`）**严禁**导入 `supply/`、`catalog/`、`gateway/`、`telemetry/`、`workbench/` 或 `tools/`。
+2. **主业务四层保持单向依赖，严禁混入 `tools/` 或 `workbench/`**：
+   - 依赖方向严格单向：`supply` $\rightarrow$ `catalog` $\rightarrow$ `gateway`（`gateway` 可写 `telemetry`；下层可调用 `core/`，绝不逆向污染上层）；
+   - `supply`/`catalog`/`gateway`/`telemetry` **严禁**反向导入 `workbench/` 或 `tools/`；`workbench/` 仅在本地 `127.0.0.1` 启动，用于运营查价、看告警与生成配置。
 3. **新增独立小工具统一放 `tools/<tool_name>/`**：
    - 以后每新增一个独立工具（如 2FA 取码器、IP 纯净度检测、某平台核验工具），均在 `tools/` 下建独立子包与独立启动入口，必要时复用 `core/` 或 `tools/_browser_lock.py`，互不耦合。
 4. **LLM 提示词统一放 `prompts/`**：
@@ -102,3 +108,32 @@ virtual_shop/
      ```
 4. **验收后再清理旧目录**：
    - 访问公网地址及 `tools/google_login/ops_stats.py` 确认密钥台账、WebSocket 与隧道连通正常后，再归档或清理原 `ai_content_pipeline/google_login`。
+
+---
+
+## 五、可拔插在线工具箱 (`tools/web_tools`) 使用与增删指南
+
+每个网页工具独立存放在 `tools/web_tools/plugins/<slug>/`（含 `plugin.json` + `view.html` + `SPEC.md`），支持**统一总台导航跳转**、**热插拔**与**双合规域物理隔离**。详细架构与各工具设计定稿见 [`tools/web_tools/README.md`](./tools/web_tools/README.md)。
+
+```powershell
+# 一键启动工具总台并自动打开浏览器（http://127.0.0.1:8890）
+python -m tools.web_tools serve --open
+
+# 或直接启动（等价于 serve）
+python -m tools.web_tools
+
+# 查看全部已发现工具与启停状态
+python -m tools.web_tools.cli list
+
+# 按合规域物理隔离分别部署在不同端口/域名
+python -m tools.web_tools.cli serve --port 8891 --zone compliant
+python -m tools.web_tools.cli serve --port 8892 --zone isolated_grey
+
+# 随时启停（写入 config.local.json，无需重启即时生效）
+python -m tools.web_tools.cli disable fps-sensitivity
+python -m tools.web_tools.cli enable fps-sensitivity
+
+# 一键生成新工具脚手架（含 plugin.json + view.html + SPEC.md）/ 安全卸载删除
+python -m tools.web_tools.cli scaffold my-new-tool --zone compliant
+python -m tools.web_tools.cli uninstall my-new-tool --purge
+```

@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid-4">
+  <div class="stat-box">
+    <div class="muted">近 {{ days }} 天商品详情浏览</div>
+    <div class="stat-num">{{ telemetry.total_views }}</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">近 {{ days }} 天外跳点击（「前往查看」）</div>
+    <div class="stat-num">{{ telemetry.total_clicks }}</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">加价自营点击 (`markup`)</div>
+    <div class="stat-num">{{ telemetry.by_route.get('markup', 0) }}</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">CPS / 直跳点击 (`cps` / `direct`)</div>
+    <div class="stat-num">{{ telemetry.by_route.get('cps', 0) }} / {{ telemetry.by_route.get('direct', 0) }}</div>
+  </div>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
+  <h3 style="margin-top:0;">近 {{ days }} 天热门外跳排行 Top 20</h3>
+  <table>
+    <thead><tr><th>Slug / 商品</th><th>变现路径</th><th>目标域名</th><th>外跳次数</th></tr></thead>
+    <tbody>
+      {% for row in telemetry.top_clicked %}
+      <tr>
+        <td><div><strong>{{ row.title }}</strong></div><div class="mono muted">/p/{{ row.slug }}</div></td>
+        <td><span class="badge">{{ row.route_type }}</span></td>
+        <td class="mono muted">{{ row.target_host or '-' }}</td>
+        <td class="mono"><strong>{{ row.count }}</strong></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="muted" style="text-align:center;padding:20px;">尚无用户外跳记录，访客点击前台详情页「前往查看」后这里会自动累计。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
+  <h3 style="margin-top:0;">启用源头健康度与在库状态</h3>
+  <table>
+    <thead><tr><th>source_id</th><th>平台名</th><th>最新状态</th><th>在库活跃数</th><th>耗时</th><th>异常说明 / 拦截类型</th></tr></thead>
+    <tbody>
+      {% for s in source_statuses %}
+      <tr>
+        <td class="mono"><strong>{{ s.source_id }}</strong></td>
+        <td>{{ s.display_name }}</td>
+        <td>
+          <span class="badge {% if s.status.value == 'ok' %}badge-ok{% elif s.status.value in ('challenge_blocked','error','unreachable') %}badge-err{% else %}badge-warn{% endif %}">{{ s.status.value }}</span>
+        </td>
+        <td class="mono">{{ s.active_db_count }}</td>
+        <td class="mono muted">{{ s.duration_ms }}ms</td>
+        <td class="muted">{{ s.blocker_type or '' }} {{ s.blocker_detail[:80] if s.blocker_detail else '' }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="muted" style="text-align:center;padding:20px;">暂无抓取记录</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

@@ -2,28 +2,32 @@
 """极简展示与跳转网关（默认监听 8888 端口）。"""
 from __future__ import annotations
 
+import html as html_lib
+import json
 import logging
 import os
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
-from urllib.parse import urlencode
+from typing import Mapping, Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import markdown
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
+from catalog.schema import Item
 from catalog.store import (
     ALLOWED_SORT_MODES,
     ItemStore,
     ItemStoreProtocol,
     StoreError,
 )
+from telemetry.store import TelemetryStore, TelemetryStoreProtocol
 
 logger = logging.getLogger(__name__)
 
@@ -114,15 +118,151 @@ def build_page_numbers(current: int, total_pages: int) -> list[Optional[int]]:
     return pages
 
 
-def create_app(store: Optional[ItemStoreProtocol] = None) -> FastAPI:
-    """创建 FastAPI 网关实例；未传 store 时自动初始化并托管 ItemStore 生命周期。"""
+def _load_gateway_settings() -> tuple[str, dict[str, str], dict[str, dict[str, str]]]:
+    """从根目录 settings.py 读取站点标题与跳转覆写/CPS返佣配置（未启用或缺失时安全退化为空配置）。"""
+    if os.environ.get("VIRTUAL_SHOP_CONFIG_FILE"):
+        return ("Virtual Shop", {}, {})
+    try:
+        import settings as app_settings  # type: ignore[import-not-found]
+    except Exception:
+        return ("Virtual Shop", {}, {})
+    title = str(getattr(app_settings, "SITE_TITLE", "Virtual Shop") or "Virtual Shop").strip() or "Virtual Shop"
+    custom = getattr(app_settings, "CUSTOM_OUTBOUND_URLS", {})
+    aff_merged: dict[str, dict[str, str]] = {}
+    for attr in ("AFFILIATE_QUERY_PARAMS", "CPS_SOURCES"):
+        val = getattr(app_settings, attr, None)
+        if isinstance(val, Mapping):
+            for k, p in val.items():
+                if isinstance(p, Mapping):
+                    aff_merged[str(k)] = {str(pk): str(pv) for pk, pv in p.items()}
+    return (
+        title,
+        dict(custom) if isinstance(custom, Mapping) else {},
+        aff_merged,
+    )
+
+
+def resolve_outbound_route(
+    *,
+    slug: str,
+    source_id: str,
+    raw_url: str,
+    item_route_type: str = "",
+    custom_outbound_urls: Optional[Mapping[str, str]] = None,
+    affiliate_query_params: Optional[Mapping[str, Mapping[str, str]]] = None,
+) -> tuple[str, str]:
+    """解析最终外跳地址与归因路径类型 -> (url, route_type)。"""
+    url = (raw_url or "").strip()
+    if not url.startswith(("http://", "https://")):
+        return ("", "")
+
+    if custom_outbound_urls:
+        direct = str(custom_outbound_urls.get(slug) or "").strip()
+        if direct.startswith(("http://", "https://")):
+            return (direct, "markup")
+        for pattern, override in custom_outbound_urls.items():
+            pat = (pattern or "").strip()
+            target = str(override or "").strip()
+            if pat and pat in url and target.startswith(("http://", "https://")):
+                return (target, "markup")
+
+    if affiliate_query_params:
+        params: Optional[Mapping[str, str]] = None
+        sid = (source_id or "").strip().lower()
+        host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+        lowered_map = {str(k).strip().lower().removeprefix("www."): v for k, v in affiliate_query_params.items() if isinstance(v, Mapping)}
+        if sid and sid in lowered_map:
+            params = lowered_map[sid]
+        elif host and host in lowered_map:
+            params = lowered_map[host]
+        else:
+            for key, cand in lowered_map.items():
+                if key and "." in key and (host == key or host.endswith(f".{key}")):
+                    params = cand
+                    break
+
+        if params:
+            clean_extra = {str(k).strip(): str(v).strip() for k, v in params.items() if str(k).strip() and str(v).strip()}
+            if clean_extra:
+                parts = urlsplit(url)
+                merged: dict[str, str] = dict(parse_qsl(parts.query, keep_blank_values=True))
+                merged.update(clean_extra)
+                return (
+                    urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(merged), parts.fragment)),
+                    "cps",
+                )
+
+    return (url, (item_route_type or "").strip().lower() or "direct")
+
+
+def resolve_outbound_url(
+    *,
+    slug: str,
+    source_id: str,
+    raw_url: str,
+    custom_outbound_urls: Optional[Mapping[str, str]] = None,
+    affiliate_query_params: Optional[Mapping[str, Mapping[str, str]]] = None,
+) -> str:
+    """兼容旧签名的外跳地址解析函数。"""
+    resolved, _ = resolve_outbound_route(
+        slug=slug,
+        source_id=source_id,
+        raw_url=raw_url,
+        custom_outbound_urls=custom_outbound_urls,
+        affiliate_query_params=affiliate_query_params,
+    )
+    return resolved
+
+
+def build_product_jsonld(item: Item, canonical_url: str) -> str:
+    """生成详情页 Schema.org Product JSON-LD 结构化数据（防闭合标签注入）。"""
+    payload: dict[str, object] = {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": item.title,
+        "description": item.summary or item.title,
+        "category": item.category or "Digital Goods",
+        "url": canonical_url,
+    }
+    if item.cover:
+        payload["image"] = item.cover
+    if item.price_value is not None and item.currency:
+        payload["offers"] = {
+            "@type": "Offer",
+            "price": f"{item.price_value:g}",
+            "priceCurrency": item.currency,
+            "availability": "https://schema.org/InStock",
+            "url": canonical_url,
+        }
+    return json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+
+
+def create_app(
+    store: Optional[ItemStoreProtocol] = None,
+    *,
+    telemetry: Optional[TelemetryStoreProtocol] = None,
+    custom_outbound_urls: Optional[Mapping[str, str]] = None,
+    affiliate_query_params: Optional[Mapping[str, Mapping[str, str]]] = None,
+) -> FastAPI:
+    """创建 FastAPI 网关实例；未传 store 时自动初始化并托管 ItemStore 与 TelemetryStore 生命周期。"""
     owned_store: Optional[ItemStore] = None
+    owned_telemetry: Optional[TelemetryStore] = None
     active_store: ItemStoreProtocol
     if store is None:
         owned_store = ItemStore()
         active_store = owned_store
     else:
         active_store = store
+
+    active_telemetry: Optional[TelemetryStoreProtocol]
+    if telemetry is not None:
+        active_telemetry = telemetry
+    elif store is None:
+        owned_telemetry = TelemetryStore()
+        active_telemetry = owned_telemetry
+    else:
+        # 单元测试注入内存 store 时不主动连接真实 MongoDB
+        active_telemetry = None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -131,8 +271,13 @@ def create_app(store: Optional[ItemStoreProtocol] = None) -> FastAPI:
         finally:
             if owned_store is not None:
                 owned_store.close()
+            if owned_telemetry is not None:
+                owned_telemetry.close()
 
-    site_title = os.environ.get("VIRTUAL_SHOP_SITE_TITLE", "Virtual Shop").strip() or "Virtual Shop"
+    default_title, cfg_custom_urls, cfg_affiliate_params = _load_gateway_settings()
+    active_custom_urls = custom_outbound_urls if custom_outbound_urls is not None else cfg_custom_urls
+    active_affiliate_params = affiliate_query_params if affiliate_query_params is not None else cfg_affiliate_params
+    site_title = os.environ.get("VIRTUAL_SHOP_SITE_TITLE", default_title).strip() or default_title
 
     app = FastAPI(title=site_title, lifespan=lifespan)
     if _STATIC_DIR.exists():
@@ -231,19 +376,46 @@ def create_app(store: Optional[ItemStoreProtocol] = None) -> FastAPI:
                 title="未找到该内容",
                 message="该内容可能已下线或链接有误，请返回列表查看。",
             )
+        if active_telemetry is not None:
+            try:
+                active_telemetry.record_event(
+                    slug=item.slug,
+                    event_type="view",
+                    route_type=item.route_type or "direct",
+                    source_id=item.source_id,
+                    title=item.title,
+                )
+            except Exception as exc:
+                logger.warning("telemetry view hook ignored: %s", exc)
+
+        base_url = str(request.base_url).rstrip("/")
+        jsonld_script = build_product_jsonld(item, f"{base_url}/p/{item.slug}")
         return templates.TemplateResponse(
             request=request,
             name="detail.html",
             context={
                 "page_title": item.title,
                 "item": item,
+                "jsonld_script": jsonld_script,
             },
         )
 
     @app.get("/go/{slug}")
     async def outbound_redirect(request: Request, slug: str) -> Response:
         item = active_store.get_by_slug(slug)
-        if item is None or not item.url or not item.url.startswith(("http://", "https://")):
+        target_url, route_type = (
+            resolve_outbound_route(
+                slug=item.slug,
+                source_id=item.source_id,
+                raw_url=item.url,
+                item_route_type=item.route_type,
+                custom_outbound_urls=active_custom_urls,
+                affiliate_query_params=active_affiliate_params,
+            )
+            if item is not None
+            else ("", "")
+        )
+        if not target_url or item is None:
             return _render_error(
                 request=request,
                 status_code=404,
@@ -251,8 +423,54 @@ def create_app(store: Optional[ItemStoreProtocol] = None) -> FastAPI:
                 message="未找到对应跳转链接，请返回列表查看。",
             )
 
-        logger.info("outbound_click slug=%s category=%s", item.slug, item.category)
-        return RedirectResponse(url=item.url, status_code=302)
+        if active_telemetry is not None:
+            try:
+                target_host = (urlsplit(target_url).hostname or "").lower()
+                active_telemetry.record_event(
+                    slug=item.slug,
+                    event_type="outbound_click",
+                    route_type=route_type,
+                    source_id=item.source_id,
+                    title=item.title,
+                    target_host=target_host,
+                )
+            except Exception as exc:
+                logger.warning("telemetry click hook ignored: %s", exc)
+
+        logger.info("outbound_click slug=%s route=%s source=%s category=%s", item.slug, route_type, item.source_id, item.category)
+        return RedirectResponse(url=target_url, status_code=302)
+
+    @app.get("/robots.txt", response_class=PlainTextResponse)
+    async def robots_txt(request: Request) -> PlainTextResponse:
+        base_url = str(request.base_url).rstrip("/")
+        body = f"User-agent: *\nAllow: /\nSitemap: {base_url}/sitemap.xml\n"
+        return PlainTextResponse(body)
+
+    @app.get("/sitemap.xml")
+    async def sitemap_xml(request: Request) -> Response:
+        base_url = str(request.base_url).rstrip("/")
+        entries: list[tuple[str, str]]
+        if hasattr(active_store, "list_sitemap_entries"):
+            entries = active_store.list_sitemap_entries(limit=5000)  # type: ignore[attr-defined]
+        else:
+            entries = [(it.slug, it.updated_at) for it in active_store.list_items()[:5000]]
+
+        url_nodes = [f"<url><loc>{html_lib.escape(base_url)}/</loc></url>"]
+        for entry_slug, updated_at in entries:
+            loc = html_lib.escape(f"{base_url}/p/{entry_slug}")
+            if updated_at and len(updated_at) >= 10:
+                lastmod = html_lib.escape(updated_at[:10])
+                url_nodes.append(f"<url><loc>{loc}</loc><lastmod>{lastmod}</lastmod></url>")
+            else:
+                url_nodes.append(f"<url><loc>{loc}</loc></url>")
+
+        xml_body = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            + "\n".join(url_nodes)
+            + "\n</urlset>\n"
+        )
+        return Response(content=xml_body, media_type="application/xml; charset=utf-8")
 
     @app.get("/healthz")
     async def healthz() -> JSONResponse:

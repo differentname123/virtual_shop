@@ -28,5 +28,13 @@
     "api_keys": [],
     "proxy_url": "",
     "models": []
+  },
+  "web_tools": {
+    "store_base_url": "",
+    "tools": {
+      "discord-timestamp": {
+        "enabled": true
+      }
+    }
   }
 }

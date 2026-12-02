@@ -15,6 +15,8 @@ from supply.base import (
     clean_text,
     format_kv_markdown,
     html_to_markdown,
+    infer_digital_category,
+    normalize_delivery_mode,
     parse_price_and_currency,
     stable_id,
     utc_now_iso,
@@ -22,6 +24,7 @@ from supply.base import (
 from supply.http_client import SupplyHttpClient
 from supply.protocols.acg_faka import AcgFakaAdapter
 from supply.protocols.diagnostic import CredentialOrProbeAdapter
+from supply.protocols.dujiao_next import DujiaoNextAdapter
 from supply.registry import AdapterRegistry
 from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
 
@@ -33,16 +36,7 @@ _URL_IN_TEXT_RE = re.compile(r"https?://[^\s|)>]+")
 
 
 def _infer_ai_or_digital_cat(text: str) -> str:
-    low = (text or "").lower()
-    if any(k in low for k in ("gpt", "claude", "gemini", "grok", "cursor", "poe", "midjourney", "sora", "antigravity", "perplexity", "codex")):
-        if "api" in low or "中转" in low:
-            return "ai_api"
-        return "ai_subscription"
-    if any(k in low for k in ("apple", "gmail", "google", "账号", "邮箱")) or re.search(r"(?<![a-z])id(?![a-z])", low):
-        return "account_goods"
-    if any(k in low for k in ("netflix", "奈飞", "spotify", "youtube", "腾讯", "爱奇艺", "优酷", "b站", "网易云", "会员")):
-        return "streaming_shared"
-    return "digital_goods"
+    return infer_digital_category(text, default="digital_goods")
 
 
 def _parse_markdown_table_rows(md_text: str) -> list[dict[str, str]]:
@@ -179,6 +173,8 @@ class OpenPriceAdapter(BaseSourceAdapter):
                 ):
                     mode_label = clean_text(m.group(1))
                     pv, _, ccy, pt = parse_price_and_currency(m.group(2), default_currency="CNY")
+                    is_warranty_bucket = "质保" in mode_label
+                    norm_dm = "manual" if is_warranty_bucket else normalize_delivery_mode(mode_label, default="manual")
                     sub_offers.append(
                         self.make_offer(
                             external_id=stable_id("submode", pname, mode_label),
@@ -191,9 +187,11 @@ class OpenPriceAdapter(BaseSourceAdapter):
                             price_text=pt,
                             currency=ccy,
                             in_stock=True,
-                            delivery_mode=mode_label,
+                            delivery_mode=norm_dm,
+                            warranty=mode_label if is_warranty_bucket else "",
                             url=sub_url.replace("/md/", "/").removesuffix(".md"),
                             detail_markdown=overview_md,
+                            specs={"delivery_label": mode_label},
                         )
                     )
             finally:
@@ -322,6 +320,11 @@ class AiApiPriceAdapter(BaseSourceAdapter):
                             ("最近核验时间", clean_text(q.get("last_seen") or "")),
                         ],
                     )
+                    sku_dm = (
+                        "auto_card"
+                        if any(k in raw_title.lower() for k in ("卡密", "cdk", "成品", "普号", "白号", "自营", "自动"))
+                        else "manual"
+                    )
                     out.append(
                         self.make_offer(
                             external_id=f"sku:{slug}:{stable_id(shop_name, raw_title, offer_url)}",
@@ -335,6 +338,7 @@ class AiApiPriceAdapter(BaseSourceAdapter):
                             currency="CNY" if price_val is not None else "",
                             in_stock=in_stock,
                             stock_count=stock_count,
+                            delivery_mode=sku_dm,
                             url=offer_url,
                             shop_name=shop_name,
                             warranty=warranty,
@@ -721,7 +725,8 @@ class ZhangHaoYaAdapter(BaseSourceAdapter):
                     sections.append(tip_md)
             return "\n\n".join(dict.fromkeys(s for s in sections if s))
 
-        detail_targets = [idx for idx, off in enumerate(offers) if "/goods/" in off.url]
+        # 有界限制：最多并发补抓前 40 条高曝光商品详情页，防止全量 1500+ 并发触发源站 Cloudflare Origin HTTP 520 限流
+        detail_targets = [idx for idx, off in enumerate(offers) if "/goods/" in off.url][:40]
         enriched_count = 0
         if detail_targets:
             if isinstance(client, SupplyHttpClient):
@@ -774,6 +779,272 @@ class ZhangHaoYaAdapter(BaseSourceAdapter):
             used_proxy=resp.used_proxy,
             http_status=resp.status_code,
             data_quality_notes=f"从首页解析 {len(offers)} 条账号商品与实时库存（其中 {enriched_count} 条已补齐详情页卡密格式/教程/购买提醒）",
+            fetched_at=now,
+        )
+
+
+class CatCardAdapter(BaseSourceAdapter):
+    """猫咔（catcard.uk）：通过 `/api/products` 公开 JSON 接口直采 Claude 过 KYC / Gemini / GPT 源头现货与代理资格。"""
+
+    meta = SourceMeta(
+        source_id="catcard",
+        display_name="猫咔 AI (catcard.uk)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://catcard.uk",
+        monetization_mode="resale_manual",
+        compliance_zone="isolated_grey",
+        notes="Claude 过 KYC 独享普号 ¥90 / 代过 ¥100 / Gemini / GPT 源头厂，站内直接支持代理资格开通。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://catcard.uk/api/products", auto_proxy_fallback=True, timeout=15.0)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="json_api")
+        try:
+            rows = json.loads(resp.text)
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"CatCard /api/products 解析失败: {exc}",
+            )
+        if not isinstance(rows, list) or not rows:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="empty_products",
+                blocker_detail="CatCard /api/products 返回空数组",
+            )
+
+        offers: list[SupplyOffer] = []
+        for it in rows:
+            if not isinstance(it, dict) or it.get("id") is None:
+                continue
+            if it.get("supply_paused"):
+                continue
+            pid = str(it["id"]).strip()
+            name = clean_text(it.get("name"))
+            if not name:
+                continue
+            try:
+                pv = float(it["price"]) if it.get("price") is not None else None
+            except (TypeError, ValueError):
+                pv = None
+            if pv is None:
+                continue
+
+            stock = it.get("stock")
+            try:
+                stock_cnt = int(stock) if stock is not None else None
+            except (TypeError, ValueError):
+                stock_cnt = None
+            in_stock = (stock_cnt > 0) if stock_cnt is not None else True
+
+            desc = clean_text(it.get("description") or "")
+            guide_md = html_to_markdown(str(it.get("usage_guide") or ""), base_url="https://catcard.uk")
+            war = clean_text(it.get("warranty_info") or "")
+            raw_tags = [
+                clean_text(t.get("text"))
+                for t in (it.get("tags") or [])
+                if isinstance(t, dict) and clean_text(t.get("text"))
+            ]
+            kv = format_kv_markdown(
+                "猫咔商品与代理信息",
+                [
+                    ("实时库存", stock_cnt),
+                    ("累计销量", it.get("sales_count")),
+                    ("质保说明", war),
+                    ("商品类型", it.get("catalog_type")),
+                ],
+            )
+            detail_md = "\n\n".join(s for s in (desc, guide_md, kv) if s)
+            img = str(it.get("image_url") or "").strip()
+            cover = urljoin("https://catcard.uk/", img) if img else ""
+
+            dm = "manual" if any(k in name for k in ("代过", "代充", "接码", "接马")) else "auto_card"
+            offers.append(
+                self.make_offer(
+                    external_id=pid,
+                    title=name,
+                    fetched_at=now,
+                    summary=f"库存 {stock_cnt if stock_cnt is not None else '-'} | 已售 {it.get('sales_count', '-')} | {desc}".strip(" |"),
+                    raw_category="AI账号与代过",
+                    category=_infer_ai_or_digital_cat(name),
+                    price=pv,
+                    price_text=f"¥{pv:g}",
+                    currency="CNY",
+                    in_stock=in_stock,
+                    stock_count=stock_cnt,
+                    delivery_mode=dm,
+                    url=f"https://catcard.uk/products/{pid}",
+                    cover=cover,
+                    warranty=war,
+                    detail_markdown=detail_md,
+                    tags=raw_tags[:4],
+                    specs={"sales_count": it.get("sales_count"), "catalog_type": it.get("catalog_type")},
+                )
+            )
+
+        return self.make_result(
+            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="json_api",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"通过 catcard.uk /api/products 拉取 {len(offers)} 个现货 AI 商品与代理资格",
+            fetched_at=now,
+        )
+
+
+class AppPriceLensAdapter(BaseSourceAdapter):
+    """AppPriceLens（apppricelens.com）：追踪全球 50+ 国家 App Store AI / 生产力工具跨区最低价雷达。"""
+
+    meta = SourceMeta(
+        source_id="apppricelens",
+        display_name="AppPriceLens (apppricelens.com)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://apppricelens.com",
+        monetization_mode="radar_reference",
+        compliance_zone="compliant",
+        default_enabled=False,
+        requires_proxy=True,
+        notes="全球 50+ 国家 App Store 订阅真实最低价区对照基准，自动识别 ChatGPT/Claude/Grok/Notion/Shadowrocket 最便宜国家。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://apppricelens.com/apps", use_proxy=True, timeout=15.0)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="html_parse")
+
+        soup = BeautifulSoup(resp.text, "lxml")
+        targets: list[tuple[str, str, str]] = []
+        seen_paths: set[str] = set()
+        ai_kw = ("chatgpt", "claude", "grok", "gemini", "notion", "tradingview", "shadowrocket", "pikpak", "infuse", "surfshark", "telegram")
+        for a in soup.select("a[href^='/app/']"):
+            href = str(a.get("href") or "").strip()
+            if not href or href in seen_paths:
+                continue
+            txt = clean_text(a.get_text(" "))
+            low = f"{href} {txt}".lower()
+            # 过滤纯粹的游戏内购榜，聚焦高价值 AI 与跨境实用工具
+            if " games " in f" {low} " and not any(k in low for k in ai_kw):
+                continue
+            seen_paths.add(href)
+            prio = 0 if any(k in low for k in ai_kw) else 1
+            targets.append((str(prio), href, txt))
+
+        targets.sort(key=lambda t: (t[0], t[1]))
+        # 有界限制：取前 12 个核心 AI 与生产力工具深抓全球各国比价表，兼顾速度与价值密度
+        chosen = targets[:12]
+        if not chosen:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="html_parse",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="empty_apps",
+                blocker_detail="未从 /apps 解析到非游戏类应用比价入口",
+            )
+
+        def _fetch_app(item: tuple[str, str, str]) -> Optional[SupplyOffer]:
+            _, href, list_txt = item
+            app_url = urljoin("https://apppricelens.com", href)
+            c = SupplyHttpClient(timeout=12.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
+            active_c = c if c is not None else client
+            try:
+                dr = active_c.get(app_url, use_proxy=resp.used_proxy)
+                if not dr.ok:
+                    return None
+                dsoup = BeautifulSoup(dr.text, "lxml")
+                h1 = dsoup.select_one("h1")
+                app_name = clean_text(h1.get_text(" ") if h1 else list_txt.split(" ")[0]) or href.split("/")[-1]
+                rows_data: list[list[str]] = []
+                for tr in dsoup.select("tr"):
+                    cells = [clean_text(td.get_text(" ")) for td in tr.select("td")]
+                    if len(cells) >= 4 and "$" in cells[3]:
+                        rows_data.append(cells)
+                if not rows_data:
+                    return None
+
+                top_row = rows_data[0]
+                pv, _, cur, pt = parse_price_and_currency(top_row[3], default_currency="USD")
+                if pv is None or pv <= 0:
+                    return None
+
+                us_price: Optional[float] = None
+                for rr in rows_data:
+                    if "united states" in rr[1].lower() or "🇺🇸" in rr[1]:
+                        upv, _, _, _ = parse_price_and_currency(rr[3], default_currency="USD")
+                        if upv and upv > pv:
+                            us_price = upv
+                        break
+
+                md_lines = [
+                    "#### 全球 App Store 最低价 Top 6 国家区实测",
+                    "| 排名 | 国家/地区 | 原币标价 | 折合美元 | 状态 | 风控标注 |",
+                    "| :---: | :--- | :--- | :---: | :--- | :--- |",
+                ]
+                for rr in rows_data[:6]:
+                    padded = rr + [""] * (6 - len(rr))
+                    md_lines.append(f"| {padded[0]} | {padded[1]} | {padded[2]} | {padded[3]} | {padded[4]} | {padded[5] or '-'} |")
+
+                best_region = top_row[1]
+                native_price = top_row[2]
+                return self.make_offer(
+                    external_id=href.strip("/").split("/")[-1],
+                    title=f"{app_name}（全球最低 {best_region}）",
+                    fetched_at=now,
+                    summary=f"最低区 {best_region} 原价 {native_price} (≈ ${pv:g} USD)" + (f" vs 美区 ${us_price:g}" if us_price else ""),
+                    raw_category="跨区官方定价雷达",
+                    category=_infer_ai_or_digital_cat(app_name),
+                    price=pv,
+                    price_text=pt or f"${pv:g}",
+                    currency=cur or "USD",
+                    original_price=us_price,
+                    billing_cycle="monthly",
+                    in_stock=True,
+                    delivery_mode="manual",
+                    url=app_url,
+                    detail_markdown="\n".join(md_lines),
+                    tags=["apppricelens", best_region.split(" ")[-1].lower()],
+                    specs={"best_region": best_region, "native_price": native_price, "regions_tracked": len(rows_data)},
+                )
+            except Exception:
+                return None
+            finally:
+                if c is not None:
+                    c.close()
+
+        offers: list[SupplyOffer] = []
+        if isinstance(client, SupplyHttpClient):
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                for off in pool.map(_fetch_app, chosen):
+                    if off is not None:
+                        offers.append(off)
+        else:
+            for item in chosen:
+                off = _fetch_app(item)
+                if off is not None:
+                    offers.append(off)
+
+        return self.make_result(
+            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            offers=offers,
+            is_complete_snapshot=False,
+            method="html_parse",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"从 AppPriceLens 解析 {len(offers)} 款核心 AI/效率工具的全球最低官方区与折合美元价",
             fetched_at=now,
         )
 
@@ -904,18 +1175,36 @@ def register_section1(registry: AdapterRegistry) -> None:
         )
     )
 
-    # 独立建站 AI 源头厂与老牌 API 中转站（先建档备查，默认不直爬以免重复请求）
+    registry.register(CatCardAdapter())
+    registry.register(AppPriceLensAdapter())
+    for sid, name, url, note in [
+        ("cccrad", "CC 卡网 (cccrad.uk)", "https://cccrad.uk",
+         "Dujiao-Next 公开接口直连；ChatGPT Plus 菲区 24h 自动官充 ¥109 / Pro 10x / Pro 25x 智利源头厂。"),
+        ("ai_iq6", "IQ6 AI (ai.iq6.cn)", "https://ai.iq6.cn",
+         "Dujiao-Next 公开接口直连；GPT Go 埃及 ¥28.98 / Plus 菲区 ¥110 / Pro100 智利 ¥620 / Codex 接码 ¥1。"),
+        ("qifeng_ai", "奇风 AI (shop.qifeng-ai.com)", "https://shop.qifeng-ai.com",
+         "Dujiao-Next 公开接口直连；Claude KYC Persona ¥100 / Portal 门户 ¥200 / 分销代理资格。"),
+    ]:
+        registry.register(
+            DujiaoNextAdapter(
+                SourceMeta(
+                    source_id=sid,
+                    display_name=name,
+                    section=_SECTION,
+                    section_name=_SECTION_NAME,
+                    homepage=url,
+                    monetization_mode="resale_manual",
+                    compliance_zone="isolated_grey",
+                    notes=note,
+                ),
+                base_url=url,
+            )
+        )
+
+    # 其余独立建站 AI 源头厂（已建档备查，当前由 aiapiprice / openprice 间接比价盯盘，default_enabled=False）
     cataloged_ai_factories = [
-        ("catcard", "猫咔 AI (catcard.uk)", "https://catcard.uk", "resale_manual",
-         "Claude 过 KYC 独享普号 ¥90 / 代过 ¥100，原生招代理；当前通过 aiapiprice 间接监控，按需直连。"),
-        ("cccrad", "CC 卡网 (cccrad.uk)", "https://cccrad.uk", "resale_manual",
-         "ChatGPT Plus 菲区 24h 自动官充 ¥109 / Pro 10x ¥1,015 / Pro 25x 智利 ¥3,100；当前通过 aiapiprice 间接监控。"),
-        ("ai_iq6", "IQ6 AI (ai.iq6.cn)", "https://ai.iq6.cn", "resale_manual",
-         "GPT Go 埃及 ¥28.98 / Plus 菲区 ¥110 / Pro100 智利 ¥620 / Codex 接码 ¥1；当前通过 aiapiprice 间接监控。"),
         ("ccdawang", "大王 AI (ccdawang.win)", "https://ccdawang.win", "resale_manual",
-         "GPT Plus 菲区半价官充 ¥55 / 正价 ¥112 / Pro 5x 智利 ¥625；当前通过 aiapiprice 间接监控。"),
-        ("qifeng_ai", "奇风 AI (shop.qifeng-ai.com)", "https://shop.qifeng-ai.com", "resale_manual",
-         "Claude KYC Persona 验证 ¥100 / Portal 门户验证 ¥200；当前通过 aiapiprice 间接监控。"),
+         "GPT Plus 菲区半价官充 ¥55 / 正价 ¥112 / Pro 5x 智利 ¥625（前端有 Cloudflare 盾，通过 aiapiprice 间接监控）。"),
         ("tuzifaka", "兔子发卡 (tuzifaka.net)", "https://tuzifaka.net", "resale_manual",
          "Claude Max 5X 官方充值月卡 ¥720；当前通过 openprice 间接监控。"),
         ("burstpro", "BurstPro 智选商城 (burstpro.ai.online)", "https://burstpro.ai.online", "resale_manual",
@@ -928,8 +1217,6 @@ def register_section1(registry: AdapterRegistry) -> None:
          "Grok+X+Cursor 三合一 Plus 月卡 ¥52；当前通过 aiapiprice 间接监控。"),
         ("aixuvo", "云际小铺 (aixuvo.top)", "https://aixuvo.top", "resale_manual",
          "Grok Plus 月卡 ¥38；当前通过 openprice 间接监控。"),
-        ("happyapi", "Happy API (happyapi.org)", "https://happyapi.org", "resale_api",
-         "站龄 817 天老牌 AI API 中转站（343 模型，穿透倍率后真实成本 GPT ¥0.20 / Claude ¥0.45 / Gemini ¥0.06）；接入前须小额实测稳定性，当前通过 aiapiprice 中转库监控。"),
         ("tehuio", "特惠 AI (tehuio.com)", "https://tehuio.com", "resale_manual",
          "0 刀虚拟卡 BIN 451311 ¥6 / 100 刀 Codex 纯 Pro 号池 ¥100 / Gemini Ultra 20x ¥690；当前通过 aiapiprice 间接监控。"),
     ]
@@ -953,10 +1240,8 @@ def register_section1(registry: AdapterRegistry) -> None:
             )
         )
 
-    # 海外跨区定价套利雷达与批量账号/批发邮箱频道（2026-12-02 并发探活 HTTP 200 验证，先建档备查）
+    # 海外跨区定价套利雷达与批量账号/批发邮箱频道（已建档备查，default_enabled=False）
     overseas_radar_and_bulk = [
-        ("apppricelens", "AppPriceLens (apppricelens.com)", "https://apppricelens.com", "radar_reference", "compliant",
-         "全球 50+ 国家 App Store 与 AI 订阅跨区底价实时比价雷达（实测 HTTP 200 203KB）。"),
         ("geopriced", "GeoPriced (geopriced.com)", "https://geopriced.com", "radar_reference", "compliant",
          "全球订阅制服务（AI/流媒体/SaaS）跨国定价套利对比雷达（实测 HTTP 200 347KB）。"),
         ("accsmarket", "AccsMarket (accsmarket.com)", "https://accsmarket.com", "resale_manual", "isolated_grey",

@@ -1,0 +1,44 @@
+{
+  "slug": "fps-sensitivity",
+  "title": "跨 FPS 游戏鼠标灵敏度 / cm/360° 转换器",
+  "title_en": "FPS Mouse Sensitivity & cm/360° Converter",
+  "summary": "精准换算 CS2、Valorant、Apex、守望先锋 2、堡垒之夜、COD、R6、漫威争锋等主流射击游戏灵敏度与肌肉记忆距离",
+  "summary_en": "Convert mouse sensitivity, eDPI, and cm/360° accurately across CS2, Valorant, Apex Legends, Overwatch 2, Fortnite, R6, CoD, and Marvel Rivals.",
+  "category": "游戏工具",
+  "category_en": "Gaming",
+  "icon": "🎯",
+  "group": "社群与游戏工具",
+  "group_en": "Community & Gaming",
+  "related_slugs": ["discord-timestamp", "discord-embed", "llm-vram"],
+  "tags": ["FPS", "CS2", "Valorant", "eDPI"],
+  "tags_en": ["FPS", "CS2", "Valorant", "cm/360"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 20,
+  "badge": "精准换算",
+  "badge_en": "Exact Yaw",
+  "seo": {
+    "title": "FPS 鼠标灵敏度转换器 (CS2 / Valorant / Apex / OW2) · cm/360 计算",
+    "title_en": "FPS Mouse Sensitivity Converter & cm/360° Calculator (CS2, Valorant, Apex)",
+    "description": "在线换算不同 FPS 射击游戏之间的鼠标灵敏度，保持完全一致的物理转身距离（cm/360°）与 eDPI。",
+    "description_en": "Free mouse sensitivity converter to keep identical muscle memory (cm/360° and eDPI) when switching between CS2, Valorant, Apex, Overwatch 2, and more.",
+    "keywords": ["mouse sensitivity converter", "valorant to cs2 sensitivity", "cm/360 calculator", "鼠标灵敏度转换"],
+    "faq": [
+      {
+        "q": "跨游戏换算灵敏度的核心原理是什么？",
+        "q_en": "How does cross-game sensitivity conversion work?",
+        "a": "每款引擎定义了每移动 1 个鼠标计数转动的视角角度（Yaw 常数，例如 CS2/Apex 为 0.022，Valorant 为 0.07）。按 Target = Source × (SourceYaw / TargetYaw) × (SourceDPI / TargetDPI) 即可保证物理转身一周距离（cm/360°）完全一致。",
+        "a_en": "Each game engine uses a fixed horizontal yaw scalar (e.g. 0.022 for CS2/Apex, 0.07 for Valorant). Matching yaw × sensitivity × DPI ensures your physical cm/360° travel stays identical."
+      }
+    ]
+  },
+  "bridge": {
+    "title": "需要外区游戏点卡、Steam 礼品卡或低延迟加速？",
+    "title_en": "Looking for Discounted Game Keys & Gift Cards?",
+    "description": "查看透明比价的 Steam / PSN / Switch 点卡与游戏权益方案。",
+    "description_en": "Check transparent prices on game keys, gift cards, and gaming utilities in our catalog.",
+    "cta_label": "查看游戏与礼品卡",
+    "cta_label_en": "Browse Game Deals",
+    "category_hint": "游戏与礼品卡"
+  }
+}

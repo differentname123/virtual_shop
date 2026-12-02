@@ -9,6 +9,7 @@ from typing import Any, Mapping, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+ALLOWED_ROUTE_TYPES = frozenset({"", "markup", "cps", "direct"})
 
 
 class Item(BaseModel):
@@ -28,11 +29,20 @@ class Item(BaseModel):
     original_price: str = ""
     source_id: str = ""
     source_label: str = ""
+    route_type: str = ""
     rank_score: float = 0.0
     updated_at: str = ""
     content: str = ""
     url: str = ""
     enabled: bool = True
+
+    @field_validator("route_type", mode="before")
+    @classmethod
+    def _validate_route_type(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip().lower()
+        if text not in ALLOWED_ROUTE_TYPES:
+            raise ValueError(f"不支持的 route_type: {text}")
+        return text
 
     @field_validator("slug", mode="before")
     @classmethod
