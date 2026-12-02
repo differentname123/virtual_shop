@@ -1,0 +1,167 @@
+<div class="tool-grid-single" data-tool="url-parser">
+  <div class="field-group">
+    <div class="card-head">
+      <label class="field-label" for="up-input" data-i18n-zh="完整 URL 链接（支持双向修改）" data-i18n-en="Full URL (Two-way Sync)"></label>
+      <div class="btn-row">
+        <button type="button" class="btn btn-ghost btn-sm" id="up-strip-utm" data-i18n-zh="一键去 UTM 追踪" data-i18n-en="Strip Tracking"></button>
+        <button type="button" class="btn btn-primary btn-sm" id="up-copy" data-i18n-zh="复制链接" data-i18n-en="Copy URL"></button>
+      </div>
+    </div>
+    <textarea id="up-input" class="input-textarea" rows="3">https://shop.example.com:8443/products/ai-pro?plan=annual&lang=zh&utm_source=twitter&utm_medium=social&fbclid=IwAR0123#pricing</textarea>
+  </div>
+
+  <div id="up-err" class="badge badge-danger" style="display:none;"></div>
+
+  <div id="up-parts" class="wt-kv-list"></div>
+
+  <div class="field-group">
+    <div class="card-head">
+      <span class="field-label" data-i18n-zh="Query 参数编辑表" data-i18n-en="Query Parameters"></span>
+      <div class="btn-row">
+        <button type="button" class="btn btn-ghost btn-sm" id="up-copy-json" data-i18n-zh="复制参数 JSON" data-i18n-en="Copy JSON"></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="up-add-param" data-i18n-zh="+ 添加参数" data-i18n-en="+ Add Param"></button>
+      </div>
+    </div>
+    <div id="up-params" class="wt-kv-list" style="margin-top:8px;"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const TRACKING_RE = /^(utm_.*|fbclid|gclid|dclid|msclkid|yclid|mc_cid|mc_eid|spm|_hsenc|_hsmi)$/i;
+  const inputEl = document.getElementById("up-input");
+  const errEl = document.getElementById("up-err");
+  const partsEl = document.getElementById("up-parts");
+  const paramsEl = document.getElementById("up-params");
+  let currentUrl = null;
+
+  function renderParts(u) {
+    const esc = window.WT.escapeHtml;
+    const rows = [
+      [window.WT.t("协议 (Protocol)", "Protocol"), u.protocol.replace(/:$/, "")],
+      [window.WT.t("主机名 (Host)", "Hostname"), u.hostname],
+      [window.WT.t("端口 (Port)", "Port"), u.port || (u.protocol === "https:" ? "443 (default)" : u.protocol === "http:" ? "80 (default)" : "-")],
+      [window.WT.t("路径 (Path)", "Pathname"), decodeSafe(u.pathname)],
+      [window.WT.t("锚点 (Hash)", "Hash"), decodeSafe(u.hash) || "-"]
+    ];
+    partsEl.innerHTML = rows.map(([k, v]) =>
+      `<div class="wt-kv-row"><span class="wt-kv-label">${esc(k)}</span><span class="wt-kv-val mono">${esc(v)}</span><button type="button" class="btn btn-ghost btn-sm" data-up-c="${esc(v)}">${window.WT.t("复制", "Copy")}</button></div>`
+    ).join("");
+    partsEl.querySelectorAll("[data-up-c]").forEach((b) => {
+      b.addEventListener("click", () => window.WT.copyText(b.getAttribute("data-up-c"), b));
+    });
+  }
+
+  function decodeSafe(s) {
+    try { return decodeURIComponent(s); } catch (_e) { return s; }
+  }
+
+  function syncUrlFromParams() {
+    if (!currentUrl) return;
+    const next = new URLSearchParams();
+    paramsEl.querySelectorAll("[data-param-row]").forEach((row) => {
+      const k = row.querySelector("[data-pkey]").value;
+      const v = row.querySelector("[data-pval]").value;
+      if (k !== "") next.append(k, v);
+    });
+    currentUrl.search = next.toString();
+    inputEl.value = currentUrl.toString();
+    renderParts(currentUrl);
+  }
+
+  function renderParams(u) {
+    const esc = window.WT.escapeHtml;
+    const entries = Array.from(u.searchParams.entries());
+    if (!entries.length) {
+      paramsEl.innerHTML = `<div class="wt-kv-row"><span class="wt-kv-val" style="color:var(--muted);">${esc(window.WT.t("当前链接无 Query 参数", "No query parameters"))}</span></div>`;
+      return;
+    }
+    paramsEl.innerHTML = entries.map(([k, v], idx) =>
+      `<div class="wt-kv-row" data-param-row="${idx}" style="gap:8px;flex-wrap:wrap;">` +
+      `<input type="text" class="input-text mono" data-pkey value="${esc(k)}" style="flex:1;min-width:120px;padding:6px 10px;">` +
+      `<span class="mono" style="color:var(--muted);">=</span>` +
+      `<input type="text" class="input-text mono" data-pval value="${esc(v)}" style="flex:2;min-width:140px;padding:6px 10px;">` +
+      `<button type="button" class="btn btn-ghost btn-sm" data-pdel title="Delete">×</button>` +
+      `</div>`
+    ).join("");
+    paramsEl.querySelectorAll("input").forEach((inp) => inp.addEventListener("input", syncUrlFromParams));
+    paramsEl.querySelectorAll("[data-pdel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        btn.closest("[data-param-row]").remove();
+        syncUrlFromParams();
+        if (!paramsEl.querySelector("[data-param-row]")) renderParams(currentUrl);
+      });
+    });
+  }
+
+  function parseInput() {
+    const raw = inputEl.value.trim();
+    if (!raw) {
+      currentUrl = null;
+      errEl.style.display = "none";
+      partsEl.innerHTML = "";
+      paramsEl.innerHTML = "";
+      return;
+    }
+    try {
+      const normalized = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+      currentUrl = new URL(normalized);
+      errEl.style.display = "none";
+      renderParts(currentUrl);
+      renderParams(currentUrl);
+    } catch (_e) {
+      currentUrl = null;
+      errEl.textContent = window.WT.t("无法解析该 URL，请检查协议或主机名格式", "Invalid URL format");
+      errEl.style.display = "inline-flex";
+      partsEl.innerHTML = "";
+      paramsEl.innerHTML = "";
+    }
+  }
+
+  inputEl.addEventListener("input", parseInput);
+
+  document.getElementById("up-strip-utm").addEventListener("click", () => {
+    if (!currentUrl) return;
+    let removed = 0;
+    const kept = [];
+    for (const [k, v] of currentUrl.searchParams.entries()) {
+      if (TRACKING_RE.test(k)) removed++;
+      else kept.push([k, v]);
+    }
+    const next = new URLSearchParams();
+    kept.forEach(([k, v]) => next.append(k, v));
+    currentUrl.search = next.toString();
+    inputEl.value = currentUrl.toString();
+    renderParts(currentUrl);
+    renderParams(currentUrl);
+    window.WT.toast(removed ? window.WT.t(`已移除 ${removed} 个追踪参数`, `Removed ${removed} tracking params`) : window.WT.t("未发现常见追踪参数", "No tracking params found"));
+  });
+
+  document.getElementById("up-add-param").addEventListener("click", () => {
+    if (!currentUrl) return;
+    currentUrl.searchParams.append("key", "value");
+    inputEl.value = currentUrl.toString();
+    renderParams(currentUrl);
+  });
+
+  document.getElementById("up-copy").addEventListener("click", function () {
+    window.WT.copyText(inputEl.value.trim(), this);
+  });
+
+  document.getElementById("up-copy-json").addEventListener("click", function () {
+    if (!currentUrl) return;
+    const obj = {};
+    for (const [k, v] of currentUrl.searchParams.entries()) {
+      if (Object.prototype.hasOwnProperty.call(obj, k)) {
+        obj[k] = Array.isArray(obj[k]) ? [...obj[k], v] : [obj[k], v];
+      } else {
+        obj[k] = v;
+      }
+    }
+    window.WT.copyText(JSON.stringify(obj, null, 2), this);
+  });
+
+  window.WT.refreshI18n();
+  parseInput();
+})();
+</script>

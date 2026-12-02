@@ -4,44 +4,45 @@
   <div class="stat-box">
     <div class="muted">当前公开站发布模式</div>
     <div class="stat-num" style="font-size:18px;">{{ publish_mode }}</div>
-    <div class="muted">{% if publish_mode == 'monetized_only' %}仅发布已变现条目（严格防漏流量）{% else %}预览全量模式（自营置顶 + 全部原站对照）{% endif %}</div>
+    <div class="muted">{% if publish_mode == 'monetized_only' %}仅发布精选标准品与已配佣金源（不堆杂品）{% else %}本地预览模式（在 settings.py 填好 buy_url 后改 monetized_only 对外）{% endif %}</div>
   </div>
   <div class="stat-box">
-    <div class="muted">路线 1 · 己方加价商品</div>
-    <div class="stat-num">{{ evaluated | length }} 条</div>
-    <div class="muted">需关注告警：{{ alert_count }} 条</div>
+    <div class="muted">抽象标准商品数（路线 1）</div>
+    <div class="stat-num">{{ evaluated | length }} 款</div>
+    <div class="muted">需补链或告警：{{ alert_count }} 款</div>
   </div>
   <div class="stat-box">
-    <div class="muted">路线 2 · 已配 CPS 返佣源</div>
+    <div class="muted">已配 CPS 佣金源（路线 2）</div>
     <div class="stat-num">{{ cps_sources | length }} 个</div>
     <div class="muted">在 settings.py -> CPS_SOURCES 中增改</div>
   </div>
 </div>
 
 <div class="panel" style="overflow-x:auto;">
-  <h3 style="margin-top:0;">路线 1：己方平台（链动小铺等）加价商品毛利与防缺货巡检</h3>
+  <h3 style="margin-top:0;">路线 1：固定抽象标准商品 · 接单找货与最低价备选路由表</h3>
+  <p class="muted" style="margin-top:-6px;">买家在前台只看到干净的固定标准商品；用户在链动小铺下单后，你在这里展开对应商品，按实时底价从低到高去有货平台下单交付即可。</p>
   <table>
     <thead>
       <tr>
-        <th>前台 Slug / 标题</th>
+        <th>固定标准商品 / 前台路径</th>
         <th>你的售价</th>
-        <th>绑定上游与底价</th>
+        <th>最低可用供货 &amp; 库存</th>
         <th>单件毛利</th>
-        <th>上架状态 / 告警</th>
+        <th>对外状态 / 告警</th>
       </tr>
     </thead>
     <tbody>
       {% for r in evaluated %}
       <tr>
         <td>
-          <div><strong>{{ r.title }}</strong></div>
-          <div class="mono muted">/p/{{ r.slug }} · 收款跳转：<a href="{{ r.buy_url }}" target="_blank" rel="noopener">{{ r.buy_url[:48] }}</a></div>
+          <div><strong>{{ r.title }}</strong> <span class="badge">{{ r.category }}</span></div>
+          <div class="mono muted">/p/{{ r.slug }} · 收款跳转：{% if r.buy_url %}<a href="{{ r.buy_url }}" target="_blank" rel="noopener">{{ r.buy_url[:48] }}</a>{% else %}<span style="color:var(--danger);">待填链动小铺链接</span>{% endif %}</div>
         </td>
         <td class="mono"><strong>{{ r.currency }} {{ r.sell_price if r.sell_price is not none else '-' }}</strong></td>
         <td class="mono">
-          <div>{{ r.primary_upstream or '未绑定上游' }}</div>
+          <div>{{ r.primary_upstream or '未匹配到上游' }}</div>
           {% if r.upstream_found %}
-          <div class="muted">成本: {{ r.upstream_currency }} {{ r.upstream_price }} · {% if r.upstream_in_stock %}有货{% else %}缺货/下线{% endif %}</div>
+          <div class="muted">当前最低: {{ r.upstream_currency }} {{ r.upstream_price }} · 共 <strong>{{ r.available_count }}</strong> 家有货</div>
           {% endif %}
         </td>
         <td class="mono">
@@ -50,14 +51,45 @@
           {% else %}-{% endif %}
         </td>
         <td>
-          {% if r.effective_enabled %}<span class="badge badge-ok">前台在售</span>{% else %}<span class="badge badge-err">已自动隐藏/停售</span>{% endif %}
+          {% if r.effective_enabled %}<span class="badge badge-ok">前台在售</span>{% else %}<span class="badge badge-err">未对外发布</span>{% endif %}
           {% for al in r.alerts %}
           <div style="margin-top:4px;"><span class="badge {% if al in ('loss','upstream_oos') %}badge-err{% else %}badge-warn{% endif %}">{{ alert_labels.get(al, al) }}</span></div>
           {% endfor %}
         </td>
       </tr>
+      {% if r.candidates %}
+      <tr style="background:#f9fafb;">
+        <td colspan="5" style="padding:8px 14px 14px;">
+          <details {% if loop.index <= 3 %}open{% endif %}>
+            <summary style="cursor:pointer;font-weight:600;color:var(--accent);">展开 1 对 N 实时供货平台路由（共 {{ r.candidates | length }} 条候选，有货优先 · 底价升序）</summary>
+            <table style="margin-top:8px;background:#fff;border:1px solid var(--border);">
+              <thead>
+                <tr><th>顺位</th><th>来源 / 商品ID</th><th>上游原标题</th><th>进货价</th><th>库存 / 交付 / 质保</th><th>直达下单</th></tr>
+              </thead>
+              <tbody>
+                {% for c in r.candidates %}
+                <tr>
+                  <td class="mono">#{{ loop.index }}</td>
+                  <td class="mono">{{ c.key }}</td>
+                  <td>{{ c.title[:52] }}</td>
+                  <td class="mono"><strong>{{ c.currency }} {{ c.price if c.price is not none else '-' }}</strong></td>
+                  <td>
+                    {% if c.available %}<span class="badge badge-ok">有货{% if c.stock_count is not none %}({{ c.stock_count }}){% endif %}</span>{% else %}<span class="badge badge-err">缺货</span>{% endif %}
+                    <span class="badge">{{ c.delivery_mode or 'manual' }}</span>
+                    {% if c.is_auto_api %}<span class="badge badge-ok">可API自动</span>{% endif %}
+                    {% if c.warranty %}<span class="muted">质保:{{ c.warranty[:20] }}</span>{% endif %}
+                  </td>
+                  <td>{% if c.url %}<a class="btn btn-sm btn-primary" href="{{ c.url }}" target="_blank" rel="noopener">去下单</a>{% else %}-{% endif %}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </details>
+        </td>
+      </tr>
+      {% endif %}
       {% else %}
-      <tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">暂未在 settings.py -> SHOP_LISTINGS 中配置己方加价商品。可在「上游选品比价」页点「复制上架代码」快速添加。</td></tr>
+      <tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">暂未在 settings.py -> SHOP_LISTINGS 中配置固定标准商品。</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -75,7 +107,7 @@
     </tbody>
   </table>
   {% else %}
-  <p class="muted">暂未配置推广码；可在 settings.py -> CPS_SOURCES 中填入对应推广参数字典。</p>
+  <p class="muted">暂未配置推广码；若全部走链动小铺差价路线，这里可继续保持为空。</p>
   {% endif %}
 </div>
 {% endblock %}

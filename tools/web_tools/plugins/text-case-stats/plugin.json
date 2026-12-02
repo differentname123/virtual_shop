@@ -1,0 +1,35 @@
+{
+  "slug": "text-case-stats",
+  "title": "字数统计与命名转换",
+  "title_en": "Word Count & Case Converter",
+  "summary": "实时统计中英文词数、字符、行数与 UTF-8 字节，并一键转驼峰/下划线/Slug 与行去重",
+  "summary_en": "Live character, CJK word, and UTF-8 byte counter plus camelCase/snake_case/Slug and line dedupe.",
+  "category": "文本处理",
+  "category_en": "Text Utilities",
+  "icon": "Aa",
+  "group": "文本、链接与对比",
+  "group_en": "Text, URL & Diff",
+  "related_slugs": ["ai-text-cleaner", "text-diff", "regex-tester"],
+  "tags": ["字数统计", "命名转换", "驼峰", "去重"],
+  "tags_en": ["Word Count", "Case Converter", "camelCase", "Dedupe"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 32,
+  "badge": "统计+转换",
+  "badge_en": "Stats & Case",
+  "seo": {
+    "title": "在线字数统计、UTF-8 字节计算与变量命名格式转换 (camelCase / snake_case)",
+    "title_en": "Word Counter, UTF-8 Byte Counter & Variable Case Converter",
+    "description": "实时统计总字符、汉字、英文单词、行数与 UTF-8 字节数，并支持批量把多行词组转成 camelCase、snake_case、kebab-case、URL Slug 以及文本行去重排序。",
+    "description_en": "Count characters, Chinese characters, English words, lines, and UTF-8 bytes live, convert identifiers across camel/snake/kebab cases, or dedupe/sort lines.",
+    "keywords": ["word counter", "case converter", "在线字数统计", "驼峰下划线转换"],
+    "faq": [
+      {
+        "q": "为什么这里同时给出总字符数与 UTF-8 字节数？",
+        "q_en": "Why show both character length and UTF-8 byte size?",
+        "a": "前端界面常限制字数（例如 140 字符），而数据库列宽（VARCHAR/BLOB）或 MQTT/Webhook 载荷往往限制 UTF-8 字节数（每个常用汉字通常占 3 字节，Emoji 占 4 字节）。",
+        "a_en": "UI limits often count characters, whereas databases, APIs, and SMS gateways enforce UTF-8 byte caps (3 bytes per common CJK char, 4 bytes per emoji)."
+      }
+    ]
+  }
+}

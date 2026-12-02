@@ -37,7 +37,7 @@
   </div>
 
   <details class="wt-advanced">
-    <summary data-i18n-zh="格式、分辨率上限与清除图片" data-i18n-en="Format, Dimension Cap & Clear"></summary>
+    <summary data-i18n-zh="格式、分辨率、KB 口径与证件照尺寸" data-i18n-en="Format, Dimension Cap, KB Unit & ID Presets"></summary>
     <div class="tool-two-col">
       <div class="field-group">
         <label class="field-label" for="img-mime" data-i18n-zh="输出格式" data-i18n-en="Output Format"></label>
@@ -49,10 +49,26 @@
       <div class="field-group">
         <label class="field-label" for="img-max-side" data-i18n-zh="最大边长限制" data-i18n-en="Max Dimension"></label>
         <select id="img-max-side" class="input-select">
-          <option value="1920" selected data-i18n-zh="1920 px (防内存溢出)" data-i18n-en="1920 px (Safe Default)"></option>
+          <option value="1920" selected data-i18n-zh="1920 px（默认）" data-i18n-en="1920 px (Default)"></option>
           <option value="1280" data-i18n-zh="1280 px" data-i18n-en="1280 px"></option>
           <option value="800" data-i18n-zh="800 px" data-i18n-en="800 px"></option>
           <option value="0" data-i18n-zh="保持原始分辨率" data-i18n-en="Keep Original"></option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="img-kb-unit" data-i18n-zh="KB 换算标准" data-i18n-en="KB Unit Standard"></label>
+        <select id="img-kb-unit" class="input-select">
+          <option value="1000" selected data-i18n-zh="1 KB = 1000 B（严格/报名系统安全上限）" data-i18n-en="1 KB = 1000 B (Strict / Safe Cap)"></option>
+          <option value="1024" data-i18n-zh="1 KB = 1024 B（Windows 属性口径）" data-i18n-en="1 KB = 1024 B (IEC / Windows)"></option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="img-preset-dim" data-i18n-zh="证件照快捷尺寸" data-i18n-en="ID Photo Crop Preset"></label>
+        <select id="img-preset-dim" class="input-select">
+          <option value="auto" selected data-i18n-zh="保持原图比例（不裁切）" data-i18n-en="Keep Aspect Ratio"></option>
+          <option value="295x413" data-i18n-zh="1寸证件照 (295×413 px)" data-i18n-en="1-Inch ID (295×413 px)"></option>
+          <option value="413x531" data-i18n-zh="大1寸/护照 (413×531 px)" data-i18n-en="Passport / Visa (413×531 px)"></option>
+          <option value="600x600" data-i18n-zh="美签方图 (600×600 px)" data-i18n-en="US Visa Square (600×600 px)"></option>
         </select>
       </div>
     </div>
@@ -71,6 +87,8 @@
   const kbInput = document.getElementById("img-target-kb");
   const mimeSelect = document.getElementById("img-mime");
   const maxSideSelect = document.getElementById("img-max-side");
+  const kbUnitSelect = document.getElementById("img-kb-unit");
+  const presetDimSelect = document.getElementById("img-preset-dim");
   const runBtn = document.getElementById("img-run");
   const clearBtn = document.getElementById("img-clear");
   const errEl = document.getElementById("img-err");
@@ -95,7 +113,7 @@
     });
   }
 
-  async function encodeCanvas(src, width, height, mime, quality) {
+  async function encodeCanvas(src, width, height, mime, quality, coverCrop) {
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
@@ -103,7 +121,21 @@
     ctx.fillStyle = "#FFFFFF";
     ctx.fillRect(0, 0, width, height);
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(src, 0, 0, width, height);
+    if (coverCrop && src.width > 0 && src.height > 0) {
+      const targetRatio = width / height;
+      const srcRatio = src.width / src.height;
+      let sx = 0, sy = 0, sw = src.width, sh = src.height;
+      if (srcRatio > targetRatio) {
+        sw = src.height * targetRatio;
+        sx = (src.width - sw) / 2;
+      } else {
+        sh = src.width / targetRatio;
+        sy = (src.height - sh) / 2;
+      }
+      ctx.drawImage(src, sx, sy, sw, sh, 0, 0, width, height);
+    } else {
+      ctx.drawImage(src, 0, 0, width, height);
+    }
     return new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
   }
 
@@ -115,10 +147,12 @@
     runBtn.disabled = true;
     runBtn.textContent = window.WT.t("压缩中...", "Compressing...");
 
+    const unitBytes = Number(kbUnitSelect.value) === 1024 ? 1024 : 1000;
     const targetKB = Math.max(5, Number(kbInput.value) || 100);
-    const targetBytes = targetKB * 1000;
+    const targetBytes = targetKB * unitBytes;
     const mime = mimeSelect.value;
     const maxSide = Number(maxSideSelect.value) || 0;
+    const dimPreset = presetDimSelect.value;
 
     let src = null;
     try {
@@ -128,7 +162,15 @@
       const origH = src.height;
       let w = origW;
       let h = origH;
-      if (maxSide > 0 && Math.max(w, h) > maxSide) {
+      let coverCrop = false;
+      if (dimPreset !== "auto" && dimPreset.includes("x")) {
+        const parts = dimPreset.split("x").map(Number);
+        if (parts[0] > 0 && parts[1] > 0) {
+          w = parts[0];
+          h = parts[1];
+          coverCrop = true;
+        }
+      } else if (maxSide > 0 && Math.max(w, h) > maxSide) {
         const ratio = maxSide / Math.max(w, h);
         w = Math.max(1, Math.round(w * ratio));
         h = Math.max(1, Math.round(h * ratio));
@@ -139,7 +181,7 @@
 
       for (let scaleStep = 0; scaleStep < 12; scaleStep++) {
         if (jobId !== currentJob) return;
-        const probeHigh = await encodeCanvas(src, w, h, mime, 0.95);
+        const probeHigh = await encodeCanvas(src, w, h, mime, 0.95, coverCrop);
         if (probeHigh && probeHigh.size <= targetBytes) {
           bestBlob = probeHigh;
           usedQuality = 0.95;
@@ -151,7 +193,7 @@
         let stepBestQ = 0.05;
         for (let i = 0; i < 7; i++) {
           const mid = (low + high) / 2;
-          const blob = await encodeCanvas(src, w, h, mime, mid);
+          const blob = await encodeCanvas(src, w, h, mime, mid, coverCrop);
           if (blob && blob.size <= targetBytes) {
             stepBest = blob;
             stepBestQ = mid;
@@ -165,7 +207,7 @@
           usedQuality = stepBestQ;
           break;
         }
-        const probeMin = await encodeCanvas(src, w, h, mime, 0.05);
+        const probeMin = await encodeCanvas(src, w, h, mime, 0.05, coverCrop);
         bestBlob = probeMin;
         usedQuality = 0.05;
         if (w <= 48 && h <= 48) break;
@@ -181,10 +223,10 @@
       const savedPct = activeFile.size > 0 ? Math.round((1 - bestBlob.size / activeFile.size) * 100) : 0;
       const savedStr = savedPct >= 0 ? `(-${savedPct}%)` : `(+${Math.abs(savedPct)}%)`;
       dropTitle.textContent = activeFile.name || window.WT.t("已载入剪贴板图片", "Clipboard Image");
-      dropSub.textContent = `${origW}×${origH} · ${(activeFile.size / 1000).toFixed(1)} KB · ${window.WT.t("点击更换", "Click to swap")}`;
+      dropSub.textContent = `${origW}×${origH} · ${(activeFile.size / unitBytes).toFixed(1)} KB · ${window.WT.t("点击更换", "Click to swap")}`;
 
-      document.getElementById("img-orig-kb").textContent = `${(activeFile.size / 1000).toFixed(1)} KB`;
-      document.getElementById("img-new-kb").textContent = `${(bestBlob.size / 1000).toFixed(1)} KB ${savedStr}`;
+      document.getElementById("img-orig-kb").textContent = `${(activeFile.size / unitBytes).toFixed(1)} KB`;
+      document.getElementById("img-new-kb").textContent = `${(bestBlob.size / unitBytes).toFixed(1)} KB ${savedStr}`;
       document.getElementById("img-meta-out").textContent = `${w}×${h} · Q=${Math.round(usedQuality * 100)}%`;
       document.getElementById("img-preview").src = activeObjectUrl;
 
@@ -265,7 +307,7 @@
     dropTitle.textContent = window.WT.t("点击选择、拖入图片，或按 Ctrl+V 粘贴", "Click, Drop an Image, or Press Ctrl+V");
     dropSub.textContent = window.WT.t("支持 JPG / PNG / WebP / GIF", "Supports JPG / PNG / WebP / GIF");
   });
-  [mimeSelect, maxSideSelect].forEach((el) => el.addEventListener("change", () => { if (activeFile) compressCurrent(); }));
+  [mimeSelect, maxSideSelect, kbUnitSelect, presetDimSelect].forEach((el) => el.addEventListener("change", () => { if (activeFile) compressCurrent(); }));
   window.WT.refreshI18n();
 })();
 </script>

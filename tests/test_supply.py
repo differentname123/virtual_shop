@@ -835,3 +835,30 @@ def test_batch1_uniform_normalization_new_adapters_and_auto_providers() -> None:
     assert ev_types == ["price_up", "price_down", "stock_out", "stock_back", "deactivated"]
     assert evs[0]["delta_pct"] == 20.0
     assert len(compute_offer_events("cccrad", old_map, new_list, deactivated, max_events=2)) == 2
+
+    # 8. 统一“向下交付信息”契约测试（卡密库 + API实时 + 人工备选共用同一 Deliver 接口）
+    from supply.fulfillment import (
+        ApiRealtimeDeliveryProvider,
+        CardPoolDeliveryProvider,
+        DeliveryRequest,
+        ManualGuideDeliveryProvider,
+    )
+
+    card_dp = CardPoolDeliveryProvider(slug="perplexity-1y", cards=["KEY-AAA", "KEY-BBB"], low_stock_threshold=1)
+    assert card_dp.available_stock() == 2
+    dry_d = card_dp.deliver(DeliveryRequest(slug="perplexity-1y", order_id="ord-1"), dry_run=True)
+    assert dry_d.ok is True and dry_d.dry_run is True and card_dp.available_stock() == 2
+    real_d1 = card_dp.deliver(DeliveryRequest(slug="perplexity-1y", order_id="ord-1"), dry_run=False)
+    assert real_d1.ok is True and real_d1.delivered_items == ["KEY-AAA"] and real_d1.remaining_stock == 1 and real_d1.low_stock_alert is True
+    # 同订单号重试保持严格幂等，不重复消费卡密
+    real_d1_dup = card_dp.deliver(DeliveryRequest(slug="perplexity-1y", order_id="ord-1"), dry_run=False)
+    assert real_d1_dup.delivered_items == ["KEY-AAA"] and card_dp.available_stock() == 1
+
+    api_dp = ApiRealtimeDeliveryProvider(provider=zhy, target="1142", config={"extract_key": "k-demo"}, client=stub_zhy)
+    assert api_dp.available_stock() is None
+    api_res = api_dp.deliver(DeliveryRequest(slug="outlook", order_id="ord-2"), dry_run=False)
+    assert api_res.ok is True and api_res.mode == "api_realtime" and "user1@outlook.com" in api_res.delivered_items[0]
+
+    manual_dp = ManualGuideDeliveryProvider(candidates=[{"key": "cccrad:1", "currency": "CNY", "price": 109.0, "available": True, "url": "https://cc.example"}])
+    m_res = manual_dp.deliver(DeliveryRequest(slug="gpt"), dry_run=False)
+    assert m_res.ok is True and m_res.mode == "manual_guide" and "cccrad:1" in m_res.delivered_items[0]

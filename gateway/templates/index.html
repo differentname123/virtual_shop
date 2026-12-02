@@ -1,5 +1,11 @@
 {% extends "base.html" %}
 
+{% block extra_head %}
+{% if itemlist_jsonld %}
+<script type="application/ld+json">{{ itemlist_jsonld | safe }}</script>
+{% endif %}
+{% endblock %}
+
 {% block content %}
 {% if category_counts %}
 <div class="filters">

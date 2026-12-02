@@ -62,23 +62,34 @@ tools/web_tools/
 
 ---
 
-## 四、已上线工具定义索引（共 16 款）
+> 同行网站深度对标调研矩阵与功能取舍论证详见：[PEER_BENCHMARK.md](./PEER_BENCHMARK.md)  
+> 全量同行工具清点、按功能合并对比表及未实现项精确归因详见：[PEER_FULL_INVENTORY_REPORT.md](./PEER_FULL_INVENTORY_REPORT.md)
+
+## 四、已上线工具定义索引（共 24 款，分 6 大场景板块）
 
 | 所属场景板块 | Slug | 工具名称 | 合规域 | 定义文档 |
 | --- | --- | --- | --- | --- |
-| 社群与游戏工具 | `discord-timestamp` | Discord 时间戳 | `compliant` | [SPEC.md](./plugins/discord-timestamp/SPEC.md) |
-| 社群与游戏工具 | `fps-sensitivity` | FPS 灵敏度换算 | `compliant` | [SPEC.md](./plugins/fps-sensitivity/SPEC.md) |
-| 社群与游戏工具 | `discord-embed` | Discord 卡片构建器 | `compliant` | [SPEC.md](./plugins/discord-embed/SPEC.md) |
+| 时间、正则与运维 | `discord-timestamp` | 时间戳与时区转换 | `compliant` | [SPEC.md](./plugins/discord-timestamp/SPEC.md) |
+| 时间、正则与运维 | `crontab-tool` | Crontab 解析与调度 | `compliant` | [SPEC.md](./plugins/crontab-tool/SPEC.md) |
+| 时间、正则与运维 | `regex-tester` | 正则表达式测试与替换 | `compliant` | [SPEC.md](./plugins/regex-tester/SPEC.md) |
+| 时间、正则与运维 | `base-converter` | 高精度进制转换 | `compliant` | [SPEC.md](./plugins/base-converter/SPEC.md) |
 | 账号配置与安全 | `2fa-totp` | 2FA 双重验证取码 | `isolated_grey` | [SPEC.md](./plugins/2fa-totp/SPEC.md) |
 | 账号配置与安全 | `password-generator` | 强密码与随机密钥 | `compliant` | [SPEC.md](./plugins/password-generator/SPEC.md) |
 | 账号配置与安全 | `us-address-generator` | 美国免税州地址 | `isolated_grey` | [SPEC.md](./plugins/us-address-generator/SPEC.md) |
 | 账号配置与安全 | `ai-proxy-rules` | AI 代理分流规则 | `isolated_grey` | [SPEC.md](./plugins/ai-proxy-rules/SPEC.md) |
-| AI 算力与效率 | `llm-vram` | 大模型显存估算 | `compliant` | [SPEC.md](./plugins/llm-vram/SPEC.md) |
-| AI 算力与效率 | `ai-cost-calculator` | AI 费用对比计算器 | `isolated_grey` | [SPEC.md](./plugins/ai-cost-calculator/SPEC.md) |
-| AI 算力与效率 | `ai-text-cleaner` | AI 文本隐形字符清洗 | `compliant` | [SPEC.md](./plugins/ai-text-cleaner/SPEC.md) |
 | 开发与编码 | `json-formatter` | JSON 格式化与校验 | `compliant` | [SPEC.md](./plugins/json-formatter/SPEC.md) |
 | 开发与编码 | `base64-url-codec` | Base64 / URL 编解码 | `compliant` | [SPEC.md](./plugins/base64-url-codec/SPEC.md) |
 | 开发与编码 | `hash-text` | 文本哈希计算 | `compliant` | [SPEC.md](./plugins/hash-text/SPEC.md) |
-| 开发与编码 | `uuid-generator` | UUID v4 批量生成 | `compliant` | [SPEC.md](./plugins/uuid-generator/SPEC.md) |
+| 开发与编码 | `uuid-generator` | UUID v4 / v7 批量生成 | `compliant` | [SPEC.md](./plugins/uuid-generator/SPEC.md) |
 | 开发与编码 | `jwt-decoder` | JWT 令牌解码 | `compliant` | [SPEC.md](./plugins/jwt-decoder/SPEC.md) |
-| 图片与文件处理 | `image-compress-kb` | 图片压缩到指定 KB | `compliant` | [SPEC.md](./plugins/image-compress-kb/SPEC.md) |
+| 文本、链接与对比 | `url-parser` | URL 拆解与参数编辑 | `compliant` | [SPEC.md](./plugins/url-parser/SPEC.md) |
+| 文本、链接与对比 | `text-diff` | 文本与 JSON 差异对比 | `compliant` | [SPEC.md](./plugins/text-diff/SPEC.md) |
+| 文本、链接与对比 | `text-case-stats` | 字数统计与命名转换 | `compliant` | [SPEC.md](./plugins/text-case-stats/SPEC.md) |
+| 图片与色彩 | `image-compress-kb` | 图片压缩到指定 KB | `compliant` | [SPEC.md](./plugins/image-compress-kb/SPEC.md) |
+| 图片与色彩 | `qr-code` | 二维码与 WiFi 生成 | `compliant` | [SPEC.md](./plugins/qr-code/SPEC.md) |
+| 图片与色彩 | `color-converter` | 颜色互转与对比度 | `compliant` | [SPEC.md](./plugins/color-converter/SPEC.md) |
+| AI 与社群工具 | `llm-vram` | 大模型显存估算 | `compliant` | [SPEC.md](./plugins/llm-vram/SPEC.md) |
+| AI 与社群工具 | `ai-cost-calculator` | AI 费用对比计算器 | `isolated_grey` | [SPEC.md](./plugins/ai-cost-calculator/SPEC.md) |
+| AI 与社群工具 | `ai-text-cleaner` | AI 文本隐形字符清洗 | `compliant` | [SPEC.md](./plugins/ai-text-cleaner/SPEC.md) |
+| AI 与社群工具 | `fps-sensitivity` | FPS 灵敏度换算 | `compliant` | [SPEC.md](./plugins/fps-sensitivity/SPEC.md) |
+| AI 与社群工具 | `discord-embed` | Discord 卡片构建器 | `compliant` | [SPEC.md](./plugins/discord-embed/SPEC.md) |

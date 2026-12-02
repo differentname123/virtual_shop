@@ -1,0 +1,35 @@
+{
+  "slug": "regex-tester",
+  "title": "正则表达式测试与替换",
+  "title_en": "Regex Tester & Replacer",
+  "summary": "实时高亮匹配片段与捕获分组，支持查找替换、常用预设与 JS/Python 片段",
+  "summary_en": "Live match highlighting, capture group extraction, find/replace, and common presets.",
+  "category": "正则与文本",
+  "category_en": "Regex & Text",
+  "icon": ".*",
+  "group": "时间、正则与运维",
+  "group_en": "Time, Regex & Ops",
+  "related_slugs": ["crontab-tool", "text-diff", "json-formatter"],
+  "tags": ["正则", "Regex", "查找替换"],
+  "tags_en": ["Regex", "Match", "Replace"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 12,
+  "badge": "分组高亮",
+  "badge_en": "Group View",
+  "seo": {
+    "title": "正则表达式在线测试与替换工具（实时高亮 · 分组提取 · 常用预设）",
+    "title_en": "Online Regex Tester, Match Highlighter & Replacer",
+    "description": "输入正则表达式与标志位（g/i/m/s），即时彩色标出所有匹配片段与捕获组，支持常用邮箱/手机/IP预设一键插入和批量查找替换。",
+    "description_en": "Test JavaScript regular expressions with live alternating highlights, capture group inspection, string replacement, and quick presets.",
+    "keywords": ["regex tester", "正则表达式测试", "正则替换", "regex101 alternative"],
+    "faq": [
+      {
+        "q": "正则表达式遇到空字符串匹配会导致浏览器卡死吗？",
+        "q_en": "Can zero-length regex matches freeze the browser tab?",
+        "a": "已做防护。循环捕获检测到零宽匹配时会自动推进匹配游标（lastIndex++），同时限制最大渲染高亮分段，防止页面卡顿。",
+        "a_en": "Protected. Zero-length matches automatically advance lastIndex so patterns like ^ or a* never loop infinitely."
+      }
+    ]
+  }
+}

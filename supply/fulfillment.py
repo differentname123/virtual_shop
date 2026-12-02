@@ -578,3 +578,195 @@ def check_all_auto_providers(
             }
         )
     return rows
+
+
+# ==============================================================================
+# 统一向下“信息交付契约”：不管后端是 API 实时采买、预囤卡密池还是人工备选导流，对外完全同口
+# ==============================================================================
+
+
+@dataclass(frozen=True)
+class DeliveryRequest:
+    """统一的下单交付请求（屏蔽上游差异）。"""
+
+    slug: str
+    order_id: str = ""
+    quantity: int = 1
+    buyer_input: str = ""
+
+
+@dataclass(frozen=True)
+class DeliveryResult:
+    """统一的交付输出契约：不论是 API 实时买到的还是卡密池里取出的，下游收到格式完全一致。"""
+
+    ok: bool
+    mode: str
+    delivered_items: list[str] = field(default_factory=list)
+    remaining_stock: Optional[int] = None
+    low_stock_alert: bool = False
+    source_used: str = ""
+    dry_run: bool = True
+    error: str = ""
+
+
+class DeliveryProvider(ABC):
+    """所有履约方式（API实时 / 平台卡密库 / 人工兜底）的统一抽象接口。"""
+
+    @abstractmethod
+    def available_stock(self) -> Optional[int]:
+        """返回当前可交付余量（无固定库存上限的实时接口返回 None）。"""
+
+    @abstractmethod
+    def deliver(self, req: DeliveryRequest, *, dry_run: bool = True) -> DeliveryResult:
+        """向买家交付对应商品信息；dry_run=True 时只检活预览不扣费不消库存。"""
+
+
+class ApiRealtimeDeliveryProvider(DeliveryProvider):
+    """全自动 API 实时履约：收到请求 -> 实时调用上游 API 下单并把结果包装为 DeliveryResult。"""
+
+    def __init__(
+        self,
+        *,
+        provider: AutoApiProvider,
+        target: str,
+        config: dict[str, Any],
+        client: Optional[Any] = None,
+    ) -> None:
+        self._provider = provider
+        self._target = target
+        self._config = dict(config or {})
+        self._client = client
+
+    def available_stock(self) -> Optional[int]:
+        return None
+
+    def deliver(self, req: DeliveryRequest, *, dry_run: bool = True) -> DeliveryResult:
+        owned_client = self._client is None
+        active_client = self._client or SupplyHttpClient(timeout=20.0)
+        try:
+            res = self._provider.execute(
+                active_client,
+                self._config,
+                target=self._target,
+                quantity=max(1, int(req.quantity)),
+                extra={"prompt": req.buyer_input} if req.buyer_input else None,
+                dry_run=dry_run,
+            )
+            payload_val = res.payload.get("raw") or res.summary
+            return DeliveryResult(
+                ok=res.ok,
+                mode="api_realtime",
+                delivered_items=[str(payload_val)] if res.ok and payload_val else [],
+                remaining_stock=None,
+                source_used=self._provider.source_id,
+                dry_run=res.dry_run,
+                error=res.error,
+            )
+        finally:
+            if owned_client:
+                active_client.close()
+
+
+class CardPoolDeliveryProvider(DeliveryProvider):
+    """预囤卡密库履约（对应链动小铺卡密库 / 本地卡密池）：幂等弹出未用卡密并触发低库存预警。"""
+
+    def __init__(
+        self,
+        *,
+        slug: str,
+        cards: Optional[list[str]] = None,
+        low_stock_threshold: int = 5,
+    ) -> None:
+        self._slug = slug
+        self._pool: list[str] = [str(c).strip() for c in (cards or []) if str(c).strip()]
+        self._consumed_by_order: dict[str, list[str]] = {}
+        self._low_threshold = max(0, int(low_stock_threshold))
+
+    def available_stock(self) -> Optional[int]:
+        return len(self._pool)
+
+    def deliver(self, req: DeliveryRequest, *, dry_run: bool = True) -> DeliveryResult:
+        qty = max(1, int(req.quantity))
+        if req.order_id and req.order_id in self._consumed_by_order:
+            prev = list(self._consumed_by_order[req.order_id])
+            rem = len(self._pool)
+            return DeliveryResult(
+                ok=True,
+                mode="card_pool",
+                delivered_items=prev,
+                remaining_stock=rem,
+                low_stock_alert=rem <= self._low_threshold,
+                source_used=f"card_pool:{self._slug}",
+                dry_run=dry_run,
+            )
+
+        rem_now = len(self._pool)
+        if rem_now < qty:
+            return DeliveryResult(
+                ok=False,
+                mode="card_pool",
+                remaining_stock=rem_now,
+                low_stock_alert=True,
+                source_used=f"card_pool:{self._slug}",
+                dry_run=dry_run,
+                error=f"卡密库存不足（需要 {qty} 条，剩余 {rem_now} 条）",
+            )
+
+        if dry_run:
+            return DeliveryResult(
+                ok=True,
+                mode="card_pool",
+                delivered_items=[f"[DRY-RUN] 拟从卡密池弹出 {qty} 条（当前余量 {rem_now}）"],
+                remaining_stock=rem_now,
+                low_stock_alert=rem_now <= self._low_threshold,
+                source_used=f"card_pool:{self._slug}",
+                dry_run=True,
+            )
+
+        popped = self._pool[:qty]
+        del self._pool[:qty]
+        if req.order_id:
+            self._consumed_by_order[req.order_id] = list(popped)
+        rem_after = len(self._pool)
+        return DeliveryResult(
+            ok=True,
+            mode="card_pool",
+            delivered_items=popped,
+            remaining_stock=rem_after,
+            low_stock_alert=rem_after <= self._low_threshold,
+            source_used=f"card_pool:{self._slug}",
+            dry_run=False,
+        )
+
+
+class ManualGuideDeliveryProvider(DeliveryProvider):
+    """人工备选兜底履约：返回当前最低价有货上游列表供操作人快速下单。"""
+
+    def __init__(self, *, candidates: list[dict[str, Any]]) -> None:
+        self._candidates = [c for c in candidates if c.get("available", True)]
+
+    def available_stock(self) -> Optional[int]:
+        return len(self._candidates)
+
+    def deliver(self, req: DeliveryRequest, *, dry_run: bool = True) -> DeliveryResult:
+        if not self._candidates:
+            return DeliveryResult(
+                ok=False,
+                mode="manual_guide",
+                remaining_stock=0,
+                low_stock_alert=True,
+                dry_run=dry_run,
+                error="当前无有货上游通道可人工采购",
+            )
+        lines = [
+            f"#{idx} [{c.get('key')}] {c.get('currency', '')} {c.get('price')} -> {c.get('url', '')}"
+            for idx, c in enumerate(self._candidates[:3], 1)
+        ]
+        return DeliveryResult(
+            ok=True,
+            mode="manual_guide",
+            delivered_items=lines,
+            remaining_stock=len(self._candidates),
+            source_used=str(self._candidates[0].get("key") or ""),
+            dry_run=dry_run,
+        )

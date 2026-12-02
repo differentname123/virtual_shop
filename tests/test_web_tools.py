@@ -26,7 +26,10 @@ EXPECTED_SHIPPED_SLUGS = {
     "ai-cost-calculator",
     "ai-proxy-rules",
     "ai-text-cleaner",
+    "base-converter",
     "base64-url-codec",
+    "color-converter",
+    "crontab-tool",
     "discord-embed",
     "discord-timestamp",
     "fps-sensitivity",
@@ -36,6 +39,11 @@ EXPECTED_SHIPPED_SLUGS = {
     "jwt-decoder",
     "llm-vram",
     "password-generator",
+    "qr-code",
+    "regex-tester",
+    "text-case-stats",
+    "text-diff",
+    "url-parser",
     "us-address-generator",
     "uuid-generator",
 }
@@ -212,7 +220,10 @@ def test_shipped_plugins_all_load_and_render_bilingually(
     assert client.get("/").status_code == 200
     assert client.get("/?lang=en").status_code == 200
     assert "User-agent: *" in client.get("/robots.txt").text
+    llms_resp = client.get("/llms.txt")
+    assert llms_resp.status_code == 200 and "/t/qr-code" in llms_resp.text
     sitemap = client.get("/sitemap.xml").text
+    assert 'hreflang="en"' in sitemap
 
     for slug in sorted(EXPECTED_SHIPPED_SLUGS):
         spec_path = DEFAULT_PLUGINS_DIR / slug / "SPEC.md"
@@ -226,6 +237,9 @@ def test_shipped_plugins_all_load_and_render_bilingually(
         assert zh_resp.status_code == 200
         assert en_resp.status_code == 200
         assert 'type="application/ld+json"' in zh_resp.text
+        assert 'rel="canonical"' in zh_resp.text
+        assert 'hreflang="en"' in zh_resp.text
+        assert 'class="privacy-caption"' not in zh_resp.text
         assert f"from_tool={slug}" in zh_resp.text
         assert 'class="breadcrumb"' in zh_resp.text
         assert 'class="related-card"' in zh_resp.text
@@ -269,7 +283,9 @@ def test_launcher_blocks_quick_switcher_and_lang_query_preservation(
         assert f'href="/t/{slug}"' in hub_zh
 
     assert 'tool-shell-wide' in client.get("/t/discord-embed").text
+    assert 'tool-shell-wide' in client.get("/t/text-diff").text
     assert 'tool-shell-compact' in client.get("/t/hash-text").text
+    assert 'tool-shell-compact' in client.get("/t/qr-code").text
 
     # 检索词与群组参数在切换语种时完整保留
     search_resp = client.get("/?q=totp")
@@ -280,7 +296,7 @@ def test_launcher_blocks_quick_switcher_and_lang_query_preservation(
     assert fps_resp.status_code == 200
     assert 'from=valorant&amp;to=cs2&amp;lang=en' in fps_resp.text
 
-    # 合规域实例中，侧边栏、总台与快捷切换器必须包含全部 12 个 compliant 工具且绝不含 4 个 isolated_grey 工具
+    # 合规域实例中，侧边栏、总台与快捷切换器必须包含全部 20 个 compliant 工具且绝不含 4 个 isolated_grey 工具
     compliant_client = TestClient(create_app(plugins_dir=DEFAULT_PLUGINS_DIR, zone="compliant"))
     comp_hub = compliant_client.get("/").text
     comp_tool = compliant_client.get("/t/discord-timestamp").text

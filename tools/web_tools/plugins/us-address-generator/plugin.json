@@ -14,7 +14,7 @@
   "tags_en": ["Tax-Free States", "Billing", "ZIP Codes"],
   "compliance_zone": "isolated_grey",
   "default_enabled": true,
-  "order": 25,
+  "order": 17,
   "badge": "5大免税州",
   "badge_en": "5 Tax-Free States",
   "seo": {

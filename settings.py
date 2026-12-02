@@ -67,37 +67,143 @@ ENABLED_SOURCES: list[str] = [
 # 3. 两条变现闭环配置（前台上架发布策略 + 链动小铺加价清单 + CPS 佣金参数）
 # ==============================================================================
 # 前台公开商品库发布模式：
-# - "preview_all"   : 本地体验/对照模式 —— 你配置好的 SHOP_LISTINGS 置顶展示 + 其余活跃源商品照常展示
-# - "monetized_only": 正式对外 Fail-Closed 模式 —— 只发布你在 SHOP_LISTINGS 里建好的加价品 + 已填推广码的 CPS_SOURCES，
-#                     杜绝白送未变现流量
+# - "preview_all"   : 本地体验/对照模式 —— 手工独立库(manual_db) + SHOP_LISTINGS 置顶展示 + 其余活跃源商品预览展示
+# - "monetized_only": 正式对外 Fail-Closed 模式 —— 只发布你在工作台「前台独立商品库」上架的商品(manual_db)、
+#                     配好 buy_url 的 SHOP_LISTINGS 与已填推广码的 CPS_SOURCES，后台拉取绝不向公网投喂杂乱货源
 PUBLISH_MODE: str = "preview_all"
 
-# 路线 1 · 己方平台（如链动小铺）加价商品清单（手动/未来 API 履约都在这里配置）：
+# 路线 1 · 抽象化后的固定标准商品清单（买家只看这几款，接单后你在 8889 工作台点开看谁家有货且最便宜去买）
 # - 每个商品固定一个永久 slug（/p/<slug>），对买家隐藏上游商家与进货底价
-# - upstream 支持单上游 "source_id:external_id" 或多上游主备切换 ["主源:id1", "备源:id2"]
-# - auto_hide_when_oos=True 时，若绑定的全部上游均缺货/下架，同步时自动下线防超卖
-# - 在工作台 http://127.0.0.1:8889 上点「复制上架代码」即可一键生成可直接粘贴进来的字典项！
-#
-# 完整示例：
-# SHOP_LISTINGS: list[dict[str, object]] = [
-#     {
-#         "slug": "chatgpt-plus-30d",
-#         "title": "ChatGPT Plus 官方月卡（质保30天）",
-#         "category": "AI 订阅",
-#         "sell_price": 139.0,
-#         "currency": "CNY",
-#         "billing_cycle": "monthly",
-#         "buy_url": "https://你的链动小铺购买链接/xxx",
-#         "upstream": ["ai_iq6:chatgpt-plus-monthly", "cccrad:gpt-plus"],
-#         "summary": "正规独享官方订阅，下单后按指引兑换或代充，质保30天。",
-#         "content": "### 商品说明\n- 质保30天稳定订阅\n- 需自备合规网络访问",
-#         "tags": ["官方直充", "30天质保"],
-#         "auto_hide_when_oos": True,
-#         "min_margin_pct": 10.0,
-#         "enabled": True,
-#     },
-# ]
-SHOP_LISTINGS: list[dict[str, object]] = []
+# - upstream 支持显式主备列表 ["主源:id1", "备源:id2"]；match 支持按关键词自动扫全网在库备选
+# - buy_url 留空时默认【不会】发布到公网前台（防止未建品误跳）；你在链动小铺建好商品后填入购买链接，
+#   再把上面 PUBLISH_MODE 改成 "monetized_only"，买家端 8888 就会立刻只展示这批精选标准品！
+SHOP_LISTINGS: list[dict[str, object]] = [
+    {
+        "slug": "chatgpt-plus-official-1m",
+        "title": "ChatGPT Plus 官方直充月卡（质保30天）",
+        "category": "AI 订阅",
+        "sell_price": 139.0,
+        "currency": "CNY",
+        "billing_cycle": "monthly",
+        "buy_url": "",
+        "upstream": ["cccrad:1", "ai_iq6:1", "zhanghao66:51", "qifeng_ai:1", "catcard:46"],
+        "match": {"include_all": ["chatgpt|gpt", "plus", "官充|官方|直充"], "exclude": ["free", "日抛", "未接", "pro", "team", "半价资格"]},
+        "summary": "正规独享官方订阅（非合租车位），新开或续费均可，质保30天。",
+        "tags": ["官方直充", "30天质保"],
+        "auto_hide_when_oos": True,
+        "min_margin_pct": 10.0,
+        "enabled": True,
+    },
+    {
+        "slug": "chatgpt-plus-account-1m",
+        "title": "ChatGPT Plus 独享成品账号（质保月度订阅）",
+        "category": "AI 订阅",
+        "sell_price": 89.0,
+        "currency": "CNY",
+        "billing_cycle": "monthly",
+        "buy_url": "",
+        "upstream": ["zhanghao66:84", "cccrad:4"],
+        "summary": "独立整号直接登录使用，质保当月订阅与封号风险。",
+        "tags": ["独享成品", "月度质保"],
+        "auto_hide_when_oos": True,
+        "min_margin_pct": 15.0,
+        "enabled": True,
+    },
+    {
+        "slug": "chatgpt-go-1m",
+        "title": "ChatGPT Go 官方充值月卡（高性价比入门版）",
+        "category": "AI 订阅",
+        "sell_price": 39.0,
+        "currency": "CNY",
+        "billing_cycle": "monthly",
+        "buy_url": "",
+        "upstream": ["ai_iq6:7", "cccrad:8"],
+        "match": {"include_all": ["chatgpt|gpt", "go"], "exclude": ["free", "普号", "plus", "gopay", "google", "pro", "日抛"], "min_price": 20.0},
+        "summary": "官方充值入门级 Plus 替代套餐，适合轻中度日常使用，质保订阅期。",
+        "tags": ["官方充值", "高性价比"],
+        "auto_hide_when_oos": True,
+        "min_margin_pct": 15.0,
+        "enabled": True,
+    },
+    {
+        "slug": "claude-kyc-verify",
+        "title": "Claude 账号过 KYC 身份认证服务",
+        "category": "AI 订阅",
+        "sell_price": 118.0,
+        "currency": "CNY",
+        "billing_cycle": "",
+        "buy_url": "",
+        "upstream": ["zhanghao66:762", "catcard:84", "qifeng_ai:31", "qifeng_ai:32"],
+        "match": {"include_all": ["claude|kyc", "kyc|persona|门户"], "exclude": ["未过kyc", "legion", "人机邮箱", "free"], "min_price": 50.0},
+        "summary": "解决 Claude 新号风控验证问题，支持卡密自助或代提认证链接。",
+        "tags": ["KYC认证", "高成功率"],
+        "auto_hide_when_oos": True,
+        "min_margin_pct": 12.0,
+        "enabled": True,
+    },
+    {
+        "slug": "claude-pro-1m",
+        "title": "Claude Pro 官方直充月卡",
+        "category": "AI 订阅",
+        "sell_price": 168.0,
+        "currency": "CNY",
+        "billing_cycle": "monthly",
+        "buy_url": "",
+        "upstream": ["zhanghao66:46", "qifeng_ai:29", "qifeng_ai:30"],
+        "match": {"include_all": ["claude", "pro"], "exclude": ["镜像", "周卡", "三人车", "free", "池", "api", "max"], "min_price": 100.0},
+        "summary": "独享 Claude Pro 官方月度订阅（非多人共享镜像），写代码稳定主力。",
+        "tags": ["官方直充", "独享月卡"],
+        "auto_hide_when_oos": True,
+        "min_margin_pct": 10.0,
+        "enabled": True,
+    },
+    {
+        "slug": "gemini-pro-1m",
+        "title": "Gemini Pro 1个月会员（独享 / 家庭席位）",
+        "category": "AI 订阅",
+        "sell_price": 38.0,
+        "currency": "CNY",
+        "billing_cycle": "monthly",
+        "buy_url": "",
+        "upstream": ["zhanghao66:513", "zhanghao66:16"],
+        "match": {"include_all": ["gemini", "pro|family|家庭组"], "exclude": ["ultra", "free", "api", "无售后"], "min_price": 15.0},
+        "summary": "可使用最新 Gemini 模型，提供独立成品或高稳席位方案。",
+        "tags": ["Gemini Pro", "月度订阅"],
+        "auto_hide_when_oos": True,
+        "min_margin_pct": 15.0,
+        "enabled": True,
+    },
+    {
+        "slug": "grok-plus-1m",
+        "title": "Grok Plus 会员月卡",
+        "category": "AI 订阅",
+        "sell_price": 55.0,
+        "currency": "CNY",
+        "billing_cycle": "monthly",
+        "buy_url": "",
+        "match": {"include_all": ["grok", "plus|super"], "exclude": ["free", "普号", "api"], "min_price": 20.0},
+        "summary": "X / Grok Plus 月度订阅，支持实时信息检索与编程对话。",
+        "tags": ["Grok Plus", "月卡"],
+        "auto_hide_when_oos": True,
+        "min_margin_pct": 15.0,
+        "enabled": True,
+    },
+    {
+        "slug": "perplexity-pro-1y",
+        "title": "Perplexity Pro 1年订阅激活码（适合预囤卡密自动发）",
+        "category": "AI 订阅",
+        "sell_price": 15.0,
+        "currency": "CNY",
+        "billing_cycle": "yearly",
+        "buy_url": "",
+        "upstream": ["driffle:690806"],
+        "summary": "1年期全球试用兑换激活码（成本约 $0.59 美元，建议提前备货导入链动小铺卡密库秒发）。",
+        "tags": ["年卡激活码", "高毛利"],
+        "auto_hide_when_oos": True,
+        "min_margin_pct": 20.0,
+        "enabled": True,
+    },
+]
 
 # 路线 2 · 免建品 CPS 纯佣金联盟参数（不走链动小铺，点「前往查看」自动拼参数直接跳去对方官网成交）：
 # 支持按 source_id（如 "nf_video"）或网址域名（如 "stacksocial.com"）匹配，留空字典则未启用 CPS 过滤。

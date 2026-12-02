@@ -2,7 +2,14 @@
   <div class="field-group">
     <div class="card-head">
       <label class="field-label" for="ht-in" data-i18n-zh="输入待计算文本（UTF-8）" data-i18n-en="Text to Hash (UTF-8)"></label>
-      <button type="button" class="btn btn-ghost btn-sm" id="ht-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+      <div class="btn-row">
+        <div class="wt-seg">
+          <button type="button" class="wt-seg-btn active" data-enc="hex">hex</button>
+          <button type="button" class="wt-seg-btn" data-enc="HEX">HEX</button>
+          <button type="button" class="wt-seg-btn" data-enc="b64">Base64</button>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="ht-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+      </div>
     </div>
     <textarea
       id="ht-in"
@@ -35,21 +42,50 @@
       <button type="button" class="btn btn-ghost btn-sm ht-copy" data-target="ht-sha512" data-i18n-zh="复制" data-i18n-en="Copy"></button>
     </div>
   </div>
+
+  <details class="wt-advanced">
+    <summary data-i18n-zh="文件计算与校验码一致性比对" data-i18n-en="File Hashing & Checksum Verification"></summary>
+    <div class="tool-grid-single" style="gap:10px;">
+      <div class="card-head">
+        <input id="ht-file" type="file" style="font-size:12px;">
+        <span id="ht-file-name" class="badge badge-muted">-</span>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="ht-expect" style="font-size:12px;" data-i18n-zh="粘贴预期哈希校验（自动匹配以上任一算法）" data-i18n-en="Paste Expected Hash (matches any algorithm above)"></label>
+        <input id="ht-expect" type="text" class="input-text mono" placeholder="Expected MD5 / SHA-1 / SHA-256 / SHA-512...">
+      </div>
+      <div id="ht-match-res" class="badge badge-muted" style="display:none;align-self:flex-start;"></div>
+    </div>
+  </details>
 </div>
 
 <script>
 (function () {
   const inEl = document.getElementById("ht-in");
+  const fileEl = document.getElementById("ht-file");
+  const fileBadgeEl = document.getElementById("ht-file-name");
+  const expectEl = document.getElementById("ht-expect");
+  const matchEl = document.getElementById("ht-match-res");
+  let activeEnc = "hex";
+  let lastRawBytes = null;
+  let lastDigests = { md5: null, sha1: null, sha256: null, sha512: null };
+
   const rotr32 = (x, n) => (x >>> n) | (x << (32 - n));
   const rotl32 = (x, n) => (x << n) | (x >>> (32 - n));
 
-  function bytesToHex(bytes) {
-    let out = "";
-    for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, "0");
-    return out;
+  function encodeDigest(bytes, enc) {
+    if (!bytes) return "-";
+    if (enc === "b64") {
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+    let hex = "";
+    for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, "0");
+    return enc === "HEX" ? hex.toUpperCase() : hex;
   }
 
-  function md5Pure(bytes) {
+  function md5Bytes(bytes) {
     const n = bytes.length;
     const totalLen = (((n + 8) >> 6) + 1) * 64;
     const msg = new Uint8Array(totalLen);
@@ -86,10 +122,10 @@
     const out = new Uint8Array(16);
     const outDv = new DataView(out.buffer);
     outDv.setUint32(0, a0, true); outDv.setUint32(4, b0, true); outDv.setUint32(8, c0, true); outDv.setUint32(12, d0, true);
-    return bytesToHex(out);
+    return out;
   }
 
-  function sha1Pure(bytes) {
+  function sha1Bytes(bytes) {
     const n = bytes.length;
     const totalLen = (((n + 8) >> 6) + 1) * 64;
     const msg = new Uint8Array(totalLen);
@@ -119,10 +155,10 @@
     const out = new Uint8Array(20);
     const outDv = new DataView(out.buffer);
     [h0, h1, h2, h3, h4].forEach((h, idx) => outDv.setUint32(idx * 4, h, false));
-    return bytesToHex(out);
+    return out;
   }
 
-  function sha256Pure(bytes) {
+  function sha256Bytes(bytes) {
     const K = [
       0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
       0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -166,10 +202,10 @@
     const out = new Uint8Array(32);
     const outDv = new DataView(out.buffer);
     H.forEach((v, idx) => outDv.setUint32(idx * 4, v, false));
-    return bytesToHex(out);
+    return out;
   }
 
-  function sha512Pure(bytes) {
+  function sha512Bytes(bytes) {
     const M64 = 0xffffffffffffffffn;
     const r64 = (x, n) => ((x >> n) | (x << (64n - n))) & M64;
     const K = [
@@ -199,9 +235,8 @@
     const msg = new Uint8Array(totalLen);
     msg.set(bytes);
     msg[n] = 0x80;
-    const bitLen = BigInt(n) * 8n;
     const dv = new DataView(msg.buffer);
-    dv.setBigUint64(totalLen - 8, bitLen, false);
+    dv.setBigUint64(totalLen - 8, BigInt(n) * 8n, false);
 
     let H = [
       0x6a09e667f3bcc908n, 0xbb67ae8584caa73bn, 0x3c6ef372fe94f82bn, 0xa54ff53a5f1d36f1n,
@@ -228,16 +263,49 @@
       const add = [a, b, c, d, e, f, g, h];
       H = H.map((v, idx) => (v + add[idx]) & M64);
     }
-    return H.map((v) => v.toString(16).padStart(16, "0")).join("");
+    const out = new Uint8Array(64);
+    const outDv = new DataView(out.buffer);
+    H.forEach((v, idx) => outDv.setBigUint64(idx * 8, v, false));
+    return out;
+  }
+
+  function renderDigests() {
+    document.getElementById("ht-md5").textContent = encodeDigest(lastDigests.md5, activeEnc);
+    document.getElementById("ht-sha1").textContent = encodeDigest(lastDigests.sha1, activeEnc);
+    document.getElementById("ht-sha256").textContent = encodeDigest(lastDigests.sha256, activeEnc);
+    document.getElementById("ht-sha512").textContent = encodeDigest(lastDigests.sha512, activeEnc);
+    checkExpected();
+  }
+
+  function checkExpected() {
+    const exp = expectEl.value.trim();
+    if (!exp) {
+      matchEl.style.display = "none";
+      return;
+    }
+    const expNorm = exp.toLowerCase();
+    const candidates = [
+      ["MD5", encodeDigest(lastDigests.md5, "hex"), encodeDigest(lastDigests.md5, "b64")],
+      ["SHA-1", encodeDigest(lastDigests.sha1, "hex"), encodeDigest(lastDigests.sha1, "b64")],
+      ["SHA-256", encodeDigest(lastDigests.sha256, "hex"), encodeDigest(lastDigests.sha256, "b64")],
+      ["SHA-512", encodeDigest(lastDigests.sha512, "hex"), encodeDigest(lastDigests.sha512, "b64")]
+    ];
+    const hit = candidates.find(([, hexVal, b64Val]) => hexVal === expNorm || b64Val === exp);
+    matchEl.style.display = "inline-flex";
+    if (hit) {
+      matchEl.className = "badge badge-ok";
+      matchEl.textContent = window.WT.t(`✅ 校验一致 (${hit[0]})`, `✅ Matches ${hit[0]}`);
+    } else {
+      matchEl.className = "badge badge-danger";
+      matchEl.textContent = window.WT.t("❌ 与以上所有哈希均不匹配", "❌ Does not match any digest above");
+    }
   }
 
   let seq = 0;
-  async function computeAll() {
+  async function computeFromBytes(bytes) {
     const id = ++seq;
-    const raw = inEl.value || "";
-    const bytes = new TextEncoder().encode(raw);
-    const md5 = md5Pure(bytes);
-
+    lastRawBytes = bytes;
+    const md5 = md5Bytes(bytes);
     let sha1, sha256, sha512;
     if (window.crypto && window.crypto.subtle) {
       const [b1, b256, b512] = await Promise.all([
@@ -245,21 +313,26 @@
         window.crypto.subtle.digest("SHA-256", bytes),
         window.crypto.subtle.digest("SHA-512", bytes)
       ]);
-      sha1 = bytesToHex(new Uint8Array(b1));
-      sha256 = bytesToHex(new Uint8Array(b256));
-      sha512 = bytesToHex(new Uint8Array(b512));
+      sha1 = new Uint8Array(b1);
+      sha256 = new Uint8Array(b256);
+      sha512 = new Uint8Array(b512);
     } else {
-      sha1 = sha1Pure(bytes);
-      sha256 = sha256Pure(bytes);
-      sha512 = sha512Pure(bytes);
+      sha1 = sha1Bytes(bytes);
+      sha256 = sha256Bytes(bytes);
+      sha512 = sha512Bytes(bytes);
     }
-
     if (id !== seq) return;
-    document.getElementById("ht-md5").textContent = md5;
-    document.getElementById("ht-sha1").textContent = sha1;
-    document.getElementById("ht-sha256").textContent = sha256;
-    document.getElementById("ht-sha512").textContent = sha512;
+    lastDigests = { md5, sha1, sha256, sha512 };
+    renderDigests();
   }
+
+  document.querySelectorAll("[data-enc]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeEnc = btn.getAttribute("data-enc");
+      document.querySelectorAll("[data-enc]").forEach((b) => { b.className = b === btn ? "wt-seg-btn active" : "wt-seg-btn"; });
+      renderDigests();
+    });
+  });
 
   document.querySelectorAll(".ht-copy").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -267,10 +340,30 @@
       if (el) window.WT.copyText(el.textContent, btn);
     });
   });
-  document.getElementById("ht-clear").addEventListener("click", () => { inEl.value = ""; computeAll(); });
-  inEl.addEventListener("input", computeAll);
+
+  document.getElementById("ht-clear").addEventListener("click", () => {
+    inEl.value = "";
+    fileEl.value = "";
+    fileBadgeEl.textContent = "-";
+    computeFromBytes(new Uint8Array(0));
+  });
+
+  inEl.addEventListener("input", () => {
+    fileBadgeEl.textContent = window.WT.t("文本输入", "Text input");
+    computeFromBytes(new TextEncoder().encode(inEl.value || ""));
+  });
+
+  fileEl.addEventListener("change", async () => {
+    const f = fileEl.files && fileEl.files[0];
+    if (!f) return;
+    fileBadgeEl.textContent = `${f.name} (${(f.size / 1024).toFixed(1)} KB)`;
+    const buf = new Uint8Array(await f.arrayBuffer());
+    computeFromBytes(buf);
+  });
+
+  expectEl.addEventListener("input", checkExpected);
 
   window.WT.refreshI18n();
-  computeAll();
+  computeFromBytes(lastRawBytes || new Uint8Array(0));
 })();
 </script>

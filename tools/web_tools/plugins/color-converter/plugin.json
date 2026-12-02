@@ -1,0 +1,35 @@
+{
+  "slug": "color-converter",
+  "title": "颜色互转与对比度",
+  "title_en": "Color Converter & WCAG Contrast",
+  "summary": "拾色或输入 HEX/RGB/HSL 实时互转全部色彩格式，并核验 WCAG 黑白字对比度",
+  "summary_en": "Convert HEX, RGB, HSL, HSV, and CMYK live with WCAG AA/AAA text contrast checking.",
+  "category": "设计与色彩",
+  "category_en": "Design & Color",
+  "icon": "🎨",
+  "group": "图片与色彩",
+  "group_en": "Image & Color",
+  "related_slugs": ["qr-code", "image-compress-kb", "discord-embed"],
+  "tags": ["颜色转换", "HEX", "HSL", "对比度"],
+  "tags_en": ["Color", "HEX", "RGB", "WCAG"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 42,
+  "badge": "含对比度",
+  "badge_en": "WCAG Check",
+  "seo": {
+    "title": "在线颜色格式转换器 (HEX / RGB / HSL / HSV / CMYK) & WCAG 对比度检测",
+    "title_en": "Color Format Converter (HEX, RGB, HSL, HSV, CMYK) & WCAG Contrast Checker",
+    "description": "输入或选取任意颜色，即时输出 HEX、RGB、HSL、HSV、CMYK 及 CSS 变量格式，同时给出黑字/白字叠加在当前背景下的 WCAG 对比度评级。",
+    "description_en": "Pick or paste any HEX, RGB, or HSL color to convert all color models instantly and check WCAG AA/AAA readability against black and white text.",
+    "keywords": ["color converter", "hex to rgb", "wcag contrast checker", "颜色格式转换"],
+    "faq": [
+      {
+        "q": "WCAG AA 与 AAA 对比度标准分别代表什么？",
+        "q_en": "What do WCAG AA and AAA contrast ratios mean?",
+        "a": "网页无障碍标准建议普通正文文字与背景颜色的亮度对比度至少达到 4.5:1（AA 级可读），7.0:1 为 AAA 级高可读性；大号加粗标题至少需 3.0:1。",
+        "a_en": "WCAG recommends at least 4.5:1 contrast for normal body text (AA), 7.0:1 for enhanced readability (AAA), and 3.0:1 for large bold text."
+      }
+    ]
+  }
+}

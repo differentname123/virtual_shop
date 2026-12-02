@@ -119,7 +119,7 @@ def build_page_numbers(current: int, total_pages: int) -> list[Optional[int]]:
 
 
 def _load_gateway_settings() -> tuple[str, dict[str, str], dict[str, dict[str, str]]]:
-    """从根目录 settings.py 读取站点标题与跳转覆写/CPS返佣配置（未启用或缺失时安全退化为空配置）。"""
+    """从根目录 settings.py 读取站点标题与外跳覆写/CPS 返佣配置。"""
     if os.environ.get("VIRTUAL_SHOP_CONFIG_FILE"):
         return ("Virtual Shop", {}, {})
     try:
@@ -237,6 +237,25 @@ def build_product_jsonld(item: Item, canonical_url: str) -> str:
     return json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
 
 
+def build_itemlist_jsonld(items: list[Item], base_url: str) -> str:
+    """生成首页/分类页 Schema.org ItemList 结构化数据，提升搜索与 AI 引擎收录概率。"""
+    elements = [
+        {
+            "@type": "ListItem",
+            "position": idx,
+            "name": it.title,
+            "url": f"{base_url}/p/{it.slug}",
+        }
+        for idx, it in enumerate(items[:24], 1)
+    ]
+    payload = {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        "itemListElement": elements,
+    }
+    return json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+
+
 def create_app(
     store: Optional[ItemStoreProtocol] = None,
     *,
@@ -348,12 +367,23 @@ def create_app(
         )
         page_numbers = build_page_numbers(page_result.page, page_result.total_pages)
 
+        base_url = str(request.base_url).rstrip("/")
+        canonical_url = f"{base_url}{build_index_url(selected_category, search_query, selected_sort, page_result.page)}"
         page_title = selected_category or (f"搜索：{search_query}" if search_query else "首页")
+        meta_desc = (
+            f"{site_title} · {selected_category}精选清单（共 {page_result.total} 款，透明标注规格、价格与可用条件）"
+            if selected_category
+            else f"{site_title} · 数字订阅、正版工具与虚拟权益严选清单（共 {total_all} 款）"
+        )
         return templates.TemplateResponse(
             request=request,
             name="index.html",
             context={
                 "page_title": page_title,
+                "meta_description": meta_desc,
+                "canonical_url": canonical_url,
+                "og_type": "website",
+                "itemlist_jsonld": build_itemlist_jsonld(page_result.items, base_url),
                 "categories": categories,
                 "category_counts": category_counts,
                 "total_all": total_all,
@@ -389,12 +419,17 @@ def create_app(
                 logger.warning("telemetry view hook ignored: %s", exc)
 
         base_url = str(request.base_url).rstrip("/")
-        jsonld_script = build_product_jsonld(item, f"{base_url}/p/{item.slug}")
+        canonical_url = f"{base_url}/p/{item.slug}"
+        jsonld_script = build_product_jsonld(item, canonical_url)
+        meta_desc = item.summary or f"{item.title} · {item.price}".strip(" ·")
         return templates.TemplateResponse(
             request=request,
             name="detail.html",
             context={
                 "page_title": item.title,
+                "meta_description": meta_desc,
+                "canonical_url": canonical_url,
+                "og_type": "product",
                 "item": item,
                 "jsonld_script": jsonld_script,
             },
@@ -437,8 +472,30 @@ def create_app(
             except Exception as exc:
                 logger.warning("telemetry click hook ignored: %s", exc)
 
-        logger.info("outbound_click slug=%s route=%s source=%s category=%s", item.slug, route_type, item.source_id, item.category)
+        logger.info("outbound_click slug=%s route=%s source=%s", item.slug, route_type, item.source_id)
         return RedirectResponse(url=target_url, status_code=302)
+
+    @app.get("/llms.txt", response_class=PlainTextResponse)
+    async def llms_txt(request: Request) -> PlainTextResponse:
+        """为 AI 搜索引擎（ChatGPT/Perplexity/Claude）提供清晰结构化的目录索引。"""
+        base_url = str(request.base_url).rstrip("/")
+        page_res = active_store.query_items(page=1, page_size=30)
+        lines = [
+            f"# {site_title}",
+            "",
+            "> 数字订阅、软件授权与虚拟权益严选导航站。每件商品均标明价格、交付边界与使用说明。",
+            "",
+            f"- 首页全量浏览: {base_url}/",
+            f"- Sitemap 索引: {base_url}/sitemap.xml",
+            "",
+            "## 当前精选商品目录",
+            "",
+        ]
+        for it in page_res.items:
+            price_part = f" ({it.price})" if it.price else ""
+            sum_part = f" — {it.summary}" if it.summary else ""
+            lines.append(f"- [{it.title}]({base_url}/p/{it.slug}){price_part}{sum_part}")
+        return PlainTextResponse("\n".join(lines) + "\n")
 
     @app.get("/robots.txt", response_class=PlainTextResponse)
     async def robots_txt(request: Request) -> PlainTextResponse:

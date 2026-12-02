@@ -1,0 +1,289 @@
+<div class="tool-grid-single" data-tool="crontab-tool">
+  <div class="wt-hero-output" style="gap:12px;">
+    <div id="cron-meaning" style="font-size:19px;font-weight:700;color:var(--text);line-height:1.4;"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <input id="cron-expr" type="text" class="input-text mono" value="*/15 9-18 * * 1-5" style="font-size:18px;font-weight:700;letter-spacing:0.04em;flex:1;min-width:210px;" aria-label="Cron Expression">
+      <button type="button" class="btn btn-primary btn-sm" id="cron-copy" data-i18n-zh="复制表达式" data-i18n-en="Copy"></button>
+      <span id="cron-status" class="badge badge-ok">Valid</span>
+    </div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost btn-sm" data-cron="*/5 * * * *" data-i18n-zh="每 5 分钟" data-i18n-en="Every 5m"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-cron="*/15 9-18 * * 1-5" data-i18n-zh="工作日白天每15分" data-i18n-en="Workday /15m"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-cron="0 2 * * *" data-i18n-zh="每天凌晨 02:00" data-i18n-en="Daily 02:00"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-cron="0 0 * * 0" data-i18n-zh="每周日零点" data-i18n-en="Weekly Sun"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-cron="0 0 1 * *" data-i18n-zh="每月 1 号零点" data-i18n-en="Monthly 1st"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-cron="@daily" data-i18n-zh="@daily 宏" data-i18n-en="@daily"></button>
+    </div>
+  </div>
+
+  <div id="cron-fields" class="wt-kv-list"></div>
+
+  <div class="field-group">
+    <div class="card-head">
+      <span class="field-label" data-i18n-zh="未来 7 次触发时刻" data-i18n-en="Next 7 Trigger Times"></span>
+      <div class="wt-seg" role="tablist">
+        <button type="button" class="wt-seg-btn active" data-cron-tz="local" data-i18n-zh="本地时区" data-i18n-en="Local Time"></button>
+        <button type="button" class="wt-seg-btn" data-cron-tz="utc" data-i18n-zh="UTC" data-i18n-en="UTC"></button>
+      </div>
+    </div>
+    <div id="cron-next" class="wt-kv-list" style="margin-top:8px;"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const MACROS = {
+    "@yearly": "0 0 1 1 *",
+    "@annually": "0 0 1 1 *",
+    "@monthly": "0 0 1 * *",
+    "@weekly": "0 0 * * 0",
+    "@daily": "0 0 * * *",
+    "@midnight": "0 0 * * *",
+    "@hourly": "0 * * * *"
+  };
+  const MONTH_NAMES = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12 };
+  const DOW_NAMES = { sun:0,mon:1,tue:2,wed:3,thu:4,fri:5,sat:6 };
+  const DOW_ZH = ["周日","周一","周二","周三","周四","周五","周六"];
+  const DOW_EN = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+
+  const exprEl = document.getElementById("cron-expr");
+  const meaningEl = document.getElementById("cron-meaning");
+  const statusEl = document.getElementById("cron-status");
+  const fieldsEl = document.getElementById("cron-fields");
+  const nextEl = document.getElementById("cron-next");
+  let useUtc = false;
+
+  function parseField(raw, min, max, nameMap, isDow) {
+    const token = raw.trim().toLowerCase();
+    if (!token) throw new Error("empty_field");
+    const values = new Set();
+    const parts = token.split(",");
+
+    function resolveAtom(a) {
+      if (nameMap && nameMap[a] !== undefined) return nameMap[a];
+      if (!/^\d+$/.test(a)) throw new Error(`bad_token:${raw}`);
+      let n = Number(a);
+      if (isDow && n === 7) n = 0;
+      if (n < min || n > max) throw new Error(`out_of_range:${raw}`);
+      return n;
+    }
+
+    for (const part of parts) {
+      if (!part) throw new Error(`bad_part:${raw}`);
+      const stepSplit = part.split("/");
+      if (stepSplit.length > 2) throw new Error(`bad_step:${raw}`);
+      const base = stepSplit[0];
+      const step = stepSplit.length === 2 ? Number(stepSplit[1]) : 1;
+      if (!Number.isInteger(step) || step < 1) throw new Error(`bad_step:${raw}`);
+
+      let start, end;
+      if (base === "*") {
+        start = min;
+        end = isDow ? 6 : max;
+      } else if (base.includes("-")) {
+        const bounds = base.split("-");
+        if (bounds.length !== 2) throw new Error(`bad_range:${raw}`);
+        start = resolveAtom(bounds[0]);
+        end = resolveAtom(bounds[1]);
+        if (isDow && bounds[1] === "7") end = 6;
+        if (start > end) throw new Error(`bad_range_order:${raw}`);
+      } else {
+        const single = resolveAtom(base);
+        start = single;
+        end = stepSplit.length === 2 ? (isDow ? 6 : max) : single;
+      }
+      for (let v = start; v <= end; v += step) values.add(v);
+    }
+    return {
+      raw: raw.trim(),
+      isStar: token === "*",
+      values,
+      sorted: Array.from(values).sort((a, b) => a - b)
+    };
+  }
+
+  function parseCron(rawExpr) {
+    const trimmed = rawExpr.trim();
+    const expanded = MACROS[trimmed.toLowerCase()] || trimmed;
+    const cols = expanded.split(/\s+/);
+    if (cols.length !== 5) throw new Error(window.WT.t("标准 Crontab 须包含 5 段：分 时 日 月 周", "Standard cron expects 5 fields: min hour dom month dow"));
+    return {
+      raw: trimmed,
+      cols,
+      min: parseField(cols[0], 0, 59, null, false),
+      hour: parseField(cols[1], 0, 23, null, false),
+      dom: parseField(cols[2], 1, 31, null, false),
+      month: parseField(cols[3], 1, 12, MONTH_NAMES, false),
+      dow: parseField(cols[4], 0, 7, DOW_NAMES, true)
+    };
+  }
+
+  function describeField(f, zhUnit, enUnit, dowMode) {
+    if (f.isStar) return window.WT.t(`每${zhUnit} (*)`, `Every ${enUnit} (*)`);
+    const stepM = f.raw.match(/^\*\/(\d+)$/);
+    if (stepM) return window.WT.t(`每隔 ${stepM[1]} ${zhUnit}`, `Every ${stepM[1]} ${enUnit}(s)`);
+    if (dowMode) {
+      const labels = f.sorted.map((v) => window.WT.t(DOW_ZH[v], DOW_EN[v]));
+      return labels.join(", ");
+    }
+    if (f.sorted.length <= 6) return f.sorted.map((n) => String(n)).join(", ");
+    return `${f.sorted.slice(0, 4).join(", ")} … (${f.sorted.length})`;
+  }
+
+  function buildHumanSummary(c) {
+    const minStr = c.min.isStar
+      ? window.WT.t("每分钟", "every minute")
+      : (c.min.raw.startsWith("*/") ? window.WT.t(`每隔 ${c.min.raw.slice(2)} 分钟`, `every ${c.min.raw.slice(2)} minutes`) : window.WT.t(`第 ${c.min.sorted.join("/")} 分`, `at minute ${c.min.sorted.join("/")}`));
+    const hrStr = c.hour.isStar
+      ? ""
+      : (c.hour.raw.startsWith("*/") ? window.WT.t(`每隔 ${c.hour.raw.slice(2)} 小时的`, `every ${c.hour.raw.slice(2)} hours `) : window.WT.t(`在 ${c.hour.sorted.map((h) => String(h).padStart(2, "0")).join("/")} 点`, `during hour ${c.hour.sorted.map((h) => String(h).padStart(2, "0")).join("/")}`));
+    const domStr = c.dom.isStar ? "" : window.WT.t(`每月 ${c.dom.sorted.join("/")} 日`, `on day ${c.dom.sorted.join("/")}`);
+    const monStr = c.month.isStar ? "" : window.WT.t(`${c.month.sorted.join("/")} 月`, `in month ${c.month.sorted.join("/")}`);
+    const dowStr = c.dow.isStar ? "" : window.WT.t(`仅${c.dow.sorted.map((d) => DOW_ZH[d]).join("、")}`, `on ${c.dow.sorted.map((d) => DOW_EN[d]).join(", ")}`);
+
+    const timePart = (!c.hour.isStar && !c.min.isStar && c.hour.sorted.length === 1 && c.min.sorted.length === 1)
+      ? window.WT.t(`每天 ${String(c.hour.sorted[0]).padStart(2, "0")}:${String(c.min.sorted[0]).padStart(2, "0")}`, `At ${String(c.hour.sorted[0]).padStart(2, "0")}:${String(c.min.sorted[0]).padStart(2, "0")}`)
+      : [hrStr, minStr].filter(Boolean).join(" ");
+
+    const dayParts = (!c.dom.isStar && !c.dow.isStar)
+      ? window.WT.t(`${domStr} 或 ${dowStr}`, `${domStr} or ${dowStr}`)
+      : [monStr, domStr, dowStr].filter(Boolean).join(" · ");
+
+    const joined = [dayParts, timePart].filter(Boolean).join(window.WT.t("，", ", "));
+    return window.WT.t(`${joined} 触发执行`, `Runs ${joined}`);
+  }
+
+  function dayMatches(c, dom, dow) {
+    if (c.dom.isStar && c.dow.isStar) return true;
+    if (c.dom.isStar) return c.dow.values.has(dow);
+    if (c.dow.isStar) return c.dom.values.has(dom);
+    return c.dom.values.has(dom) || c.dow.values.has(dow);
+  }
+
+  function computeNextRuns(c, count, utc) {
+    const out = [];
+    const cur = new Date(Date.now());
+    const getY = () => (utc ? cur.getUTCFullYear() : cur.getFullYear());
+    const getM = () => (utc ? cur.getUTCMonth() : cur.getMonth()) + 1;
+    const getD = () => (utc ? cur.getUTCDate() : cur.getDate());
+    const getW = () => (utc ? cur.getUTCDay() : cur.getDay());
+    const getH = () => (utc ? cur.getUTCHours() : cur.getHours());
+    const getMin = () => (utc ? cur.getUTCMinutes() : cur.getMinutes());
+    const resetSec = () => { if (utc) cur.setUTCSeconds(0, 0); else cur.setSeconds(0, 0); };
+    const addMin = (n) => cur.setTime(cur.getTime() + n * 60000);
+    const setTimeParts = (h, m) => {
+      if (utc) { cur.setUTCHours(h, m, 0, 0); }
+      else { cur.setHours(h, m, 0, 0); }
+    };
+    const nextDay = () => {
+      if (utc) { cur.setUTCDate(cur.getUTCDate() + 1); cur.setUTCHours(0, 0, 0, 0); }
+      else { cur.setDate(cur.getDate() + 1); cur.setHours(0, 0, 0, 0); }
+    };
+
+    resetSec();
+    addMin(1);
+    const maxYear = getY() + 9;
+    let steps = 0;
+
+    while (out.length < count && getY() <= maxYear && steps < 25000) {
+      steps++;
+      if (!c.month.values.has(getM())) {
+        if (utc) { cur.setUTCMonth(cur.getUTCMonth() + 1, 1); cur.setUTCHours(0, 0, 0, 0); }
+        else { cur.setMonth(cur.getMonth() + 1, 1); cur.setHours(0, 0, 0, 0); }
+        continue;
+      }
+      if (!dayMatches(c, getD(), getW())) {
+        nextDay();
+        continue;
+      }
+      const h = getH();
+      if (!c.hour.values.has(h)) {
+        const nextH = c.hour.sorted.find((x) => x > h);
+        if (nextH !== undefined) setTimeParts(nextH, c.min.sorted[0]);
+        else nextDay();
+        continue;
+      }
+      const m = getMin();
+      if (!c.min.values.has(m)) {
+        const nextM = c.min.sorted.find((x) => x > m);
+        if (nextM !== undefined) setTimeParts(h, nextM);
+        else {
+          const nextH = c.hour.sorted.find((x) => x > h);
+          if (nextH !== undefined) setTimeParts(nextH, c.min.sorted[0]);
+          else nextDay();
+        }
+        continue;
+      }
+      out.push(new Date(cur.getTime()));
+      addMin(1);
+    }
+    return out;
+  }
+
+  function fmtDate(d, utc) {
+    const pad = (n) => String(n).padStart(2, "0");
+    if (utc) {
+      return `${d.getUTCFullYear()}-${pad(d.getUTCMonth()+1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:00 UTC (${DOW_EN[d.getUTCDay()]})`;
+    }
+    const dow = window.WT.t(DOW_ZH[d.getDay()], DOW_EN[d.getDay()]);
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:00 (${dow})`;
+  }
+
+  function render() {
+    try {
+      const c = parseCron(exprEl.value);
+      statusEl.className = "badge badge-ok";
+      statusEl.textContent = window.WT.t("语法有效", "Valid");
+      meaningEl.textContent = buildHumanSummary(c);
+
+      const defs = [
+        [window.WT.t("分钟 (0-59)", "Minute (0-59)"), c.cols[0], describeField(c.min, "分钟", "minute", false)],
+        [window.WT.t("小时 (0-23)", "Hour (0-23)"), c.cols[1], describeField(c.hour, "小时", "hour", false)],
+        [window.WT.t("日期 (1-31)", "Day (1-31)"), c.cols[2], describeField(c.dom, "天", "day", false)],
+        [window.WT.t("月份 (1-12)", "Month (1-12)"), c.cols[3], describeField(c.month, "月", "month", false)],
+        [window.WT.t("星期 (0-6)", "Weekday (0-6)"), c.cols[4], describeField(c.dow, "星期", "weekday", true)]
+      ];
+      fieldsEl.innerHTML = defs.map(([label, rawCol, desc]) =>
+        `<div class="wt-kv-row"><span class="wt-kv-label">${window.WT.escapeHtml(label)}</span><span class="wt-kv-val" style="display:flex;gap:10px;flex-wrap:wrap;"><strong class="mono">${window.WT.escapeHtml(rawCol)}</strong><span style="color:var(--muted);font-family:var(--font-sans);">${window.WT.escapeHtml(desc)}</span></span></div>`
+      ).join("");
+
+      const runs = computeNextRuns(c, 7, useUtc);
+      if (!runs.length) {
+        nextEl.innerHTML = `<div class="wt-kv-row"><span class="wt-kv-val">${window.WT.t("未来 9 年内无匹配时刻（例如 2 月 30 日）", "No trigger dates match within the next 9 years")}</span></div>`;
+      } else {
+        nextEl.innerHTML = runs.map((d, i) => {
+          const text = fmtDate(d, useUtc);
+          return `<div class="wt-kv-row"><span class="wt-kv-label">#${i + 1}</span><span class="wt-kv-val mono">${window.WT.escapeHtml(text)}</span><button type="button" class="btn btn-ghost btn-sm" data-copy-txt="${window.WT.escapeHtml(text)}">${window.WT.t("复制", "Copy")}</button></div>`;
+        }).join("");
+        nextEl.querySelectorAll("[data-copy-txt]").forEach((b) => {
+          b.addEventListener("click", () => window.WT.copyText(b.getAttribute("data-copy-txt"), b));
+        });
+      }
+    } catch (err) {
+      statusEl.className = "badge badge-danger";
+      statusEl.textContent = window.WT.t("格式错误", "Invalid");
+      meaningEl.textContent = err.message || window.WT.t("请检查 5 段 Cron 表达式格式", "Please check 5-field Cron syntax");
+      fieldsEl.innerHTML = "";
+      nextEl.innerHTML = "";
+    }
+  }
+
+  exprEl.addEventListener("input", render);
+  document.getElementById("cron-copy").addEventListener("click", function () {
+    window.WT.copyText(exprEl.value.trim(), this);
+  });
+  document.querySelectorAll("[data-cron]").forEach((b) => {
+    b.addEventListener("click", () => { exprEl.value = b.getAttribute("data-cron"); render(); });
+  });
+  document.querySelectorAll("[data-cron-tz]").forEach((b) => {
+    b.addEventListener("click", () => {
+      useUtc = b.getAttribute("data-cron-tz") === "utc";
+      document.querySelectorAll("[data-cron-tz]").forEach((x) => x.classList.toggle("active", x === b));
+      render();
+    });
+  });
+
+  window.WT.refreshI18n();
+  render();
+})();
+</script>

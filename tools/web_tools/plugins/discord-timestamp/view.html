@@ -1,70 +1,289 @@
 <div class="tool-grid-single" data-tool="discord-timestamp">
-  <div class="tool-two-col">
-    <div class="field-group">
-      <label class="field-label" for="dt-local" data-i18n-zh="本地时间" data-i18n-en="Local Time"></label>
-      <input id="dt-local" type="datetime-local" step="1" class="input-text">
+  <!-- Live Ticking Clock Bar (tool.lu / epochconverter style) -->
+  <div class="wt-live-clock">
+    <div>
+      <div class="stat-label" id="dt-live-lbl" data-i18n-zh="当前 Unix 时间戳（秒）" data-i18n-en="Current Unix Epoch (s)"></div>
+      <div id="dt-live-val" class="wt-live-clock-val mono" data-title-zh="点击复制当前时间戳" data-title-en="Click to copy">0</div>
     </div>
-    <div class="field-group">
-      <label class="field-label" for="dt-unix" data-i18n-zh="Unix 秒数（自动识别 13 位毫秒）" data-i18n-en="Unix Epoch (Auto-Detects 13-Digit ms)"></label>
-      <input id="dt-unix" type="number" class="input-number mono" step="1">
-    </div>
-  </div>
-
-  <div class="card-head">
     <div class="btn-row">
-      <button type="button" class="btn btn-ghost btn-sm" data-preset="now" data-i18n-zh="现在" data-i18n-en="Now"></button>
-      <button type="button" class="btn btn-ghost btn-sm" data-offset="3600">+1h</button>
-      <button type="button" class="btn btn-ghost btn-sm" data-preset="tonight" data-i18n-zh="今晚 20:00" data-i18n-en="Tonight 8PM"></button>
-      <button type="button" class="btn btn-ghost btn-sm" data-offset="86400">+1d</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="dt-live-unit" data-i18n-zh="切换毫秒" data-i18n-en="ms"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="dt-live-toggle" data-i18n-zh="暂停" data-i18n-en="Pause"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="dt-live-copy" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+      <button type="button" class="btn btn-primary btn-sm" id="dt-fill-now" data-i18n-zh="填入转换" data-i18n-en="Use Now"></button>
     </div>
-    <span class="badge badge-muted" id="dt-tz">UTC</span>
   </div>
 
-  <div id="dt-rows" class="wt-kv-list"></div>
+  <!-- Mode Switcher & Global Timezone Selector -->
+  <div class="card-head">
+    <div class="wt-seg">
+      <button type="button" class="wt-seg-btn active" id="dt-tab-single" data-i18n-zh="单个转换" data-i18n-en="Single"></button>
+      <button type="button" class="wt-seg-btn" id="dt-tab-batch" data-i18n-zh="批量转换" data-i18n-en="Batch"></button>
+      <button type="button" class="wt-seg-btn" id="dt-tab-discord" data-i18n-zh="Discord 标签" data-i18n-en="Discord Tags"></button>
+    </div>
+    <div class="btn-row" style="flex:1;justify-content:flex-end;min-width:210px;">
+      <input id="dt-tz-filter" type="search" class="input-text" style="width:120px;height:32px;font-size:12px;" data-ph-zh="筛时区..." data-ph-en="Filter TZ...">
+      <select id="dt-tz-select" class="input-select" style="width:auto;max-width:250px;height:32px;font-size:12px;" aria-label="Timezone"></select>
+    </div>
+  </div>
 
-  <div class="btn-row" style="justify-content:flex-end;">
-    <button type="button" class="btn btn-primary btn-sm" id="dt-copy-combo" data-i18n-zh="复制常用组合 (<t:...:F> (<t:...:R>))" data-i18n-en="Copy Combo (<t:...:F> (<t:...:R>))"></button>
+  <!-- Pane 1: Single Bidirectional + Multi-Format Output -->
+  <div id="dt-pane-single" class="tool-grid-single">
+    <div class="tool-two-col">
+      <div class="field-group">
+        <div class="card-head">
+          <label class="field-label" for="dt-unix" data-i18n-zh="Unix 时间戳 / ISO / ObjectID" data-i18n-en="Epoch / ISO / ObjectID"></label>
+          <select id="dt-unit-mode" class="input-select" style="width:auto;height:26px;font-size:11px;padding:0 6px;" aria-label="Timestamp unit">
+            <option value="auto" selected data-i18n-zh="自动识别单位" data-i18n-en="Auto Unit"></option>
+            <option value="s" data-i18n-zh="秒 (s)" data-i18n-en="Seconds (s)"></option>
+            <option value="ms" data-i18n-zh="毫秒 (ms)" data-i18n-en="Millis (ms)"></option>
+          </select>
+        </div>
+        <input id="dt-unix" type="text" class="input-text mono" spellcheck="false" data-ph-zh="支持 10位秒、13位毫秒、16位微秒或 ObjectID" data-ph-en="10s, 13ms, 16us, ISO date, or Mongo ObjectID">
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="dt-human" id="dt-human-lbl" data-i18n-zh="目标时区日期时间" data-i18n-en="Date & Time in Target TZ"></label>
+        <div style="display:flex;gap:6px;">
+          <input id="dt-human" type="text" class="input-text mono" spellcheck="false" placeholder="YYYY-MM-DD HH:mm:ss">
+          <style>#dt-local::-webkit-datetime-edit{display:none;}#dt-local::-webkit-calendar-picker-indicator{margin:0 auto;cursor:pointer;}</style>
+          <input id="dt-local" type="datetime-local" step="1" class="input-text" style="width:38px;padding:0 6px;flex-shrink:0;" aria-label="Date picker">
+        </div>
+      </div>
+    </div>
+
+    <div class="card-head">
+      <div class="btn-row">
+        <button type="button" class="btn btn-ghost btn-sm" data-preset="now" data-i18n-zh="此刻" data-i18n-en="Now"></button>
+        <button type="button" class="btn btn-ghost btn-sm" data-offset="3600">+1h</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-preset="today0" data-i18n-zh="今日 00:00" data-i18n-en="Start of Day"></button>
+        <button type="button" class="btn btn-ghost btn-sm" data-preset="tonight" data-i18n-zh="今晚 20:00" data-i18n-en="Tonight 8PM"></button>
+        <button type="button" class="btn btn-ghost btn-sm" data-offset="86400">+1d</button>
+      </div>
+      <span class="badge badge-muted" id="dt-unit-hint">-</span>
+    </div>
+
+    <div class="wt-kv-list" id="dt-formats-list">
+      <div class="wt-kv-row">
+        <span class="wt-kv-label" id="dt-lbl-target" data-i18n-zh="目标时区" data-i18n-en="Target TZ"></span>
+        <span class="wt-kv-val" id="dt-out-target">-</span>
+        <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-target" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+      </div>
+      <div class="wt-kv-row">
+        <span class="wt-kv-label" data-i18n-zh="本机本地" data-i18n-en="Local Time"></span>
+        <span class="wt-kv-val" id="dt-out-local">-</span>
+        <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-local" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+      </div>
+      <div class="wt-kv-row">
+        <span class="wt-kv-label">UTC / GMT</span>
+        <span class="wt-kv-val" id="dt-out-utc">-</span>
+        <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-utc" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+      </div>
+      <div class="wt-kv-row">
+        <span class="wt-kv-label" data-i18n-zh="Unix 秒 (10位)" data-i18n-en="Unix (s)"></span>
+        <span class="wt-kv-val" id="dt-out-sec">-</span>
+        <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-sec" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+      </div>
+      <div class="wt-kv-row">
+        <span class="wt-kv-label" data-i18n-zh="Unix 毫秒 (13位)" data-i18n-en="Unix (ms)"></span>
+        <span class="wt-kv-val" id="dt-out-ms">-</span>
+        <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-ms" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+      </div>
+      <div class="wt-kv-row">
+        <span class="wt-kv-label">ISO 8601</span>
+        <span class="wt-kv-val" id="dt-out-iso">-</span>
+        <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-iso" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+      </div>
+      <div class="wt-kv-row">
+        <span class="wt-kv-label" data-i18n-zh="相对时间" data-i18n-en="Relative"></span>
+        <span class="wt-kv-val" id="dt-out-rel">-</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="dt-copy-reltag" data-i18n-zh="复制 <t:R>" data-i18n-en="Copy <t:R>"></button>
+      </div>
+    </div>
+
+    <details class="wt-advanced">
+      <summary data-i18n-zh="更多：ObjectID、Excel 日期序列与秒数时长换算" data-i18n-en="More: ObjectID, Excel Serial & Seconds Duration"></summary>
+      <div class="tool-grid-single" style="gap:10px;">
+        <div class="wt-kv-list">
+          <div class="wt-kv-row">
+            <span class="wt-kv-label">Mongo ObjectID</span>
+            <span class="wt-kv-val" id="dt-out-oid">-</span>
+            <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-oid" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+          </div>
+          <div class="wt-kv-row">
+            <span class="wt-kv-label" data-i18n-zh="Excel 序列日" data-i18n-en="Excel Serial"></span>
+            <span class="wt-kv-val" id="dt-out-excel">-</span>
+            <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-excel" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+          </div>
+        </div>
+        <div class="card-head">
+          <div class="btn-row">
+            <label class="field-label" for="dt-dur-sec" style="font-size:12px;" data-i18n-zh="秒数转时长：" data-i18n-en="Seconds → Duration:"></label>
+            <input id="dt-dur-sec" type="number" class="input-number mono" style="width:130px;height:30px;font-size:12px;" value="1209600">
+          </div>
+          <span id="dt-dur-out" class="badge badge-ok mono">14d 0h 0m 0s</span>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <!-- Pane 2: Batch Conversion (tool.lu / epochconverter style) -->
+  <div id="dt-pane-batch" class="tool-grid-single" style="display:none;">
+    <div class="card-head">
+      <select id="dt-batch-dir" class="input-select" style="width:auto;height:32px;font-size:12px;" aria-label="Batch mode">
+        <option value="auto" selected data-i18n-zh="自动识别每行（时间戳 / 日期）" data-i18n-en="Auto Detect per Line"></option>
+        <option value="ts2date" data-i18n-zh="时间戳 → 目标时区日期" data-i18n-en="Timestamp → Date"></option>
+        <option value="date2ts" data-i18n-zh="目标时区日期 → 秒级时间戳" data-i18n-en="Date → Epoch (s)"></option>
+      </select>
+      <div class="btn-row">
+        <button type="button" class="btn btn-primary btn-sm" id="dt-batch-run" data-i18n-zh="转换" data-i18n-en="Convert"></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="dt-batch-copy-col" data-i18n-zh="复制输出列" data-i18n-en="Copy Output Column"></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="dt-batch-csv" data-i18n-zh="导出 CSV" data-i18n-en="Export CSV"></button>
+      </div>
+    </div>
+
+    <textarea
+      id="dt-batch-in"
+      class="input-textarea"
+      rows="4"
+      data-ph-zh="每行一条时间戳或日期时间，例如：&#10;1700000000&#10;1700000000123&#10;2026-12-02 20:00:00"
+      data-ph-en="One timestamp or date string per line, e.g.:&#10;1700000000&#10;1700000000123&#10;2026-12-02 20:00:00"
+    ></textarea>
+
+    <div id="dt-batch-out" class="wt-kv-list" style="display:none;"></div>
+  </div>
+
+  <!-- Pane 3: All 7 Discord Dynamic Tags -->
+  <div id="dt-pane-discord" class="tool-grid-single" style="display:none;">
+    <div id="dt-rows" class="wt-kv-list"></div>
+    <div class="btn-row" style="justify-content:flex-end;">
+      <button type="button" class="btn btn-primary btn-sm" id="dt-copy-combo" data-i18n-zh="复制常用组合 (<t:...:F> (<t:...:R>))" data-i18n-en="Copy Combo (<t:...:F> (<t:...:R>))"></button>
+    </div>
   </div>
 </div>
 
 <script>
 (function () {
-  const localInput = document.getElementById("dt-local");
-  const unixInput = document.getElementById("dt-unix");
-  const rowsList = document.getElementById("dt-rows");
-  const tzBadge = document.getElementById("dt-tz");
+  const localTz = (typeof Intl !== "undefined" && Intl.DateTimeFormat().resolvedOptions().timeZone) || "UTC";
   const locale = window.WT.lang === "en" ? "en-US" : "zh-CN";
 
-  try {
-    const tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "Local";
-    const offMin = -new Date().getTimezoneOffset();
-    const sign = offMin >= 0 ? "+" : "-";
-    const hh = String(Math.floor(Math.abs(offMin) / 60)).padStart(2, "0");
-    const mm = String(Math.abs(offMin) % 60).padStart(2, "0");
-    tzBadge.textContent = `${tzName} (UTC${sign}${hh}:${mm})`;
-  } catch (_err) {
-    tzBadge.textContent = window.WT.t("本地时区", "Local");
-  }
+  const liveValEl = document.getElementById("dt-live-val");
+  const liveLblEl = document.getElementById("dt-live-lbl");
+  const liveUnitBtn = document.getElementById("dt-live-unit");
+  const liveToggleBtn = document.getElementById("dt-live-toggle");
+  const tzFilterEl = document.getElementById("dt-tz-filter");
+  const tzSelectEl = document.getElementById("dt-tz-select");
+  const unixInputEl = document.getElementById("dt-unix");
+  const unitModeEl = document.getElementById("dt-unit-mode");
+  const humanInputEl = document.getElementById("dt-human");
+  const localPickerEl = document.getElementById("dt-local");
+  const unitHintEl = document.getElementById("dt-unit-hint");
+  const rowsListEl = document.getElementById("dt-rows");
 
-  const STYLES = [
-    { code: "R", zh: "相对倒计时", en: "Relative" },
-    { code: "t", zh: "短时间", en: "Short Time" },
-    { code: "T", zh: "长时间", en: "Long Time" },
-    { code: "d", zh: "短日期", en: "Short Date" },
-    { code: "D", zh: "长日期", en: "Long Date" },
-    { code: "f", zh: "日期与时间", en: "Date & Time" },
-    { code: "F", zh: "完整星期日期", en: "Full Date" }
+  const PINNED_ZONES = [
+    localTz, "UTC", "Asia/Shanghai", "Asia/Tokyo", "Asia/Singapore",
+    "Europe/London", "Europe/Berlin", "America/New_York", "America/Los_Angeles", "Australia/Sydney"
   ];
-
-  let currentSec = Math.floor(Date.now() / 1000) + 3600;
-  let relPreviewEl = null;
-
-  function pad(n) { return String(n).padStart(2, "0"); }
-
-  function toDatetimeLocalValue(sec) {
-    const d = new Date(sec * 1000);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  let allZones = [];
+  if (typeof Intl !== "undefined" && typeof Intl.supportedValuesOf === "function") {
+    allZones = Intl.supportedValuesOf("timeZone");
   }
+  const mergedZones = Array.from(new Set([...PINNED_ZONES, ...allZones]));
+
+  function getTzParts(ms, tz) {
+    const dtf = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+      hourCycle: "h23"
+    });
+    const m = {};
+    dtf.formatToParts(new Date(ms)).forEach((p) => { if (p.type !== "literal") m[p.type] = p.value; });
+    return m;
+  }
+
+  function formatTzIsoLike(ms, tz) {
+    const p = getTzParts(ms, tz);
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+  }
+
+  function formatTzOffsetLabel(ms, tz) {
+    const p = getTzParts(ms, tz);
+    const asUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+    const secRounded = Math.floor(ms / 1000) * 1000;
+    const diffMin = Math.round((asUtc - secRounded) / 60000);
+    const sign = diffMin >= 0 ? "+" : "-";
+    const hh = String(Math.floor(Math.abs(diffMin) / 60)).padStart(2, "0");
+    const mm = String(Math.abs(diffMin) % 60).padStart(2, "0");
+    return `UTC${sign}${hh}:${mm}`;
+  }
+
+  function zonedDateTimeToMs(y, mo, d, h, mi, s, tz) {
+    const targetAsUtc = Date.UTC(y, mo - 1, d, h, mi, s);
+    let guess = targetAsUtc;
+    for (let i = 0; i < 3; i++) {
+      const p = getTzParts(guess, tz);
+      const shownAsUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+      const diff = targetAsUtc - shownAsUtc;
+      guess += diff;
+      if (diff === 0) break;
+    }
+    return guess;
+  }
+
+  function populateTimezones(filterStr) {
+    const prev = tzSelectEl.value || localTz;
+    const q = (filterStr || "").trim().toLowerCase();
+    const nowMs = Date.now();
+    tzSelectEl.innerHTML = "";
+    const matched = mergedZones.filter((z) => !q || z.toLowerCase().includes(q));
+    matched.forEach((z) => {
+      const off = formatTzOffsetLabel(nowMs, z);
+      const hm = formatTzIsoLike(nowMs, z).slice(11, 16);
+      const prefix = z === localTz ? `[${window.WT.t("本机", "Local")}] ` : "";
+      tzSelectEl.add(new Option(`${prefix}${z} (${off} · ${hm})`, z));
+    });
+    if (matched.includes(prev)) tzSelectEl.value = prev;
+  }
+
+  populateTimezones("");
+
+  // Live Ticking Clock
+  let liveIsMs = false;
+  let livePaused = false;
+  function updateLiveClock() {
+    if (livePaused) return;
+    const now = Date.now();
+    liveValEl.textContent = liveIsMs ? String(now) : String(Math.floor(now / 1000));
+  }
+  updateLiveClock();
+  let liveTimer = setInterval(updateLiveClock, 500);
+
+  liveUnitBtn.addEventListener("click", () => {
+    liveIsMs = !liveIsMs;
+    clearInterval(liveTimer);
+    liveTimer = setInterval(updateLiveClock, liveIsMs ? 80 : 500);
+    liveLblEl.textContent = liveIsMs
+      ? window.WT.t("当前 Unix 时间戳（毫秒）", "Current Unix Epoch (ms)")
+      : window.WT.t("当前 Unix 时间戳（秒）", "Current Unix Epoch (s)");
+    liveUnitBtn.textContent = liveIsMs ? window.WT.t("切换秒", "sec") : window.WT.t("切换毫秒", "ms");
+    if (!livePaused) updateLiveClock();
+  });
+
+  liveToggleBtn.addEventListener("click", () => {
+    livePaused = !livePaused;
+    liveToggleBtn.textContent = livePaused ? window.WT.t("继续", "Resume") : window.WT.t("暂停", "Pause");
+    if (!livePaused) updateLiveClock();
+  });
+
+  document.getElementById("dt-live-copy").addEventListener("click", function () {
+    window.WT.copyText(liveValEl.textContent, this);
+  });
+  liveValEl.addEventListener("click", () => window.WT.copyText(liveValEl.textContent));
+
+  // Core State: activeMs
+  let activeMs = Math.floor(Date.now() / 1000) * 1000;
+  let relCellOut = null;
+  let discordRelCell = null;
 
   function formatRelative(sec) {
     const diff = sec - Math.floor(Date.now() / 1000);
@@ -81,39 +300,77 @@
     return rtf ? rtf.format(val, unit) : `${val} ${unit}`;
   }
 
-  function formatPreview(sec, style) {
-    const d = new Date(sec * 1000);
-    if (style === "R") return formatRelative(sec);
-    if (style === "t") return d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
-    if (style === "T") return d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    if (style === "d") return d.toLocaleDateString(locale);
-    if (style === "D") return d.toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric" });
-    if (style === "f") return d.toLocaleString(locale, { year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" });
-    return d.toLocaleString(locale, { weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  function parseFlexibleInput(rawStr, unitMode, tz) {
+    const s = String(rawStr || "").trim();
+    if (!s) return null;
+    // Mongo ObjectID (24 hex chars)
+    if (/^[0-9a-f]{24}$/i.test(s)) {
+      const sec = parseInt(s.slice(0, 8), 16);
+      return { ms: sec * 1000, kind: "ObjectID (s)" };
+    }
+    // Pure integer (optional leading minus)
+    if (/^-?\d+(\.\d+)?$/.test(s)) {
+      const num = Number(s);
+      if (!Number.isFinite(num)) return null;
+      if (unitMode === "s") return { ms: Math.trunc(num * 1000), kind: window.WT.t("按秒输入", "Seconds") };
+      if (unitMode === "ms") return { ms: Math.trunc(num), kind: window.WT.t("按毫秒输入", "Millis") };
+      const absDigits = s.replace("-", "").split(".")[0].length;
+      if (absDigits >= 18) return { ms: Math.floor(num / 1e6), kind: window.WT.t("自动: 纳秒 (ns)", "Auto: ns") };
+      if (absDigits >= 15) return { ms: Math.floor(num / 1000), kind: window.WT.t("自动: 微秒 (us)", "Auto: us") };
+      if (absDigits >= 12) return { ms: Math.trunc(num), kind: window.WT.t("自动: 毫秒 (ms)", "Auto: ms") };
+      return { ms: Math.trunc(num * 1000), kind: window.WT.t("自动: 秒 (s)", "Auto: s") };
+    }
+    // Plain YYYY-MM-DD HH:mm[:ss] interpreted in selected timezone
+    const mPlain = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+    if (mPlain) {
+      const ms = zonedDateTimeToMs(
+        Number(mPlain[1]), Number(mPlain[2]), Number(mPlain[3]),
+        Number(mPlain[4] || 0), Number(mPlain[5] || 0), Number(mPlain[6] || 0),
+        tz
+      );
+      return { ms, kind: `${tz}` };
+    }
+    const parsedMs = Date.parse(s);
+    if (Number.isFinite(parsedMs)) {
+      return { ms: parsedMs, kind: "ISO / Date" };
+    }
+    return null;
   }
 
-  function render(sec) {
-    if (!Number.isFinite(sec)) return;
-    currentSec = Math.trunc(sec);
-    rowsList.innerHTML = "";
-    relPreviewEl = null;
+  const DISCORD_STYLES = [
+    { code: "R", zh: "相对倒计时", en: "Relative" },
+    { code: "t", zh: "短时间", en: "Short Time" },
+    { code: "T", zh: "长时间", en: "Long Time" },
+    { code: "d", zh: "短日期", en: "Short Date" },
+    { code: "D", zh: "长日期", en: "Long Date" },
+    { code: "f", zh: "日期与时间", en: "Date & Time" },
+    { code: "F", zh: "完整星期日期", en: "Full Date" }
+  ];
 
-    STYLES.forEach((s) => {
-      const codeStr = `<t:${currentSec}:${s.code}>`;
+  function renderDiscordRows(sec) {
+    rowsListEl.innerHTML = "";
+    discordRelCell = null;
+    const d = new Date(sec * 1000);
+    DISCORD_STYLES.forEach((st) => {
+      const codeStr = `<t:${sec}:${st.code}>`;
       const row = document.createElement("div");
       row.className = "wt-kv-row dt-row";
 
       const lbl = document.createElement("div");
       lbl.className = "wt-kv-label";
-      lbl.textContent = window.WT.t(s.zh, s.en);
+      lbl.textContent = window.WT.t(st.zh, st.en);
 
       const mid = document.createElement("div");
       mid.style.minWidth = "0";
       const prev = document.createElement("div");
       prev.style.fontSize = "13px";
-      prev.style.color = "var(--text)";
-      prev.textContent = formatPreview(currentSec, s.code);
-      if (s.code === "R") relPreviewEl = prev;
+      if (st.code === "R") { prev.textContent = formatRelative(sec); discordRelCell = prev; }
+      else if (st.code === "t") prev.textContent = d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+      else if (st.code === "T") prev.textContent = d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      else if (st.code === "d") prev.textContent = d.toLocaleDateString(locale);
+      else if (st.code === "D") prev.textContent = d.toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric" });
+      else if (st.code === "f") prev.textContent = d.toLocaleString(locale, { year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      else prev.textContent = d.toLocaleString(locale, { weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
       const syn = document.createElement("code");
       syn.className = "mono";
@@ -129,74 +386,241 @@
       btn.className = "btn btn-ghost btn-sm";
       btn.textContent = window.WT.t("复制", "Copy");
       btn.addEventListener("click", () => window.WT.copyText(codeStr, btn));
-
       row.append(lbl, mid, btn);
-      rowsList.appendChild(row);
+      rowsListEl.appendChild(row);
     });
   }
 
-  function setFromUnix(sec) {
-    const clean = Math.trunc(sec);
-    unixInput.value = String(clean);
-    localInput.value = toDatetimeLocalValue(clean);
-    render(clean);
+  function renderOutputs(syncSource) {
+    const tz = tzSelectEl.value || localTz;
+    const sec = Math.floor(activeMs / 1000);
+    const targetStr = formatTzIsoLike(activeMs, tz);
+    const targetOff = formatTzOffsetLabel(activeMs, tz);
+    const localStr = formatTzIsoLike(activeMs, localTz);
+    const localOff = formatTzOffsetLabel(activeMs, localTz);
+
+    if (syncSource !== "unix") unixInputEl.value = String(sec);
+    if (syncSource !== "human") humanInputEl.value = targetStr;
+    if (syncSource !== "picker") localPickerEl.value = localStr.replace(" ", "T");
+
+    document.getElementById("dt-lbl-target").textContent = tz.split("/").pop().replace(/_/g, " ");
+    document.getElementById("dt-human-lbl").textContent = `${window.WT.t("目标时区时间", "Date & Time")} (${targetOff})`;
+    document.getElementById("dt-out-target").textContent = `${targetStr} (${targetOff})`;
+    document.getElementById("dt-out-local").textContent = `${localStr} (${localOff})`;
+    document.getElementById("dt-out-utc").textContent = new Date(activeMs).toUTCString();
+    document.getElementById("dt-out-sec").textContent = String(sec);
+    document.getElementById("dt-out-ms").textContent = String(activeMs);
+    document.getElementById("dt-out-iso").textContent = new Date(activeMs).toISOString();
+
+    relCellOut = document.getElementById("dt-out-rel");
+    relCellOut.textContent = formatRelative(sec);
+
+    const oidHex = Math.max(0, sec).toString(16).padStart(8, "0") + "0000000000000000";
+    document.getElementById("dt-out-oid").textContent = oidHex;
+    document.getElementById("dt-out-excel").textContent = (activeMs / 86400000 + 25569).toFixed(6);
+
+    renderDiscordRows(sec);
   }
 
-  localInput.addEventListener("input", () => {
-    const ms = new Date(localInput.value).getTime();
-    if (Number.isFinite(ms)) {
-      const sec = Math.floor(ms / 1000);
-      unixInput.value = String(sec);
-      render(sec);
+  unixInputEl.addEventListener("input", () => {
+    const parsed = parseFlexibleInput(unixInputEl.value, unitModeEl.value, tzSelectEl.value || localTz);
+    if (!parsed) {
+      unitHintEl.className = "badge badge-warn";
+      unitHintEl.textContent = window.WT.t("等待有效输入", "Invalid format");
+      return;
+    }
+    activeMs = parsed.ms;
+    unitHintEl.className = "badge badge-muted";
+    unitHintEl.textContent = parsed.kind;
+    renderOutputs("unix");
+  });
+
+  unitModeEl.addEventListener("change", () => {
+    const parsed = parseFlexibleInput(unixInputEl.value, unitModeEl.value, tzSelectEl.value || localTz);
+    if (parsed) {
+      activeMs = parsed.ms;
+      unitHintEl.textContent = parsed.kind;
+      renderOutputs("unix");
     }
   });
 
-  unixInput.addEventListener("input", () => {
-    const raw = Number(unixInput.value);
-    if (!Number.isFinite(raw)) return;
-    if (Math.abs(raw) >= 1e11) {
-      const sec = Math.floor(raw / 1000);
-      unixInput.value = String(sec);
-      localInput.value = toDatetimeLocalValue(sec);
-      render(sec);
-      window.WT.toast(window.WT.t("已自动将 13 位毫秒时间戳转为秒级", "Converted 13-digit ms timestamp to seconds"));
-      return;
+  humanInputEl.addEventListener("input", () => {
+    const parsed = parseFlexibleInput(humanInputEl.value, "auto", tzSelectEl.value || localTz);
+    if (!parsed) return;
+    activeMs = parsed.ms;
+    unitHintEl.className = "badge badge-muted";
+    unitHintEl.textContent = parsed.kind;
+    renderOutputs("human");
+  });
+
+  localPickerEl.addEventListener("input", () => {
+    const ms = new Date(localPickerEl.value).getTime();
+    if (Number.isFinite(ms)) {
+      activeMs = ms;
+      unitHintEl.textContent = localTz;
+      renderOutputs("picker");
     }
-    const clean = Math.trunc(raw);
-    localInput.value = toDatetimeLocalValue(clean);
-    render(clean);
+  });
+
+  tzFilterEl.addEventListener("input", () => populateTimezones(tzFilterEl.value));
+  tzSelectEl.addEventListener("change", () => {
+    renderOutputs("tz");
+  });
+
+  document.getElementById("dt-fill-now").addEventListener("click", () => {
+    activeMs = Date.now();
+    unitHintEl.textContent = window.WT.t("此刻", "Now");
+    renderOutputs("preset");
   });
 
   document.querySelectorAll("[data-offset]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const off = Number(btn.getAttribute("data-offset")) || 0;
-      setFromUnix(Math.floor(Date.now() / 1000) + off);
+      activeMs = Math.floor(Date.now() / 1000) * 1000 + (Number(btn.getAttribute("data-offset")) || 0) * 1000;
+      unitHintEl.textContent = btn.textContent;
+      renderOutputs("preset");
     });
   });
 
   document.querySelectorAll("[data-preset]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const kind = btn.getAttribute("data-preset");
-      const now = new Date();
+      const tz = tzSelectEl.value || localTz;
+      const now = Date.now();
       if (kind === "now") {
-        setFromUnix(Math.floor(now.getTime() / 1000));
-      } else if (kind === "tonight") {
-        const evening = new Date(now);
-        evening.setHours(20, 0, 0, 0);
-        if (evening.getTime() <= now.getTime()) evening.setDate(evening.getDate() + 1);
-        setFromUnix(Math.floor(evening.getTime() / 1000));
+        activeMs = Math.floor(now / 1000) * 1000;
+      } else {
+        const p = getTzParts(now, tz);
+        const hr = kind === "today0" ? 0 : 20;
+        let ms = zonedDateTimeToMs(Number(p.year), Number(p.month), Number(p.day), hr, 0, 0, tz);
+        if (kind === "tonight" && ms <= now) ms += 86400 * 1000;
+        activeMs = ms;
       }
+      unitHintEl.textContent = btn.textContent;
+      renderOutputs("preset");
     });
   });
 
+  document.querySelectorAll(".dt-cp").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const el = document.getElementById(btn.getAttribute("data-target"));
+      if (el) window.WT.copyText(el.textContent, btn);
+    });
+  });
+  document.getElementById("dt-copy-reltag").addEventListener("click", function () {
+    window.WT.copyText(`<t:${Math.floor(activeMs / 1000)}:R>`, this);
+  });
   document.getElementById("dt-copy-combo").addEventListener("click", function () {
-    window.WT.copyText(`<t:${currentSec}:F> (<t:${currentSec}:R>)`, this);
+    const sec = Math.floor(activeMs / 1000);
+    window.WT.copyText(`<t:${sec}:F> (<t:${sec}:R>)`, this);
+  });
+
+  // Seconds duration helper
+  const durInEl = document.getElementById("dt-dur-sec");
+  const durOutEl = document.getElementById("dt-dur-out");
+  function updateDuration() {
+    let rem = Math.max(0, Math.trunc(Math.abs(Number(durInEl.value) || 0)));
+    const days = Math.floor(rem / 86400); rem %= 86400;
+    const hrs = Math.floor(rem / 3600); rem %= 3600;
+    const mins = Math.floor(rem / 60); const secs = rem % 60;
+    durOutEl.textContent = `${days}d ${hrs}h ${mins}m ${secs}s`;
+  }
+  durInEl.addEventListener("input", updateDuration);
+  updateDuration();
+
+  // Mode Tabs
+  const panes = {
+    single: [document.getElementById("dt-pane-single"), document.getElementById("dt-tab-single")],
+    batch: [document.getElementById("dt-pane-batch"), document.getElementById("dt-tab-batch")],
+    discord: [document.getElementById("dt-pane-discord"), document.getElementById("dt-tab-discord")]
+  };
+  Object.entries(panes).forEach(([name, [, tabBtn]]) => {
+    tabBtn.addEventListener("click", () => {
+      Object.entries(panes).forEach(([k, [p, b]]) => {
+        p.style.display = k === name ? "flex" : "none";
+        b.className = k === name ? "wt-seg-btn active" : "wt-seg-btn";
+      });
+    });
+  });
+
+  // Batch Converter (tool.lu / epochconverter)
+  const batchInEl = document.getElementById("dt-batch-in");
+  const batchDirEl = document.getElementById("dt-batch-dir");
+  const batchOutEl = document.getElementById("dt-batch-out");
+  let lastBatchResults = [];
+
+  function runBatch() {
+    const tz = tzSelectEl.value || localTz;
+    const dir = batchDirEl.value;
+    const lines = batchInEl.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 500);
+    batchOutEl.innerHTML = "";
+    lastBatchResults = [];
+    batchOutEl.style.display = lines.length ? "flex" : "none";
+
+    lines.forEach((line) => {
+      const isNum = /^-?\d+(\.\d+)?$/.test(line) || /^[0-9a-f]{24}$/i.test(line);
+      let outText = "";
+      let ok = true;
+      if (dir === "date2ts" || (dir === "auto" && !isNum)) {
+        const parsed = parseFlexibleInput(line, "auto", tz);
+        if (parsed) outText = String(Math.floor(parsed.ms / 1000));
+        else { ok = false; outText = window.WT.t("无法解析", "Invalid"); }
+      } else {
+        const parsed = parseFlexibleInput(line, "auto", tz);
+        if (parsed) outText = formatTzIsoLike(parsed.ms, tz);
+        else { ok = false; outText = window.WT.t("无法解析", "Invalid"); }
+      }
+      lastBatchResults.push({ input: line, output: outText, ok });
+
+      const row = document.createElement("div");
+      row.className = "wt-kv-row";
+      const lbl = document.createElement("span");
+      lbl.className = "wt-kv-label mono";
+      lbl.style.overflow = "hidden";
+      lbl.style.textOverflow = "ellipsis";
+      lbl.textContent = line;
+
+      const val = document.createElement("span");
+      val.className = "wt-kv-val";
+      if (!ok) val.style.color = "var(--danger-text)";
+      val.textContent = outText;
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-ghost btn-sm";
+      btn.textContent = window.WT.t("复制", "Copy");
+      btn.addEventListener("click", () => window.WT.copyText(outText, btn));
+      row.append(lbl, val, btn);
+      batchOutEl.appendChild(row);
+    });
+  }
+
+  document.getElementById("dt-batch-run").addEventListener("click", runBatch);
+  document.getElementById("dt-batch-copy-col").addEventListener("click", function () {
+    if (!lastBatchResults.length) runBatch();
+    window.WT.copyText(lastBatchResults.map((r) => r.output).join("\n"), this);
+  });
+  document.getElementById("dt-batch-csv").addEventListener("click", () => {
+    if (!lastBatchResults.length) runBatch();
+    const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
+    const csv = ["input,output", ...lastBatchResults.map((r) => `${esc(r.input)},${esc(r.output)}`)].join("\n");
+    const url = URL.createObjectURL(new Blob([csv + "\n"], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "timestamps.csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
   setInterval(() => {
-    if (relPreviewEl) relPreviewEl.textContent = formatRelative(currentSec);
+    const sec = Math.floor(activeMs / 1000);
+    if (relCellOut) relCellOut.textContent = formatRelative(sec);
+    if (discordRelCell) discordRelCell.textContent = formatRelative(sec);
   }, 5000);
 
-  setFromUnix(currentSec);
+  window.WT.refreshI18n();
+  unitHintEl.textContent = localTz;
+  renderOutputs("init");
 })();
 </script>

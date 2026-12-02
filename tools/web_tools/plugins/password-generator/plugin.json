@@ -2,33 +2,33 @@
   "slug": "password-generator",
   "title": "强密码与随机密钥",
   "title_en": "Password & Token Generator",
-  "summary": "纯本地密码学安全随机生成高强度密码与 API 密钥，支持自定义字符集与长度",
-  "summary_en": "Generate cryptographically secure random passwords and tokens locally in your browser.",
+  "summary": "生成高强度随机密码与 API 密钥，支持长度调节、易混字符排除与批量生成",
+  "summary_en": "Generate strong random passwords and API tokens with custom length, ambiguity exclusion, and batch output.",
   "category": "账号安全",
   "category_en": "Account Security",
   "icon": "🔑",
   "group": "账号配置与安全",
   "group_en": "Account Setup & Security",
   "related_slugs": ["2fa-totp", "uuid-generator", "hash-text"],
-  "tags": ["密码生成", "随机密钥", "零上传"],
-  "tags_en": ["Password", "Token", "Crypto"],
+  "tags": ["密码生成", "随机密钥"],
+  "tags_en": ["Password", "Token"],
   "compliance_zone": "compliant",
   "default_enabled": true,
-  "order": 18,
-  "badge": "离线可用",
-  "badge_en": "Offline Ready",
+  "order": 16,
+  "badge": "密码生成",
+  "badge_en": "Crypto Random",
   "seo": {
-    "title": "强密码与随机密钥在线生成器 · 纯浏览器加密随机",
-    "title_en": "Strong Random Password & Token Generator (Client-Side)",
-    "description": "使用浏览器 crypto.getRandomValues 生成高强度随机密码，不经网络传输。",
-    "description_en": "Generate strong random passwords and API tokens securely using window.crypto.getRandomValues.",
+    "title": "强密码与随机密钥在线生成器 · 支持批量与排除易混字符",
+    "title_en": "Strong Random Password & API Token Generator Online",
+    "description": "使用密码学安全随机数生成高强度随机密码，自由组合大小写字母、数字与符号并支持排除 0OoIl1 易混字符。",
+    "description_en": "Generate strong random passwords and API tokens with customizable character sets, ambiguous character exclusion, and batch generation.",
     "keywords": ["password generator", "token generator", "随机密码生成器", "强密码生成"],
     "faq": [
       {
-        "q": "生成的密码会上传或被记录吗？",
-        "q_en": "Are generated passwords ever logged or sent online?",
-        "a": "完全不会。密码完全在您本地浏览器内存通过密码学安全伪随机数生成器 crypto.getRandomValues 产生，关闭页面即销毁。",
-        "a_en": "Never. Passwords are generated strictly in browser memory via window.crypto.getRandomValues and vanish once the tab closes."
+        "q": "密码位数与熵值（bits）设多少比较合理？",
+        "q_en": "What password length and bit entropy is recommended?",
+        "a": "日常网站账号建议至少 16 位（含字母、数字与符号，熵值超过 80 bits）；服务器 API Token 或数据库密钥建议使用 24~32 位以上，人工手输场景建议勾选“排除 0OoIl1”。",
+        "a_en": "Use at least 16 mixed characters (80+ bits of entropy) for logins and 24-32+ characters for API keys. Enable 'Exclude Ambiguous' when typing codes manually."
       }
     ]
   }

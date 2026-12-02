@@ -5,56 +5,73 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{ page_title }} · 内部工作台</title>
   <style>
-    :root { --bg:#f4f5f7; --card:#fff; --text:#111827; --muted:#6b7280; --border:#e5e7eb; --accent:#0f766e; --danger:#b91c1c; --warn:#b45309; --ok:#15803d; }
+    :root { --bg:#f4f5f7; --card:#fff; --text:#111827; --muted:#6b7280; --border:#e5e7eb; --accent:#0f766e; --blue:#1d4ed8; --danger:#b91c1c; --warn:#b45309; --ok:#15803d; }
     * { box-sizing: border-box; }
     body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); font-size:14px; }
     a { color:var(--accent); text-decoration:none; }
-    .topbar { background:#111827; color:#fff; padding:10px 20px; display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; }
-    .brand { font-weight:700; font-size:15px; display:flex; align-items:center; gap:10px; }
+    .topbar { background:#111827; color:#fff; padding:10px 20px; display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; }
+    .brand { font-weight:700; font-size:15px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
     .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; background:#e5e7eb; color:#374151; }
     .badge-ok { background:#dcfce7; color:var(--ok); }
+    .badge-info { background:#dbeafe; color:var(--blue); }
     .badge-warn { background:#fef3c7; color:var(--warn); }
     .badge-err { background:#fee2e2; color:var(--danger); }
     .badge-dark { background:#374151; color:#f9fafb; }
-    .nav { display:flex; gap:8px; flex-wrap:wrap; }
-    .nav a { color:#d1d5db; padding:6px 12px; border-radius:8px; font-size:13px; font-weight:500; }
+    .nav { display:flex; gap:6px; flex-wrap:wrap; }
+    .nav a { color:#d1d5db; padding:6px 11px; border-radius:8px; font-size:13px; font-weight:500; }
     .nav a.active, .nav a:hover { background:#1f2937; color:#fff; }
-    .wrap { max-width:1320px; margin:0 auto; padding:18px 20px 40px; }
+    .wrap { max-width:1360px; margin:0 auto; padding:18px 20px 44px; }
     .panel { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:16px; }
-    .btn { border:1px solid var(--border); background:#fff; color:var(--text); padding:6px 12px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600; }
+    .btn { display:inline-flex; align-items:center; gap:4px; border:1px solid var(--border); background:#fff; color:var(--text); padding:6px 12px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600; }
     .btn-primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+    .btn-danger { background:#fff; color:var(--danger); border-color:#fecaca; }
     .btn-sm { padding:4px 9px; font-size:12px; }
     .btn:disabled { opacity:.6; cursor:not-allowed; }
-    .filters { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    .filters { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
     .filters input, .filters select { height:34px; padding:0 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; background:#fff; }
+    .pills { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
+    .pill { display:inline-flex; align-items:center; gap:4px; padding:4px 10px; border-radius:999px; border:1px solid var(--border); background:#f9fafb; color:#374151; font-size:12px; font-weight:500; }
+    .pill.active { background:var(--accent); color:#fff; border-color:var(--accent); }
     table { width:100%; border-collapse:collapse; font-size:13px; }
     th, td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
     th { color:var(--muted); font-weight:600; background:#f9fafb; }
     .mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; }
     .muted { color:var(--muted); font-size:12px; }
-    .grid-4 { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:12px; margin-bottom:16px; }
+    .grid-4 { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin-bottom:16px; }
     .stat-box { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px 16px; }
-    .stat-num { font-size:24px; font-weight:700; margin-top:4px; }
+    .stat-num { font-size:22px; font-weight:700; margin-top:4px; }
     .pager { display:flex; gap:8px; align-items:center; margin-top:14px; }
+    /* 上架与编辑独立前台库弹窗 */
+    .sf-backdrop { display:none; position:fixed; inset:0; background:rgba(17,24,39,.55); z-index:999; align-items:center; justify-content:center; padding:16px; }
+    .sf-backdrop.open { display:flex; }
+    .sf-modal { background:#fff; width:100%; max-width:680px; max-height:92vh; overflow-y:auto; border-radius:14px; padding:20px; box-shadow:0 20px 45px rgba(0,0,0,.22); }
+    .sf-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+    @media (max-width:640px) { .sf-grid { grid-template-columns:1fr; } }
+    .sf-field { display:flex; flex-direction:column; gap:4px; margin-bottom:10px; }
+    .sf-field label { font-size:12px; font-weight:600; color:#374151; }
+    .sf-field input, .sf-field select, .sf-field textarea { width:100%; padding:7px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; font-family:inherit; }
+    .sf-field textarea { min-height:92px; resize:vertical; }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <span>{{ site_title }} · 内部工作台 (仅本机)</span>
-      <span class="badge badge-dark">发布模式: {{ publish_mode }}</span>
+      <span class="badge badge-dark">{{ publish_mode }}</span>
+      <a href="{{ cfg.storefront_base_url }}" target="_blank" rel="noopener" style="color:#99f6e4;font-size:12px;font-weight:500;">打开前台店铺 ↗</a>
     </div>
     <nav class="nav">
-      <a href="/" class="{% if active_tab == 'offers' %}active{% endif %}">上游选品比价</a>
-      <a href="/listings" class="{% if active_tab == 'listings' %}active{% endif %}">自营与佣金巡检</a>
-      <a href="/alerts" class="{% if active_tab == 'alerts' %}active{% endif %}">涨跌与缺货告警</a>
-      <a href="/stats" class="{% if active_tab == 'stats' %}active{% endif %}">健康与点击统计</a>
+      <a href="/" class="{% if active_tab == 'offers' %}active{% endif %}">1. 清洗选品台</a>
+      <a href="/storefront" class="{% if active_tab == 'storefront' %}active{% endif %}">2. 前台独立商品库</a>
+      <a href="/listings" class="{% if active_tab == 'listings' %}active{% endif %}">3. 规则与佣金巡检</a>
+      <a href="/alerts" class="{% if active_tab == 'alerts' %}active{% endif %}">4. 涨跌与缺货告警</a>
+      <a href="/stats" class="{% if active_tab == 'stats' %}active{% endif %}">5. 健康与点击统计</a>
     </nav>
     <div style="display:flex; align-items:center; gap:8px;">
       <span id="refresh-status-text" class="muted" style="color:#d1d5db;">
         {% if refresh_state.running %}后台刷新中...{% elif refresh_state.finished_at %}上次刷新: {{ refresh_state.finished_at }}{% else %}待命{% endif %}
       </span>
-      <button id="btn-refresh" class="btn btn-primary btn-sm" onclick="triggerRefresh()" {% if refresh_state.running %}disabled{% endif %}>立即拉取并同步</button>
+      <button id="btn-refresh" class="btn btn-primary btn-sm" onclick="triggerRefresh()" {% if refresh_state.running %}disabled{% endif %}>立即拉取供货源</button>
     </div>
   </header>
   <main class="wrap">
@@ -63,7 +80,175 @@
     {% endif %}
     {% block content %}{% endblock %}
   </main>
+
+  <div id="sf-backdrop" class="sf-backdrop" onclick="if(event.target===this) closeStorefrontModal()">
+    <div class="sf-modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 id="sf-modal-title" style="margin:0;">上架 / 编辑前台独立商品库</h3>
+        <button type="button" class="btn btn-sm" onclick="closeStorefrontModal()">关闭</button>
+      </div>
+      <div id="sf-cost-box" style="display:none;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;padding:8px 10px;border-radius:8px;font-size:12px;margin-bottom:12px;"></div>
+      <form id="sf-form" onsubmit="return submitStorefrontForm(event)">
+        <div class="sf-grid">
+          <div class="sf-field">
+            <label>商品名称（展示给买家）*</label>
+            <input id="sf-title" required maxlength="140" placeholder="如：ChatGPT Plus 官方直充月卡（质保30天）">
+          </div>
+          <div class="sf-field">
+            <label>前台 URL 路径标识 (slug)*</label>
+            <input id="sf-slug" required maxlength="64" class="mono" placeholder="如：chatgpt-plus-official-1m">
+          </div>
+        </div>
+        <div class="sf-grid">
+          <div class="sf-field">
+            <label>前台展示分类</label>
+            <input id="sf-category" list="sf-cat-suggestions" placeholder="AI 订阅">
+            <datalist id="sf-cat-suggestions">
+              <option value="AI 订阅"></option>
+              <option value="流媒体会员"></option>
+              <option value="正版软件"></option>
+              <option value="账号服务"></option>
+              <option value="游戏与礼品卡"></option>
+              <option value="数字权益"></option>
+              <option value="其他虚拟品"></option>
+            </datalist>
+          </div>
+          <div class="sf-field">
+            <label>变现跳转类型</label>
+            <select id="sf-route-type">
+              <option value="markup">自营 / 链动小铺加价（前台隐藏进货渠道）</option>
+              <option value="cps">CPS 佣金推广（直跳第三方/联盟官网）</option>
+              <option value="direct">普通官方直跳</option>
+            </select>
+          </div>
+        </div>
+        <div class="sf-grid">
+          <div class="sf-field">
+            <label>你的前台售价 + 币种 *</label>
+            <div style="display:flex;gap:6px;">
+              <input id="sf-sell-price" type="number" step="0.01" min="0" required style="flex:2;">
+              <input id="sf-currency" value="CNY" maxlength="8" class="mono" style="flex:1;">
+            </div>
+          </div>
+          <div class="sf-field">
+            <label>划线原价（可选，如 ¥168）</label>
+            <input id="sf-original-price" maxlength="32" placeholder="可留空">
+          </div>
+        </div>
+        <div class="sf-field">
+          <label>买家点「购买/前往查看」的跳转链接 *（链动小铺商品链接 或 CPS 推广链接）</label>
+          <input id="sf-url" type="url" placeholder="https://你的链动小铺或CPS链接（若只想先存草稿可先留空并取消下方立即公开勾选）">
+        </div>
+        <div class="sf-grid">
+          <div class="sf-field">
+            <label>缩略图图片地址（可选，留空自动用渐变字标封面）</label>
+            <input id="sf-cover" placeholder="https://... 或 /static/...">
+          </div>
+          <div class="sf-field">
+            <label>卡片短标签（逗号分隔，最多 3 个）</label>
+            <input id="sf-tags" placeholder="官方直充, 自动发卡">
+          </div>
+        </div>
+        <div class="sf-field">
+          <label>一句话卖点摘要</label>
+          <input id="sf-summary" maxlength="160" placeholder="简明说明规格、交付与质保...">
+        </div>
+        <div class="sf-field">
+          <label>商品详情页正文（支持 Markdown，勿在公开正文透露进货底价）</label>
+          <textarea id="sf-content"></textarea>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:6px;">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;cursor:pointer;">
+            <input id="sf-enabled" type="checkbox" checked style="width:auto;"> 立即在前台店铺公开展示
+          </label>
+          <button id="sf-submit-btn" type="submit" class="btn btn-primary">确认保存到前台数据库</button>
+        </div>
+        <div id="sf-result" style="margin-top:10px;font-size:13px;"></div>
+      </form>
+    </div>
+  </div>
+
   <script>
+    function openStorefrontModal(data) {
+      const d = data || {};
+      document.getElementById('sf-modal-title').textContent = d._edit ? ('编辑前台商品 · ' + (d.slug || '')) : '上架到前台独立商品库';
+      const costBox = document.getElementById('sf-cost-box');
+      if (d.cost_note) {
+        costBox.textContent = '🔒 内部采购参考（不写入公开页）：' + d.cost_note;
+        costBox.style.display = 'block';
+      } else {
+        costBox.style.display = 'none';
+      }
+      document.getElementById('sf-title').value = d.title || '';
+      document.getElementById('sf-slug').value = d.slug || '';
+      document.getElementById('sf-category').value = d.category || 'AI 订阅';
+      document.getElementById('sf-route-type').value = d.route_type || 'markup';
+      document.getElementById('sf-sell-price').value = (d.sell_price !== undefined && d.sell_price !== null) ? d.sell_price : '';
+      document.getElementById('sf-currency').value = d.currency || 'CNY';
+      document.getElementById('sf-original-price').value = d.original_price || '';
+      document.getElementById('sf-url').value = d.url || '';
+      document.getElementById('sf-cover').value = d.cover || '';
+      document.getElementById('sf-tags').value = d.tags || '';
+      document.getElementById('sf-summary').value = d.summary || '';
+      document.getElementById('sf-content').value = d.content || '';
+      document.getElementById('sf-enabled').checked = (d.enabled !== undefined) ? !!d.enabled : true;
+      document.getElementById('sf-result').innerHTML = '';
+      document.getElementById('sf-backdrop').classList.add('open');
+    }
+
+    function closeStorefrontModal() {
+      document.getElementById('sf-backdrop').classList.remove('open');
+    }
+
+    async function submitStorefrontForm(ev) {
+      ev.preventDefault();
+      const btn = document.getElementById('sf-submit-btn');
+      const resBox = document.getElementById('sf-result');
+      btn.disabled = true;
+      resBox.style.color = '#374151';
+      resBox.textContent = '正在写入 MongoDB 前台商品库...';
+      const payload = {
+        slug: document.getElementById('sf-slug').value,
+        title: document.getElementById('sf-title').value,
+        category: document.getElementById('sf-category').value,
+        route_type: document.getElementById('sf-route-type').value,
+        sell_price: document.getElementById('sf-sell-price').value,
+        currency: document.getElementById('sf-currency').value,
+        original_price: document.getElementById('sf-original-price').value,
+        url: document.getElementById('sf-url').value,
+        cover: document.getElementById('sf-cover').value,
+        tags: document.getElementById('sf-tags').value,
+        summary: document.getElementById('sf-summary').value,
+        content: document.getElementById('sf-content').value,
+        enabled: document.getElementById('sf-enabled').checked,
+      };
+      try {
+        const resp = await fetch('/api/storefront/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          resBox.style.color = '#b91c1c';
+          resBox.textContent = '❌ ' + (data.error || '保存失败');
+          btn.disabled = false;
+          return false;
+        }
+        resBox.style.color = '#15803d';
+        resBox.innerHTML = '✅ ' + data.message + ' · <a href="' + data.public_url + '" target="_blank" rel="noopener">去前台查看详情页 ↗</a> · <a href="/storefront">前往独立商品库管理 →</a>';
+        if (window.location.pathname === '/storefront') {
+          setTimeout(() => window.location.reload(), 650);
+        }
+      } catch (e) {
+        resBox.style.color = '#b91c1c';
+        resBox.textContent = '请求异常：' + e;
+      } finally {
+        btn.disabled = false;
+      }
+      return false;
+    }
+
     async function triggerRefresh() {
       const btn = document.getElementById('btn-refresh');
       const txt = document.getElementById('refresh-status-text');

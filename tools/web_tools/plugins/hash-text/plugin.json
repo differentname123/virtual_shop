@@ -14,21 +14,21 @@
   "tags_en": ["MD5", "SHA256", "SHA512", "Hash"],
   "compliance_zone": "compliant",
   "default_enabled": true,
-  "order": 62,
-  "badge": "离线计算",
-  "badge_en": "Offline Ready",
+  "order": 22,
+  "badge": "多算法校验",
+  "badge_en": "Hash & Verify",
   "seo": {
-    "title": "在线文本 Hash 摘要计算器 (MD5 / SHA1 / SHA256 / SHA512)",
-    "title_en": "Online Hash Calculator (MD5, SHA-1, SHA-256, SHA-512)",
-    "description": "纯浏览器本地实时计算文本 MD5、SHA-1、SHA-256 与 SHA-512 哈希值，支持 UTF-8 与离线环境。",
-    "description_en": "Calculate MD5, SHA-1, SHA-256, and SHA-512 digests locally for any UTF-8 string.",
+    "title": "在线文本与文件 Hash 校验器 (MD5 / SHA1 / SHA256 / SHA512)",
+    "title_en": "Online Hash Calculator & Verifier (MD5, SHA-1, SHA-256, SHA-512)",
+    "description": "实时计算文本与文件的 MD5、SHA-1、SHA-256、SHA-512 摘要，支持 hex/HEX/Base64 格式与预期校验码自动比对。",
+    "description_en": "Calculate MD5, SHA-1, SHA-256, and SHA-512 digests in hex or Base64 with file hashing and checksum comparison.",
     "keywords": ["hash text", "sha256 generator", "md5 在线加密", "sha256 计算"],
     "faq": [
       {
-        "q": "非 HTTPS 的内网 HTTP 地址也能计算 SHA-256 吗？",
-        "q_en": "Does this still work on plain HTTP without WebCrypto?",
-        "a": "支持。工具内置了纯 JS 摘要计算实现，即使在未启用 HTTPS 的局域网 HTTP 环境下也能得出完全标准的结果。",
-        "a_en": "Yes. Built-in pure-JS MD5/SHA fallback routines ensure identical standard digests even on plain HTTP origins."
+        "q": "如何快速核对下载的安装包或文件哈希值？",
+        "q_en": "How do I verify a downloaded file checksum?",
+        "a": "展开下方“校验与本地文件计算”选择要核验的文件，再贴入官方公布的 MD5 或 SHA-256 校验串，即可自动比对一致与否。",
+        "a_en": "Open 'Verify Expected Hash or Hash File', select the file, and paste the expected MD5/SHA-256 string to check for an exact match."
       }
     ]
   }

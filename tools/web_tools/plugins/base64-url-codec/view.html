@@ -13,14 +13,22 @@
     <button type="button" class="btn btn-ghost btn-sm" id="cod-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
   </div>
 
+  <div class="btn-row">
+    <label id="cod-urlsafe-wrap" class="pill-check"><input type="checkbox" id="cod-urlsafe"> <span data-i18n-zh="URL-Safe (-_ 无 =)" data-i18n-en="URL-Safe (-_ no =)"></span></label>
+    <div id="cod-urlscope-wrap" class="wt-seg" style="display:none;">
+      <button type="button" class="wt-seg-btn active" data-urlscope="component" data-i18n-zh="参数值 (encodeURIComponent)" data-i18n-en="Component (encodeURIComponent)"></button>
+      <button type="button" class="wt-seg-btn" data-urlscope="uri" data-i18n-zh="保留网址结构 (encodeURI)" data-i18n-en="Full URI (encodeURI)"></button>
+    </div>
+  </div>
+
   <div class="field-group">
     <label class="field-label" for="cod-in" data-i18n-zh="输入内容" data-i18n-en="Input"></label>
     <textarea
       id="cod-in"
       class="input-textarea"
       rows="4"
-      data-ph-zh="输入待编码或解码的字符串（完整支持中文与 Emoji）..."
-      data-ph-en="Type or paste string to encode or decode (UTF-8 supported)..."
+      data-ph-zh="输入待编解码字符串（支持 UTF-8 中文/Emoji 及 data:image 图片预览）..."
+      data-ph-en="Enter string to encode or decode (UTF-8 & data:image preview supported)..."
     ></textarea>
   </div>
 
@@ -36,6 +44,14 @@
     </div>
     <textarea id="cod-out" class="input-textarea" rows="4" readonly></textarea>
   </div>
+
+  <div id="cod-img-box" class="wt-hero-output" style="display:none;">
+    <div class="card-head">
+      <span class="field-label" data-i18n-zh="检测到 DataURI 图片预览" data-i18n-en="Detected DataURI Image Preview"></span>
+      <a id="cod-img-dl" class="btn btn-ghost btn-sm" download="decoded-image.png" href="#" data-i18n-zh="⬇ 下载图片" data-i18n-en="⬇ Download Image"></a>
+    </div>
+    <img id="cod-img-prev" alt="Decoded image" style="max-width:100%;max-height:200px;border-radius:8px;border:1px solid var(--border);align-self:flex-start;">
+  </div>
 </div>
 
 <script>
@@ -43,18 +59,30 @@
   const inEl = document.getElementById("cod-in");
   const outEl = document.getElementById("cod-out");
   const errEl = document.getElementById("cod-err");
+  const urlSafeEl = document.getElementById("cod-urlsafe");
+  const urlSafeWrap = document.getElementById("cod-urlsafe-wrap");
+  const urlScopeWrap = document.getElementById("cod-urlscope-wrap");
+  const imgBox = document.getElementById("cod-img-box");
+  const imgPrev = document.getElementById("cod-img-prev");
+  const imgDl = document.getElementById("cod-img-dl");
+
   let codecMode = "b64";
   let direction = "enc";
+  let urlScope = "component";
 
   function encodeBase64Utf8(str) {
     const bytes = new TextEncoder().encode(str);
     let bin = "";
     for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
+    let b64 = btoa(bin);
+    if (urlSafeEl.checked) b64 = b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return b64;
   }
 
   function decodeBase64Utf8(b64) {
-    let norm = String(b64).trim().replace(/-/g, "+").replace(/_/g, "/").replace(/\s+/g, "");
+    const trimmed = String(b64).trim();
+    const body = trimmed.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
+    let norm = body.replace(/-/g, "+").replace(/_/g, "/").replace(/\s+/g, "");
     while (norm.length % 4) norm += "=";
     const bin = atob(norm);
     const bytes = new Uint8Array(bin.length);
@@ -62,9 +90,23 @@
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   }
 
+  function updateImagePreview(candidate) {
+    const m = String(candidate || "").trim().match(/^data:(image\/(png|jpeg|jpg|webp|gif));base64,[A-Za-z0-9+/=]+$/i);
+    if (m) {
+      imgPrev.src = candidate.trim();
+      imgDl.href = candidate.trim();
+      imgDl.download = `decoded.${m[2].toLowerCase() === "jpeg" ? "jpg" : m[2].toLowerCase()}`;
+      imgBox.style.display = "flex";
+    } else {
+      imgBox.style.display = "none";
+      imgPrev.removeAttribute("src");
+    }
+  }
+
   function convert() {
     const raw = inEl.value;
     errEl.style.display = "none";
+    updateImagePreview(raw);
     if (!raw) {
       outEl.value = "";
       return;
@@ -73,11 +115,16 @@
       if (codecMode === "b64") {
         outEl.value = direction === "enc" ? encodeBase64Utf8(raw) : decodeBase64Utf8(raw);
       } else {
-        outEl.value = direction === "enc" ? encodeURIComponent(raw) : decodeURIComponent(raw);
+        if (direction === "enc") {
+          outEl.value = urlScope === "uri" ? encodeURI(raw) : encodeURIComponent(raw);
+        } else {
+          outEl.value = urlScope === "uri" ? decodeURI(raw) : decodeURIComponent(raw);
+        }
       }
+      updateImagePreview(outEl.value || raw);
     } catch (_err) {
       outEl.value = "";
-      errEl.textContent = window.WT.t("输入格式无法按当前编码规则解码，请检查内容是否完整。", "Invalid input for the selected decoding format.");
+      errEl.textContent = window.WT.t("无法按当前格式解码，请检查输入字符是否完整合法。", "Invalid input for the selected decoding mode.");
       errEl.style.display = "inline-flex";
     }
   }
@@ -87,13 +134,24 @@
     document.getElementById("cod-mode-url").className = codecMode === "url" ? "wt-seg-btn active" : "wt-seg-btn";
     document.getElementById("cod-dir-enc").className = direction === "enc" ? "wt-seg-btn active" : "wt-seg-btn";
     document.getElementById("cod-dir-dec").className = direction === "dec" ? "wt-seg-btn active" : "wt-seg-btn";
+    urlSafeWrap.style.display = codecMode === "b64" ? "inline-flex" : "none";
+    urlScopeWrap.style.display = codecMode === "url" ? "inline-flex" : "none";
     convert();
   }
+
+  document.querySelectorAll("[data-urlscope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      urlScope = btn.getAttribute("data-urlscope");
+      document.querySelectorAll("[data-urlscope]").forEach((b) => { b.className = b === btn ? "wt-seg-btn active" : "wt-seg-btn"; });
+      convert();
+    });
+  });
 
   document.getElementById("cod-mode-b64").addEventListener("click", () => { codecMode = "b64"; updateTabs(); });
   document.getElementById("cod-mode-url").addEventListener("click", () => { codecMode = "url"; updateTabs(); });
   document.getElementById("cod-dir-enc").addEventListener("click", () => { direction = "enc"; updateTabs(); });
   document.getElementById("cod-dir-dec").addEventListener("click", () => { direction = "dec"; updateTabs(); });
+  urlSafeEl.addEventListener("change", convert);
   document.getElementById("cod-clear").addEventListener("click", () => { inEl.value = ""; convert(); });
   document.getElementById("cod-swap").addEventListener("click", () => {
     if (!outEl.value) return;
@@ -107,6 +165,6 @@
   inEl.addEventListener("input", convert);
 
   window.WT.refreshI18n();
-  convert();
+  updateTabs();
 })();
 </script>

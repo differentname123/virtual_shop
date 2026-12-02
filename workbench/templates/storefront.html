@@ -1,0 +1,189 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid-4">
+  <div class="stat-box">
+    <div class="muted">手工独立维护库 (manual_db)</div>
+    <div class="stat-num">{{ buckets.manual_enabled }} / {{ buckets.manual_total }}</div>
+    <div class="muted">在售 / 总维护数 · 后台拉取永不覆盖</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">规则自动同步商品 (self)</div>
+    <div class="stat-num">{{ buckets.self_enabled }}</div>
+    <div class="muted">来自 settings.SHOP_LISTINGS 巡检同步</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">未托管爬虫预览商品</div>
+    <div class="stat-num">{{ buckets.raw_enabled }}</div>
+    <div class="muted">
+      {% if buckets.raw_enabled > 0 %}
+      <button type="button" class="btn btn-sm btn-danger" onclick="deactivateRawItems()" style="margin-top:4px;">下线其余爬虫展示（仅留自建/精选）</button>
+      {% else %}
+      前台已保持纯净，无杂乱原始爬虫直显
+      {% endif %}
+    </div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">当前同步发布模式</div>
+    <div class="stat-num" style="font-size:18px;">{{ publish_mode }}</div>
+    <div class="muted">正式上线请在 settings.py 设 PUBLISH_MODE="monetized_only"</div>
+  </div>
+</div>
+
+<div class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+    <div>
+      <button type="button" class="btn btn-primary" onclick="openStorefrontModal({ _edit: false, route_type: 'markup', currency: 'CNY', enabled: true })">+ 新建前台独立商品</button>
+      <a class="btn btn-sm" href="/" style="margin-left:6px;">← 回去从「清洗选品台」挑选上架</a>
+    </div>
+    <div style="display:flex;gap:6px;">
+      <a class="pill {% if show_mode == 'managed' %}active{% endif %}" href="/storefront?show=managed">仅看手工独立库与规则自营 (推荐)</a>
+      <a class="pill {% if show_mode == 'all' %}active{% endif %}" href="/storefront?show=all">查看库中全部（含预览前 300 条）</a>
+    </div>
+  </div>
+
+  <div style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>商品预览 / 前台链接</th>
+          <th>分类 &amp; 变现路线</th>
+          <th>前台售价</th>
+          <th>购买 / 推广跳转目标</th>
+          <th>归属与状态</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for it in items %}
+        <tr>
+          <td style="max-width:340px;">
+            <div style="display:flex;gap:10px;align-items:flex-start;">
+              {% if it.cover %}
+              <img src="{{ it.cover }}" alt="" style="width:44px;height:44px;object-fit:cover;border-radius:8px;border:1px solid var(--border);flex-shrink:0;">
+              {% else %}
+              <div style="width:44px;height:44px;border-radius:8px;background:#ecfdf5;color:var(--accent);font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;">{{ it.title[:2] }}</div>
+              {% endif %}
+              <div>
+                <div><strong>{{ it.title }}</strong></div>
+                <div class="mono muted">
+                  <a href="{{ cfg.storefront_base_url }}/p/{{ it.slug }}" target="_blank" rel="noopener">/p/{{ it.slug }} ↗</a>
+                </div>
+                {% if it.summary %}<div class="muted">{{ it.summary[:72] }}</div>{% endif %}
+              </div>
+            </div>
+          </td>
+          <td>
+            <div><span class="badge">{{ it.category }}</span></div>
+            <div style="margin-top:4px;">
+              {% if it.route_type == 'markup' %}<span class="badge badge-ok">链动加价自营</span>
+              {% elif it.route_type == 'cps' %}<span class="badge badge-info">CPS 佣金直跳</span>
+              {% else %}<span class="badge">常规直跳</span>{% endif %}
+            </div>
+          </td>
+          <td class="mono">
+            <strong>{{ it.price }}</strong>
+            {% if it.original_price %}<div class="muted" style="text-decoration:line-through;">{{ it.original_price }}</div>{% endif %}
+          </td>
+          <td class="mono" style="max-width:260px;word-break:break-all;">
+            {% if it.url %}
+            <a href="{{ it.url }}" target="_blank" rel="noopener">{{ it.url[:60] }}{% if it.url | length > 60 %}...{% endif %}</a>
+            {% else %}
+            <span style="color:var(--danger);">未填写购买/跳转链接</span>
+            {% endif %}
+          </td>
+          <td>
+            <div>
+              {% if it.enabled %}<span class="badge badge-ok">前台在售</span>{% else %}<span class="badge badge-warn">草稿/已下架</span>{% endif %}
+            </div>
+            <div style="margin-top:4px;">
+              {% if it.source_id == 'manual_db' %}<span class="badge badge-info">独立手工库 · 受保护</span>
+              {% elif it.source_id == 'self' %}<span class="badge">规则托管 self</span>
+              {% else %}<span class="badge">{{ it.source_id }}</span>{% endif %}
+            </div>
+          </td>
+          <td style="white-space:nowrap;">
+            <button type="button" class="btn btn-sm btn-primary" data-slug="{{ it.slug }}" onclick="editStorefrontItem(this.dataset.slug)">编辑</button>
+            <button type="button" class="btn btn-sm" data-slug="{{ it.slug }}" data-next="{{ 'false' if it.enabled else 'true' }}" onclick="toggleStorefrontItem(this.dataset.slug, this.dataset.next === 'true')">
+              {% if it.enabled %}下架{% else %}上架{% endif %}
+            </button>
+            <button type="button" class="btn btn-sm btn-danger" data-slug="{{ it.slug }}" onclick="deleteStorefrontItem(this.dataset.slug)">删除</button>
+          </td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="6" class="muted" style="text-align:center;padding:28px;">
+            独立前台库暂无手工上架商品。点击上方「+ 新建前台独立商品」，或前往「1. 清洗选品台」挑选商品并一键上架即可！
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+  async function editStorefrontItem(slug) {
+    try {
+      const resp = await fetch('/api/storefront/item?slug=' + encodeURIComponent(slug));
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        alert(data.error || '读取商品失败');
+        return;
+      }
+      data.item._edit = true;
+      openStorefrontModal(data.item);
+    } catch (e) {
+      alert('读取异常: ' + e);
+    }
+  }
+
+  async function toggleStorefrontItem(slug, nextEnabled) {
+    try {
+      const resp = await fetch('/api/storefront/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slug, enabled: nextEnabled }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        alert(data.error || '操作失败');
+        return;
+      }
+      window.location.reload();
+    } catch (e) {
+      alert('请求异常: ' + e);
+    }
+  }
+
+  async function deleteStorefrontItem(slug) {
+    if (!window.confirm('确认永久删除前台商品「' + slug + '」？（不会影响上游抓取库）')) return;
+    try {
+      const resp = await fetch('/api/storefront/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slug }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        alert(data.error || '删除失败');
+        return;
+      }
+      window.location.reload();
+    } catch (e) {
+      alert('请求异常: ' + e);
+    }
+  }
+
+  async function deactivateRawItems() {
+    if (!window.confirm('将所有非手工/非规则托管的旧预览商品下架隐藏，使公开前台仅显示你自建和精选的商品，确定吗？')) return;
+    try {
+      const resp = await fetch('/api/storefront/deactivate-raw', { method: 'POST' });
+      const data = await resp.json();
+      alert(data.message || '操作完成');
+      window.location.reload();
+    } catch (e) {
+      alert('请求异常: ' + e);
+    }
+  }
+</script>
+{% endblock %}

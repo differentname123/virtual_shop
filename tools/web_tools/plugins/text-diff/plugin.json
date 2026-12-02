@@ -1,0 +1,36 @@
+{
+  "slug": "text-diff",
+  "title": "文本与 JSON 差异对比",
+  "title_en": "Text & JSON Diff",
+  "summary": "对比两段文本或配置的行级增删差异，支持 JSON 先美化排键后精确比对",
+  "summary_en": "Compare two texts line-by-line with optional JSON normalize & key-sort diffing.",
+  "category": "对比与文本",
+  "category_en": "Diff & Text",
+  "icon": "⚖️",
+  "group": "文本、链接与对比",
+  "group_en": "Text, URL & Diff",
+  "layout": "wide",
+  "related_slugs": ["json-formatter", "text-case-stats", "regex-tester"],
+  "tags": ["Diff", "文本对比", "JSON对比"],
+  "tags_en": ["Text Diff", "JSON Diff", "Compare"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 31,
+  "badge": "含JSON排键",
+  "badge_en": "Text & JSON",
+  "seo": {
+    "title": "在线文本差异对比 & JSON 结构比对工具",
+    "title_en": "Online Text Diff & Sorted JSON Comparison Tool",
+    "description": "粘贴左右两份代码、配置文件或 API JSON，自动执行行级对比标出增删行与行号，支持 JSON 先美化排序和忽略空白对比。",
+    "description_en": "Compare text files, configs, or API JSON payloads using line diff with optional JSON key sorting and whitespace ignore.",
+    "keywords": ["text diff", "json diff", "代码差异对比", "文本对比工具"],
+    "faq": [
+      {
+        "q": "两个 JSON 只是字段顺序和缩进不一样，能对比出实际数据变化吗？",
+        "q_en": "Can I diff two JSON objects with different formatting or key order?",
+        "a": "勾选顶部的“先美化并按 Key 排序 JSON”开关即可。工具会先将左右两份 JSON 递归按字母排好键名并统一 2 空格缩进，再执行行级对比。",
+        "a_en": "Yes. Enable 'Normalize & Sort JSON Keys' to recursively sort object keys and indent uniformly before diffing."
+      }
+    ]
+  }
+}

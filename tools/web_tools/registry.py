@@ -412,15 +412,15 @@ def scaffold_plugin(
         slug=cleaned,
         title=zh_title,
         title_en=en_title,
-        summary="纯前端轻量实用工具，本地处理零上传",
-        summary_en="Lightweight client-side utility running 100% locally",
+        summary="简洁快速的在线实用工具",
+        summary_en="Fast and lightweight online utility",
         category="效率工具",
         category_en="Productivity",
         icon="🧰",
         group="效率工具",
         group_en="Productivity",
-        tags=["纯本地", "免费"],
-        tags_en=["Client-Side", "Free"],
+        tags=["在线工具", "效率"],
+        tags_en=["Utility", "Productivity"],
         compliance_zone=zone,
         default_enabled=True,
         order=200,
@@ -440,7 +440,7 @@ def scaffold_plugin(
 - **高频触发场景**：填写用户何时打开、输入什么、带走什么结果。
 
 ## 3. 设计理念与不可妥协原则
-- **100% 浏览器本地处理，零数据上传**。
+- **直觉简洁、零冗余干扰**。
 - **不暴露内部运营术语与虚假默认值**。
 
 ## 4. 核心功能、算法口径与数据真源

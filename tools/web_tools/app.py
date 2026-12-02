@@ -72,10 +72,13 @@ def _build_lang_switch_urls(request: Request) -> tuple[str, str]:
 def _build_json_ld(plugin: ToolPlugin, base_url: str, lang: str) -> str:
     m = plugin.manifest
     title = (m.title_en if lang == "en" and m.title_en else m.title)
+    group_lbl = resolve_group_label(plugin, lang=lang)
     desc = (
         (m.seo.description_en if lang == "en" and m.seo.description_en else m.seo.description)
         or (m.summary_en if lang == "en" and m.summary_en else m.summary)
     )
+    page_url = f"{base_url}/t/{m.slug}" + ("?lang=en" if lang == "en" else "")
+    home_url = f"{base_url}/" + ("?lang=en" if lang == "en" else "")
     app_schema: dict[str, object] = {
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
@@ -83,10 +86,20 @@ def _build_json_ld(plugin: ToolPlugin, base_url: str, lang: str) -> str:
         "description": desc,
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": "Web",
-        "url": f"{base_url}/t/{m.slug}",
+        "inLanguage": "en" if lang == "en" else "zh-CN",
+        "url": page_url,
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
     }
-    graph: list[dict[str, object]] = [app_schema]
+    breadcrumb_schema: dict[str, object] = {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": "Tools" if lang == "en" else "首页", "item": home_url},
+            {"@type": "ListItem", "position": 2, "name": group_lbl, "item": f"{base_url}{build_tools_index_url('', '', lang, group_lbl)}"},
+            {"@type": "ListItem", "position": 3, "name": title, "item": page_url},
+        ],
+    }
+    graph: list[dict[str, object]] = [app_schema, breadcrumb_schema]
     if m.seo.faq:
         faq_entities = []
         for item in m.seo.faq:
@@ -106,7 +119,33 @@ def _build_json_ld(plugin: ToolPlugin, base_url: str, lang: str) -> str:
                 "mainEntity": faq_entities,
             }
         )
-    return json.dumps(graph if len(graph) > 1 else app_schema, ensure_ascii=False)
+    return json.dumps(graph, ensure_ascii=False)
+
+
+def _build_hub_json_ld(plugins: list[ToolPlugin], base_url: str, lang: str, site_title: str) -> str:
+    items = []
+    suffix = "?lang=en" if lang == "en" else ""
+    for idx, p in enumerate(plugins, 1):
+        m = p.manifest
+        items.append(
+            {
+                "@type": "ListItem",
+                "position": idx,
+                "name": m.title_en if lang == "en" and m.title_en else m.title,
+                "url": f"{base_url}/t/{m.slug}{suffix}",
+            }
+        )
+    return json.dumps(
+        {
+            "@context": "https://schema.org",
+            "@type": "CollectionPage",
+            "name": site_title,
+            "url": f"{base_url}/{suffix}",
+            "inLanguage": "en" if lang == "en" else "zh-CN",
+            "mainEntity": {"@type": "ItemList", "itemListElement": items},
+        },
+        ensure_ascii=False,
+    )
 
 
 def create_app(
@@ -145,6 +184,10 @@ def create_app(
         lang_url_zh, lang_url_en = _build_lang_switch_urls(request)
         nav_groups = active_registry.list_grouped_plugins(lang=lang)
         total_enabled_nav = sum(len(items) for _, items in nav_groups)
+        base_url = str(request.base_url).rstrip("/")
+        path = request.url.path or "/"
+        hreflang_zh = f"{base_url}{path}"
+        hreflang_en = f"{base_url}{path}?lang=en"
         return {
             "lang": lang,
             "site_title": site_title_en if lang == "en" else site_title_zh,
@@ -152,7 +195,10 @@ def create_app(
             "site_title_en": site_title_en,
             "active_zone": active_registry.zone,
             "store_url": active_registry.resolve_store_base_url(),
-            "current_path": request.url.path,
+            "current_path": path,
+            "canonical_url": hreflang_en if lang == "en" else hreflang_zh,
+            "hreflang_zh": hreflang_zh,
+            "hreflang_en": hreflang_en,
             "lang_url_zh": lang_url_zh,
             "lang_url_en": lang_url_en,
             "nav_groups": nav_groups,
@@ -203,15 +249,23 @@ def create_app(
         total_enabled = sum(cnt for _, cnt in group_counts)
         is_filtered = bool(selected_cat or selected_group or search_q)
 
+        base_url = str(request.base_url).rstrip("/")
+        all_enabled = active_registry.list_plugins(include_disabled=False)
         ctx = _base_ctx(request, active_lang)
         ctx.update(
             {
-                "page_title": "Free Online Utilities" if active_lang == "en" else "免费在线公用工具矩阵",
+                "page_title": "Free Online Utilities" if active_lang == "en" else "常用免费在线工具大全",
                 "meta_description": (
-                    "Zero-upload, client-side online tools for AI, developers, gaming, and digital workflows."
+                    "Free online developer and everyday tools: Unix timestamp timezone converter, 2FA authenticator, QR & WiFi code generator, Crontab parser, Regex tester, JSON formatter, Text diff, and KB image compressor."
                     if active_lang == "en"
-                    else "纯浏览器本地处理、零上传的免费公用工具合集：AI 算账、2FA 取码、游戏灵敏度、本地压缩与开发辅助。"
+                    else "精选高频免费在线实用工具：时间戳时区转换、2FA 验证码生成、二维码与 WiFi 生成、Crontab 解析、正则表达式测试、JSON 格式化、文本差异对比与图片精准压缩。"
                 ),
+                "meta_keywords": (
+                    "online tools, unix timestamp converter, 2fa generator, qr code generator, crontab guru, regex tester, json formatter, compress image to kb"
+                    if active_lang == "en"
+                    else "在线工具箱, 时间戳转换, 时区转换, 2FA验证码, 在线二维码生成, Crontab解析, 正则测试, JSON格式化, 图片压缩到指定KB"
+                ),
+                "hub_json_ld": Markup(_build_hub_json_ld(all_enabled, base_url, active_lang, str(ctx["site_title"]))),
                 "plugins": plugins,
                 "grouped_plugins": grouped_plugins,
                 "group_counts": group_counts,
@@ -331,18 +385,47 @@ def create_app(
     @app.get("/sitemap.xml")
     async def sitemap_xml(request: Request) -> Response:
         base_url = str(request.base_url).rstrip("/")
-        urls = [f"{base_url}/", f"{base_url}/?lang=en"]
+        entries: list[tuple[str, str, str, str]] = [
+            (f"{base_url}/", f"{base_url}/", f"{base_url}/?lang=en", "1.0"),
+            (f"{base_url}/?lang=en", f"{base_url}/", f"{base_url}/?lang=en", "1.0"),
+        ]
         for plugin in active_registry.list_plugins(include_disabled=False):
-            urls.append(f"{base_url}/t/{plugin.slug}")
-            urls.append(f"{base_url}/t/{plugin.slug}?lang=en")
-        url_tags = "\n".join(f"  <url><loc>{xml_escape(u)}</loc></url>" for u in urls)
+            zh_u = f"{base_url}/t/{plugin.slug}"
+            en_u = f"{base_url}/t/{plugin.slug}?lang=en"
+            entries.append((zh_u, zh_u, en_u, "0.8"))
+            entries.append((en_u, zh_u, en_u, "0.8"))
+
+        url_blocks = []
+        for loc, zh_alt, en_alt, prio in entries:
+            url_blocks.append(
+                "  <url>\n"
+                f"    <loc>{xml_escape(loc)}</loc>\n"
+                f'    <xhtml:link rel="alternate" hreflang="zh-CN" href="{xml_escape(zh_alt)}" />\n'
+                f'    <xhtml:link rel="alternate" hreflang="en" href="{xml_escape(en_alt)}" />\n'
+                f"    <changefreq>weekly</changefreq>\n"
+                f"    <priority>{prio}</priority>\n"
+                "  </url>"
+            )
         xml = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-            f"{url_tags}\n"
-            "</urlset>\n"
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+            'xmlns:xhtml="http://www.w3.org/1999/xhtml">\n'
+            + "\n".join(url_blocks)
+            + "\n</urlset>\n"
         )
         return Response(content=xml, media_type="application/xml")
+
+    @app.get("/llms.txt")
+    async def llms_txt(request: Request) -> Response:
+        """供搜索引擎与 AI 收录目录自动抓取的工具清单索引。"""
+        base_url = str(request.base_url).rstrip("/")
+        lines = [f"# {site_title_en} / {site_title_zh}", "", "## Tools", ""]
+        for plugin in active_registry.list_plugins(include_disabled=False):
+            m = plugin.manifest
+            title = m.title_en or m.title
+            desc = m.summary_en or m.summary
+            lines.append(f"- [{title} ({m.title})]({base_url}/t/{m.slug}): {desc}")
+        return Response(content="\n".join(lines) + "\n", media_type="text/plain; charset=utf-8")
 
     @app.get("/robots.txt")
     async def robots_txt(request: Request) -> Response:

@@ -1,6 +1,10 @@
 <div class="tool-grid-single" data-tool="uuid-generator">
   <div class="card-head">
     <div class="btn-row">
+      <select id="uid-ver" class="input-select" style="width:auto;" aria-label="UUID Version">
+        <option value="v4" selected data-i18n-zh="UUID v4（随机）" data-i18n-en="UUID v4 (Random)"></option>
+        <option value="v7" data-i18n-zh="UUID v7（时间递增）" data-i18n-en="UUID v7 (Time-ordered)"></option>
+      </select>
       <label class="field-label" for="uid-count" data-i18n-zh="数量" data-i18n-en="Count"></label>
       <input id="uid-count" type="number" min="1" max="50" value="5" class="input-number mono" style="width:78px;">
       <label class="pill-check"><input type="checkbox" id="uid-no-dash"> <span data-i18n-zh="去横线 -" data-i18n-en="No Hyphens"></span></label>
@@ -17,10 +21,16 @@
 
 <script>
 (function () {
+  const verEl = document.getElementById("uid-ver");
   const countEl = document.getElementById("uid-count");
   const noDashEl = document.getElementById("uid-no-dash");
   const upperEl = document.getElementById("uid-upper");
   const outEl = document.getElementById("uid-out");
+
+  function fmtBytes(b) {
+    const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
 
   function uuidv4() {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
@@ -30,15 +40,30 @@
     window.crypto.getRandomValues(b);
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
-    const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    return fmtBytes(b);
+  }
+
+  function uuidv7(seqOffset) {
+    const b = new Uint8Array(16);
+    window.crypto.getRandomValues(b);
+    const ms = BigInt(Date.now());
+    b[0] = Number((ms >> 40n) & 0xffn);
+    b[1] = Number((ms >> 32n) & 0xffn);
+    b[2] = Number((ms >> 24n) & 0xffn);
+    b[3] = Number((ms >> 16n) & 0xffn);
+    b[4] = Number((ms >> 8n) & 0xffn);
+    b[5] = Number(ms & 0xffn);
+    b[6] = 0x70 | (seqOffset & 0x0f);
+    b[8] = (b[8] & 0x3f) | 0x80;
+    return fmtBytes(b);
   }
 
   let current = [];
 
   function regen() {
     const count = Math.max(1, Math.min(50, Number(countEl.value) || 5));
-    current = Array.from({ length: count }, () => uuidv4());
+    const gen = verEl.value === "v7" ? (i) => uuidv7(i) : () => uuidv4();
+    current = Array.from({ length: count }, (_, i) => gen(i));
     format();
   }
 
@@ -50,6 +75,7 @@
     outEl.value = lines.join("\n");
   }
 
+  verEl.addEventListener("change", regen);
   countEl.addEventListener("input", regen);
   noDashEl.addEventListener("change", format);
   upperEl.addEventListener("change", format);

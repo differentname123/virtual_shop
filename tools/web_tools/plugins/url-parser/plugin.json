@@ -1,0 +1,35 @@
+{
+  "slug": "url-parser",
+  "title": "URL 拆解与参数编辑",
+  "title_en": "URL Parser & Query Editor",
+  "summary": "解析 URL 协议、主机与路径，表格化增删 Query 参数并一键清除 UTM 追踪尾巴",
+  "summary_en": "Parse URL components, edit query parameters in a live table, and strip UTM tracking tags.",
+  "category": "链接与文本",
+  "category_en": "URL & Text",
+  "icon": "🔗",
+  "group": "文本、链接与对比",
+  "group_en": "Text, URL & Diff",
+  "related_slugs": ["base64-url-codec", "qr-code", "text-diff"],
+  "tags": ["URL解析", "Query参数", "去UTM"],
+  "tags_en": ["URL Parser", "Query Params", "Strip UTM"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 30,
+  "badge": "一键去追踪",
+  "badge_en": "Strip UTM",
+  "seo": {
+    "title": "URL 网址拆解器、Query 参数编辑器与一键去除 UTM 追踪参数工具",
+    "title_en": "URL Parser, Query String Editor & UTM Tracking Stripper",
+    "description": "粘贴长链接即刻拆出协议、域名、端口、路径和全部 Query 参数，在线增删改参数或一键剔除 utm_source/fbclid/spm 生成干净链接。",
+    "description_en": "Inspect protocols, hosts, paths, and query parameters visually in your browser, edit them live, or remove UTM tracking tags with one click.",
+    "keywords": ["url parser", "query string editor", "remove utm parameters", "url 参数解析"],
+    "faq": [
+      {
+        "q": "一键“去除追踪参数”会删掉哪些常见参数？",
+        "q_en": "Which parameters are removed by the Strip Tracking button?",
+        "a": "会清除 utm_*、fbclid、gclid、mc_cid、mc_eid、spm、from、_hsenc 等常见广告/来源追踪参数，同时保留真正决定页面内容与分页的业务参数。",
+        "a_en": "Removes common attribution parameters like utm_*, fbclid, gclid, mc_cid, mc_eid, spm, and _hsenc while preserving functional query keys."
+      }
+    ]
+  }
+}

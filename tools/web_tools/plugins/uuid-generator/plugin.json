@@ -1,9 +1,9 @@
 {
   "slug": "uuid-generator",
-  "title": "UUID v4 批量生成",
-  "title_en": "UUID v4 Generator",
-  "summary": "批量生成标准 RFC 4122 UUID v4，支持去横线与大小写切换",
-  "summary_en": "Batch generate RFC 4122 v4 UUIDs with hyphen and uppercase toggles.",
+  "title": "UUID v4 / v7 批量生成",
+  "title_en": "UUID v4 / v7 Generator",
+  "summary": "批量生成 RFC 4122 UUID v4 与时间有序 UUID v7，支持去横线与大小写切换",
+  "summary_en": "Batch generate RFC 4122 v4 and RFC 9562 v7 UUIDs with hyphen and case toggles.",
   "category": "开发编码",
   "category_en": "Dev Tools",
   "icon": "🆔",
@@ -14,21 +14,21 @@
   "tags_en": ["UUID", "GUID", "Batch"],
   "compliance_zone": "compliant",
   "default_enabled": true,
-  "order": 65,
-  "badge": "离线可用",
-  "badge_en": "Offline Ready",
+  "order": 23,
+  "badge": "v4 / v7",
+  "badge_en": "v4 & v7",
   "seo": {
-    "title": "UUID v4 在线批量生成器（支持去横线与大写）",
-    "title_en": "Bulk UUID v4 Generator Online (Hyphen & Uppercase Options)",
-    "description": "使用密码学安全随机数一键生成 1 到 50 个标准 UUID v4，支持去掉横线与切换大写。",
-    "description_en": "Generate batches of cryptographically random RFC 4122 v4 UUIDs locally in your browser.",
-    "keywords": ["uuid generator", "uuid v4", "guid 生成器", "批量生成 uuid"],
+    "title": "UUID v4 / v7 在线批量生成器（支持去横线与大写）",
+    "title_en": "Bulk UUID v4 & v7 Generator Online (Hyphen & Case Options)",
+    "description": "一键生成 1 到 50 个标准 RFC 4122 UUID v4 或时间递增有序 UUID v7，支持去掉横线与切换大写。",
+    "description_en": "Generate batches of standard RFC 4122 v4 or time-ordered RFC 9562 v7 UUIDs online.",
+    "keywords": ["uuid generator", "uuid v4", "uuid v7", "guid 生成器", "批量生成 uuid"],
     "faq": [
       {
-        "q": "生成的 UUID 在非 HTTPS 环境下也是标准 v4 吗？",
-        "q_en": "Are generated UUIDs standard RFC 4122 v4 on plain HTTP?",
-        "a": "是的。支持 crypto.randomUUID 时直接调用原生方法；若不支持则基于 crypto.getRandomValues 按 RFC 4122 设定版本位与变体位生成标准 v4。",
-        "a_en": "Yes. Uses native crypto.randomUUID when available, and falls back to crypto.getRandomValues with strict RFC 4122 version/variant bits."
+        "q": "UUID v4 与 UUID v7 有什么区别？开发数据库主键选哪个？",
+        "q_en": "What is the difference between UUID v4 and UUID v7?",
+        "a": "UUID v4 完全随机，作为数据库 B-Tree 主键容易产生页分裂；UUID v7（RFC 9562）前 48 位写入毫秒时间戳，既保持全球唯一性又按创建时间自然递增，写入索引性能更好。",
+        "a_en": "UUID v4 is completely random, whereas UUID v7 (RFC 9562) prefixes a 48-bit millisecond timestamp so records sort chronologically and insert faster into B-Tree indexes."
       }
     ]
   }

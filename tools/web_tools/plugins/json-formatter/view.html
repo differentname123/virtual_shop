@@ -18,13 +18,24 @@
   <textarea
     id="jf-input"
     class="input-textarea"
-    rows="13"
+    rows="12"
     spellcheck="false"
     data-ph-zh="粘贴任意 JSON 文本..."
     data-ph-en="Paste raw JSON here..."
   ></textarea>
 
   <div id="jf-status" class="badge badge-muted" style="align-self:flex-start;">-</div>
+
+  <details class="wt-advanced">
+    <summary data-i18n-zh="更多实用处理：Key 排序、去转义、Unicode 转中文与转 Query" data-i18n-en="More: Sort Keys, Escape/Unescape, Unicode & Query String"></summary>
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost btn-sm" id="jf-sort" data-i18n-zh="按 Key 排序" data-i18n-en="Sort Keys"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="jf-unescape" data-i18n-zh="去除转义 (\n \")" data-i18n-en="Unescape"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="jf-escape" data-i18n-zh="添加转义" data-i18n-en="Escape"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="jf-uni2cn" data-i18n-zh="Unicode → 中文" data-i18n-en="Unicode → Text"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="jf-toquery" data-i18n-zh="转 URL 参数" data-i18n-en="To Query String"></button>
+    </div>
+  </details>
 </div>
 
 <script>
@@ -36,9 +47,20 @@
   const SAMPLE = JSON.stringify({
     service: "web-tools",
     version: 2,
-    features: ["local-only", "zero-login"],
+    features: ["format", "minify", "validate"],
     active: true
   }, null, 2);
+
+  function sortDeep(val) {
+    if (Array.isArray(val)) return val.map(sortDeep);
+    if (val && typeof val === "object") {
+      return Object.keys(val).sort().reduce((acc, k) => {
+        acc[k] = sortDeep(val[k]);
+        return acc;
+      }, {});
+    }
+    return val;
+  }
 
   function validateOnly() {
     const raw = inputEl.value.trim();
@@ -80,19 +102,50 @@
     }
   });
 
-  document.getElementById("jf-sample").addEventListener("click", () => {
-    inputEl.value = SAMPLE;
+  document.getElementById("jf-sort").addEventListener("click", () => {
+    const parsed = validateOnly();
+    if (parsed !== undefined && parsed !== null) {
+      inputEl.value = JSON.stringify(sortDeep(parsed), null, Number(indentEl.value) || 2);
+      validateOnly();
+    }
+  });
+
+  document.getElementById("jf-unescape").addEventListener("click", () => {
+    const raw = inputEl.value.trim();
+    if (!raw) return;
+    if (raw.startsWith('"') && raw.endsWith('"')) {
+      try {
+        const inner = JSON.parse(raw);
+        if (typeof inner === "string") { inputEl.value = inner; validateOnly(); return; }
+      } catch (_err) { /* fallback */ }
+    }
+    inputEl.value = raw.replace(/\\"/g, '"').replace(/\\n/g, "\n").replace(/\\t/g, "\t").replace(/\\\\/g, "\\");
     validateOnly();
   });
 
-  document.getElementById("jf-clear").addEventListener("click", () => {
-    inputEl.value = "";
+  document.getElementById("jf-escape").addEventListener("click", () => {
+    if (!inputEl.value) return;
+    inputEl.value = JSON.stringify(inputEl.value);
     validateOnly();
   });
 
-  document.getElementById("jf-copy").addEventListener("click", function () {
-    window.WT.copyText(inputEl.value, this);
+  document.getElementById("jf-uni2cn").addEventListener("click", () => {
+    inputEl.value = inputEl.value.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    validateOnly();
   });
+
+  document.getElementById("jf-toquery").addEventListener("click", () => {
+    const parsed = validateOnly();
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const usp = new URLSearchParams();
+      Object.entries(parsed).forEach(([k, v]) => usp.set(k, typeof v === "object" ? JSON.stringify(v) : String(v)));
+      window.WT.copyText(usp.toString());
+    }
+  });
+
+  document.getElementById("jf-sample").addEventListener("click", () => { inputEl.value = SAMPLE; validateOnly(); });
+  document.getElementById("jf-clear").addEventListener("click", () => { inputEl.value = ""; validateOnly(); });
+  document.getElementById("jf-copy").addEventListener("click", function () { window.WT.copyText(inputEl.value, this); });
 
   inputEl.addEventListener("input", validateOnly);
   window.WT.refreshI18n();

@@ -1,14 +1,20 @@
 {% extends "base.html" %}
 
+{% block extra_head %}
+{% if hub_json_ld %}
+<script type="application/ld+json">{{ hub_json_ld }}</script>
+{% endif %}
+{% endblock %}
+
 {% block content %}
 <div class="hub-wrap">
   <section class="hub-head">
     <div>
-      <h1>{{ 'Handy Web Utilities' if lang == 'en' else '常用在线工具' }}</h1>
+      <h1>{{ 'Online Web Tools' if lang == 'en' else '常用在线工具' }}</h1>
       <p>
-        {{ 'Simple, zero-login utilities running locally in your browser.'
+        {{ 'Fast utilities for developers, operations, and daily tasks.'
            if lang == 'en'
-           else '免登录、无广告、打开即用的轻量化浏览器本地工具。' }}
+           else '常用开发、运维与日常效率工具，打开即用。' }}
       </p>
     </div>
 

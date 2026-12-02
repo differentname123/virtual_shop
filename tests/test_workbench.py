@@ -149,6 +149,8 @@ def test_workbench_pages_snippet_and_refresh_lock() -> None:
     assert r_list.status_code == 200
     assert "monetized_only" in r_list.text
     assert "29.0" in r_list.text  # 139 - 110 毛利
+    assert "展开 1 对 N 实时供货平台路由" in r_list.text
+    assert "ai_iq6:gpt-plus" in r_list.text
     assert "nf_video" in r_list.text
 
     r_alerts = client.get("/alerts")

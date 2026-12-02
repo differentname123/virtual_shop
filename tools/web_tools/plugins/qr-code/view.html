@@ -1,0 +1,498 @@
+<div class="tool-grid-single" data-tool="qr-code">
+  <div class="card-head">
+    <div class="wt-seg" role="tablist">
+      <button type="button" class="wt-seg-btn active" data-qr-mode="text" data-i18n-zh="文本 / 网址" data-i18n-en="Text / URL"></button>
+      <button type="button" class="wt-seg-btn" data-qr-mode="wifi" data-i18n-zh="WiFi 扫码连网" data-i18n-en="WiFi Network"></button>
+    </div>
+    <span id="qr-meta" class="badge badge-ok mono">V2 · M · 22 B</span>
+  </div>
+
+  <div class="tool-two-col" style="align-items:start;">
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div id="qr-panel-text">
+        <div class="field-group">
+          <label class="field-label" for="qr-text" data-i18n-zh="二维码内容（支持网址、任意文本、中文）" data-i18n-en="QR Content (URL, text, or UTF-8)"></label>
+          <textarea id="qr-text" class="input-textarea" rows="5">https://example.com</textarea>
+        </div>
+      </div>
+
+      <div id="qr-panel-wifi" style="display:none;">
+        <div class="field-group">
+          <label class="field-label" for="qr-wifi-ssid" data-i18n-zh="WiFi 名称 (SSID)" data-i18n-en="Network Name (SSID)"></label>
+          <input id="qr-wifi-ssid" type="text" class="input-text" value="MyGuestWiFi">
+        </div>
+        <div class="tool-two-col" style="margin-top:10px;">
+          <div class="field-group">
+            <label class="field-label" for="qr-wifi-enc" data-i18n-zh="加密方式" data-i18n-en="Security"></label>
+            <select id="qr-wifi-enc" class="input-select">
+              <option value="WPA" selected data-i18n-zh="WPA / WPA2 / WPA3" data-i18n-en="WPA / WPA2 / WPA3"></option>
+              <option value="WEP" data-i18n-zh="WEP" data-i18n-en="WEP"></option>
+              <option value="nopass" data-i18n-zh="无密码（开放）" data-i18n-en="None (Open)"></option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="qr-wifi-pass" data-i18n-zh="WiFi 密码" data-i18n-en="Password"></label>
+            <input id="qr-wifi-pass" type="text" class="input-text mono" value="Pass123456">
+          </div>
+        </div>
+        <label class="pill-check" style="margin-top:10px;">
+          <input type="checkbox" id="qr-wifi-hidden">
+          <span data-i18n-zh="隐藏网络 (Hidden SSID)" data-i18n-en="Hidden Network"></span>
+        </label>
+      </div>
+
+      <details class="wt-advanced">
+        <summary data-i18n-zh="纠错等级与前背景配色" data-i18n-en="Error Correction & Colors"></summary>
+        <div class="tool-two-col">
+          <div class="field-group">
+            <label class="field-label" for="qr-ecl" data-i18n-zh="容错等级" data-i18n-en="Error Correction"></label>
+            <select id="qr-ecl" class="input-select">
+              <option value="L" data-i18n-zh="L (~7%) · 最稀疏" data-i18n-en="L (~7%)"></option>
+              <option value="M" selected data-i18n-zh="M (~15%) · 推荐" data-i18n-en="M (~15%, Default)"></option>
+              <option value="Q" data-i18n-zh="Q (~25%)" data-i18n-en="Q (~25%)"></option>
+              <option value="H" data-i18n-zh="H (~30%) · 最高抗污损" data-i18n-en="H (~30%, Highest)"></option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" data-i18n-zh="前景 / 背景色" data-i18n-en="Foreground / Background"></label>
+            <div class="btn-row" style="height:40px;align-items:center;">
+              <input id="qr-fg" type="color" value="#0F172A" style="width:44px;height:36px;border:1px solid var(--line);border-radius:8px;padding:2px;cursor:pointer;">
+              <input id="qr-bg" type="color" value="#FFFFFF" style="width:44px;height:36px;border:1px solid var(--line);border-radius:8px;padding:2px;cursor:pointer;">
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <div id="qr-err" class="badge badge-danger" style="display:none;"></div>
+    </div>
+
+    <div class="wt-hero-output" style="align-items:center;text-align:center;">
+      <div id="qr-preview" style="background:#FFFFFF;padding:12px;border-radius:12px;border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;max-width:100%;"></div>
+      <div class="btn-row" style="justify-content:center;margin-top:6px;">
+        <button type="button" class="btn btn-primary btn-sm" id="qr-dl-png" data-i18n-zh="下载 PNG" data-i18n-en="Download PNG"></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="qr-dl-svg" data-i18n-zh="下载 SVG" data-i18n-en="Download SVG"></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="qr-copy-svg" data-i18n-zh="复制 SVG 代码" data-i18n-en="Copy SVG"></button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // Pure offline ISO/IEC 18004 Byte-mode QR Encoder (Versions 1..14, L/M/Q/H)
+  const GF_EXP = new Uint8Array(512);
+  const GF_LOG = new Uint8Array(256);
+  (function initGF() {
+    let x = 1;
+    for (let i = 0; i < 255; i++) {
+      GF_EXP[i] = x;
+      GF_LOG[x] = i;
+      x <<= 1;
+      if (x & 0x100) x ^= 0x11d;
+    }
+    for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
+  })();
+
+  function gfMul(a, b) {
+    return a === 0 || b === 0 ? 0 : GF_EXP[GF_LOG[a] + GF_LOG[b]];
+  }
+
+  function rsGenerator(ecLen) {
+    let poly = [1];
+    for (let i = 0; i < ecLen; i++) {
+      const next = new Array(poly.length + 1).fill(0);
+      const factor = GF_EXP[i];
+      for (let j = 0; j < poly.length; j++) {
+        next[j] ^= poly[j];
+        next[j + 1] ^= gfMul(poly[j], factor);
+      }
+      poly = next;
+    }
+    return poly;
+  }
+
+  function rsRemainder(data, ecLen) {
+    const gen = rsGenerator(ecLen);
+    const buf = data.concat(new Array(ecLen).fill(0));
+    for (let i = 0; i < data.length; i++) {
+      const coef = buf[i];
+      if (coef !== 0) {
+        for (let j = 1; j < gen.length; j++) {
+          buf[i + j] ^= gfMul(gen[j], coef);
+        }
+      }
+    }
+    return buf.slice(data.length);
+  }
+
+  // [ecPerBlock, numBlocks] for Versions 1..14
+  const ECL_INFO = {
+    L: { bits: 1, blocks: [[7,1],[10,1],[15,1],[20,1],[26,1],[18,2],[20,2],[24,2],[30,2],[18,4],[20,4],[24,4],[26,4],[30,4]] },
+    M: { bits: 0, blocks: [[10,1],[16,1],[26,1],[18,2],[24,2],[16,4],[18,4],[22,4],[22,5],[26,5],[30,5],[22,8],[22,9],[24,9]] },
+    Q: { bits: 3, blocks: [[13,1],[22,1],[18,2],[26,2],[18,4],[24,4],[18,6],[22,6],[20,8],[24,8],[28,8],[26,10],[24,12],[20,16]] },
+    H: { bits: 2, blocks: [[17,1],[28,1],[22,2],[16,4],[22,4],[28,4],[26,5],[26,6],[24,8],[28,8],[24,11],[28,11],[22,16],[24,16]] }
+  };
+  const ALIGN = [[],[],[6,18],[6,22],[6,26],[6,30],[6,34],[6,22,38],[6,24,42],[6,26,46],[6,28,50],[6,30,54],[6,32,58],[6,34,62],[6,26,46,66]];
+  const TOTAL_CW = [0, 26, 44, 70, 100, 134, 172, 196, 242, 292, 346, 404, 466, 532, 581];
+
+  function buildFunctionGrid(ver) {
+    const size = 17 + 4 * ver;
+    const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+    const mod = Array.from({ length: size }, () => new Uint8Array(size));
+    function setFunc(r, c, v) {
+      if (r >= 0 && r < size && c >= 0 && c < size) {
+        isFunc[r][c] = 1;
+        mod[r][c] = v ? 1 : 0;
+      }
+    }
+    function finder(r0, c0) {
+      for (let dr = -1; dr <= 7; dr++) {
+        for (let dc = -1; dc <= 7; dc++) {
+          const dist = Math.max(Math.abs(dr - 3), Math.abs(dc - 3));
+          const dark = dist !== 2 && dist <= 3;
+          setFunc(r0 + dr, c0 + dc, dark ? 1 : 0);
+        }
+      }
+    }
+    finder(0, 0);
+    finder(0, size - 7);
+    finder(size - 7, 0);
+    for (let i = 8; i < size - 8; i++) {
+      setFunc(6, i, i % 2 === 0 ? 1 : 0);
+      setFunc(i, 6, i % 2 === 0 ? 1 : 0);
+    }
+    const coords = ALIGN[ver];
+    for (const r of coords) {
+      for (const c of coords) {
+        if ((r === 6 && c === 6) || (r === 6 && c === size - 7) || (r === size - 7 && c === 6)) continue;
+        for (let dr = -2; dr <= 2; dr++) {
+          for (let dc = -2; dc <= 2; dc++) {
+            const dist = Math.max(Math.abs(dr), Math.abs(dc));
+            setFunc(r + dr, c + dc, dist !== 1 ? 1 : 0);
+          }
+        }
+      }
+    }
+    // Format placeholders (written per mask later)
+    for (let i = 0; i <= 8; i++) {
+      if (i !== 6) { setFunc(8, i, 0); setFunc(i, 8, 0); }
+    }
+    for (let i = 0; i < 8; i++) setFunc(8, size - 1 - i, 0);
+    for (let i = 0; i < 7; i++) setFunc(size - 1 - i, 8, 0);
+    setFunc(size - 8, 8, 1); // Dark module
+    if (ver >= 7) {
+      let rem = ver << 12;
+      for (let i = 5; i >= 0; i--) {
+        if (rem & (1 << (i + 12))) rem ^= 0x1f25 << i;
+      }
+      const bits = (ver << 12) | rem;
+      for (let i = 0; i < 18; i++) {
+        const bit = (bits >> i) & 1;
+        const a = Math.floor(i / 3);
+        const b = size - 11 + (i % 3);
+        setFunc(a, b, bit);
+        setFunc(b, a, bit);
+      }
+    }
+    return { size, isFunc, mod };
+  }
+
+  function applyFormat(mod, size, eclBits, maskId) {
+    const data = (eclBits << 3) | maskId;
+    let rem = data << 10;
+    for (let i = 4; i >= 0; i--) {
+      if (rem & (1 << (i + 10))) rem ^= 0x537 << i;
+    }
+    const fmt = ((data << 10) | rem) ^ 0x5412;
+    for (let i = 0; i < 15; i++) {
+      const bit = (fmt >> (14 - i)) & 1;
+      if (i < 6) mod[8][i] = bit;
+      else if (i < 8) mod[8][i + 1] = bit;
+      else if (i === 8) mod[7][8] = bit;
+      else mod[14 - i][8] = bit;
+
+      if (i < 7) mod[size - 1 - i][8] = bit;
+      else mod[8][size - 15 + i] = bit;
+    }
+  }
+
+  function penaltyScore(grid, size) {
+    let score = 0;
+    // Rule 1: adjacent runs >= 5
+    for (let r = 0; r < size; r++) {
+      let rRun = 1, cRun = 1;
+      for (let i = 1; i < size; i++) {
+        if (grid[r][i] === grid[r][i - 1]) rRun++;
+        else { if (rRun >= 5) score += 3 + (rRun - 5); rRun = 1; }
+        if (grid[i][r] === grid[i - 1][r]) cRun++;
+        else { if (cRun >= 5) score += 3 + (cRun - 5); cRun = 1; }
+      }
+      if (rRun >= 5) score += 3 + (rRun - 5);
+      if (cRun >= 5) score += 3 + (cRun - 5);
+    }
+    // Rule 2: 2x2 same color blocks
+    for (let r = 0; r < size - 1; r++) {
+      for (let c = 0; c < size - 1; c++) {
+        const v = grid[r][c];
+        if (v === grid[r][c + 1] && v === grid[r + 1][c] && v === grid[r + 1][c + 1]) score += 3;
+      }
+    }
+    // Rule 3: finder-like 1:1:3:1:1 patterns
+    function check11311(arr) {
+      let hits = 0;
+      for (let i = 0; i <= arr.length - 11; i++) {
+        if (arr[i]===1 && arr[i+1]===0 && arr[i+2]===1 && arr[i+3]===1 && arr[i+4]===1 && arr[i+5]===0 && arr[i+6]===1 && arr[i+7]===0 && arr[i+8]===0 && arr[i+9]===0 && arr[i+10]===0) hits++;
+        if (arr[i]===0 && arr[i+1]===0 && arr[i+2]===0 && arr[i+3]===0 && arr[i+4]===1 && arr[i+5]===0 && arr[i+6]===1 && arr[i+7]===1 && arr[i+8]===1 && arr[i+9]===0 && arr[i+10]===1) hits++;
+      }
+      return hits * 40;
+    }
+    for (let r = 0; r < size; r++) {
+      score += check11311(grid[r]);
+      const col = [];
+      for (let c = 0; c < size; c++) col.push(grid[c][r]);
+      score += check11311(col);
+    }
+    // Rule 4: dark ratio balance
+    let dark = 0;
+    for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) dark += grid[r][c];
+    const pct = (dark * 100) / (size * size);
+    const k = Math.min(Math.abs(Math.floor(pct / 5) * 5 - 50), Math.abs(Math.ceil(pct / 5) * 5 - 50));
+    score += Math.floor(k / 5) * 10;
+    return score;
+  }
+
+  function encodeQR(text, eclKey) {
+    const bytes = Array.from(new TextEncoder().encode(text));
+    const eclSpec = ECL_INFO[eclKey] || ECL_INFO.M;
+    let chosenVer = 0;
+    for (let v = 1; v <= 14; v++) {
+      const [ecLen, blocks] = eclSpec.blocks[v - 1];
+      const capCw = TOTAL_CW[v] - ecLen * blocks;
+      const countBits = v <= 9 ? 8 : 16;
+      const reqBits = 4 + countBits + bytes.length * 8;
+      if (reqBits <= capCw * 8) { chosenVer = v; break; }
+    }
+    if (!chosenVer) return null;
+
+    const [ecLen, numBlocks] = eclSpec.blocks[chosenVer - 1];
+    const capCw = TOTAL_CW[chosenVer] - ecLen * numBlocks;
+    const bitBuf = [];
+    function pushBits(val, len) {
+      for (let i = len - 1; i >= 0; i--) bitBuf.push((val >> i) & 1);
+    }
+    pushBits(4, 4); // Byte mode
+    pushBits(bytes.length, chosenVer <= 9 ? 8 : 16);
+    bytes.forEach((b) => pushBits(b, 8));
+    const totalBits = capCw * 8;
+    for (let i = 0; i < 4 && bitBuf.length < totalBits; i++) bitBuf.push(0);
+    while (bitBuf.length % 8 !== 0) bitBuf.push(0);
+    let padToggle = 0;
+    while (bitBuf.length < totalBits) {
+      pushBits(padToggle % 2 === 0 ? 0xec : 0x11, 8);
+      padToggle++;
+    }
+    const dataCw = [];
+    for (let i = 0; i < bitBuf.length; i += 8) {
+      let byteVal = 0;
+      for (let b = 0; b < 8; b++) byteVal = (byteVal << 1) | bitBuf[i + b];
+      dataCw.push(byteVal);
+    }
+
+    // Split into blocks + interleaving
+    const remBlocks = TOTAL_CW[chosenVer] % numBlocks;
+    const shortBlockCw = Math.floor(TOTAL_CW[chosenVer] / numBlocks);
+    const shortDataLen = shortBlockCw - ecLen;
+    const g1Count = numBlocks - remBlocks;
+    const dataBlocks = [];
+    const ecBlocks = [];
+    let offset = 0;
+    for (let i = 0; i < numBlocks; i++) {
+      const dLen = shortDataLen + (i < g1Count ? 0 : 1);
+      const blk = dataCw.slice(offset, offset + dLen);
+      offset += dLen;
+      dataBlocks.push(blk);
+      ecBlocks.push(rsRemainder(blk, ecLen));
+    }
+    const allCw = [];
+    const maxD = shortDataLen + (remBlocks > 0 ? 1 : 0);
+    for (let i = 0; i < maxD; i++) {
+      for (let b = 0; b < numBlocks; b++) if (i < dataBlocks[b].length) allCw.push(dataBlocks[b][i]);
+    }
+    for (let i = 0; i < ecLen; i++) {
+      for (let b = 0; b < numBlocks; b++) allCw.push(ecBlocks[b][i]);
+    }
+    const allBits = [];
+    allCw.forEach((b) => { for (let i = 7; i >= 0; i--) allBits.push((b >> i) & 1); });
+
+    const { size, isFunc, mod: baseMod } = buildFunctionGrid(chosenVer);
+    const maskFns = [
+      (r, c) => (r + c) % 2 === 0,
+      (r, _c) => r % 2 === 0,
+      (_r, c) => c % 3 === 0,
+      (r, c) => (r + c) % 3 === 0,
+      (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+      (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+      (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
+      (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0
+    ];
+
+    // Place data modules in zigzag order
+    let bitIdx = 0;
+    let up = true;
+    const unmasked = Array.from({ length: size }, (_, r) => Uint8Array.from(baseMod[r]));
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let step = 0; step < size; step++) {
+        const r = up ? size - 1 - step : step;
+        for (let dx = 0; dx < 2; dx++) {
+          const c = right - dx;
+          if (!isFunc[r][c]) {
+            unmasked[r][c] = bitIdx < allBits.length ? allBits[bitIdx] : 0;
+            bitIdx++;
+          }
+        }
+      }
+      up = !up;
+    }
+
+    let bestMask = 0;
+    let bestScore = Infinity;
+    let bestGrid = null;
+    for (let m = 0; m < 8; m++) {
+      const fn = maskFns[m];
+      const cand = Array.from({ length: size }, (_, r) => {
+        const row = Uint8Array.from(unmasked[r]);
+        for (let c = 0; c < size; c++) {
+          if (!isFunc[r][c] && fn(r, c)) row[c] ^= 1;
+        }
+        return row;
+      });
+      applyFormat(cand, size, eclSpec.bits, m);
+      const s = penaltyScore(cand, size);
+      if (s < bestScore) { bestScore = s; bestMask = m; bestGrid = cand; }
+    }
+    return { ver: chosenVer, size, grid: bestGrid, byteLen: bytes.length, mask: bestMask };
+  }
+
+  let mode = "text";
+  let lastSvg = "";
+  let lastResult = null;
+
+  const textEl = document.getElementById("qr-text");
+  const ssidEl = document.getElementById("qr-wifi-ssid");
+  const encEl = document.getElementById("qr-wifi-enc");
+  const passEl = document.getElementById("qr-wifi-pass");
+  const hiddenEl = document.getElementById("qr-wifi-hidden");
+  const eclEl = document.getElementById("qr-ecl");
+  const fgEl = document.getElementById("qr-fg");
+  const bgEl = document.getElementById("qr-bg");
+  const previewEl = document.getElementById("qr-preview");
+  const metaEl = document.getElementById("qr-meta");
+  const errEl = document.getElementById("qr-err");
+
+  function escWifi(str) {
+    return str.replace(/([\\;,:"])/g, "\\$1");
+  }
+
+  function currentPayload() {
+    if (mode === "text") return textEl.value;
+    const ssid = escWifi(ssidEl.value.trim());
+    const enc = encEl.value;
+    const pass = enc === "nopass" ? "" : escWifi(passEl.value);
+    const hid = hiddenEl.checked ? "H:true;" : "";
+    return `WIFI:T:${enc};S:${ssid};P:${pass};${hid};`;
+  }
+
+  function buildSvg(res, fg, bg) {
+    const qz = 4;
+    const full = res.size + qz * 2;
+    const rects = [];
+    for (let r = 0; r < res.size; r++) {
+      for (let c = 0; c < res.size; c++) {
+        if (res.grid[r][c]) {
+          rects.push(`M${c + qz},${r + qz}h1v1h-1z`);
+        }
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${full} ${full}" width="240" height="240" shape-rendering="crispEdges"><rect width="${full}" height="${full}" fill="${bg}"/><path d="${rects.join("")}" fill="${fg}"/></svg>`;
+  }
+
+  function render() {
+    const payload = currentPayload();
+    if (!payload) {
+      previewEl.innerHTML = "";
+      errEl.textContent = window.WT.t("请输入内容以生成二维码", "Enter content to generate QR code");
+      errEl.style.display = "inline-flex";
+      metaEl.textContent = "0 B";
+      lastResult = null;
+      return;
+    }
+    const res = encodeQR(payload, eclEl.value);
+    if (!res) {
+      previewEl.innerHTML = "";
+      errEl.textContent = window.WT.t("内容超出二维码容量上限，请精简文本或调低容错等级", "Content exceeds QR capacity; shorten text or lower EC level");
+      errEl.style.display = "inline-flex";
+      lastResult = null;
+      return;
+    }
+    errEl.style.display = "none";
+    lastResult = res;
+    lastSvg = buildSvg(res, fgEl.value, bgEl.value);
+    previewEl.innerHTML = lastSvg;
+    metaEl.textContent = `V${res.ver} (${res.size}×${res.size}) · ${eclEl.value} · ${res.byteLen} B`;
+  }
+
+  document.querySelectorAll("[data-qr-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mode = btn.getAttribute("data-qr-mode");
+      document.querySelectorAll("[data-qr-mode]").forEach((b) => b.classList.toggle("active", b === btn));
+      document.getElementById("qr-panel-text").style.display = mode === "text" ? "block" : "none";
+      document.getElementById("qr-panel-wifi").style.display = mode === "wifi" ? "block" : "none";
+      render();
+    });
+  });
+
+  [textEl, ssidEl, encEl, passEl, hiddenEl, eclEl, fgEl, bgEl].forEach((el) => el.addEventListener("input", render));
+
+  document.getElementById("qr-dl-svg").addEventListener("click", () => {
+    if (!lastSvg) return;
+    const blob = new Blob([lastSvg], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "qrcode.svg";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  document.getElementById("qr-dl-png").addEventListener("click", () => {
+    if (!lastResult) return;
+    const scale = 12;
+    const qz = 4;
+    const dim = (lastResult.size + qz * 2) * scale;
+    const canvas = document.createElement("canvas");
+    canvas.width = dim;
+    canvas.height = dim;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = bgEl.value;
+    ctx.fillRect(0, 0, dim, dim);
+    ctx.fillStyle = fgEl.value;
+    for (let r = 0; r < lastResult.size; r++) {
+      for (let c = 0; c < lastResult.size; c++) {
+        if (lastResult.grid[r][c]) ctx.fillRect((c + qz) * scale, (r + qz) * scale, scale, scale);
+      }
+    }
+    const a = document.createElement("a");
+    a.href = canvas.toDataURL("image/png");
+    a.download = "qrcode.png";
+    a.click();
+  });
+
+  document.getElementById("qr-copy-svg").addEventListener("click", function () {
+    if (lastSvg) window.WT.copyText(lastSvg, this);
+  });
+
+  window.WT.refreshI18n();
+  render();
+})();
+</script>

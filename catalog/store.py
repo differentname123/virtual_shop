@@ -309,6 +309,104 @@ class ItemStore:
         except PyMongoError as exc:
             raise StoreError(f"MongoDB get_by_slug failed: {exc}") from exc
 
+    def get_any_by_slug(self, slug: str) -> Optional[Item]:
+        """按 slug 查询前台库中的文档（含已下架草稿，用于工作台编辑）。"""
+        cleaned_slug = (slug or "").strip()
+        if not cleaned_slug:
+            return None
+        try:
+            doc = self._collection.find_one({"slug": cleaned_slug})
+            if doc is None:
+                return None
+            return item_from_doc(doc)
+        except PyMongoError as exc:
+            raise StoreError(f"MongoDB get_any_by_slug failed: {exc}") from exc
+
+    def list_all_items(
+        self,
+        *,
+        only_managed: bool = False,
+        limit: int = 500,
+    ) -> list[Item]:
+        """列出前台商品库条目（默认按手工自建优先、权重与更新时间降序）。"""
+        safe_limit = max(1, min(2000, int(limit)))
+        query: dict[str, Any] = (
+            {"source_id": {"$in": ["manual_db", "self"]}} if only_managed else {}
+        )
+        try:
+            docs = list(
+                self._collection.find(query)
+                .sort([("rank_score", -1), ("updated_at", -1), ("slug", 1)])
+                .limit(safe_limit)
+            )
+            return [item_from_doc(doc) for doc in docs]
+        except PyMongoError as exc:
+            raise StoreError(f"MongoDB list_all_items failed: {exc}") from exc
+
+    def count_source_buckets(self) -> dict[str, int]:
+        """统计前台商品库中手工独立库、规则托管库与其他预览展示条目的在售数量。"""
+        try:
+            manual_total = int(self._collection.count_documents({"source_id": "manual_db"}))
+            manual_enabled = int(self._collection.count_documents({"source_id": "manual_db", "enabled": True}))
+            self_enabled = int(self._collection.count_documents({"source_id": "self", "enabled": True}))
+            raw_enabled = int(
+                self._collection.count_documents(
+                    {"source_id": {"$nin": ["manual_db", "self"]}, "enabled": True}
+                )
+            )
+            return {
+                "manual_total": manual_total,
+                "manual_enabled": manual_enabled,
+                "self_enabled": self_enabled,
+                "raw_enabled": raw_enabled,
+            }
+        except PyMongoError as exc:
+            raise StoreError(f"MongoDB count_source_buckets failed: {exc}") from exc
+
+    def save_item(self, item: Item) -> None:
+        """幂等保存单条手工或精选商品到前台商品库（以 slug 为唯一键）。"""
+        try:
+            self.ensure_indexes()
+            self._collection.replace_one({"slug": item.slug}, item_to_doc(item), upsert=True)
+        except PyMongoError as exc:
+            raise StoreError(f"MongoDB save_item failed: {exc}") from exc
+
+    def set_item_enabled(self, slug: str, enabled: bool) -> bool:
+        """切换单个前台商品的上下架状态。"""
+        cleaned_slug = (slug or "").strip()
+        if not cleaned_slug:
+            return False
+        try:
+            res = self._collection.update_one(
+                {"slug": cleaned_slug},
+                {"$set": {"enabled": bool(enabled)}},
+            )
+            return res.matched_count > 0
+        except PyMongoError as exc:
+            raise StoreError(f"MongoDB set_item_enabled failed: {exc}") from exc
+
+    def delete_item(self, slug: str) -> bool:
+        """从前台商品库永久删除指定商品。"""
+        cleaned_slug = (slug or "").strip()
+        if not cleaned_slug:
+            return False
+        try:
+            res = self._collection.delete_one({"slug": cleaned_slug})
+            return res.deleted_count > 0
+        except PyMongoError as exc:
+            raise StoreError(f"MongoDB delete_item failed: {exc}") from exc
+
+    def deactivate_non_manual_items(self) -> int:
+        """下线非手工/非规则托管的旧预览商品，使前台仅展示自建与精选条目。"""
+        try:
+            res = self._collection.update_many(
+                {"source_id": {"$nin": ["manual_db", "self"]}, "enabled": True},
+                {"$set": {"enabled": False}},
+            )
+            return int(res.modified_count)
+        except PyMongoError as exc:
+            raise StoreError(f"MongoDB deactivate_non_manual_items failed: {exc}") from exc
+
     def upsert_items(self, items: list[Item]) -> int:
         """按 slug 幂等写入文档，返回写入数量。"""
         upserted, _ = self.bulk_upsert_items(items, deactivate_missing=False)
@@ -319,23 +417,42 @@ class ItemStore:
         items: list[Item],
         *,
         deactivate_missing: bool = False,
+        protect_source_ids: tuple[str, ...] = ("manual_db",),
     ) -> tuple[int, int]:
-        """按 slug 批量幂等写入；deactivate_missing=True 时下线不在本次集合中的旧商品。"""
+        """按 slug 批量幂等写入；保护 manual_db 手工独立维护商品不被上游同步覆盖或下线。"""
         if not items:
             return (0, 0)
         try:
-            deduped: dict[str, Item] = {item.slug: item for item in items}
-            ops = [
-                ReplaceOne({"slug": item.slug}, item_to_doc(item), upsert=True)
-                for item in deduped.values()
-            ]
-            for idx in range(0, len(ops), _BULK_BATCH_SIZE):
-                self._collection.bulk_write(ops[idx : idx + _BULK_BATCH_SIZE], ordered=False)
+            protected_slugs: set[str] = set()
+            if protect_source_ids:
+                protected_slugs = {
+                    str(doc["slug"])
+                    for doc in self._collection.find(
+                        {"source_id": {"$in": list(protect_source_ids)}},
+                        {"_id": 0, "slug": 1},
+                    )
+                    if doc.get("slug")
+                }
+
+            deduped: dict[str, Item] = {
+                item.slug: item for item in items if item.slug not in protected_slugs
+            }
+            if deduped:
+                ops = [
+                    ReplaceOne({"slug": item.slug}, item_to_doc(item), upsert=True)
+                    for item in deduped.values()
+                ]
+                for idx in range(0, len(ops), _BULK_BATCH_SIZE):
+                    self._collection.bulk_write(ops[idx : idx + _BULK_BATCH_SIZE], ordered=False)
 
             deactivated = 0
             if deactivate_missing:
+                kept_slugs = list(set(deduped.keys()) | protected_slugs)
+                deact_filter: dict[str, Any] = {"slug": {"$nin": kept_slugs}, "enabled": True}
+                if protect_source_ids:
+                    deact_filter["source_id"] = {"$nin": list(protect_source_ids)}
                 res = self._collection.update_many(
-                    {"slug": {"$nin": list(deduped.keys())}, "enabled": True},
+                    deact_filter,
                     {"$set": {"enabled": False}},
                 )
                 deactivated = int(res.modified_count)

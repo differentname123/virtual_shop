@@ -1,0 +1,195 @@
+<div class="tool-grid-single" data-tool="regex-tester">
+  <div class="card-head">
+    <div class="wt-seg" role="tablist">
+      <button type="button" class="wt-seg-btn active" data-rx-mode="match" data-i18n-zh="匹配高亮" data-i18n-en="Match"></button>
+      <button type="button" class="wt-seg-btn" data-rx-mode="replace" data-i18n-zh="查找替换" data-i18n-en="Replace"></button>
+    </div>
+    <span id="rx-count" class="badge badge-ok">0 matches</span>
+  </div>
+
+  <div class="field-group">
+    <label class="field-label" for="rx-pattern" data-i18n-zh="正则表达式与标志位" data-i18n-en="Regular Expression & Flags"></label>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <div style="display:flex;align-items:center;flex:1;min-width:220px;border:1px solid var(--line);border-radius:10px;background:#FFF;padding:0 10px;">
+        <span class="mono" style="color:var(--muted);font-weight:700;">/</span>
+        <input id="rx-pattern" type="text" class="mono" value="(?<user>[\w.+-]+)@(?<domain>[\w-]+\.[\w.-]+)" style="border:none;outline:none;padding:9px 8px;width:100%;font-size:14px;background:transparent;">
+        <span class="mono" style="color:var(--muted);font-weight:700;">/</span>
+      </div>
+      <label class="pill-check"><input type="checkbox" class="rx-flag" value="g" checked> <span class="mono">g</span></label>
+      <label class="pill-check"><input type="checkbox" class="rx-flag" value="i" checked> <span class="mono">i</span></label>
+      <label class="pill-check"><input type="checkbox" class="rx-flag" value="m"> <span class="mono">m</span></label>
+      <label class="pill-check"><input type="checkbox" class="rx-flag" value="s"> <span class="mono">s</span></label>
+    </div>
+    <div class="btn-row" style="margin-top:8px;">
+      <button type="button" class="btn btn-ghost btn-sm" data-rx-preset="email" data-i18n-zh="邮箱" data-i18n-en="Email"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-rx-preset="cnphone" data-i18n-zh="中国手机号" data-i18n-en="CN Phone"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-rx-preset="ipv4" data-i18n-zh="IPv4" data-i18n-en="IPv4"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-rx-preset="url" data-i18n-zh="URL 链接" data-i18n-en="URL"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-rx-preset="date" data-i18n-zh="日期 YYYY-MM-DD" data-i18n-en="Date ISO"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-rx-preset="cjk" data-i18n-zh="汉字字符" data-i18n-en="Chinese Chars"></button>
+    </div>
+  </div>
+
+  <div class="field-group" id="rx-repl-wrap" style="display:none;">
+    <label class="field-label" for="rx-repl" data-i18n-zh="替换为（支持 $1, $2, $&amp;）" data-i18n-en="Replacement String (supports $1, $2, $&)"></label>
+    <input id="rx-repl" type="text" class="input-text mono" value="[MASKED@$2]">
+  </div>
+
+  <div class="field-group">
+    <label class="field-label" for="rx-text" data-i18n-zh="待测文本" data-i18n-en="Test Input"></label>
+    <textarea id="rx-text" class="input-textarea" rows="4">Contact support@example.com or dev-team@sub.domain.org for help.</textarea>
+  </div>
+
+  <div id="rx-match-box">
+    <div class="field-group">
+      <label class="field-label" data-i18n-zh="实时高亮结果" data-i18n-en="Match Highlights"></label>
+      <div id="rx-hl" class="wt-regex-hl mono"></div>
+    </div>
+    <div class="field-group" style="margin-top:12px;">
+      <label class="field-label" data-i18n-zh="捕获详情（前 25 条）" data-i18n-en="Match Details (up to 25)"></label>
+      <div id="rx-groups" class="wt-kv-list"></div>
+    </div>
+  </div>
+
+  <div id="rx-replace-box" style="display:none;">
+    <div class="card-head">
+      <label class="field-label" for="rx-repl-out" data-i18n-zh="替换结果" data-i18n-en="Replaced Output"></label>
+      <button type="button" class="btn btn-primary btn-sm" id="rx-repl-copy" data-i18n-zh="复制结果" data-i18n-en="Copy"></button>
+    </div>
+    <textarea id="rx-repl-out" class="input-textarea" rows="4" readonly></textarea>
+  </div>
+
+  <details class="wt-advanced">
+    <summary data-i18n-zh="JS / Python 调用片段" data-i18n-en="JS & Python Snippets"></summary>
+    <pre id="rx-snippet" class="code-output mono" style="margin:0;white-space:pre-wrap;"></pre>
+  </details>
+</div>
+
+<script>
+(function () {
+  const PRESETS = {
+    email: { p: "(?<user>[\\w.+-]+)@(?<domain>[\\w-]+\\.[\\w.-]+)", t: "Contact support@example.com or dev-team@sub.domain.org for help." },
+    cnphone: { p: "(?<!\\d)1[3-9]\\d{9}(?!\\d)", t: "Hotline 13800138000, backup 18612345678, invalid 21234567890." },
+    ipv4: { p: "\\b(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\b", t: "Nodes: 192.168.1.1, 10.0.0.254, skip 999.1.1.1." },
+    url: { p: "https?://[\\w.-]+(?::\\d+)?(?:/[\\w./?%&=-]*)?", t: "Visit https://example.com/path?a=1&b=2 or http://localhost:8080/healthz now." },
+    date: { p: "(\\d{4})-(\\d{2})-(\\d{2})", t: "Release window: 2026-03-15 to 2026-12-02." },
+    cjk: { p: "[\\u4e00-\\u9fff]+", t: "Hello 世界！Build 2026 工具集 Test." }
+  };
+
+  const patEl = document.getElementById("rx-pattern");
+  const textEl = document.getElementById("rx-text");
+  const replEl = document.getElementById("rx-repl");
+  const replOutEl = document.getElementById("rx-repl-out");
+  const hlEl = document.getElementById("rx-hl");
+  const groupsEl = document.getElementById("rx-groups");
+  const countEl = document.getElementById("rx-count");
+  const snippetEl = document.getElementById("rx-snippet");
+  let mode = "match";
+
+  function getFlags() {
+    return Array.from(document.querySelectorAll(".rx-flag:checked")).map((c) => c.value).join("");
+  }
+
+  function run() {
+    const pattern = patEl.value;
+    const text = textEl.value;
+    const flags = getFlags();
+    const esc = window.WT.escapeHtml;
+
+    let re;
+    try {
+      re = new RegExp(pattern, flags);
+    } catch (err) {
+      countEl.className = "badge badge-danger";
+      countEl.textContent = err.message;
+      hlEl.innerHTML = esc(text);
+      groupsEl.innerHTML = "";
+      replOutEl.value = "";
+      return;
+    }
+
+    const matches = [];
+    if (pattern !== "") {
+      if (re.global) {
+        let m;
+        let guard = 0;
+        while ((m = re.exec(text)) !== null && guard < 1000) {
+          matches.push({ index: m.index, text: m[0], groups: m.slice(1), named: m.groups || null });
+          if (m[0].length === 0) re.lastIndex++;
+          guard++;
+        }
+      } else {
+        const m = re.exec(text);
+        if (m) matches.push({ index: m.index, text: m[0], groups: m.slice(1), named: m.groups || null });
+      }
+    }
+
+    countEl.className = matches.length ? "badge badge-ok" : "badge badge-muted";
+    countEl.textContent = window.WT.t(`${matches.length} 处匹配`, `${matches.length} matches`);
+
+    if (!matches.length) {
+      hlEl.innerHTML = esc(text) || `<span style="color:var(--muted);">${esc(window.WT.t("暂无内容", "Empty"))}</span>`;
+      groupsEl.innerHTML = `<div class="wt-kv-row"><span class="wt-kv-val" style="color:var(--muted);">${esc(window.WT.t("当前没有匹配项", "No matches found"))}</span></div>`;
+    } else {
+      let html = "";
+      let cursor = 0;
+      matches.slice(0, 300).forEach((m, idx) => {
+        if (m.index > cursor) html += esc(text.slice(cursor, m.index));
+        const cls = idx % 2 === 1 ? ' class="alt"' : "";
+        const val = m.text.length ? esc(m.text) : "&empty;";
+        html += `<mark${cls}>${val}</mark>`;
+        cursor = Math.max(cursor, m.index + m.text.length);
+      });
+      if (cursor < text.length) html += esc(text.slice(cursor));
+      hlEl.innerHTML = html;
+
+      groupsEl.innerHTML = matches.slice(0, 25).map((m, idx) => {
+        const grpParts = m.groups.map((g, gi) => `$${gi + 1}=${g === undefined ? "undefined" : g}`).join("  ");
+        return `<div class="wt-kv-row"><span class="wt-kv-label">#${idx + 1} @${m.index}</span><span class="wt-kv-val mono"><strong>${esc(m.text)}</strong>${grpParts ? "  <span style='color:var(--muted)'>(" + esc(grpParts) + ")</span>" : ""}</span></div>`;
+      }).join("");
+    }
+
+    try {
+      replOutEl.value = pattern === "" ? text : text.replace(re, replEl.value);
+    } catch (_e) {
+      replOutEl.value = text;
+    }
+
+    const pyFlags = [];
+    if (flags.includes("i")) pyFlags.push("re.I");
+    if (flags.includes("m")) pyFlags.push("re.M");
+    if (flags.includes("s")) pyFlags.push("re.S");
+    const pyPattern = pattern.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\(\?<([a-zA-Z_]\w*)>/g, "(?P<$1>");
+    snippetEl.textContent = `// JavaScript\nconst re = /${pattern}/${flags};\n\n# Python\nimport re\nre.findall(r"${pattern}", text${pyFlags.length ? ", " + pyFlags.join(" | ") : ""})`;
+  }
+
+  document.querySelectorAll("[data-rx-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mode = btn.getAttribute("data-rx-mode");
+      document.querySelectorAll("[data-rx-mode]").forEach((b) => b.classList.toggle("active", b === btn));
+      document.getElementById("rx-repl-wrap").style.display = mode === "replace" ? "block" : "none";
+      document.getElementById("rx-match-box").style.display = mode === "match" ? "block" : "none";
+      document.getElementById("rx-replace-box").style.display = mode === "replace" ? "block" : "none";
+    });
+  });
+
+  document.querySelectorAll("[data-rx-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pre = PRESETS[btn.getAttribute("data-rx-preset")];
+      if (!pre) return;
+      patEl.value = pre.p;
+      textEl.value = pre.t;
+      run();
+    });
+  });
+
+  [patEl, textEl, replEl].forEach((el) => el.addEventListener("input", run));
+  document.querySelectorAll(".rx-flag").forEach((el) => el.addEventListener("change", run));
+  document.getElementById("rx-repl-copy").addEventListener("click", function () {
+    window.WT.copyText(replOutEl.value, this);
+  });
+
+  window.WT.refreshI18n();
+  run();
+})();
+</script>

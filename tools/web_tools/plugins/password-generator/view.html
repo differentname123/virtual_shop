@@ -15,12 +15,30 @@
   </div>
 
   <div class="wt-hero-output">
-    <div id="pw-out" class="mono" style="font-size:20px;font-weight:700;word-break:break-all;color:var(--text);line-height:1.45;"></div>
+    <div id="pw-out" class="mono" style="font-size:20px;font-weight:700;word-break:break-all;white-space:pre-wrap;color:var(--text);line-height:1.5;"></div>
     <div class="btn-row" style="justify-content:flex-end;">
       <button type="button" class="btn btn-ghost" id="pw-regen" data-i18n-zh="换一个" data-i18n-en="Refresh"></button>
       <button type="button" class="btn btn-primary" id="pw-copy" data-i18n-zh="复制密码" data-i18n-en="Copy"></button>
     </div>
   </div>
+
+  <details class="wt-advanced">
+    <summary data-i18n-zh="易混字符过滤与批量生成" data-i18n-en="Ambiguity Filter & Batch Output"></summary>
+    <div class="tool-two-col">
+      <label class="wt-switch" style="align-self:end;">
+        <span data-i18n-zh="排除易混字符 (0 O o I l 1)" data-i18n-en="Exclude Ambiguous (0 O o I l 1)"></span>
+        <input type="checkbox" id="pw-no-ambig">
+      </label>
+      <div class="field-group">
+        <label class="field-label" for="pw-batch" data-i18n-zh="生成条数" data-i18n-en="Batch Count"></label>
+        <select id="pw-batch" class="input-select">
+          <option value="1" selected data-i18n-zh="1 条（默认）" data-i18n-en="1 password"></option>
+          <option value="5" data-i18n-zh="5 条" data-i18n-en="5 passwords"></option>
+          <option value="10" data-i18n-zh="10 条" data-i18n-en="10 passwords"></option>
+        </select>
+      </div>
+    </div>
+  </details>
 </div>
 
 <script>
@@ -31,11 +49,14 @@
     digits: "0123456789",
     symbols: "!@#$%^&*()-_=+[]{}?"
   };
+  const AMBIGUOUS_RE = /[0OoIl1]/g;
 
   const upperEl = document.getElementById("pw-upper");
   const lowerEl = document.getElementById("pw-lower");
   const digitsEl = document.getElementById("pw-digits");
   const symbolsEl = document.getElementById("pw-symbols");
+  const noAmbigEl = document.getElementById("pw-no-ambig");
+  const batchEl = document.getElementById("pw-batch");
   const lenEl = document.getElementById("pw-len");
   const lenValEl = document.getElementById("pw-len-val");
   const strengthEl = document.getElementById("pw-strength");
@@ -52,22 +73,7 @@
     return val % max;
   }
 
-  function generate() {
-    const activeSets = [];
-    if (upperEl.checked) activeSets.push(SETS.upper);
-    if (lowerEl.checked) activeSets.push(SETS.lower);
-    if (digitsEl.checked) activeSets.push(SETS.digits);
-    if (symbolsEl.checked) activeSets.push(SETS.symbols);
-
-    if (!activeSets.length) {
-      lowerEl.checked = true;
-      activeSets.push(SETS.lower);
-    }
-
-    const length = Math.max(8, Math.min(64, Number(lenEl.value) || 20));
-    lenValEl.textContent = String(length);
-    const pool = activeSets.join("");
-
+  function makeOne(activeSets, pool, length) {
     const chars = [];
     activeSets.forEach((s) => {
       if (chars.length < length) chars.push(s[secureRandInt(s.length)]);
@@ -81,8 +87,31 @@
       chars[i] = chars[j];
       chars[j] = tmp;
     }
+    return chars.join("");
+  }
 
-    outEl.textContent = chars.join("");
+  function generate() {
+    const strip = (s) => (noAmbigEl.checked ? s.replace(AMBIGUOUS_RE, "") : s);
+    const activeSets = [];
+    if (upperEl.checked) activeSets.push(strip(SETS.upper));
+    if (lowerEl.checked) activeSets.push(strip(SETS.lower));
+    if (digitsEl.checked) activeSets.push(strip(SETS.digits));
+    if (symbolsEl.checked) activeSets.push(strip(SETS.symbols));
+
+    const nonEmpty = activeSets.filter((s) => s.length > 0);
+    if (!nonEmpty.length) {
+      lowerEl.checked = true;
+      nonEmpty.push(strip(SETS.lower));
+    }
+
+    const length = Math.max(8, Math.min(64, Number(lenEl.value) || 20));
+    lenValEl.textContent = String(length);
+    const pool = nonEmpty.join("");
+    const batch = Math.max(1, Math.min(10, Number(batchEl.value) || 1));
+
+    outEl.style.fontSize = batch > 1 ? "15px" : "20px";
+    outEl.textContent = Array.from({ length: batch }, () => makeOne(nonEmpty, pool, length)).join("\n");
+
     const bits = Math.round(length * Math.log2(pool.length));
     if (bits >= 80) {
       strengthEl.className = "badge badge-ok";
@@ -96,7 +125,7 @@
     }
   }
 
-  [upperEl, lowerEl, digitsEl, symbolsEl, lenEl].forEach((el) => el.addEventListener("input", generate));
+  [upperEl, lowerEl, digitsEl, symbolsEl, noAmbigEl, batchEl, lenEl].forEach((el) => el.addEventListener("input", generate));
   document.getElementById("pw-regen").addEventListener("click", generate);
   document.getElementById("pw-copy").addEventListener("click", function () {
     window.WT.copyText(outEl.textContent, this);

@@ -300,21 +300,115 @@ def _format_curated_price(sell_price: float, currency: str, billing_cycle: str) 
     return f"{_format_currency_amount(sell_price, cur)}{cycle_suffix}"
 
 
-def _pick_upstream_status(
-    keys: list[tuple[str, str]],
+_CURRENCY_RANK: dict[str, int] = {"CNY": 0, "RMB": 0, "USD": 1, "EUR": 2, "GBP": 3}
+_PLACEHOLDER_URL_MARKERS: tuple[str, ...] = ("待替换", "你的链动小铺")
+
+
+def _is_valid_buy_url(buy_url: str) -> bool:
+    u = (buy_url or "").strip()
+    return u.startswith(("http://", "https://")) and not any(m in u for m in _PLACEHOLDER_URL_MARKERS)
+
+
+format_curated_price = _format_curated_price
+is_valid_buy_url = _is_valid_buy_url
+
+
+def _offer_matches_rule(offer: SupplyOffer, rule: Mapping[str, Any], default_currency: str) -> bool:
+    if not offer.active:
+        return False
+    # 默认过滤纯雷达聚合页（不直接下单）与已知美元误标站点，避免误导采购
+    if "ellaixshop.com" in (offer.url or "").lower():
+        return False
+    excluded_sources = {str(x).strip().lower() for x in (rule.get("exclude_sources") or ("openprice",)) if str(x).strip()}
+    if offer.source_id.lower() in excluded_sources:
+        return False
+    if not bool(rule.get("allow_api_tokens", False)) and (offer.category == "ai_api" or offer.delivery_mode == "api_relay"):
+        return False
+    if not bool(rule.get("allow_cps", False)) and offer.delivery_mode == "cps_redirect":
+        return False
+
+    raw_curs = rule.get("currencies")
+    if raw_curs:
+        allowed_curs = {str(c).strip().upper() for c in raw_curs if str(c).strip()}
+    elif rule.get("currency"):
+        allowed_curs = {str(rule["currency"]).strip().upper()}
+    else:
+        allowed_curs = {default_currency.upper()} if default_currency else set()
+    if allowed_curs and (offer.currency or "").strip().upper() not in allowed_curs:
+        return False
+
+    min_price = float(rule.get("min_price", 0.01) or 0.01)
+    if offer.price is None or offer.price < min_price:
+        return False
+    max_price = rule.get("max_price")
+    if max_price is not None and offer.price > float(max_price):
+        return False
+
+    hay = f"{offer.title} {offer.raw_category}".lower()
+    for term in rule.get("include_all") or ():
+        group = [alt.strip().lower() for alt in str(term).split("|") if alt.strip()]
+        if group and not any(alt in hay for alt in group):
+            return False
+
+    any_terms = [str(t).strip().lower() for t in (rule.get("include_any") or ()) if str(t).strip()]
+    if any_terms and not any(t in hay for t in any_terms):
+        return False
+
+    for bad in rule.get("exclude") or ():
+        b = str(bad).strip().lower()
+        if b and b in hay:
+            return False
+    return True
+
+
+def match_offers_for_listing(
+    listing: Mapping[str, Any],
     upstream_map: Mapping[tuple[str, str], SupplyOffer],
-) -> tuple[Optional[SupplyOffer], list[SupplyOffer]]:
-    """从绑定的上游列表中挑出当前最佳可用备选，并返回全部已命中的上游快照。"""
-    found: list[SupplyOffer] = [upstream_map[k] for k in keys if k in upstream_map]
-    available = [o for o in found if o.active and o.in_stock is not False]
-    return (available[0] if available else (found[0] if found else None), found)
+    *,
+    all_offers: Optional[list[SupplyOffer]] = None,
+) -> tuple[list[SupplyOffer], list[SupplyOffer]]:
+    """
+    为单条抽象标准商品解析「1 对 N」全部可用上游供应商（支持显式绑定 upstream + 关键词规则 match）。
+    返回 (available_sorted, all_sorted)，按有货优先、同币种优先、进货价从低到高排序。
+    """
+    target_cur = str(listing.get("currency") or "CNY").strip().upper() or "CNY"
+    explicit_keys = normalize_upstream_keys(listing.get("upstream"))
+    explicit_rank = {k: idx for idx, k in enumerate(explicit_keys)}
+
+    deduped: dict[tuple[str, str], SupplyOffer] = {}
+    for k in explicit_keys:
+        if k in upstream_map:
+            deduped[k] = upstream_map[k]
+
+    rule = listing.get("match")
+    if isinstance(rule, Mapping):
+        pool = all_offers if all_offers is not None else list(upstream_map.values())
+        for o in pool:
+            key = (o.source_id, o.external_id)
+            if key not in deduped and _offer_matches_rule(o, rule, target_cur):
+                deduped[key] = o
+
+    def _sort_key(o: SupplyOffer) -> tuple[Any, ...]:
+        is_avail = o.active and o.in_stock is not False
+        cur = (o.currency or "").strip().upper()
+        cur_prio = 0 if cur == target_cur else (1 + _CURRENCY_RANK.get(cur, 9))
+        p_val = float(o.price) if o.price is not None else 9e9
+        key = (o.source_id, o.external_id)
+        exp_pos = explicit_rank.get(key, 9999)
+        return (0 if is_avail else 1, cur_prio, p_val, exp_pos, o.source_id, o.external_id)
+
+    all_sorted = sorted(deduped.values(), key=_sort_key)
+    avail_sorted = [o for o in all_sorted if o.active and o.in_stock is not False]
+    return (avail_sorted, all_sorted)
 
 
 def evaluate_shop_listings(
     shop_listings: list[Mapping[str, Any]],
     upstream_map: Mapping[tuple[str, str], SupplyOffer],
+    *,
+    all_offers: Optional[list[SupplyOffer]] = None,
 ) -> list[dict[str, Any]]:
-    """纯函数：计算每条自营加价配置与绑定上游之间的毛利、缺货状态及异常告警（SSOT）。"""
+    """纯函数：计算每条标准商品的「1对N」备选供货排行、最低进货成本、毛利与缺货告警（SSOT）。"""
     rows: list[dict[str, Any]] = []
     for raw in shop_listings:
         if not isinstance(raw, Mapping):
@@ -322,6 +416,7 @@ def evaluate_shop_listings(
         slug = str(raw.get("slug") or "").strip()
         title = str(raw.get("title") or "").strip()
         buy_url = str(raw.get("buy_url") or "").strip()
+        has_valid_buy_url = _is_valid_buy_url(buy_url)
         currency = str(raw.get("currency") or "CNY").strip().upper() or "CNY"
         configured_enabled = bool(raw.get("enabled", True))
         auto_hide_oos = bool(raw.get("auto_hide_when_oos", True))
@@ -333,15 +428,18 @@ def evaluate_shop_listings(
             sell_price = None
 
         keys = normalize_upstream_keys(raw.get("upstream"))
-        chosen, found = _pick_upstream_status(keys, upstream_map)
-        any_available = any(o.active and o.in_stock is not False for o in found)
+        avail_sorted, all_sorted = match_offers_for_listing(raw, upstream_map, all_offers=all_offers)
+        chosen = avail_sorted[0] if avail_sorted else (all_sorted[0] if all_sorted else None)
+        any_available = bool(avail_sorted)
 
         alerts: list[str] = []
         if not configured_enabled:
             alerts.append("disabled")
-        if keys and not found:
+        if not has_valid_buy_url:
+            alerts.append("buy_url_missing")
+        if (keys or isinstance(raw.get("match"), Mapping)) and not all_sorted:
             alerts.append("upstream_missing")
-        elif found and not any_available:
+        elif all_sorted and not any_available:
             alerts.append("upstream_oos")
 
         up_price = chosen.price if chosen else None
@@ -364,29 +462,51 @@ def evaluate_shop_listings(
             configured_enabled
             and bool(slug)
             and bool(title)
-            and buy_url.startswith(("http://", "https://"))
+            and has_valid_buy_url
             and sell_price is not None
             and sell_price >= 0
-            and not (auto_hide_oos and bool(found) and not any_available)
+            and not (auto_hide_oos and bool(all_sorted) and not any_available)
         )
+
+        # 供内部工作台 1 秒选单下单：展示有货优先、底价从低到高的前 10 家可用供货渠道
+        candidate_rows = [
+            {
+                "key": f"{o.source_id}:{o.external_id}",
+                "source_id": o.source_id,
+                "title": o.title,
+                "price": o.price,
+                "currency": o.currency,
+                "available": bool(o.active and o.in_stock is not False),
+                "stock_count": o.stock_count,
+                "delivery_mode": o.delivery_mode,
+                "is_auto_api": o.delivery_mode in ("auto_api", "api_call"),
+                "warranty": o.warranty,
+                "url": o.url,
+            }
+            for o in all_sorted[:10]
+        ]
 
         rows.append({
             "slug": slug,
             "title": title,
+            "category": str(raw.get("category") or "AI 订阅").strip(),
             "sell_price": sell_price,
             "currency": currency,
-            "buy_url": buy_url,
+            "buy_url": buy_url if has_valid_buy_url else "",
             "configured_enabled": configured_enabled,
             "auto_hide_when_oos": auto_hide_oos,
             "min_margin_pct": min_margin_pct,
             "upstream_keys": [f"{s}:{e}" for s, e in keys],
             "primary_upstream": f"{chosen.source_id}:{chosen.external_id}" if chosen else (f"{keys[0][0]}:{keys[0][1]}" if keys else ""),
-            "upstream_found": bool(found),
+            "upstream_found": bool(all_sorted),
             "upstream_title": chosen.title if chosen else "",
             "upstream_price": up_price,
             "upstream_currency": up_cur,
             "upstream_in_stock": (chosen.active and chosen.in_stock is not False) if chosen else None,
             "upstream_url": chosen.url if chosen else "",
+            "available_count": len(avail_sorted),
+            "total_candidates": len(all_sorted),
+            "candidates": candidate_rows,
             "margin_amount": margin_amount,
             "margin_pct": margin_pct,
             "effective_enabled": effective_enabled,
@@ -398,6 +518,8 @@ def evaluate_shop_listings(
 def build_curated_markup_items(
     shop_listings: list[Mapping[str, Any]],
     upstream_map: Mapping[tuple[str, str], SupplyOffer],
+    *,
+    all_offers: Optional[list[SupplyOffer]] = None,
 ) -> list[Item]:
     """根据用户配置的 SHOP_LISTINGS 生成己方加价上架条目，隐藏上游成本并在上游全部缺货时自动停售。"""
     items: list[Item] = []
@@ -409,7 +531,7 @@ def build_curated_markup_items(
         slug = str(raw.get("slug") or "").strip()
         title = _WS_RE.sub(" ", str(raw.get("title") or "").strip())
         buy_url = str(raw.get("buy_url") or "").strip()
-        if not slug or not title or not buy_url.startswith(("http://", "https://")):
+        if not slug or not title or not _is_valid_buy_url(buy_url):
             continue
         try:
             sell_price = float(raw["sell_price"])
@@ -424,10 +546,10 @@ def build_curated_markup_items(
         configured_enabled = bool(raw.get("enabled", True))
         auto_hide_oos = bool(raw.get("auto_hide_when_oos", True))
 
-        keys = normalize_upstream_keys(raw.get("upstream"))
-        chosen, found = _pick_upstream_status(keys, upstream_map)
-        any_available = any(o.active and o.in_stock is not False for o in found)
-        effective_enabled = configured_enabled and not (auto_hide_oos and bool(found) and not any_available)
+        avail_sorted, all_sorted = match_offers_for_listing(raw, upstream_map, all_offers=all_offers)
+        chosen = avail_sorted[0] if avail_sorted else (all_sorted[0] if all_sorted else None)
+        any_available = bool(avail_sorted)
+        effective_enabled = configured_enabled and not (auto_hide_oos and bool(all_sorted) and not any_available)
 
         display_price = _format_curated_price(sell_price, currency, billing_cycle)
         summary = _WS_RE.sub(" ", str(raw.get("summary") or (chosen.summary if chosen else "")).strip())[:160]
@@ -486,7 +608,7 @@ def build_catalog_items(
     for o in offers:
         upstream_map[(o.source_id, o.external_id)] = o
 
-    curated_items = build_curated_markup_items(list(shop_listings or []), upstream_map)
+    curated_items = build_curated_markup_items(list(shop_listings or []), upstream_map, all_offers=offers)
 
     eligible = [offer for offer in offers if is_offer_eligible(offer)]
     by_source: dict[str, list[Item]] = defaultdict(list)
@@ -642,8 +764,11 @@ def sync_supply_to_catalog(
                     deactivate_missing=not keep_existing,
                 )
             elif active_mode == "monetized_only" and not keep_existing:
-                # 正式仅变现模式下若尚未配置任何上架品或 CPS 参数，必须显式下线旧未变现展示条目
-                res = item_store._collection.update_many({"enabled": True}, {"$set": {"enabled": False}})
+                # 正式仅变现模式下若尚未配置任何上架品或 CPS 参数，必须显式下线旧未变现展示条目（但保留手工独立维护商品）
+                res = item_store._collection.update_many(
+                    {"enabled": True, "source_id": {"$ne": "manual_db"}},
+                    {"$set": {"enabled": False}},
+                )
                 deactivated = int(res.modified_count)
 
         return {

@@ -1,0 +1,122 @@
+<div class="tool-grid-single" data-tool="text-case-stats">
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;" id="tc-stats-grid">
+    <div class="wt-hero-output" style="padding:10px 12px;gap:2px;"><span class="field-label" data-i18n-zh="总字符数" data-i18n-en="Characters"></span><strong id="tc-chars" class="mono" style="font-size:20px;">0</strong></div>
+    <div class="wt-hero-output" style="padding:10px 12px;gap:2px;"><span class="field-label" data-i18n-zh="非空白字符" data-i18n-en="No Spaces"></span><strong id="tc-nospace" class="mono" style="font-size:20px;">0</strong></div>
+    <div class="wt-hero-output" style="padding:10px 12px;gap:2px;"><span class="field-label" data-i18n-zh="汉字数量" data-i18n-en="CJK Chars"></span><strong id="tc-cjk" class="mono" style="font-size:20px;">0</strong></div>
+    <div class="wt-hero-output" style="padding:10px 12px;gap:2px;"><span class="field-label" data-i18n-zh="英文词数" data-i18n-en="Words"></span><strong id="tc-words" class="mono" style="font-size:20px;">0</strong></div>
+    <div class="wt-hero-output" style="padding:10px 12px;gap:2px;"><span class="field-label" data-i18n-zh="UTF-8 字节 / 行" data-i18n-en="UTF-8 Bytes / Lines"></span><strong id="tc-bytes" class="mono" style="font-size:20px;">0</strong></div>
+  </div>
+
+  <div class="field-group">
+    <label class="field-label" for="tc-text" data-i18n-zh="输入或粘贴文本（命名转换按行生效）" data-i18n-en="Input Text (Case Transforms Apply Per Line)"></label>
+    <textarea id="tc-text" class="input-textarea" rows="8"></textarea>
+  </div>
+
+  <div class="field-group">
+    <span class="field-label" data-i18n-zh="大小写与命名风格转换" data-i18n-en="Case & Identifier Formats"></span>
+    <div class="btn-row" style="margin-top:6px;">
+      <button type="button" class="btn btn-ghost btn-sm" data-tc-op="upper">UPPERCASE</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-tc-op="lower">lowercase</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-tc-op="title">Title Case</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-tc-op="camel">camelCase</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-tc-op="pascal">PascalCase</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-tc-op="snake">snake_case</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-tc-op="constant">CONSTANT_CASE</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-tc-op="kebab">kebab-case (Slug)</button>
+    </div>
+  </div>
+
+  <div class="card-head">
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost btn-sm" data-tc-line="dedupe" data-i18n-zh="行去重" data-i18n-en="Dedupe Lines"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-tc-line="sort" data-i18n-zh="按行排序" data-i18n-en="Sort Lines"></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-tc-line="trim" data-i18n-zh="去空行与首尾空格" data-i18n-en="Trim Empty Lines"></button>
+    </div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost btn-sm" id="tc-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+      <button type="button" class="btn btn-primary btn-sm" id="tc-copy" data-i18n-zh="复制文本" data-i18n-en="Copy"></button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const el = document.getElementById("tc-text");
+  const enc = new TextEncoder();
+
+  function updateStats() {
+    const t = el.value;
+    const total = Array.from(t).length;
+    const noSpace = Array.from(t.replace(/\s+/g, "")).length;
+    const cjk = (t.match(/[\u4e00-\u9fff]/g) || []).length;
+    const enWords = (t.match(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g) || []).length;
+    const bytes = enc.encode(t).length;
+    const lines = t === "" ? 0 : t.replace(/\r\n/g, "\n").split("\n").length;
+
+    document.getElementById("tc-chars").textContent = String(total);
+    document.getElementById("tc-nospace").textContent = String(noSpace);
+    document.getElementById("tc-cjk").textContent = String(cjk);
+    document.getElementById("tc-words").textContent = String(enWords);
+    document.getElementById("tc-bytes").textContent = `${bytes}B / ${lines}L`;
+  }
+
+  function splitWords(line) {
+    return line
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+      .replace(/[_\-]+/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+  }
+
+  function transformLine(line, op) {
+    if (!line.trim()) return line;
+    if (op === "upper") return line.toUpperCase();
+    if (op === "lower") return line.toLowerCase();
+    if (op === "title") {
+      return line.replace(/\S+/g, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase());
+    }
+    const words = splitWords(line).map((w) => w.toLowerCase());
+    if (!words.length) return line;
+    const cap = (w) => w[0].toUpperCase() + w.slice(1);
+    if (op === "camel") return words.map((w, i) => (i === 0 ? w : cap(w))).join("");
+    if (op === "pascal") return words.map(cap).join("");
+    if (op === "snake") return words.join("_");
+    if (op === "constant") return words.join("_").toUpperCase();
+    if (op === "kebab") return words.join("-");
+    return line;
+  }
+
+  document.querySelectorAll("[data-tc-op]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const op = b.getAttribute("data-tc-op");
+      el.value = el.value.replace(/\r\n/g, "\n").split("\n").map((l) => transformLine(l, op)).join("\n");
+      updateStats();
+    });
+  });
+
+  document.querySelectorAll("[data-tc-line]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const op = b.getAttribute("data-tc-line");
+      let lines = el.value.replace(/\r\n/g, "\n").split("\n");
+      if (op === "trim") lines = lines.map((l) => l.trim()).filter(Boolean);
+      else if (op === "dedupe") lines = Array.from(new Set(lines));
+      else if (op === "sort") lines = [...lines].sort((a, b) => a.localeCompare(b));
+      el.value = lines.join("\n");
+      updateStats();
+    });
+  });
+
+  el.addEventListener("input", updateStats);
+  document.getElementById("tc-clear").addEventListener("click", () => { el.value = ""; updateStats(); });
+  document.getElementById("tc-copy").addEventListener("click", function () { window.WT.copyText(el.value, this); });
+
+  window.WT.refreshI18n();
+  el.value = window.WT.t(
+    "user_profile_id\nHello World 2026\n你好世界 AI 工具箱",
+    "user_profile_id\nHello World 2026\nVirtual Shop Web Tools"
+  );
+  updateStats();
+})();
+</script>

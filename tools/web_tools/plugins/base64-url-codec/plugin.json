@@ -14,7 +14,7 @@
   "tags_en": ["Base64", "URL Encode", "UTF-8"],
   "compliance_zone": "compliant",
   "default_enabled": true,
-  "order": 58,
+  "order": 21,
   "badge": "无损 UTF-8",
   "badge_en": "UTF-8 Safe",
   "seo": {

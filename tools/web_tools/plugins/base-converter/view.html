@@ -1,0 +1,148 @@
+<div class="tool-grid-single" data-tool="base-converter">
+  <div class="tool-two-col">
+    <div class="field-group">
+      <label class="field-label" for="bc-input" data-i18n-zh="输入整数（支持 BigInt 超长整数与负号）" data-i18n-en="Input Integer (Arbitrary BigInt)"></label>
+      <input id="bc-input" type="text" class="input-text mono" value="18446744073709551615" data-ph-zh="输入数字或前缀 0x..." data-ph-en="Enter integer...">
+    </div>
+    <div class="field-group">
+      <label class="field-label" for="bc-from" data-i18n-zh="源进制 (2 - 62)" data-i18n-en="Input Base (2 - 62)"></label>
+      <select id="bc-from" class="input-select">
+        <option value="10" selected data-i18n-zh="10 进制 (Decimal)" data-i18n-en="Base 10 (Decimal)"></option>
+        <option value="16" data-i18n-zh="16 进制 (Hex)" data-i18n-en="Base 16 (Hex)"></option>
+        <option value="2" data-i18n-zh="2 进制 (Binary)" data-i18n-en="Base 2 (Binary)"></option>
+        <option value="8" data-i18n-zh="8 进制 (Octal)" data-i18n-en="Base 8 (Octal)"></option>
+        <option value="36" data-i18n-zh="36 进制 (0-9, a-z)" data-i18n-en="Base 36"></option>
+        <option value="62" data-i18n-zh="62 进制 (区分大小写)" data-i18n-en="Base 62 (Case-sensitive)"></option>
+      </select>
+    </div>
+  </div>
+
+  <div id="bc-err" class="badge badge-danger" style="display:none;"></div>
+
+  <div id="bc-rows" class="wt-kv-list"></div>
+
+  <details class="wt-advanced">
+    <summary data-i18n-zh="自定义目标进制与二进制补零位宽" data-i18n-en="Custom Target Base & Binary Bit Padding"></summary>
+    <div class="tool-two-col">
+      <div class="field-group">
+        <label class="field-label" for="bc-custom-to" data-i18n-zh="自定义目标进制 (2 - 62)" data-i18n-en="Custom Target Base (2 - 62)"></label>
+        <input id="bc-custom-to" type="number" min="2" max="62" value="62" class="input-number mono">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="bc-pad" data-i18n-zh="二进制补零分组" data-i18n-en="Binary Pad Width"></label>
+        <select id="bc-pad" class="input-select">
+          <option value="0" selected data-i18n-zh="不补零（最简）" data-i18n-en="None"></option>
+          <option value="8">8-bit</option>
+          <option value="16">16-bit</option>
+          <option value="32">32-bit</option>
+          <option value="64">64-bit</option>
+        </select>
+      </div>
+    </div>
+    <label class="pill-check" style="margin-top:10px;">
+      <input type="checkbox" id="bc-upper">
+      <span data-i18n-zh="16 / 36 进制大写字母" data-i18n-en="Uppercase Hex / Base36"></span>
+    </label>
+  </details>
+</div>
+
+<script>
+(function () {
+  const DIGITS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const inEl = document.getElementById("bc-input");
+  const fromEl = document.getElementById("bc-from");
+  const customToEl = document.getElementById("bc-custom-to");
+  const padEl = document.getElementById("bc-pad");
+  const upperEl = document.getElementById("bc-upper");
+  const errEl = document.getElementById("bc-err");
+  const rowsEl = document.getElementById("bc-rows");
+
+  function parseBigIntBase(raw, base) {
+    let s = raw.trim();
+    if (!s) throw new Error(window.WT.t("请输入要转换的数字", "Enter a number to convert"));
+    let neg = false;
+    if (s[0] === "-") { neg = true; s = s.slice(1); }
+    else if (s[0] === "+") { s = s.slice(1); }
+    if (base === 16 && /^0x/i.test(s)) s = s.slice(2);
+    if (base === 2 && /^0b/i.test(s)) s = s.slice(2);
+    if (base === 8 && /^0o/i.test(s)) s = s.slice(2);
+    s = s.replace(/[\s_]/g, "");
+    if (!s) throw new Error(window.WT.t("数字部分为空", "Missing digits"));
+    if (base <= 36) s = s.toLowerCase();
+
+    const bigBase = BigInt(base);
+    let acc = 0n;
+    for (let i = 0; i < s.length; i++) {
+      const idx = DIGITS.indexOf(s[i]);
+      if (idx < 0 || idx >= base) {
+        throw new Error(window.WT.t(`非法字符 "${s[i]}"（不支持 ${base} 进制）`, `Invalid digit "${s[i]}" for base ${base}`));
+      }
+      acc = acc * bigBase + BigInt(idx);
+    }
+    return neg ? -acc : acc;
+  }
+
+  function toBigIntBase(val, base) {
+    if (val === 0n) return "0";
+    const neg = val < 0n;
+    let n = neg ? -val : val;
+    const bigBase = BigInt(base);
+    const out = [];
+    while (n > 0n) {
+      out.push(DIGITS[Number(n % bigBase)]);
+      n /= bigBase;
+    }
+    if (neg) out.push("-");
+    return out.reverse().join("");
+  }
+
+  function render() {
+    const fromBase = Number(fromEl.value) || 10;
+    const customBase = Math.max(2, Math.min(62, Number(customToEl.value) || 62));
+    const padBits = Number(padEl.value) || 0;
+    const upper = upperEl.checked;
+
+    try {
+      const val = parseBigIntBase(inEl.value, fromBase);
+      errEl.style.display = "none";
+
+      let binStr = toBigIntBase(val, 2);
+      if (padBits > 0 && !binStr.startsWith("-")) {
+        const rawBin = binStr.padStart(padBits, "0");
+        binStr = rawBin.replace(/\B(?=(\d{4})+(?!\d))/g, " ");
+      }
+
+      const hexStr = upper ? toBigIntBase(val, 16).toUpperCase() : toBigIntBase(val, 16);
+      const b36Str = upper ? toBigIntBase(val, 36).toUpperCase() : toBigIntBase(val, 36);
+      const customStr = toBigIntBase(val, customBase);
+
+      const list = [
+        ["Decimal (10)", toBigIntBase(val, 10)],
+        ["Hex (16)", hexStr],
+        ["Binary (2)", binStr],
+        ["Octal (8)", toBigIntBase(val, 8)],
+        ["Base 36", b36Str],
+        ["Base 62", toBigIntBase(val, 62)]
+      ];
+      if (![10, 16, 2, 8, 36, 62].includes(customBase)) {
+        list.push([`Base ${customBase}`, customStr]);
+      }
+
+      rowsEl.innerHTML = list.map(([lbl, v]) =>
+        `<div class="wt-kv-row"><span class="wt-kv-label">${window.WT.escapeHtml(lbl)}</span><span class="wt-kv-val mono">${window.WT.escapeHtml(v)}</span><button type="button" class="btn btn-ghost btn-sm" data-bc-copy="${window.WT.escapeHtml(v.replace(/\s+/g, ""))}">${window.WT.t("复制", "Copy")}</button></div>`
+      ).join("");
+      rowsEl.querySelectorAll("[data-bc-copy]").forEach((b) => {
+        b.addEventListener("click", () => window.WT.copyText(b.getAttribute("data-bc-copy"), b));
+      });
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.style.display = "inline-flex";
+      rowsEl.innerHTML = "";
+    }
+  }
+
+  [inEl, fromEl, customToEl, padEl, upperEl].forEach((el) => el.addEventListener("input", render));
+  window.WT.refreshI18n();
+  render();
+})();
+</script>

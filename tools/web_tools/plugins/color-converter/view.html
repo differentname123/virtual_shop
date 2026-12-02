@@ -1,0 +1,177 @@
+<div class="tool-grid-single" data-tool="color-converter">
+  <div class="tool-two-col" style="align-items:end;">
+    <div class="field-group">
+      <label class="field-label" for="cc-input" data-i18n-zh="输入颜色（支持 #HEX / rgb() / hsl()）" data-i18n-en="Color Value (#HEX, rgb(), hsl())"></label>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input id="cc-picker" type="color" value="#2563EB" style="width:48px;height:42px;border:1px solid var(--line);border-radius:10px;padding:3px;cursor:pointer;background:#FFF;">
+        <input id="cc-input" type="text" class="input-text mono" value="#2563EB" style="flex:1;">
+      </div>
+    </div>
+    <div class="btn-row" style="padding-bottom:4px;">
+      <button type="button" class="btn btn-ghost btn-sm" data-cc="#2563EB">#2563EB</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-cc="#16A34A">#16A34A</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-cc="#F59E0B">#F59E0B</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-cc="#EF4444">#EF4444</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-cc="#0F172A">#0F172A</button>
+    </div>
+  </div>
+
+  <div id="cc-err" class="badge badge-danger" style="display:none;"></div>
+
+  <div id="cc-swatch-wrap" style="border-radius:14px;border:1px solid var(--line);padding:18px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;background:#2563EB;">
+    <div style="color:#FFFFFF;font-weight:700;">
+      <div style="font-size:15px;" data-i18n-zh="白色文字叠加效果" data-i18n-en="White Text Sample"></div>
+      <div id="cc-wcag-white" class="mono" style="font-size:13px;margin-top:4px;opacity:0.95;"></div>
+    </div>
+    <div style="color:#000000;font-weight:700;">
+      <div style="font-size:15px;" data-i18n-zh="黑色文字叠加效果" data-i18n-en="Black Text Sample"></div>
+      <div id="cc-wcag-black" class="mono" style="font-size:13px;margin-top:4px;opacity:0.95;"></div>
+    </div>
+  </div>
+
+  <div id="cc-rows" class="wt-kv-list"></div>
+</div>
+
+<script>
+(function () {
+  const pickerEl = document.getElementById("cc-picker");
+  const inputEl = document.getElementById("cc-input");
+  const errEl = document.getElementById("cc-err");
+  const swatchEl = document.getElementById("cc-swatch-wrap");
+  const wcagW = document.getElementById("cc-wcag-white");
+  const wcagB = document.getElementById("cc-wcag-black");
+  const rowsEl = document.getElementById("cc-rows");
+
+  function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+
+  function hslToRgb(h, s, l) {
+    h = ((h % 360) + 360) % 360;
+    s = clamp(s, 0, 100) / 100;
+    l = clamp(l, 0, 100) / 100;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let r = 0, g = 0, b = 0;
+    if (h < 60) [r, g, b] = [c, x, 0];
+    else if (h < 120) [r, g, b] = [x, c, 0];
+    else if (h < 180) [r, g, b] = [0, c, x];
+    else if (h < 240) [r, g, b] = [0, x, c];
+    else if (h < 300) [r, g, b] = [x, 0, c];
+    else [r, g, b] = [c, 0, x];
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+  }
+
+  function parseColor(raw) {
+    const s = raw.trim();
+    const hexMatch = s.match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (hexMatch) {
+      let h = hexMatch[1];
+      if (h.length === 3) h = h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
+      return [parseInt(h.slice(0,2),16), parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)];
+    }
+    const rgbMatch = s.match(/^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})(?:\s*[,/]\s*[\d.]+%?)?\s*\)$/i);
+    if (rgbMatch) {
+      return [clamp(Number(rgbMatch[1]),0,255), clamp(Number(rgbMatch[2]),0,255), clamp(Number(rgbMatch[3]),0,255)];
+    }
+    const hslMatch = s.match(/^hsla?\(\s*(-?\d+(?:\.\d+)?)\s*(?:deg)?\s*[,\s]\s*(\d+(?:\.\d+)?)%\s*[,\s]\s*(\d+(?:\.\d+)?)%/i);
+    if (hslMatch) {
+      return hslToRgb(Number(hslMatch[1]), Number(hslMatch[2]), Number(hslMatch[3]));
+    }
+    return null;
+  }
+
+  function rgbToHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    const l = (max + min) / 2;
+    let h = 0, s = 0;
+    if (max !== min) {
+      const d = max - min;
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+      else if (max === g) h = ((b - r) / d + 2) / 6;
+      else h = ((r - g) / d + 4) / 6;
+    }
+    return [Math.round(h * 360), Math.round(s * 100), Math.round(l * 100)];
+  }
+
+  function rgbToHsv(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    const d = max - min;
+    const v = max;
+    const s = max === 0 ? 0 : d / max;
+    let h = 0;
+    if (d !== 0) {
+      if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+      else if (max === g) h = ((b - r) / d + 2) / 6;
+      else h = ((r - g) / d + 4) / 6;
+    }
+    return [Math.round(h * 360), Math.round(s * 100), Math.round(v * 100)];
+  }
+
+  function rgbToCmyk(r, g, b) {
+    if (r === 0 && g === 0 && b === 0) return [0, 0, 0, 100];
+    const rp = r / 255, gp = g / 255, bp = b / 255;
+    const k = 1 - Math.max(rp, gp, bp);
+    const c = (1 - rp - k) / (1 - k);
+    const m = (1 - gp - k) / (1 - k);
+    const y = (1 - bp - k) / (1 - k);
+    return [Math.round(c * 100), Math.round(m * 100), Math.round(y * 100), Math.round(k * 100)];
+  }
+
+  function relLum(r, g, b) {
+    const f = (c) => { const s = c / 255; return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  }
+
+  function render() {
+    const rgb = parseColor(inputEl.value);
+    if (!rgb) {
+      errEl.textContent = window.WT.t("无法识别的颜色格式（支持 #fff、#2563eb、rgb()、hsl()）", "Invalid color format (use #HEX, rgb(), or hsl())");
+      errEl.style.display = "inline-flex";
+      return;
+    }
+    errEl.style.display = "none";
+    const [r, g, b] = rgb;
+    const hex = "#" + [r, g, b].map((x) => x.toString(16).padStart(2, "0")).join("").toUpperCase();
+    pickerEl.value = hex;
+    swatchEl.style.background = hex;
+
+    const L = relLum(r, g, b);
+    const cWhite = (1.0 + 0.05) / (L + 0.05);
+    const cBlack = (L + 0.05) / 0.05;
+    const grade = (c) => (c >= 7 ? "AAA" : c >= 4.5 ? "AA" : c >= 3 ? "AA Large" : "Low");
+    wcagW.textContent = `${cWhite.toFixed(2)}:1 (${grade(cWhite)})`;
+    wcagB.textContent = `${cBlack.toFixed(2)}:1 (${grade(cBlack)})`;
+
+    const [h, s, l] = rgbToHsl(r, g, b);
+    const [hv, sv, vv] = rgbToHsv(r, g, b);
+    const [cy, mg, yl, kk] = rgbToCmyk(r, g, b);
+
+    const formats = [
+      ["HEX", hex],
+      ["RGB", `rgb(${r}, ${g}, ${b})`],
+      ["RGBA", `rgba(${r}, ${g}, ${b}, 1)`],
+      ["HSL", `hsl(${h}, ${s}%, ${l}%)`],
+      ["HSV / HSB", `hsv(${hv}, ${sv}%, ${vv}%)`],
+      ["CMYK", `cmyk(${cy}%, ${mg}%, ${yl}%, ${kk}%)`]
+    ];
+    rowsEl.innerHTML = formats.map(([lbl, v]) =>
+      `<div class="wt-kv-row"><span class="wt-kv-label">${window.WT.escapeHtml(lbl)}</span><span class="wt-kv-val mono">${window.WT.escapeHtml(v)}</span><button type="button" class="btn btn-ghost btn-sm" data-cc-copy="${window.WT.escapeHtml(v)}">${window.WT.t("复制", "Copy")}</button></div>`
+    ).join("");
+    rowsEl.querySelectorAll("[data-cc-copy]").forEach((btn) => {
+      btn.addEventListener("click", () => window.WT.copyText(btn.getAttribute("data-cc-copy"), btn));
+    });
+  }
+
+  pickerEl.addEventListener("input", () => { inputEl.value = pickerEl.value.toUpperCase(); render(); });
+  inputEl.addEventListener("input", render);
+  document.querySelectorAll("[data-cc]").forEach((btn) => {
+    btn.addEventListener("click", () => { inputEl.value = btn.getAttribute("data-cc"); render(); });
+  });
+
+  window.WT.refreshI18n();
+  render();
+})();
+</script>

@@ -2,33 +2,33 @@
   "slug": "json-formatter",
   "title": "JSON 格式化与校验",
   "title_en": "JSON Formatter & Validator",
-  "summary": "一键美化排版、压缩单行与实时检查 JSON 语法错误，纯本地编辑",
-  "summary_en": "Prettify, minify, and validate JSON syntax instantly in your browser.",
+  "summary": "一键美化排版、压缩单行与实时检查 JSON 语法，支持按 Key 排序及去转义",
+  "summary_en": "Prettify, minify, validate, sort keys, and escape/unescape JSON online.",
   "category": "开发编码",
   "category_en": "Dev Tools",
   "icon": "{ }",
   "group": "开发与编码",
   "group_en": "Dev & Encoding",
-  "related_slugs": ["jwt-decoder", "base64-url-codec", "discord-embed"],
+  "related_slugs": ["text-diff", "jwt-decoder", "base64-url-codec"],
   "tags": ["JSON", "格式化", "压缩", "校验"],
   "tags_en": ["JSON", "Format", "Minify", "Validate"],
   "compliance_zone": "compliant",
   "default_enabled": true,
-  "order": 55,
+  "order": 20,
   "badge": "实时校验",
   "badge_en": "Live Check",
   "seo": {
-    "title": "JSON 在线格式化、压缩与语法校验工具",
-    "title_en": "Online JSON Formatter, Minifier & Validator",
-    "description": "免广告纯浏览器本地运行，支持一键格式化缩进、压缩去空格并即时提示语法报错位置。",
-    "description_en": "Format, beautify, minify, and validate JSON payloads locally with instant syntax feedback.",
-    "keywords": ["json formatter", "json validator", "json 格式化", "json 压缩"],
+    "title": "JSON 在线格式化、压缩与语法校验工具（含 Key 排序 / 去转义）",
+    "title_en": "Online JSON Formatter, Validator & Key Sorter",
+    "description": "在线美化 2/4 空格 JSON、单行压缩、即时语法错误提示，并支持按 Key 递归排序、Unicode 转中文及去转义。",
+    "description_en": "Format, minify, validate, sort keys, unescape, and convert JSON payloads to URL query parameters online.",
+    "keywords": ["json formatter", "json validator", "json 格式化", "json 压缩", "json 排序"],
     "faq": [
       {
-        "q": "我的配置文件或接口报文会上传吗？",
-        "q_en": "Is my JSON sent to any backend server?",
-        "a": "绝不上传。所有 JSON 解析与格式化均通过浏览器内置 JSON.parse 与 JSON.stringify 在本地完成。",
-        "a_en": "Never. All parsing and formatting run strictly locally via native browser JSON.parse and JSON.stringify."
+        "q": "为什么贴入 JS 对象或带注释/尾随逗号的 JSON 会提示报错？",
+        "q_en": "Why do single quotes or trailing commas fail validation?",
+        "a": "标准 RFC 8259 JSON 严格要求所有键名与字符串使用双引号，且不支持注释和末尾多余逗号。遇到带斜杠转义日志可先点击下方“去除转义”。",
+        "a_en": "Standard RFC 8259 JSON requires double-quoted keys and disallows comments or trailing commas. Use 'Unescape' for stringified JSON logs."
       }
     ]
   }

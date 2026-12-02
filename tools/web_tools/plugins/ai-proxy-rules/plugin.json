@@ -14,7 +14,7 @@
   "tags_en": ["Clash", "Mihomo", "Shadowrocket"],
   "compliance_zone": "isolated_grey",
   "default_enabled": true,
-  "order": 45,
+  "order": 18,
   "badge": "多端通用",
   "badge_en": "Multi-Client",
   "seo": {

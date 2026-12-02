@@ -454,3 +454,31 @@ def test_seo_endpoints_markup_privacy_and_telemetry_resilience() -> None:
     broken_tel_client = TestClient(create_app(store=FakeItemStore([cps_item]), telemetry=_FakeTelemetry(fail=True)))
     assert broken_tel_client.get("/p/cps-nf").status_code == 200
     assert broken_tel_client.get("/go/cps-nf", follow_redirects=False).status_code == 302
+
+
+def test_llms_txt_meta_and_itemlist_seo() -> None:
+    item = Item(
+        slug="self-gpt-plus",
+        title="ChatGPT Plus 官方月卡",
+        summary="30天质保官方订阅",
+        price="¥139/月",
+        price_value=139.0,
+        currency="CNY",
+        route_type="markup",
+        url="https://ldxp.example/buy/gpt",
+    )
+    client = TestClient(create_app(store=FakeItemStore([item])))
+
+    llms = client.get("/llms.txt")
+    assert llms.status_code == 200
+    assert "ChatGPT Plus 官方月卡" in llms.text and "/p/self-gpt-plus" in llms.text
+
+    home = client.get("/")
+    assert home.status_code == 200
+    assert '<meta name="description"' in home.text
+    assert '<link rel="canonical"' in home.text
+    assert '"@type": "ItemList"' in home.text
+
+    det = client.get("/p/self-gpt-plus")
+    assert det.status_code == 200
+    assert '<meta property="og:title"' in det.text

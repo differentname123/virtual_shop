@@ -243,3 +243,62 @@ def test_two_route_curated_markup_oos_failover_and_monetized_only() -> None:
     assert "my-gpt-plus" in pub_slugs
     assert any(it.source_id == "nf_video" and it.route_type == "cps" for it in published)
     assert all(it.source_id != "openprice" for it in published)
+
+    # 关键词 match 规则自动聚合多平台备选（有货优先、底价升序）+ 缺失购买链接不对外发布
+    rule_offers = [
+        _make_offer(source_id="catcard", external_id="c46", title="ChatGPT Plus 官方直充月卡", price=125.0, currency="CNY", in_stock=True, url="https://catcard.uk/products/46"),
+        _make_offer(source_id="cccrad", external_id="cc1", title="ChatGPT Plus 官方充值菲区", price=109.0, currency="CNY", in_stock=True, url="https://cccrad.uk/products/1"),
+        _make_offer(source_id="aiapiprice", external_id="free1", title="ChatGPT Plus Free 日抛号", price=6.0, currency="CNY", in_stock=True, url="https://example.com/free"),
+        _make_offer(source_id="aiapiprice", external_id="ella1", title="ChatGPT Plus 官方月卡", price=18.0, currency="CNY", in_stock=True, url="https://ellaixshop.com/1"),
+    ]
+    rule_map = {(o.source_id, o.external_id): o for o in rule_offers}
+    rule_listings = [
+        {
+            "slug": "rule-gpt-plus",
+            "title": "ChatGPT Plus 月卡",
+            "sell_price": 139.0,
+            "currency": "CNY",
+            "buy_url": "",
+            "match": {"include_all": ["chatgpt", "plus", "官方"], "exclude": ["free", "日抛"]},
+        }
+    ]
+    assert build_curated_markup_items(rule_listings, rule_map, all_offers=rule_offers) == []
+    ev_rule = evaluate_shop_listings(rule_listings, rule_map, all_offers=rule_offers)[0]
+    assert "buy_url_missing" in ev_rule["alerts"]
+    assert [c["key"] for c in ev_rule["candidates"]] == ["cccrad:cc1", "catcard:c46"]
+
+
+def test_ai_catalog_clustering_uses_authentic_lowest_cost() -> None:
+    from catalog.curator import cluster_offers_with_ai
+
+    offers = [
+        _make_offer(source_id="cccrad", external_id="1", title="ChatGPT Plus 菲区官充", price=109.0, currency="CNY", in_stock=True),
+        _make_offer(source_id="ai_iq6", external_id="1", title="ChatGPT Plus 月卡", price=110.0, currency="CNY", in_stock=True),
+        _make_offer(source_id="catcard", external_id="oos", title="缺货商品", price=10.0, currency="CNY", in_stock=False),
+    ]
+
+    def _fake_llm(*args, **kwargs):
+        # 故意模拟模型返回错的 min_cost=1.0 与伪造 key，验证 curator 按真实库内数据校正且忽略不存在 key
+        return (
+            {
+                "products": [
+                    {
+                        "suggested_slug": "chatgpt-plus-1m",
+                        "title": "ChatGPT Plus 官充月卡",
+                        "category": "AI 订阅",
+                        "currency": "CNY",
+                        "min_cost": 1.0,
+                        "matched_keys": ["cccrad:1", "ai_iq6:1", "fake:missing"],
+                        "buyer_notes": "质保30天订阅",
+                    }
+                ]
+            },
+            {"ok": True},
+        )
+
+    proposals, trace = cluster_offers_with_ai(offers, llm_caller=_fake_llm)
+    assert trace["ok"] is True and len(proposals) == 1
+    p = proposals[0]
+    assert p.suggested_slug == "chatgpt-plus-1m"
+    assert p.min_cost == 109.0
+    assert p.matched_keys == ["cccrad:1", "ai_iq6:1"]

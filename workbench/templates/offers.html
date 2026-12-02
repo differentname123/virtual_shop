@@ -1,14 +1,66 @@
 {% extends "base.html" %}
 {% block content %}
+<div class="panel" style="padding:12px 16px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+    {% if view_mode == 'clean' %}
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span class="badge badge-ok">智能清洗合并视图</span>
+      <span class="muted">原始活跃 <strong>{{ selection.total_raw }}</strong> 条 → 清洗可用 <strong>{{ selection.total_clean }}</strong> 条 → 合并同款后 <strong>{{ selection.total_groups }}</strong> 个标准商品</span>
+      {% if selection.filtered_breakdown %}
+      <details style="display:inline-block;">
+        <summary class="muted" style="cursor:pointer;">查看自动折叠的 {{ selection.total_raw - selection.total_clean }} 条噪音明细</summary>
+        <div class="muted" style="margin-top:4px;">
+          {% for reason, cnt in selection.filtered_breakdown.items() %}
+          <span class="badge" style="margin:2px;">{{ reason }}: {{ cnt }}</span>
+          {% endfor %}
+        </div>
+      </details>
+      {% endif %}
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <a class="btn btn-sm" href="/?scope={{ 'all' if scope_mode == 'enabled' else 'enabled' }}&q={{ q | urlencode }}&category={{ category | urlencode }}">
+        {% if scope_mode == 'enabled' %}当前: 仅已启用源 (切换含历史){% else %}当前: 全部历史库 (切回仅启用源){% endif %}
+      </a>
+      <button type="button" class="btn btn-sm" onclick="runAiCluster()">AI 语义整理本页</button>
+      <a class="btn btn-sm" href="/?view=raw&q={{ q | urlencode }}&source_id={{ source_id | urlencode }}">切到全量原始明细</a>
+    </div>
+    {% else %}
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span class="badge badge-warn">全量原始报价明细（未过滤未合并）</span>
+      <span class="muted">命中 <strong>{{ result.total }}</strong> 条原始记录（含按量 API / 接码国家排列 / 缺货）</span>
+    </div>
+    <div>
+      <a class="btn btn-sm btn-primary" href="/?view=clean&q={{ q | urlencode }}&source_id={{ source_id | urlencode }}">返回智能清洗聚合台</a>
+    </div>
+    {% endif %}
+  </div>
+</div>
+
 <div class="panel">
   <form class="filters" method="get" action="/">
-    <input type="text" name="q" value="{{ q }}" placeholder="搜索商品标题 / 货号 / 店铺..." style="min-width:240px;">
-    <select name="source_id">
-      <option value="">全部来源</option>
-      {% for sid in source_options %}
-      <option value="{{ sid }}" {% if source_id == sid %}selected{% endif %}>{{ sid }}</option>
+    <input type="hidden" name="view" value="{{ view_mode }}">
+    <input type="hidden" name="scope" value="{{ scope_mode }}">
+    <input type="text" name="q" value="{{ q }}" placeholder="搜索品牌 / 套餐 / 来源 (如 ChatGPT / Claude / Netflix)..." style="min-width:260px;">
+    {% if view_mode == 'clean' %}
+    <select name="route">
+      <option value="">全部变现路线</option>
+      <option value="markup_auto" {% if route == 'markup_auto' %}selected{% endif %}>自动发卡 · 链动加价 ({{ selection.route_counts.get('markup_auto', 0) }})</option>
+      <option value="cps" {% if route == 'cps' %}selected{% endif %}>CPS 免碰货佣金 ({{ selection.route_counts.get('cps', 0) }})</option>
+      <option value="markup_manual" {% if route == 'markup_manual' %}selected{% endif %}>人工代充 · 差价 ({{ selection.route_counts.get('markup_manual', 0) }})</option>
+    </select>
+    <select name="currency">
+      <option value="">全部币种</option>
+      {% for c in selection.currency_options %}
+      <option value="{{ c }}" {% if currency == c %}selected{% endif %}>{{ c }}</option>
       {% endfor %}
     </select>
+    <select name="sort">
+      <option value="popular" {% if sort == 'popular' %}selected{% endif %}>选品优先（知名家族 · 多源优先）</option>
+      <option value="sources_desc" {% if sort == 'sources_desc' %}selected{% endif %}>在售渠道最多优先</option>
+      <option value="price_asc" {% if sort == 'price_asc' %}selected{% endif %}>全网最低底价升序</option>
+      <option value="price_desc" {% if sort == 'price_desc' %}selected{% endif %}>全网最低底价降序</option>
+    </select>
+    {% else %}
     <select name="category">
       <option value="">全部分类</option>
       {% for ck, cl in category_labels.items() %}
@@ -23,12 +75,141 @@
     <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;">
       <input type="checkbox" name="in_stock" value="1" {% if in_stock_only %}checked{% endif %} style="height:auto;"> 仅看有货
     </label>
+    {% endif %}
+    <select name="source_id">
+      <option value="">全部来源</option>
+      {% for sid in source_options %}
+      <option value="{{ sid }}" {% if source_id == sid %}selected{% endif %}>{{ sid }}</option>
+      {% endfor %}
+    </select>
     <button class="btn btn-primary" type="submit">筛选</button>
-    <a class="btn" href="/">重置</a>
-    <span class="muted">命中 <strong>{{ result.total }}</strong> 条底价记录</span>
+    <a class="btn" href="/?view={{ view_mode }}&scope={{ scope_mode }}">重置</a>
   </form>
+
+  {% if view_mode == 'clean' and selection.category_counts %}
+  <div class="pills">
+    <a class="pill {% if not category %}active{% endif %}" href="/?view=clean&scope={{ scope_mode }}&route={{ route | urlencode }}&currency={{ currency | urlencode }}&q={{ q | urlencode }}">
+      全部 ({{ selection.category_counts | sum(attribute=1) }})
+    </a>
+    {% for cat_name, cnt in selection.category_counts %}
+    <a class="pill {% if category == cat_name %}active{% endif %}" href="/?view=clean&scope={{ scope_mode }}&category={{ cat_name | urlencode }}&route={{ route | urlencode }}&currency={{ currency | urlencode }}&q={{ q | urlencode }}">
+      {{ cat_name }} ({{ cnt }})
+    </a>
+    {% endfor %}
+  </div>
+  {% endif %}
 </div>
 
+<div id="ai-cluster-box" class="panel" style="display:none;background:#f8fafc;"></div>
+
+{% if view_mode == 'clean' %}
+<div class="panel" style="overflow-x:auto;">
+  <table>
+    <thead>
+      <tr>
+        <th>标准商品（清洗去重后）</th>
+        <th>分类 &amp; 变现路线</th>
+        <th>全网最低进货底价</th>
+        <th>渠道数 · 交付 · 质保</th>
+        <th>决策与上架操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item_card in group_cards %}
+      {% set g = item_card.group %}
+      <tr>
+        <td style="max-width:360px;">
+          <div>
+            <strong>{{ g.display_title }}</strong>
+            {% if g.listed_slugs %}
+            <span class="badge badge-ok">✓ 已在前台</span>
+            {% endif %}
+          </div>
+          {% if g.family_label and g.family_label != g.display_title %}
+          <div class="muted">归类家族：{{ g.family_label }}</div>
+          {% endif %}
+          <div class="muted">代表主源：<span class="mono">{{ g.best_offer.offer.source_id }}:{{ g.best_offer.offer.external_id[:20] }}</span></div>
+        </td>
+        <td>
+          <div><span class="badge">{{ g.category_label }}</span></div>
+          <div style="margin-top:4px;">
+            <span class="badge {% if g.route_code == 'cps' %}badge-info{% elif g.route_code == 'markup_auto' %}badge-ok{% else %}badge-warn{% endif %}">{{ g.route_label }}</span>
+          </div>
+        </td>
+        <td class="mono">
+          <div>
+            <strong style="font-size:15px;">{{ g.currency }} {{ g.min_price }}</strong>
+            {% if g.max_price > g.min_price %}
+            <span class="muted">~ {{ g.max_price }}</span>
+            {% endif %}
+          </div>
+          <div class="muted">建议标价参考: {{ g.currency }} {{ g.suggested_sell_price }}</div>
+        </td>
+        <td>
+          <div><strong>{{ g.source_count }}</strong> 家源 · 共 {{ g.offer_count }} 条 · <span class="badge">{{ g.delivery_label }}</span></div>
+          <div class="muted" style="margin-top:3px;">质保: {{ g.warranty_clean }}</div>
+        </td>
+        <td style="white-space:nowrap;">
+          <button type="button" class="btn btn-primary btn-sm"
+                  data-prefill="{{ item_card.prefill | tojson | forceescape }}"
+                  onclick="openStorefrontModal(JSON.parse(this.getAttribute('data-prefill')))">
+            上架到前台库
+          </button>
+          <button type="button" class="btn btn-sm" data-snippet="{{ item_card.best_snippet | e }}" onclick="copySnippet(this)">复制上架代码</button>
+        </td>
+      </tr>
+      <tr style="background:#f9fafb;">
+        <td colspan="5" style="padding:6px 12px 12px;">
+          <details>
+            <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--accent);">
+              展开比价明细（共 {{ g.candidates | length }}{% if g.offer_count > g.candidates | length %}/{{ g.offer_count }}{% endif %} 条，按真实进货价由低到高）
+            </summary>
+            <table style="margin-top:6px;background:#fff;border:1px solid var(--border);">
+              <thead>
+                <tr><th>顺位</th><th>源头 / 编号</th><th>清洗后名称</th><th>进货价</th><th>交付与质保</th><th>操作</th></tr>
+              </thead>
+              <tbody>
+                {% for c in g.candidates %}
+                {% set co = c.offer %}
+                <tr>
+                  <td class="mono">#{{ loop.index }}</td>
+                  <td class="mono">{{ co.source_id }}:{{ co.external_id[:20] }}</td>
+                  <td>{{ c.clean_title[:68] }}</td>
+                  <td class="mono"><strong>{{ co.currency }} {{ co.price }}</strong></td>
+                  <td>
+                    <span class="badge">{{ c.delivery_label }}</span>
+                    {% if c.warranty_clean %}<span class="muted">{{ c.warranty_clean }}</span>{% endif %}
+                  </td>
+                  <td style="white-space:nowrap;">
+                    {% if co.url %}<a class="btn btn-sm" href="{{ co.url }}" target="_blank" rel="noopener">原站链接</a>{% endif %}
+                    <button type="button" class="btn btn-sm" data-snippet="{{ item_card.candidate_snippets[loop.index0] | e }}" onclick="copySnippet(this)">复制代码</button>
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </details>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">暂无匹配的清洗聚合商品，可点击「重置」或切到「全量原始明细」排查。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% if result.total_pages > 1 %}
+  <div class="pager">
+    {% if result.page > 1 %}
+    <a class="btn btn-sm" href="/?view=clean&scope={{ scope_mode }}&q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&route={{ route | urlencode }}&currency={{ currency | urlencode }}&sort={{ sort }}&page={{ result.page - 1 }}">上一页</a>
+    {% endif %}
+    <span class="muted">第 {{ result.page }} / {{ result.total_pages }} 页（共 {{ result.total }} 个标准品）</span>
+    {% if result.page < result.total_pages %}
+    <a class="btn btn-sm" href="/?view=clean&scope={{ scope_mode }}&q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&route={{ route | urlencode }}&currency={{ currency | urlencode }}&sort={{ sort }}&page={{ result.page + 1 }}">下一页</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% else %}
 <div class="panel" style="overflow-x:auto;">
   <table>
     <thead>
@@ -74,7 +255,7 @@
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">暂无匹配的供货报价</td></tr>
+      <tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">暂无匹配的原始供货报价</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -82,15 +263,16 @@
   {% if result.total_pages > 1 %}
   <div class="pager">
     {% if result.page > 1 %}
-    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
+    <a class="btn btn-sm" href="/?view=raw&q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
     {% endif %}
     <span class="muted">第 {{ result.page }} / {{ result.total_pages }} 页</span>
     {% if result.page < result.total_pages %}
-    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
+    <a class="btn btn-sm" href="/?view=raw&q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
     {% endif %}
   </div>
   {% endif %}
 </div>
+{% endif %}
 
 <script>
   function copySnippet(btn) {
@@ -103,6 +285,32 @@
       });
     } else {
       window.prompt('复制以下配置粘贴到 settings.py -> SHOP_LISTINGS 中：', code);
+    }
+  }
+
+  async function runAiCluster() {
+    const box = document.getElementById('ai-cluster-box');
+    box.style.display = 'block';
+    box.innerHTML = '正在调用大模型对当前筛选条件的前 60 条活跃商品做同款语义归并，请稍候...';
+    try {
+      const resp = await fetch('/api/ai-cluster', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ q: {{ q | tojson }}, category: {{ category | tojson }} }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        box.innerHTML = '<span style="color:#b91c1c;">AI 归纳未成功：' + (data.error || '未知错误') + '</span>';
+        return;
+      }
+      let html = '<h4 style="margin:0 0 8px;">AI 同款归并建议（已核验最低进货成本）</h4><table><thead><tr><th>建议标准品名</th><th>分类</th><th>核验最低底价</th><th>合并源条数</th><th>说明</th></tr></thead><tbody>';
+      for (const p of data.proposals) {
+        html += '<tr><td><strong>' + p.title + '</strong></td><td>' + p.category + '</td><td class="mono">' + p.currency + ' ' + p.min_cost + '</td><td class="mono">' + p.matched_keys.length + ' 条</td><td class="muted">' + p.buyer_notes + '</td></tr>';
+      }
+      html += '</tbody></table>';
+      box.innerHTML = html;
+    } catch (e) {
+      box.innerHTML = '<span style="color:#b91c1c;">请求异常：' + e + '</span>';
     }
   }
 </script>

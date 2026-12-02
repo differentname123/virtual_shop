@@ -13,7 +13,8 @@
 - **HTTPS 与明文 HTTP 均可用**：由于 WebCrypto 不支持 MD5 且在非安全 HTTP 上不开放 `crypto.subtle`，本工具内置经过标准校验的纯 JS `MD5`、`SHA-1`、`SHA-256` 与 `SHA-512` 实现，保证任何部署地址输出结果与 Python `hashlib` 完全一致。
 
 ## 4. 核心功能、算法口径与数据真源
-- UTF-8 `TextEncoder` 编码后输出小写十六进制摘要（MD5 32 位、SHA-1 40 位、SHA-256 64 位、SHA-512 128 位）。
+- UTF-8 `TextEncoder` 编码后同时计算 MD5、SHA-1、SHA-256、SHA-512，支持 `hex 小写 | HEX 大写 | Base64` 三种输出编码一键切换。
+- 折叠区内集成浏览器本地文件（如安装包/镜像）摘要计算与预期哈希值自动大小写无关校验。
 
 ## 5. 用户体验关键打磨要点
 - 采用清爽水平 `标签 | 等宽结果 | 复制` 四行列表布局，省去多余下拉框，所见即所得、即时刷新。
@@ -22,5 +23,5 @@
 - 归属 `compliant`（纯算法摘要计算工具）。
 
 ## 7. 明确非目标与验收清单
-- **非目标**：不做二进制大文件拖拽校验，不做带密钥 HMAC / Bcrypt 慢哈希（保持高频简单）。
-- **验收要点**：在 HTTPS/localhost（WebCrypto）与非安全 HTTP（纯 JS 降级）下，对空串与中文/ASCII 输入的 4 种摘要结果均与 Python `hashlib` 一字不差。
+- **非目标**：不做带密钥 HMAC / Bcrypt 慢哈希（保持高频简单）。
+- **验收要点**：在 HTTPS/localhost（WebCrypto）与非安全 HTTP（纯 JS 降级）下，对空串与中文/ASCII 输入的 4 种摘要及编码切换均与 Python `hashlib` 一致；文件上传校验仅在本地内存运行。

@@ -87,14 +87,8 @@ class ToolManifest(BaseModel):
     order: int = 100
     badge: str = Field("", max_length=32)
     badge_en: str = Field("", max_length=32)
-    privacy_note: str = Field(
-        "100% 浏览器本地计算，输入数据不上传服务器",
-        max_length=200,
-    )
-    privacy_note_en: str = Field(
-        "100% client-side in your browser — zero server uploads",
-        max_length=200,
-    )
+    privacy_note: str = Field("", max_length=200)
+    privacy_note_en: str = Field("", max_length=200)
     seo: ToolSEO = Field(default_factory=ToolSEO)
     bridge: Optional[ToolBridge] = None
 

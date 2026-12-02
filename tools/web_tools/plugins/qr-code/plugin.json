@@ -1,0 +1,35 @@
+{
+  "slug": "qr-code",
+  "title": "二维码与 WiFi 生成",
+  "title_en": "QR Code & WiFi Generator",
+  "summary": "即时生成文本、链接与 WiFi 免密扫码二维码，支持导出 SVG / PNG",
+  "summary_en": "Generate QR codes for URLs, UTF-8 text, and WiFi networks with SVG and PNG export.",
+  "category": "图片与视觉",
+  "category_en": "Image & Visual",
+  "icon": "📱",
+  "group": "图片与色彩",
+  "group_en": "Image & Color",
+  "related_slugs": ["url-parser", "image-compress-kb", "color-converter"],
+  "tags": ["二维码", "WiFi", "SVG"],
+  "tags_en": ["QR Code", "WiFi", "SVG"],
+  "compliance_zone": "compliant",
+  "default_enabled": true,
+  "order": 41,
+  "badge": "SVG/PNG",
+  "badge_en": "SVG / PNG",
+  "seo": {
+    "title": "免费在线二维码生成器（网址 / 中文 / WiFi 扫码 / SVG & PNG 导出）",
+    "title_en": "Free QR Code & WiFi QR Generator (SVG / PNG Export)",
+    "description": "即时编码网址、文本与 WiFi 名称密码为标准二维码，支持自定义配色、容错等级与高清 SVG / PNG 导出。",
+    "description_en": "Create high-resolution SVG and PNG QR codes for links, UTF-8 text, and instant WiFi join credentials online.",
+    "keywords": ["qr code generator", "wifi qr code", "在线二维码生成", "wifi二维码生成"],
+    "faq": [
+      {
+        "q": "如何制作手机扫码即可直接连网的 WiFi 二维码？",
+        "q_en": "How do WiFi QR codes connect phones automatically?",
+        "a": "切换到顶部“WiFi 扫码连网”，填入 WiFi 名称、加密方式（常见为 WPA/WPA2）与密码即可生成符合 WIFI:T:WPA;S:...;; 标准的二维码，iPhone 与安卓相机扫码均会直接弹出加入网络提示。",
+        "a_en": "Switch to the WiFi Network tab, enter your SSID and WPA/WPA2 password to encode a standard WIFI: payload supported directly by iOS and Android cameras."
+      }
+    ]
+  }
+}

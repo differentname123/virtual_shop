@@ -547,6 +547,15 @@ class SupplyStore:
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB get_offers_by_keys failed: {exc}") from exc
 
+    def list_active_offers_light(self, *, limit: int = 20000) -> list[SupplyOffer]:
+        """读取全库活跃报价轻量快照（省略富文本正文），供 1 对 N 标准商品货源路由实时匹配。"""
+        cap = min(max(1, int(limit)), 30000)
+        try:
+            docs = self._offers.find({"active": True}, {"_id": 0, "detail_markdown": 0}).limit(cap)
+            return [SupplyOffer.model_validate(d) for d in docs]
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB list_active_offers_light failed: {exc}") from exc
+
     def close(self) -> None:
         """显式关闭 MongoClient 连接池。"""
         self._client.close()

@@ -1,50 +1,50 @@
 {
   "slug": "discord-timestamp",
-  "title": "Discord 时间戳",
-  "title_en": "Discord Timestamp",
-  "summary": "生成自动适配对方时区的 <t:...> 动态时间代码，实时预览 7 种格式",
-  "summary_en": "Generate dynamic <t:...> codes that adapt to every viewer's local timezone.",
-  "category": "社群工具",
-  "category_en": "Community",
+  "title": "时间戳与时区转换",
+  "title_en": "Timestamp & Timezone",
+  "summary": "实时 Unix 时间戳时钟、全 IANA 时区互转、多格式对比、批量列表及 Discord 动态时间",
+  "summary_en": "Live Unix clock, global IANA timezone converter, batch list conversion, and Discord timestamps.",
+  "category": "时间工具",
+  "category_en": "Time & Dates",
   "icon": "🕒",
-  "group": "社群与游戏工具",
-  "group_en": "Community & Gaming",
-  "related_slugs": ["discord-embed", "fps-sensitivity", "ai-text-cleaner"],
-  "tags": ["Discord", "免登录", "时区转换"],
-  "tags_en": ["Discord", "Zero Login", "Timezone"],
+  "group": "时间、正则与运维",
+  "group_en": "Time, Regex & Ops",
+  "related_slugs": ["crontab-tool", "jwt-decoder", "discord-embed"],
+  "tags": ["时间戳", "时区转换", "Unix", "Discord"],
+  "tags_en": ["Timestamp", "Timezone", "Epoch", "Discord"],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 10,
-  "badge": "实时同步",
-  "badge_en": "Live Sync",
+  "badge": "实时时钟",
+  "badge_en": "Live Clock",
   "seo": {
-    "title": "Discord 动态本地时间戳生成器 | Discord Timestamp Generator",
-    "title_en": "Discord Timestamp Generator (All 7 Formats & Countdown)",
-    "description": "免费在线生成 Discord 相对倒计时与本地时区时间戳代码，支持 7 种内置格式一键复制，纯浏览器本地运行。",
-    "description_en": "Free online Discord timestamp converter with live preview for relative countdowns, short/long dates, and Unix epoch conversion.",
-    "keywords": ["discord timestamp", "discord timestamp generator", "discord 时间戳", "unix timestamp"],
+    "title": "Unix 时间戳转换器 · 实时时钟 · 全球时区互转 · 批量处理",
+    "title_en": "Unix Timestamp & IANA Timezone Converter (Live Clock & Batch)",
+    "description": "实时跳动当前 Unix 时间戳，支持秒/毫秒自动识别、400+ 全球 IANA 时区互转、批量行转换与导出 CSV，兼备 Discord 动态时间代码。",
+    "description_en": "Live ticking Unix epoch clock with s/ms toggle, full IANA timezone conversion, batch list converter with CSV export, and Discord dynamic timestamp tags.",
+    "keywords": ["unix timestamp converter", "时间戳转换", "时区转换", "epoch converter", "discord timestamp"],
     "faq": [
       {
-        "q": "为什么发出的 <t:...> 代码在别人电脑上会自动变成对方时区？",
-        "q_en": "How do Discord timestamps adapt to everyone's local timezone?",
-        "a": "Discord 客户端会自动读取消息中的 Unix 秒级时间戳，并根据每位群成员设备的系统时区和语言偏好在本地渲染对应时间。",
-        "a_en": "Discord reads the Unix epoch seconds inside <t:timestamp:style> and automatically formats it using each reader's local device timezone and locale."
+        "q": "如何输入带指定时区的日期并转换为时间戳？",
+        "q_en": "How do I convert a date in another timezone to a Unix epoch timestamp?",
+        "a": "在“目标时区”下拉框选定任意城市或 UTC 时区（支持关键词过滤），然后在“指定时区日期时间”输入框中直接修改 YYYY-MM-DD HH:mm:ss，系统按所选时区规则自动处理夏令时并算出精确时间戳。",
+        "a_en": "Select any city or UTC zone in the Target Timezone dropdown and enter YYYY-MM-DD HH:mm:ss directly; DST offsets are automatically handled via native Intl IANA rules."
       },
       {
-        "q": "可以在公告、群规和 Webhook 里使用吗？",
-        "q_en": "Can I use these codes in Discord Embeds and Webhooks?",
-        "a": "完全支持。普通频道消息、机器人 Embed 描述、字段值以及 Webhook 文本均原生支持解析。",
-        "a_en": "Yes. Standard channel messages, Embed descriptions, field values, and bot messages all render dynamic timestamps natively."
+        "q": "粘贴 10 位、13 位、16 位或 24 位 Mongo ObjectID 能自动识别吗？",
+        "q_en": "Does it auto-detect seconds, milliseconds, microseconds, and Mongo ObjectIDs?",
+        "a": "支持。输入框会自动按长度识别秒（10 位）、毫秒（13 位）、微秒（16 位）、纳秒（19 位）以及 24 位十六进制 Mongo ObjectID，也可以手动固定输入单位。",
+        "a_en": "Yes. The converter inspects digit length (10s, 13ms, 16us, 19ns) and 24-char Mongo ObjectID hex strings automatically, with manual override options."
       }
     ]
   },
   "bridge": {
-    "title": "需要稳定托管 Discord 机器人或海外游戏加速？",
-    "title_en": "Hosting a Discord Bot or Running Community Tools?",
-    "description": "查看高性价比海外 VPS 服务器与游戏点卡精选方案。",
-    "description_en": "Explore reliable low-cost VPS hosting and gaming gift cards in our curated catalog.",
-    "cta_label": "查看云服务器与游戏权益",
-    "cta_label_en": "Browse VPS & Gaming",
+    "title": "需要稳定托管定时任务、机器人或海外业务服务器？",
+    "title_en": "Hosting Scheduled Jobs or Community Bots 24/7?",
+    "description": "查看高性价比海外 VPS 云服务器与实用权益方案。",
+    "description_en": "Explore reliable low-cost VPS hosting and developer utilities in our catalog.",
+    "cta_label": "查看云服务器方案",
+    "cta_label_en": "Browse Cloud VPS",
     "category_hint": "云服务器"
   }
 }
