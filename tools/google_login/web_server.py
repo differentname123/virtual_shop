@@ -62,7 +62,8 @@ from tools.google_login.login import (
 # ==============================================================================
 PROFILE_BASE_DIR = DEFAULT_PROFILE_BASE_DIR
 PROXY: Optional[str] = "http://127.0.0.1:7891"  # 固定使用 7891 独立代理端口；None=启用独立Clash或config默认；""=直连
-HOST = "0.0.0.0"
+# 默认绑定本机 127.0.0.1（控制台打印的链接可直接点击访问，frpc 穿透同样指向 127.0.0.1）；如需局域网直连可改为 "0.0.0.0"
+HOST = "127.0.0.1"
 PORT = 8088
 
 MAX_CONCURRENT_BROWSERS = 4         # 同时允许执行的浏览器槽位数（防炸机/防同 IP 高并发风控）
@@ -1141,6 +1142,8 @@ if __name__ == "__main__":
     elif AUTO_START_TUNNEL:
         print(f"[提示] 未检测到内网穿透文件 ({FRPC_EXE_PATH} / {FRPC_CONFIG_PATH})，当前仅本机/局域网可访问")
 
+    display_host = "127.0.0.1" if HOST in ("0.0.0.0", "::", "") else HOST
+    print(f"[google_login] 本机页面（点击访问）: http://{display_host}:{PORT}")
     try:
         uvicorn.run(run_app, host=HOST, port=PORT, workers=1)
     finally:

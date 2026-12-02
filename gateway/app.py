@@ -7,10 +7,15 @@ import json
 import logging
 import os
 import re
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Mapping, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 import markdown
 import uvicorn
@@ -545,6 +550,8 @@ app = create_app()
 
 
 if __name__ == "__main__":
-    host = os.environ.get("VIRTUAL_SHOP_HOST", "0.0.0.0")
+    host = os.environ.get("VIRTUAL_SHOP_HOST", "127.0.0.1")
     port = int(os.environ.get("VIRTUAL_SHOP_PORT", "8888"))
+    display_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    print(f"[gateway] 公开展示前台（点击访问）：http://{display_host}:{port}")
     uvicorn.run(app, host=host, port=port)

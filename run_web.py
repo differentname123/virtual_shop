@@ -60,7 +60,7 @@ def _start_workbench_thread(*, wb_host: str, wb_port: int) -> Optional[threading
 def main() -> int:
     configure_console_encoding()
 
-    host = os.environ.get("VIRTUAL_SHOP_HOST", getattr(app_settings, "HOST", "0.0.0.0"))
+    host = os.environ.get("VIRTUAL_SHOP_HOST", getattr(app_settings, "HOST", "127.0.0.1"))
     port = int(os.environ.get("VIRTUAL_SHOP_PORT", str(getattr(app_settings, "PORT", 8888))))
     wb_enabled = bool(getattr(app_settings, "WORKBENCH_ENABLED", True))
     wb_host = str(os.environ.get("VIRTUAL_SHOP_WORKBENCH_HOST", getattr(app_settings, "WORKBENCH_HOST", "127.0.0.1"))).strip() or "127.0.0.1"
@@ -77,9 +77,11 @@ def main() -> int:
 
     from gateway.app import app as gateway_app
 
-    print(f"[run_web] 公开展示前台：http://127.0.0.1:{port} (独立展示 products 数据库)")
+    display_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    wb_display_host = "127.0.0.1" if wb_host in ("0.0.0.0", "::", "") else wb_host
+    print(f"[run_web] 公开展示前台（点击访问）：http://{display_host}:{port} (独立展示 products 数据库)")
     if wb_enabled:
-        print(f"[run_web] 本机工作台与监控（仅本机）：http://{wb_host}:{wb_port}")
+        print(f"[run_web] 本机工作台与监控（点击访问）：http://{wb_display_host}:{wb_port}")
     uvicorn.run(gateway_app, host=host, port=port)
     return 0
 

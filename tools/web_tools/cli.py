@@ -90,12 +90,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         only=only,
         exclude=exclude,
     )
+    display_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
     if args.open:
-        open_url = f"http://127.0.0.1:{args.port}/"
+        open_url = f"http://{display_host}:{args.port}/"
         timer = threading.Timer(0.8, webbrowser.open, args=(open_url,))
         timer.daemon = True
         timer.start()
-    print(f"[web_tools] 服务启动：http://127.0.0.1:{args.port} (zone={args.zone})")
+    print(f"[web_tools] 服务启动（点击访问）：http://{display_host}:{args.port} (zone={args.zone})")
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
@@ -125,7 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_un.add_argument("--purge", action="store_true", help="物理删除插件目录")
 
     p_srv = sub.add_parser("serve", help="启动工具箱 Web 服务")
-    p_srv.add_argument("--host", default="0.0.0.0")
+    p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8890)
     p_srv.add_argument("--zone", default="all", choices=("all", "compliant", "isolated_grey"))
     p_srv.add_argument("--only", default="", help="仅挂载逗号分隔的 slug")

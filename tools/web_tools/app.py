@@ -5,11 +5,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Iterable, Optional
 from urllib.parse import urlencode
 from xml.sax.saxutils import escape as xml_escape
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -566,6 +571,8 @@ app = create_app()
 
 
 if __name__ == "__main__":
-    host = os.environ.get("VIRTUAL_SHOP_TOOLS_HOST", "0.0.0.0")
+    host = os.environ.get("VIRTUAL_SHOP_TOOLS_HOST", "127.0.0.1")
     port = int(os.environ.get("VIRTUAL_SHOP_TOOLS_PORT", "8890"))
+    display_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    print(f"[web_tools] 网页工具箱（点击访问）：http://{display_host}:{port}")
     uvicorn.run(app, host=host, port=port)
