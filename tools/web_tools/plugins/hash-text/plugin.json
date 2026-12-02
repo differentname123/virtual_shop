@@ -2,33 +2,111 @@
   "slug": "hash-text",
   "title": "文本哈希计算",
   "title_en": "Hash Text (MD5 / SHA)",
-  "summary": "输入任意文本即时算出 MD5、SHA-1、SHA-256 与 SHA-512 摘要，支持逐行一键复制",
-  "summary_en": "Compute MD5, SHA-1, SHA-256, and SHA-512 hashes live in your browser with one-click copy.",
+  "summary": "即时计算文本与本地文件的 MD5、SHA-1、SHA-256、SHA-512",
+  "summary_en": "Compute MD5, SHA-1, SHA-256, and SHA-512 hashes locally.",
   "category": "开发编码",
   "category_en": "Dev Tools",
   "icon": "#",
   "group": "开发与编码",
   "group_en": "Dev & Encoding",
-  "related_slugs": ["base64-url-codec", "password-generator", "jwt-decoder"],
-  "tags": ["MD5", "SHA256", "哈希", "摘要"],
-  "tags_en": ["MD5", "SHA256", "SHA512", "Hash"],
+  "related_slugs": [
+    "base64-url-codec",
+    "password-generator",
+    "jwt-decoder"
+  ],
+  "tags": [
+    "MD5",
+    "SHA256",
+    "哈希",
+    "摘要"
+  ],
+  "tags_en": [
+    "MD5",
+    "SHA256",
+    "SHA512",
+    "Hash"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 22,
-  "badge": "多算法校验",
-  "badge_en": "Hash & Verify",
   "seo": {
-    "title": "在线文本与文件 Hash 校验器 (MD5 / SHA1 / SHA256 / SHA512)",
-    "title_en": "Online Hash Calculator & Verifier (MD5, SHA-1, SHA-256, SHA-512)",
-    "description": "实时计算文本与文件的 MD5、SHA-1、SHA-256、SHA-512 摘要，支持 hex/HEX/Base64 格式与预期校验码自动比对。",
-    "description_en": "Calculate MD5, SHA-1, SHA-256, and SHA-512 digests in hex or Base64 with file hashing and checksum comparison.",
-    "keywords": ["hash text", "sha256 generator", "md5 在线加密", "sha256 计算"],
+    "title": "在线 Hash 哈希计算与校验器 (MD5 / SHA-256 / SHA-512)",
+    "title_en": "Online Hash Calculator & Checksum Verifier (MD5, SHA-256)",
+    "description": "实时计算文本与本地文件的 MD5、SHA-1、SHA-256、SHA-512 摘要，支持小写/大写 hex 与 Base64 切换，及预期校验码自动比对。",
+    "description_en": "Calculate MD5, SHA-1, SHA-256, and SHA-512 digests in hex or Base64 locally with file hashing and checksum verification.",
+    "keywords": [
+      "md5 在线计算",
+      "sha256 在线生成",
+      "sha512 哈希计算",
+      "sha1 在线加密",
+      "文件哈希值校验",
+      "安装包 sha256 校验",
+      "hex base64 哈希转换",
+      "文本摘要工具",
+      "本地文件 md5 校验"
+    ],
+    "keywords_en": [
+      "md5 hash generator",
+      "sha256 checksum calculator",
+      "sha512 hash online",
+      "sha1 text hash",
+      "file checksum verifier",
+      "verify iso sha256 locally",
+      "hex base64 hash output",
+      "client side file hash"
+    ],
     "faq": [
       {
         "q": "如何快速核对下载的安装包或文件哈希值？",
         "q_en": "How do I verify a downloaded file checksum?",
-        "a": "展开下方“校验与本地文件计算”选择要核验的文件，再贴入官方公布的 MD5 或 SHA-256 校验串，即可自动比对一致与否。",
-        "a_en": "Open 'Verify Expected Hash or Hash File', select the file, and paste the expected MD5/SHA-256 string to check for an exact match."
+        "a": "展开下方“文件计算与校验码一致性比对”选择要核验的文件，再贴入官方公布的 MD5 或 SHA-256 校验串，即可自动比对一致与否。",
+        "a_en": "Open 'File Hashing & Checksum Verification', select the file, and paste the expected MD5 or SHA-256 string to check for an exact match."
+      },
+      {
+        "q": "计算文件哈希时文件会上传吗？支持多大的文件？",
+        "q_en": "Are selected files uploaded when computing hashes?",
+        "a": "绝不上传。浏览器直接读取本地文件字节并通过 WebCrypto 计算摘要（为防浏览器内存溢出，建议单文件控制在 200 MB 以内）。",
+        "a_en": "Never. Files are read directly in your browser via File API and WebCrypto (kept under 200 MB to prevent tab memory pressure)."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "后端联调接口签名或回调验签时，快速对比同一段 UTF-8 明文的 MD5、SHA-1、SHA-256、SHA-512 结果（含小写、大写与 Base64）。",
+          "下载完软件安装包、系统镜像或开源压缩包后，拖入折叠区并在本地直接计算文件哈希，粘贴官方公布校验值自动比对是否被篡改。"
+        ],
+        "points_en": [
+          "Verify webhook or API signature strings simultaneously across MD5, SHA-1, SHA-256, and SHA-512 in lowercase hex, uppercase HEX, or Base64.",
+          "Hash downloaded installers or archives locally in browser memory and paste an expected checksum to auto-verify integrity."
+        ]
+      },
+      {
+        "heading": "支持算法与运行特性",
+        "heading_en": "Algorithms & Reliability",
+        "points": [
+          "同时输出 `MD5`、`SHA-1`、`SHA-256`、`SHA-512` 四组结果，并支持 `hex 小写`、`HEX 大写`、`Base64` 一键格式切换。",
+          "HTTPS 与内网明文 HTTP 下均可正常使用：优先使用浏览器硬件加速 WebCrypto，不支持（如 MD5 或非 HTTPS 内网）时自动无缝降级纯 JS 标准实现。",
+          "本地文件校验设 200 MB 单文件内存安全上限，避免超大镜像卡死浏览器标签页，全程零网络上传。"
+        ],
+        "points_en": [
+          "Computes MD5, SHA-1, SHA-256, and SHA-512 together with instant hex, HEX, and Base64 encoding toggles.",
+          "Works reliably over both HTTPS (WebCrypto) and plain HTTP / offline pages via verified pure-JS fallbacks (including MD5).",
+          "Local file verifier enforces a 200 MB in-browser safety guard and automatically normalizes case when matching expected checksums."
+        ]
+      },
+      {
+        "heading": "常见校验疑问解答",
+        "heading_en": "Troubleshooting Hash Mismatches",
+        "points": [
+          "和同事算出的 MD5 差了一点点：多半是字符串末尾多了隐形换行符（`\\n` 或 `\\r\\n`）或复制到了首尾空格。",
+          "需要输入密钥的 HMAC-SHA256 或慢哈希 Bcrypt？本工具专注高频纯原文与文件摘要，未提供带密钥 HMAC 或数据库加盐慢哈希。"
+        ],
+        "points_en": [
+          "Digest differs by a few characters from backend output: check for trailing spaces or CRLF (`\\r\\n`) vs LF (`\\n`) line endings.",
+          "Note: Keyed HMAC signatures and slow password hashes (Bcrypt/Argon2) are outside this tool's scope."
+        ]
       }
     ]
   }

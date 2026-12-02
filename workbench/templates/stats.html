@@ -20,6 +20,74 @@
 </div>
 
 <div class="panel" style="overflow-x:auto;">
+  <h3 style="margin-top:0;">启用源头实时健康度与波动感知</h3>
+  <p class="muted" style="margin-top:-6px;">复盘文本日志：<code>logs/supply_sync.log</code> ｜ 结构化历史：<code>logs/supply_runs.jsonl</code> ｜ 横向对比文档：<code>supply/SOURCE_INGESTION_REPORT.md</code></p>
+  <table>
+    <thead><tr><th>source_id</th><th>平台名</th><th>最新状态</th><th>本轮抓取 (较上次)</th><th>在库活跃</th><th>HTTP / 耗时</th><th>异常感知与说明</th></tr></thead>
+    <tbody>
+      {% for s in source_statuses %}
+      <tr>
+        <td class="mono"><strong>{{ s.source_id }}</strong></td>
+        <td>{{ s.display_name }}</td>
+        <td>
+          <span class="badge {% if s.status.value == 'ok' %}badge-ok{% elif s.status.value in ('challenge_blocked','error','unreachable') %}badge-err{% else %}badge-warn{% endif %}">{{ s.status.value }}</span>
+        </td>
+        <td class="mono">
+          {{ s.fetched_count }}
+          {% if s.delta_count is not none %}
+          <span class="muted">({{ '%+d' % s.delta_count }})</span>
+          {% endif %}
+        </td>
+        <td class="mono">{{ s.active_db_count }}</td>
+        <td class="mono muted">{{ s.http_status or '-' }} / {{ s.duration_ms }}ms</td>
+        <td class="muted">
+          {% if s.anomalies %}
+            <span style="color:var(--danger);font-weight:600;">{{ s.anomalies | join('；') }}</span>
+          {% elif s.blocker_type or s.blocker_detail %}
+            {{ s.blocker_type }} {{ s.blocker_detail[:80] }}
+          {% else %}
+            {{ s.price_range_summary[:64] or '正常' }}
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted" style="text-align:center;padding:20px;">暂无抓取记录，请先运行 python run_sync.py --once</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
+  <h3 style="margin-top:0;">最近拉取批次复盘 (`supply_runs`)</h3>
+  <table>
+    <thead><tr><th>Run ID</th><th>开始时间</th><th>源数</th><th>总抓 / 写入</th><th>耗时</th><th>状态统计</th><th>异常告警源</th></tr></thead>
+    <tbody>
+      {% for r in recent_runs %}
+      <tr>
+        <td class="mono">{{ r.run_id }}</td>
+        <td class="mono muted">{{ r.started_at[:19] }}</td>
+        <td class="mono">{{ r.total_selected }}</td>
+        <td class="mono">{{ r.total_fetched_offers }} / {{ r.total_upserted_offers }}</td>
+        <td class="mono muted">{{ r.duration_ms }}ms</td>
+        <td class="mono">{{ r.counts_by_status }}</td>
+        <td>
+          {% if r.anomalies %}
+            {% for a in r.anomalies %}
+              <span class="badge badge-err">{{ a.source_id }}</span>
+            {% endfor %}
+          {% else %}
+            <span class="badge badge-ok">全部正常</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted" style="text-align:center;padding:20px;">尚无批次记录</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
   <h3 style="margin-top:0;">近 {{ days }} 天热门外跳排行 Top 20</h3>
   <table>
     <thead><tr><th>Slug / 商品</th><th>变现路径</th><th>目标域名</th><th>外跳次数</th></tr></thead>
@@ -33,29 +101,6 @@
       </tr>
       {% else %}
       <tr><td colspan="4" class="muted" style="text-align:center;padding:20px;">尚无用户外跳记录，访客点击前台详情页「前往查看」后这里会自动累计。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-
-<div class="panel" style="overflow-x:auto;">
-  <h3 style="margin-top:0;">启用源头健康度与在库状态</h3>
-  <table>
-    <thead><tr><th>source_id</th><th>平台名</th><th>最新状态</th><th>在库活跃数</th><th>耗时</th><th>异常说明 / 拦截类型</th></tr></thead>
-    <tbody>
-      {% for s in source_statuses %}
-      <tr>
-        <td class="mono"><strong>{{ s.source_id }}</strong></td>
-        <td>{{ s.display_name }}</td>
-        <td>
-          <span class="badge {% if s.status.value == 'ok' %}badge-ok{% elif s.status.value in ('challenge_blocked','error','unreachable') %}badge-err{% else %}badge-warn{% endif %}">{{ s.status.value }}</span>
-        </td>
-        <td class="mono">{{ s.active_db_count }}</td>
-        <td class="mono muted">{{ s.duration_ms }}ms</td>
-        <td class="muted">{{ s.blocker_type or '' }} {{ s.blocker_detail[:80] if s.blocker_detail else '' }}</td>
-      </tr>
-      {% else %}
-      <tr><td colspan="6" class="muted" style="text-align:center;padding:20px;">暂无抓取记录</td></tr>
       {% endfor %}
     </tbody>
   </table>

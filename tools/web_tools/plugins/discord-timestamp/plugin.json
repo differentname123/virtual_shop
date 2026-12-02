@@ -2,49 +2,118 @@
   "slug": "discord-timestamp",
   "title": "时间戳与时区转换",
   "title_en": "Timestamp & Timezone",
-  "summary": "实时 Unix 时间戳时钟、全 IANA 时区互转、多格式对比、批量列表及 Discord 动态时间",
-  "summary_en": "Live Unix clock, global IANA timezone converter, batch list conversion, and Discord timestamps.",
+  "summary": "实时 Unix 时钟、全球 IANA 时区互转、批量转换与 Discord 标签",
+  "summary_en": "Live Unix clock, global timezone converter, batch list, and Discord tags.",
   "category": "时间工具",
   "category_en": "Time & Dates",
   "icon": "🕒",
   "group": "时间、正则与运维",
   "group_en": "Time, Regex & Ops",
-  "related_slugs": ["crontab-tool", "jwt-decoder", "discord-embed"],
-  "tags": ["时间戳", "时区转换", "Unix", "Discord"],
-  "tags_en": ["Timestamp", "Timezone", "Epoch", "Discord"],
+  "related_slugs": [
+    "crontab-tool",
+    "jwt-decoder",
+    "discord-embed"
+  ],
+  "tags": [
+    "时间戳",
+    "时区转换",
+    "Unix",
+    "Discord"
+  ],
+  "tags_en": [
+    "Timestamp",
+    "Timezone",
+    "Epoch",
+    "Discord"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 10,
-  "badge": "实时时钟",
-  "badge_en": "Live Clock",
   "seo": {
-    "title": "Unix 时间戳转换器 · 实时时钟 · 全球时区互转 · 批量处理",
-    "title_en": "Unix Timestamp & IANA Timezone Converter (Live Clock & Batch)",
-    "description": "实时跳动当前 Unix 时间戳，支持秒/毫秒自动识别、400+ 全球 IANA 时区互转、批量行转换与导出 CSV，兼备 Discord 动态时间代码。",
-    "description_en": "Live ticking Unix epoch clock with s/ms toggle, full IANA timezone conversion, batch list converter with CSV export, and Discord dynamic timestamp tags.",
-    "keywords": ["unix timestamp converter", "时间戳转换", "时区转换", "epoch converter", "discord timestamp"],
+    "title": "Unix 时间戳转换器 · 全球时区互转 · 批量处理",
+    "title_en": "Unix Timestamp & IANA Timezone Converter",
+    "description": "实时跳动当前 Unix 时间戳，自动识别 10/13/16 位与 Mongo ObjectID，支持 400+ 全球 IANA 时区互转、批量导出 CSV 与 Discord 动态时间标签。",
+    "description_en": "Live Unix epoch clock with s/ms toggle, full IANA timezone conversion, batch list converter with CSV export, and Discord dynamic timestamp tags.",
+    "keywords": [
+      "时间戳转换",
+      "unix 时间戳转换器",
+      "全球时区转换",
+      "discord 动态时间生成",
+      "13位毫秒时间戳转日期",
+      "mongo objectid 转时间",
+      "excel 序列日期转换",
+      "时间戳批量转换",
+      "iana 夏令时转换"
+    ],
+    "keywords_en": [
+      "unix timestamp converter",
+      "epoch converter online",
+      "iana timezone converter",
+      "discord timestamp generator",
+      "batch timestamp to date csv",
+      "mongo objectid to timestamp",
+      "millisecond timestamp converter",
+      "dst timezone converter"
+    ],
     "faq": [
       {
-        "q": "如何输入带指定时区的日期并转换为时间戳？",
+        "q": "如何输入带指定时区的日期并转换为 Unix 时间戳？",
         "q_en": "How do I convert a date in another timezone to a Unix epoch timestamp?",
-        "a": "在“目标时区”下拉框选定任意城市或 UTC 时区（支持关键词过滤），然后在“指定时区日期时间”输入框中直接修改 YYYY-MM-DD HH:mm:ss，系统按所选时区规则自动处理夏令时并算出精确时间戳。",
-        "a_en": "Select any city or UTC zone in the Target Timezone dropdown and enter YYYY-MM-DD HH:mm:ss directly; DST offsets are automatically handled via native Intl IANA rules."
+        "a": "在上方选定目标城市或 UTC 时区后，直接修改“目标时区时间”输入框中的 YYYY-MM-DD HH:mm:ss，系统会按原生 IANA 夏令时规则自动反推出精确时间戳。",
+        "a_en": "Select any city or UTC zone in the timezone dropdown and enter YYYY-MM-DD HH:mm:ss directly; DST offsets are automatically handled via native Intl IANA rules."
       },
       {
-        "q": "粘贴 10 位、13 位、16 位或 24 位 Mongo ObjectID 能自动识别吗？",
+        "q": "粘贴 10 位、13 位、16 位或 Mongo ObjectID 能自动识别吗？",
         "q_en": "Does it auto-detect seconds, milliseconds, microseconds, and Mongo ObjectIDs?",
-        "a": "支持。输入框会自动按长度识别秒（10 位）、毫秒（13 位）、微秒（16 位）、纳秒（19 位）以及 24 位十六进制 Mongo ObjectID，也可以手动固定输入单位。",
-        "a_en": "Yes. The converter inspects digit length (10s, 13ms, 16us, 19ns) and 24-char Mongo ObjectID hex strings automatically, with manual override options."
+        "a": "支持。输入框会自动按数字长度识别秒（10 位）、毫秒（13 位）、微秒（16 位）、纳秒（19 位）以及 24 位十六进制 Mongo ObjectID，也可手动固定秒或毫秒。",
+        "a_en": "Yes. The converter inspects digit length (10s, 13ms, 16us, 19ns) and 24-char Mongo ObjectID hex strings automatically, with manual unit overrides."
+      },
+      {
+        "q": "Discord 动态时间标签 <t:时间戳:R> 是怎么跨时区显示的？",
+        "q_en": "How do Discord dynamic timestamp tags (<t:unix:R>) work?",
+        "a": "切换到“Discord 标签”页签复制 <t:...:F> 或 <t:...:R> 后发到频道，Discord 客户端会自动把同一个 Unix 秒数按每位成员各自设备时区渲染成当地时间或倒计时。",
+        "a_en": "Switch to the Discord Tags tab and copy a <t:unix:style> tag. Discord renders that single Unix epoch into every member's own local timezone and language automatically."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "排查接口日志里的 10 位秒、13 位毫秒、16 位微秒、19 位纳秒或 MongoDB ObjectID 到底对应北京时间或纽约夏令时几点。",
+          "运营/开发者在「批量转换」中一次性贴入几十行时间戳导出 CSV，或在「Discord 标签」中生成跨国活动倒计时 `<t:...:R>`。"
+        ],
+        "points_en": [
+          "Decode 10/13/16/19-digit Unix epochs or 24-char MongoDB ObjectIDs from server logs into target local or DST-aware timezones.",
+          "Convert multi-line timestamps to readable dates and export CSV in Batch Mode, or generate Discord `<t:unix:style>` countdowns."
+        ]
+      },
+      {
+        "heading": "支持输入格式与特色能力",
+        "heading_en": "Supported Inputs & Features",
+        "points": [
+          "支持 400+ 原生 IANA 全球时区实时搜索，使用浏览器 `Intl` 引擎精准处理欧美夏令时（DST）偏移，不靠固定 `±8` 硬算。",
+          "自动识别 Unix 秒/毫秒/微秒/纳秒、24 位十六进制 Mongo ObjectID、ISO 8601 日期字符串以及指定时区反推时间戳。",
+          "支持全部 7 种 Discord 官方动态样式（`t` / `T` / `d` / `D` / `f` / `F` / `R`）及常用公告组合 `<t:sec:F> (<t:sec:R>)`，折叠区另含 Excel 序列日期互转。"
+        ],
+        "points_en": [
+          "Full searchable IANA timezone selector using native `Intl.DateTimeFormat` for exact historical and future DST shifts.",
+          "Auto-detects seconds, ms, us, ns, 24-char Mongo ObjectIDs, ISO 8601 strings, and Excel serial dates (in expandable section).",
+          "Supports batch list conversion with CSV export and all 7 Discord tag formats (`t`, `T`, `d`, `D`, `f`, `F`, `R`)."
+        ]
+      },
+      {
+        "heading": "常见问题排查",
+        "heading_en": "Troubleshooting",
+        "points": [
+          "输入日期算出年份变成 1970 年：请确认目标输入框切到了正确的单位（例如把 13 位毫秒强行当成秒，可在单位下拉框选「自动识别单位」）。",
+          "欧美时区时间突然差 1 小时：属于目标城市进入或退出夏令时（如美东 `UTC-04:00` 与 `UTC-05:00` 切换），本工具按当年当地真实法规自动调整。"
+        ],
+        "points_en": [
+          "Date shows 1970 or far future: check that the unit selector is set to Auto Detect instead of forcing seconds on a 13-digit millisecond timestamp.",
+          "One-hour offset vs fixed UTC-5/UTC+0 tables: IANA zones automatically follow seasonal Daylight Saving Time transitions."
+        ]
       }
     ]
-  },
-  "bridge": {
-    "title": "需要稳定托管定时任务、机器人或海外业务服务器？",
-    "title_en": "Hosting Scheduled Jobs or Community Bots 24/7?",
-    "description": "查看高性价比海外 VPS 云服务器与实用权益方案。",
-    "description_en": "Explore reliable low-cost VPS hosting and developer utilities in our catalog.",
-    "cta_label": "查看云服务器方案",
-    "cta_label_en": "Browse Cloud VPS",
-    "category_hint": "云服务器"
   }
 }

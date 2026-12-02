@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from supply.base import clean_text
+from supply.base import clean_text, parse_html_soup
 from supply.http_client import SupplyHttpClient
 from supply.registry import AdapterRegistry
 
@@ -344,8 +344,7 @@ class ZhangHaoYaAutoProvider(AutoApiProvider):
         resp = client.get("https://www.zhanghaoya.com/", auto_proxy_fallback=True, timeout=15.0)
         if not resp.ok:
             return ApiQuoteResult(self.source_id, False, f"HTTP {resp.status_code}", error=resp.error or str(resp.status_code))
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(resp.text, "lxml")
+        soup = parse_html_soup(resp.text)
         matches: list[dict[str, Any]] = []
         for a in soup.select("a.goods-link"):
             title = clean_text((a.select_one(".goods-title") or a).get_text(" "))

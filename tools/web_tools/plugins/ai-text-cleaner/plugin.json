@@ -2,43 +2,108 @@
   "slug": "ai-text-cleaner",
   "title": "AI 文本隐形字符清洗",
   "title_en": "AI Text Cleaner",
-  "summary": "清除零宽空格、特殊空白与多余 Markdown 符号，并标出隐藏位置",
-  "summary_en": "Remove hidden Unicode zero-width spaces, smart quotes, and leftover Markdown.",
+  "summary": "清除零宽空格、特殊空白与多余 Markdown 符号",
+  "summary_en": "Remove zero-width spaces, smart quotes, and leftover Markdown.",
   "category": "AI 效率",
   "category_en": "AI Utilities",
   "icon": "✨",
   "group": "AI 与社群工具",
   "group_en": "AI & Community",
-  "related_slugs": ["text-case-stats", "text-diff", "llm-vram"],
-  "tags": ["零宽字符", "去Markdown", "盘古空格"],
-  "tags_en": ["Zero-Width", "Clean Text", "Unicode"],
+  "related_slugs": [
+    "text-case-stats",
+    "text-diff",
+    "llm-vram"
+  ],
+  "tags": [
+    "零宽字符",
+    "去Markdown",
+    "盘古空格"
+  ],
+  "tags_en": [
+    "Zero-Width",
+    "Clean Text",
+    "Unicode"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 52,
-  "badge": "一键净化",
-  "badge_en": "Instant Clean",
   "seo": {
-    "title": "AI 隐形字符清除器 (去除零宽空格 U+200B & 多余星号) · 在线文本净化",
-    "title_en": "AI Invisible Character Remover & Zero-Width Space Cleaner",
+    "title": "AI 隐形字符清除器（零宽空格 U+200B & 去星号）",
+    "title_en": "AI Invisible Character & Zero-Width Space Cleaner",
     "description": "纯浏览器本地检测并清除 AI 对话复制带来的零宽字符、窄不换行空格、BOM 与多余 Markdown 星号，防止代码和排版错乱。",
-    "description_en": "Inspect and remove invisible Unicode artifacts, zero-width spaces, smart quotes, and leftover Markdown syntax copied from LLMs.",
-    "keywords": ["invisible character cleaner", "zero width space remover", "ai水印清除", "去掉复制的星号"],
+    "description_en": "Inspect and remove invisible Unicode artifacts, zero-width spaces, smart quotes, and leftover Markdown copied from AI chats.",
+    "keywords": [
+      "ai 文本清洗",
+      "去除零宽空格工具",
+      "chatgpt 复制去掉星号",
+      "不可见字符检测清除",
+      "u+200b 零宽字符清理",
+      "去掉 markdown 格式",
+      "中英文自动加空格",
+      "文本空格规范化",
+      "ai 隐形水印排查"
+    ],
+    "keywords_en": [
+      "ai text cleaner",
+      "zero width space remover",
+      "remove u+200b invisible characters",
+      "strip markdown from chatgpt",
+      "clean smart quotes to straight quotes",
+      "detect hidden unicode characters",
+      "remove ai text formatting",
+      "normalize whitespace unicode"
+    ],
     "faq": [
       {
         "q": "为什么从 AI 网页复制的文本会导致代码或表单报错？",
         "q_en": "Why does text pasted from chatbots break code or CMS forms?",
         "a": "富文本粘贴常夹带 U+200B（零宽空格）、U+202F（窄不换行空格）、U+00A0（不换行空格）及弯引号，肉眼不可见但会让代码解析或字符串比对失败。",
         "a_en": "Copy-pasting from rich web UIs often injects U+200B, U+202F, U+00A0, or directional marks that look blank on screen yet break parsers and exact matches."
+      },
+      {
+        "q": "粘贴进去的文档或代码会发送到服务器吗？",
+        "q_en": "Is my pasted text sent to any server?",
+        "a": "不会。所有隐形字符透视和格式清洗均在您本地浏览器 JavaScript 中即时完成，离线也可使用。",
+        "a_en": "Never. All inspection and cleanup happen locally inside your browser using JavaScript with zero network requests."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "从 ChatGPT、Claude、Gemini、Notion 网页直接复制回答贴进微信、公文 Word、CMS 或代码配置文件后出现莫名其妙语法报错或怪异空白。",
+          "一键剥离 AI 输出的 `**粗体**`、`# 标题`、`>` 引用等 Markdown 符号变成纯净正文，或自动给中文与英文/数字之间加上舒服的排版空格。"
+        ],
+        "points_en": [
+          "Fix broken code snippets or rejected CMS form inputs caused by invisible Unicode artifacts copied from AI chat UIs.",
+          "Strip leftover Markdown (`#`, `**bold**`, fences, `[text](url)`) into plain prose or add clean CJK-English spacing."
+        ]
+      },
+      {
+        "heading": "可检测并清洗的隐藏字符范围",
+        "heading_en": "Detected Invisible Artifacts",
+        "points": [
+          "零宽与方向控制字符：`U+200B..U+200D`（零宽空格/连接符）、`U+FEFF` (BOM)、`U+00AD` (软连字符)、`U+2060`、`U+202A..U+202E`、`U+2066..U+2069`。",
+          "特殊异常空格：`U+00A0` (不换行空格 NBSP)、`U+202F` (窄不换行空格)、`U+2002 / U+2003 / U+2009`，清洗后还原为标准半角 ASCII 空格。",
+          "同时提供弯引号/长破折号规整与多余连续空行合并，并在下方实时透视标出每个隐藏编码的位置。"
+        ],
+        "points_en": [
+          "Detects zero-width & directional marks (`U+200B..U+200D`, `U+FEFF`, `U+00AD`, `U+2060`, `U+202A..U+202E`, `U+2066..U+2069`) and highlights exact locations.",
+          "Replaces non-standard spaces (`U+00A0`, `U+202F`, `U+2002`, `U+2003`, `U+2009`) with standard ASCII space.",
+          "Includes smart-quote normalization, Markdown stripping, CJK-Latin spacing, and blank-line collapsing."
+        ]
+      },
+      {
+        "heading": "使用小贴士",
+        "heading_en": "Usage Tips",
+        "points": [
+          "如果只需要清隐藏字符、但希望保留原文的 Markdown 星号结构给后续排版用，取消勾选「去 Markdown」即可只做字符净化。"
+        ],
+        "points_en": [
+          "Keep `Remove Markdown` unchecked if you only want to strip invisible Unicode characters while preserving formatting syntax."
+        ]
       }
     ]
-  },
-  "bridge": {
-    "title": "高频用 AI 写作与办公，希望更稳定低价？",
-    "title_en": "Writing & Coding Daily with AI?",
-    "description": "查看高稳定 AI 会员、高性价比 API 中转与正版效率软件推荐。",
-    "description_en": "Check transparent AI subscriptions, API relays, and productivity software deals in our catalog.",
-    "cta_label": "查看 AI 会员与效率工具",
-    "cta_label_en": "Browse AI & Productivity",
-    "category_hint": "AI 订阅"
   }
 }

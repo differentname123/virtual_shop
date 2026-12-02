@@ -2,33 +2,109 @@
   "slug": "password-generator",
   "title": "强密码与随机密钥",
   "title_en": "Password & Token Generator",
-  "summary": "生成高强度随机密码与 API 密钥，支持长度调节、易混字符排除与批量生成",
-  "summary_en": "Generate strong random passwords and API tokens with custom length, ambiguity exclusion, and batch output.",
+  "summary": "密码学随机生成强密码与密钥，支持排除易混字符与批量生成",
+  "summary_en": "Crypto-random passwords and tokens with ambiguity filter and batching.",
   "category": "账号安全",
   "category_en": "Account Security",
   "icon": "🔑",
   "group": "账号配置与安全",
   "group_en": "Account Setup & Security",
-  "related_slugs": ["2fa-totp", "uuid-generator", "hash-text"],
-  "tags": ["密码生成", "随机密钥"],
-  "tags_en": ["Password", "Token"],
+  "related_slugs": [
+    "hash-text",
+    "uuid-generator",
+    "2fa-totp"
+  ],
+  "tags": [
+    "密码生成",
+    "随机密钥"
+  ],
+  "tags_en": [
+    "Password",
+    "Token"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 16,
-  "badge": "密码生成",
-  "badge_en": "Crypto Random",
   "seo": {
-    "title": "强密码与随机密钥在线生成器 · 支持批量与排除易混字符",
-    "title_en": "Strong Random Password & API Token Generator Online",
-    "description": "使用密码学安全随机数生成高强度随机密码，自由组合大小写字母、数字与符号并支持排除 0OoIl1 易混字符。",
-    "description_en": "Generate strong random passwords and API tokens with customizable character sets, ambiguous character exclusion, and batch generation.",
-    "keywords": ["password generator", "token generator", "随机密码生成器", "强密码生成"],
+    "title": "高强度随机密码与 API 密钥在线生成器",
+    "title_en": "Strong Random Password & API Token Generator",
+    "description": "基于浏览器密码学安全随机数生成强密码与 API Token，支持长度调节、排除 0OoIl1 易混字符及批量导出。",
+    "description_en": "Generate cryptographically random passwords and API tokens locally with character-set toggles, ambiguity exclusion, and batch output.",
+    "keywords": [
+      "随机密码生成器",
+      "强密码在线生成",
+      "高强度密码生成",
+      "api 密钥生成器",
+      "排除易混字符密码",
+      "批量生成密码",
+      "密码熵值计算",
+      "安全随机密钥",
+      "免登录密码生成"
+    ],
+    "keywords_en": [
+      "strong password generator",
+      "random password generator online",
+      "api token generator",
+      "crypto random password",
+      "exclude ambiguous characters password",
+      "bulk password generator",
+      "password entropy calculator",
+      "csprng password generator"
+    ],
     "faq": [
       {
         "q": "密码位数与熵值（bits）设多少比较合理？",
         "q_en": "What password length and bit entropy is recommended?",
         "a": "日常网站账号建议至少 16 位（含字母、数字与符号，熵值超过 80 bits）；服务器 API Token 或数据库密钥建议使用 24~32 位以上，人工手输场景建议勾选“排除 0OoIl1”。",
         "a_en": "Use at least 16 mixed characters (80+ bits of entropy) for logins and 24-32+ characters for API keys. Enable 'Exclude Ambiguous' when typing codes manually."
+      },
+      {
+        "q": "生成的密码安全吗？会不会传到后台记录？",
+        "q_en": "Are generated passwords stored or logged anywhere?",
+        "a": "全部调用浏览器内置 WebCrypto `crypto.getRandomValues` 在本地内存即时生成，没有任何网络请求，刷新即销毁。",
+        "a_en": "Passwords are generated locally via browser `crypto.getRandomValues` with zero network requests and zero storage."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "注册银行、云厂商、邮箱或海外高价值账号时，生成不重复、抗暴力破解的 16~24 位高熵密码。",
+          "部署环境变量、Webhook Secret、内部系统后台密码时，快速生成 32~64 位不含或包含特殊符号的随机密钥。",
+          "手抄或电话口述临时密码给同事时，在折叠选项开启「排除易混字符 (0 O o I l 1)」，避免人工认错字母与数字。"
+        ],
+        "points_en": [
+          "Create unique 16–24 character high-entropy passwords for banking, cloud consoles, and primary accounts.",
+          "Generate 32–64 character API secrets, webhook keys, and database credentials with controllable symbol sets.",
+          "Enable Exclude Ambiguous Characters (`0 O o I l 1`) inside the expandable drawer when passwords must be read aloud or typed manually."
+        ]
+      },
+      {
+        "heading": "随机算法与功能规格",
+        "heading_en": "Randomness & Options",
+        "points": [
+          "严格采用浏览器真密码学随机源 `window.crypto.getRandomValues` + 拒绝采样消除模偏差（绝不用伪随机 `Math.random()`）。",
+          "支持 8~64 位长度调节、四大字符集独立开关（大写、小写、数字、符号），保证每种勾选字符集至少出现 1 位后 Fisher-Yates 洗牌。",
+          "折叠区支持「排除易混字符」及一次性生成 1 / 5 / 10 条批量密码，并实时按池大小计算信息熵（bits）。"
+        ],
+        "points_en": [
+          "Powered by `window.crypto.getRandomValues` with rejection sampling (zero modulo bias) and Fisher-Yates shuffling—never `Math.random()`.",
+          "Length 8–64, independent toggles for uppercase, lowercase, numbers, and symbols (guaranteeing >=1 from each enabled group).",
+          "Expandable options offer ambiguous-character filtering and batch generation (1, 5, or 10 items) alongside live bit-entropy calculation."
+        ]
+      },
+      {
+        "heading": "实用选型避坑提示",
+        "heading_en": "Practical Tips",
+        "points": [
+          "部分老系统或命令行脚本不支持 `#`、`$`、`&` 等符号，可先只保留字母+数字并将长度提高到 20~24 位，同样轻松超过 110 bits 强加密安全线。",
+          "本工具只负责即时生成，不存储不上传，关闭网页即清零；重要密码生成后请第一时间存入您自己的密码管理器。"
+        ],
+        "points_en": [
+          "If a legacy form rejects punctuation symbols, disable Symbols and boost length to 20–24 chars—still exceeding 110 bits of entropy.",
+          "Nothing is saved to cookies, localStorage, or servers; save critical credentials in your password manager before leaving."
+        ]
       }
     ]
   }

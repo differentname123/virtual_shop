@@ -8,13 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
-
 from supply.base import (
     BaseSourceAdapter,
     clean_text,
     format_kv_markdown,
     html_to_markdown,
+    parse_html_soup,
     parse_price_and_currency,
     stable_id,
     utc_now_iso,
@@ -568,7 +567,7 @@ class AiraloAdapter(BaseSourceAdapter):
 
 def _parse_gogetssl(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
     """解析 GoGetSSL /dv-ssl/ 等分类表中的证书名称、验证类型与美元年费。"""
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = parse_html_soup(resp.text)
     offers: list[SupplyOffer] = []
     seen: set[str] = set()
     for tr in soup.select("tr"):
@@ -625,7 +624,7 @@ def _parse_gogetssl(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) ->
 
 def _parse_bwh(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
     """解析搬瓦工 cart.php 表格里的 VPS 配置与多周期美元价格。"""
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = parse_html_soup(resp.text)
     offers: list[SupplyOffer] = []
     seen: set[str] = set()
     for td_price in soup.select("td.pricing"):
@@ -681,7 +680,7 @@ def _parse_bwh(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list
 
 def _parse_webshare_or_decodo(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
     """从 Webshare / Decodo 官网定价页提取真实的代理 IP 单价与流量单价阶梯。"""
-    txt = clean_text(BeautifulSoup(resp.text, "lxml").get_text(" "))
+    txt = clean_text(parse_html_soup(resp.text).get_text(" "))
     offers: list[SupplyOffer] = []
     sid = adapter.meta.source_id
     if sid == "webshare":
@@ -740,7 +739,7 @@ def _parse_webshare_or_decodo(adapter: BaseSourceAdapter, resp: HttpResponse, no
 
 def _parse_adspower(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
     """仅抽取 AdsPower 真实月付套餐价（排除按环境数单价）。"""
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = parse_html_soup(resp.text)
     offers: list[SupplyOffer] = []
     seen: set[str] = set()
     for card in soup.select("[class*='plan'], [class*='price'], section, div"):

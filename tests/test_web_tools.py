@@ -133,12 +133,19 @@ def test_hot_plug_disable_enable_and_uninstall_lifecycle(
     assert api_data["count"] == 1
     assert "broken-tool" in api_data["load_errors"]
 
-    # 1. 热插入新插件目录（无需重启应用）
+    # 1. 热插入新插件目录（无需重启应用，脚手架默认含完整双语 SEO 与 FAQ）
     scaffold_plugin("beta-tool", plugins_dir=plugins_dir, title="Beta工具", title_en="Beta Tool")
     assert client.get("/t/beta-tool").status_code == 200
     assert "/t/beta-tool" in client.get("/sitemap.xml").text
     assert client.get("/t/beta-tool?lang=en").status_code == 200
     assert "Beta Tool" in client.get("/t/beta-tool?lang=en").text
+    en_beta = client.get("/en/t/beta-tool")
+    assert en_beta.status_code == 200
+    assert 'class="tool-faq' in en_beta.text
+    beta_manifest = json.loads((plugins_dir / "beta-tool" / "plugin.json").read_text(encoding="utf-8"))
+    assert beta_manifest["seo"]["keywords_en"]
+    assert beta_manifest["seo"]["faq"]
+    assert beta_manifest["seo"]["guides"]
 
     # 2. 通过配置热禁用（无需重启应用即生效）
     set_tool_enabled("beta-tool", False)
@@ -243,6 +250,14 @@ def test_shipped_plugins_all_load_and_render_bilingually(
         assert f"from_tool={slug}" in zh_resp.text
         assert 'class="breadcrumb"' in zh_resp.text
         assert 'class="related-card"' in zh_resp.text
+        assert '<details class="tool-ref-drawer tool-below-fold">' in zh_resp.text
+        if slug == "image-compress-kb":
+            assert "<code>?kb=100</code>" in zh_resp.text
+        manifest_obj = registry.get_plugin(slug).manifest
+        assert 2 <= len(manifest_obj.seo.faq) <= 3
+        assert 2 <= len(manifest_obj.seo.guides) <= 5
+        assert 6 <= len(manifest_obj.seo.keywords) <= 12
+        assert 6 <= len(manifest_obj.seo.keywords_en) <= 12
         script_pos = zh_resp.text.find('<script src="/static/common.js"></script>')
         main_pos = zh_resp.text.find("<main")
         assert script_pos != -1 and main_pos != -1 and script_pos < main_pos
@@ -331,3 +346,146 @@ def test_cli_commands_work_end_to_end(
     assert wt_cli.main(["--plugins-dir", str(plugins_dir), "uninstall", "cli-demo", "--purge"]) == 0
     assert not (plugins_dir / "cli-demo").exists()
     shutil.rmtree(plugins_dir, ignore_errors=True)
+
+
+
+def test_seo_clean_en_routes_canonicals_and_headers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """独立英文路由、canonical/hreflang/robots、语言隔离及公网域名配置应准确生效。"""
+    import re
+    from fastapi.testclient import TestClient
+    from tools.web_tools.app import create_app
+
+    cfg_path = tmp_path / "config.local.json"
+    cfg_path.write_text(
+        json.dumps({"web_tools": {"store_base_url": "https://shop.example.com"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("VIRTUAL_SHOP_CONFIG_FILE", str(cfg_path))
+    monkeypatch.setenv("VIRTUAL_SHOP_TOOLS_BASE_URL", "https://tools.example.com")
+    monkeypatch.setenv("VIRTUAL_SHOP_GOOGLE_VERIFY", "g-verify-123")
+    monkeypatch.setenv("VIRTUAL_SHOP_BING_VERIFY", "b-verify-456")
+    monkeypatch.setenv("VIRTUAL_SHOP_BAIDU_VERIFY", "bd-verify-789")
+
+    app = create_app(plugins_dir=DEFAULT_PLUGINS_DIR, zone="all")
+    client = TestClient(app)
+
+    en_hub = client.get("/en")
+    assert en_hub.status_code == 200
+    assert '<html lang="en" data-lang="en">' in en_hub.text
+    assert '<link rel="canonical" href="https://tools.example.com/en">' in en_hub.text
+    assert '<link rel="alternate" hreflang="zh-CN" href="https://tools.example.com/">' in en_hub.text
+    assert '<link rel="alternate" hreflang="en" href="https://tools.example.com/en">' in en_hub.text
+    assert '<link rel="alternate" hreflang="x-default" href="https://tools.example.com/en">' in en_hub.text
+    assert '<meta name="robots" content="index, follow">' in en_hub.text
+    assert '<meta name="google-site-verification" content="g-verify-123">' in en_hub.text
+    assert '<meta name="msvalidate.01" content="b-verify-456">' in en_hub.text
+    assert '<meta name="baidu-site-verification" content="bd-verify-789">' in en_hub.text
+    en_hub_clean = en_hub.text.replace(">中文</a>", ">ZH</a>", 1)
+    assert not re.search(r"[\u4e00-\u9fff]", en_hub_clean), "EN Hub 除语言切换按钮外不得泄漏任何中文字符"
+
+    # Filtered hub must be noindex, follow to prevent thin duplicate indexing
+    filtered_hub = client.get("/?q=totp")
+    assert filtered_hub.status_code == 200
+    assert '<meta name="robots" content="noindex, follow">' in filtered_hub.text
+
+    # Accept-Language: en-US must NOT silently flip canonical Chinese URL content
+    zh_with_accept_en = client.get("/t/qr-code", headers={"Accept-Language": "en-US,en;q=0.9"})
+    assert zh_with_accept_en.status_code == 200
+    assert '<html lang="zh-CN" data-lang="zh">' in zh_with_accept_en.text
+    assert '<link rel="canonical" href="https://tools.example.com/t/qr-code">' in zh_with_accept_en.text
+    assert "二维码生成器" in zh_with_accept_en.text
+
+    # Clean EN tool route checks across all shipped tools
+    for slug in EXPECTED_SHIPPED_SLUGS:
+        en_tool = client.get(f"/en/t/{slug}")
+        assert en_tool.status_code == 200
+        assert '<html lang="en" data-lang="en">' in en_tool.text
+        assert f'<link rel="canonical" href="https://tools.example.com/en/t/{slug}">' in en_tool.text
+        assert f'<link rel="alternate" hreflang="zh-CN" href="https://tools.example.com/t/{slug}">' in en_tool.text
+        assert f'<link rel="alternate" hreflang="en" href="https://tools.example.com/en/t/{slug}">' in en_tool.text
+        assert f'<link rel="alternate" hreflang="x-default" href="https://tools.example.com/en/t/{slug}">' in en_tool.text
+        assert 'class="tool-faq' in en_tool.text
+        assert '<details class="tool-ref-drawer tool-below-fold">' in en_tool.text
+        # Chrome (head/meta/JSON-LD/sidebar/breadcrumb/title), FAQ, and ref drawer must be clean English
+        ws_pos = en_tool.text.find('id="tool-workspace"')
+        faq_pos = en_tool.text.find('class="tool-faq')
+        assert ws_pos != -1 and faq_pos != -1
+        chrome_clean = en_tool.text[:ws_pos].replace(">中文</a>", ">ZH</a>", 1)
+        assert not re.search(r"[\u4e00-\u9fff]", chrome_clean), f"/en/t/{slug} 头部/侧栏存在中文泄漏"
+        assert not re.search(r"[\u4e00-\u9fff]", en_tool.text[faq_pos:]), f"/en/t/{slug} FAQ/参考区/页脚存在中文泄漏"
+
+    # Footer should not advertise sitemap.xml to ordinary end users
+    assert "sitemap.xml" not in en_hub.text
+
+    # Discovery artifacts respect public base URL and include /en + lastmod
+    sitemap_text = client.get("/sitemap.xml").text
+    assert "https://tools.example.com/en</loc>" in sitemap_text
+    assert "https://tools.example.com/en/t/qr-code</loc>" in sitemap_text
+    assert "<lastmod>" in sitemap_text
+    robots_text = client.get("/robots.txt").text
+    assert "Sitemap: https://tools.example.com/sitemap.xml" in robots_text
+    llms_text = client.get("/llms.txt").text
+    assert "https://tools.example.com/t/qr-code" in llms_text
+    assert "https://tools.example.com/en/t/qr-code" in llms_text
+
+    # Reverse-proxy X-Forwarded headers fallback when env var is unset
+    monkeypatch.delenv("VIRTUAL_SHOP_TOOLS_BASE_URL", raising=False)
+    app_proxy = create_app(plugins_dir=DEFAULT_PLUGINS_DIR, zone="all")
+    proxy_client = TestClient(app_proxy)
+    proxied = proxy_client.get(
+        "/t/base64-url-codec",
+        headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "proxy-tools.example.org"},
+    )
+    assert '<link rel="canonical" href="https://proxy-tools.example.org/t/base64-url-codec">' in proxied.text
+
+
+def test_compliance_isolation_and_no_unbacked_bridges(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """zone='all' 下关联推荐保持合规域隔离，无真实货源的工具绝不显示导流横幅。"""
+    from fastapi.testclient import TestClient
+    from tools.web_tools.app import create_app
+    from tools.web_tools.registry import ToolRegistry
+
+    cfg_path = tmp_path / "config.local.json"
+    cfg_path.write_text(
+        json.dumps({"web_tools": {"store_base_url": "https://shop.example.com"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("VIRTUAL_SHOP_CONFIG_FILE", str(cfg_path))
+
+    app = create_app(plugins_dir=DEFAULT_PLUGINS_DIR, zone="all")
+    client = TestClient(app)
+    registry = ToolRegistry(plugins_dir=DEFAULT_PLUGINS_DIR, zone="all")
+    cron_plugin = registry.get_plugin("crontab-tool")
+    assert cron_plugin is not None
+
+    # Compliant tool must never recommend isolated_grey tools even in zone="all"
+    cron_related = {tool.slug for tool in registry.list_related_plugins(cron_plugin)}
+    assert "2fa-totp" not in cron_related
+    assert "us-address-generator" not in cron_related
+
+    # Unsupported promos must stay absent even when store_base_url is configured
+    unbacked_slugs = {
+        "image-compress-kb",
+        "llm-vram",
+        "discord-timestamp",
+        "discord-embed",
+        "fps-sensitivity",
+        "ai-text-cleaner",
+        "ai-proxy-rules",
+    }
+    for slug in unbacked_slugs:
+        resp = client.get(f"/t/{slug}")
+        assert resp.status_code == 200
+        assert 'id="tool-bridge"' not in resp.text, f"{slug} 不应渲染无货源支持的导流卡片"
+
+    # Backed tools retain their bridge cards when store_base_url is configured
+    for backed_slug in ("ai-cost-calculator", "2fa-totp", "us-address-generator"):
+        resp = client.get(f"/t/{backed_slug}")
+        assert resp.status_code == 200
+        assert 'id="tool-bridge"' in resp.text, f"{backed_slug} 应保留有支撑的商城导流卡片"

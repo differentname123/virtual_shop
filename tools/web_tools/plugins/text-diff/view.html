@@ -7,6 +7,7 @@
     </div>
     <div class="btn-row">
       <button type="button" class="btn btn-ghost btn-sm" id="td-swap" data-i18n-zh="互换左右" data-i18n-en="Swap"></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="td-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
       <button type="button" class="btn btn-ghost btn-sm" id="td-copy-patch" data-i18n-zh="复制差异补丁" data-i18n-en="Copy Diff"></button>
       <span id="td-stats" class="badge badge-ok">0 diff</span>
     </div>
@@ -151,7 +152,7 @@
       const sym = op.t === "add" ? "+" : op.t === "del" ? "-" : " ";
       const aCol = op.a === "" ? "" : String(op.a);
       const bCol = op.b === "" ? "" : String(op.b);
-      return `<div class="wt-diff-row ${cls}"><span class="wt-diff-ln">${aCol}</span><span class="wt-diff-ln">${bCol}</span><span style="padding:2px 6px;user-select:none;">${sym}</span><span style="flex:1;padding:2px 8px;white-space:pre;">${esc(op.text)}</span></div>`;
+      return `<div class="wt-diff-row ${cls}"><span class="wt-diff-ln">${aCol}</span><span class="wt-diff-ln">${bCol}</span><span style="padding:2px 6px;user-select:none;">${sym}</span><span style="padding:2px 8px;white-space:pre-wrap;word-break:break-word;min-width:0;">${esc(op.text)}</span></div>`;
     }).join("");
 
     lastPatch = patchLines.join("\n");
@@ -170,6 +171,11 @@
     const tmp = leftEl.value;
     leftEl.value = rightEl.value;
     rightEl.value = tmp;
+    run();
+  });
+  document.getElementById("td-clear").addEventListener("click", () => {
+    leftEl.value = "";
+    rightEl.value = "";
     run();
   });
   document.getElementById("td-copy-patch").addEventListener("click", function () {

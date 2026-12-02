@@ -23,22 +23,22 @@
   <div class="wt-kv-list">
     <div class="wt-kv-row">
       <span class="wt-kv-label">MD5</span>
-      <span class="wt-kv-val" id="ht-md5">-</span>
+      <span class="wt-kv-val wt-wrap" id="ht-md5">-</span>
       <button type="button" class="btn btn-ghost btn-sm ht-copy" data-target="ht-md5" data-i18n-zh="复制" data-i18n-en="Copy"></button>
     </div>
     <div class="wt-kv-row">
       <span class="wt-kv-label">SHA-1</span>
-      <span class="wt-kv-val" id="ht-sha1">-</span>
+      <span class="wt-kv-val wt-wrap" id="ht-sha1">-</span>
       <button type="button" class="btn btn-ghost btn-sm ht-copy" data-target="ht-sha1" data-i18n-zh="复制" data-i18n-en="Copy"></button>
     </div>
     <div class="wt-kv-row">
       <span class="wt-kv-label">SHA-256</span>
-      <span class="wt-kv-val" id="ht-sha256">-</span>
+      <span class="wt-kv-val wt-wrap" id="ht-sha256">-</span>
       <button type="button" class="btn btn-ghost btn-sm ht-copy" data-target="ht-sha256" data-i18n-zh="复制" data-i18n-en="Copy"></button>
     </div>
     <div class="wt-kv-row">
       <span class="wt-kv-label">SHA-512</span>
-      <span class="wt-kv-val" id="ht-sha512">-</span>
+      <span class="wt-kv-val wt-wrap" id="ht-sha512">-</span>
       <button type="button" class="btn btn-ghost btn-sm ht-copy" data-target="ht-sha512" data-i18n-zh="复制" data-i18n-en="Copy"></button>
     </div>
   </div>
@@ -356,6 +356,11 @@
   fileEl.addEventListener("change", async () => {
     const f = fileEl.files && fileEl.files[0];
     if (!f) return;
+    if (f.size > 200 * 1024 * 1024) {
+      fileBadgeEl.textContent = window.WT.t("文件超过 200MB 上限", "File exceeds 200 MB browser limit");
+      window.WT.toast(window.WT.t("为防止网页内存溢出，请选择 200MB 以内的文件", "Select a file under 200 MB to prevent memory crash"));
+      return;
+    }
     fileBadgeEl.textContent = `${f.name} (${(f.size / 1024).toFixed(1)} KB)`;
     const buf = new Uint8Array(await f.arrayBuffer());
     computeFromBytes(buf);

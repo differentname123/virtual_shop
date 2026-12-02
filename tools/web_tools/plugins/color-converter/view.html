@@ -3,22 +3,23 @@
     <div class="field-group">
       <label class="field-label" for="cc-input" data-i18n-zh="输入颜色（支持 #HEX / rgb() / hsl()）" data-i18n-en="Color Value (#HEX, rgb(), hsl())"></label>
       <div style="display:flex;gap:8px;align-items:center;">
-        <input id="cc-picker" type="color" value="#2563EB" style="width:48px;height:42px;border:1px solid var(--line);border-radius:10px;padding:3px;cursor:pointer;background:#FFF;">
+        <input id="cc-picker" type="color" value="#2563EB" style="width:44px;height:38px;border:1px solid var(--border);border-radius:8px;padding:2px;cursor:pointer;background:var(--surface);flex-shrink:0;">
         <input id="cc-input" type="text" class="input-text mono" value="#2563EB" style="flex:1;">
       </div>
     </div>
-    <div class="btn-row" style="padding-bottom:4px;">
-      <button type="button" class="btn btn-ghost btn-sm" data-cc="#2563EB">#2563EB</button>
-      <button type="button" class="btn btn-ghost btn-sm" data-cc="#16A34A">#16A34A</button>
-      <button type="button" class="btn btn-ghost btn-sm" data-cc="#F59E0B">#F59E0B</button>
-      <button type="button" class="btn btn-ghost btn-sm" data-cc="#EF4444">#EF4444</button>
-      <button type="button" class="btn btn-ghost btn-sm" data-cc="#0F172A">#0F172A</button>
+    <div class="btn-row" style="height:38px;align-items:center;">
+      <button type="button" class="swatch-btn" data-cc="#2563EB" style="background:#2563EB;width:28px;height:28px;" title="#2563EB"></button>
+      <button type="button" class="swatch-btn" data-cc="#0F766E" style="background:#0F766E;width:28px;height:28px;" title="#0F766E"></button>
+      <button type="button" class="swatch-btn" data-cc="#16A34A" style="background:#16A34A;width:28px;height:28px;" title="#16A34A"></button>
+      <button type="button" class="swatch-btn" data-cc="#F59E0B" style="background:#F59E0B;width:28px;height:28px;" title="#F59E0B"></button>
+      <button type="button" class="swatch-btn" data-cc="#EF4444" style="background:#EF4444;width:28px;height:28px;" title="#EF4444"></button>
+      <button type="button" class="swatch-btn" data-cc="#0F172A" style="background:#0F172A;width:28px;height:28px;" title="#0F172A"></button>
     </div>
   </div>
 
-  <div id="cc-err" class="badge badge-danger" style="display:none;"></div>
+  <div id="cc-err" class="badge badge-danger" style="display:none;align-self:flex-start;"></div>
 
-  <div id="cc-swatch-wrap" style="border-radius:14px;border:1px solid var(--line);padding:18px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;background:#2563EB;">
+  <div id="cc-swatch-wrap" style="border-radius:12px;border:1px solid var(--border);padding:18px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;background:#2563EB;">
     <div style="color:#FFFFFF;font-weight:700;">
       <div style="font-size:15px;" data-i18n-zh="白色文字叠加效果" data-i18n-en="White Text Sample"></div>
       <div id="cc-wcag-white" class="mono" style="font-size:13px;margin-top:4px;opacity:0.95;"></div>
@@ -141,9 +142,14 @@
     const L = relLum(r, g, b);
     const cWhite = (1.0 + 0.05) / (L + 0.05);
     const cBlack = (L + 0.05) / 0.05;
-    const grade = (c) => (c >= 7 ? "AAA" : c >= 4.5 ? "AA" : c >= 3 ? "AA Large" : "Low");
-    wcagW.textContent = `${cWhite.toFixed(2)}:1 (${grade(cWhite)})`;
-    wcagB.textContent = `${cBlack.toFixed(2)}:1 (${grade(cBlack)})`;
+    const grade = (c) => {
+      if (c >= 7) return window.WT.t("✓ AAA 极佳", "✓ AAA");
+      if (c >= 4.5) return window.WT.t("✓ AA 正文可用", "✓ AA Body");
+      if (c >= 3) return window.WT.t("⚠ 仅大字可用", "⚠ Large Text Only");
+      return window.WT.t("✗ 对比度不足", "✗ Fail");
+    };
+    wcagW.textContent = `${cWhite.toFixed(2)}:1 · ${grade(cWhite)}`;
+    wcagB.textContent = `${cBlack.toFixed(2)}:1 · ${grade(cBlack)}`;
 
     const [h, s, l] = rgbToHsl(r, g, b);
     const [hv, sv, vv] = rgbToHsv(r, g, b);
@@ -170,6 +176,11 @@
   document.querySelectorAll("[data-cc]").forEach((btn) => {
     btn.addEventListener("click", () => { inputEl.value = btn.getAttribute("data-cc"); render(); });
   });
+
+  const initColor = new URLSearchParams(window.location.search).get("c");
+  if (initColor && parseColor(initColor)) {
+    inputEl.value = initColor.startsWith("#") || /^[a-z]+\(/i.test(initColor) ? initColor : `#${initColor}`;
+  }
 
   window.WT.refreshI18n();
   render();

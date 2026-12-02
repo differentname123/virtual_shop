@@ -6,14 +6,13 @@ import json
 import re
 from typing import Any
 
-from bs4 import BeautifulSoup
-
 from supply.base import (
     BaseSourceAdapter,
     clean_text,
     format_kv_markdown,
     html_to_markdown,
     infer_digital_category,
+    parse_html_soup,
     parse_price_and_currency,
     stable_id,
     utc_now_iso,
@@ -316,7 +315,7 @@ class SiliconFlowAdapter(BaseSourceAdapter):
         if not resp.ok:
             return self.result_from_http_failure(resp, method="html_parse")
 
-        soup = BeautifulSoup(resp.text, "lxml")
+        soup = parse_html_soup(resp.text)
         offers: list[SupplyOffer] = []
         seen: set[str] = set()
         for row in soup.select("div.grid"):
@@ -622,7 +621,7 @@ class NfVideoAdapter(BaseSourceAdapter):
 
 
 def _parse_heygen_pricing(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = parse_html_soup(resp.text)
     offers: list[SupplyOffer] = []
     seen: set[str] = set()
     for card in soup.select("div[class*='rounded-[32px]'], [class*='pricing-card'], section"):
@@ -659,7 +658,7 @@ def _parse_heygen_pricing(adapter: BaseSourceAdapter, resp: HttpResponse, now: s
 
 
 def _parse_dify_pricing(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = parse_html_soup(resp.text)
     offers: list[SupplyOffer] = []
     seen: set[str] = set()
     for node in soup.select("div, section, article"):

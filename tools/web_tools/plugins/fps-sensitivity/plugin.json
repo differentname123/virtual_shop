@@ -3,42 +3,108 @@
   "title": "FPS 灵敏度换算",
   "title_en": "FPS Sensitivity Converter",
   "summary": "精确换算 CS2、Valorant、Apex 等游戏的鼠标灵敏度与 cm/360°",
-  "summary_en": "Convert mouse sensitivity, eDPI, and cm/360° across CS2, Valorant, Apex, and more.",
+  "summary_en": "Convert mouse sensitivity, eDPI, and cm/360° across FPS games.",
   "category": "游戏工具",
   "category_en": "Gaming",
   "icon": "🎯",
   "group": "AI 与社群工具",
   "group_en": "AI & Community",
-  "related_slugs": ["discord-timestamp", "discord-embed", "llm-vram"],
-  "tags": ["FPS", "CS2", "Valorant", "eDPI"],
-  "tags_en": ["FPS", "CS2", "Valorant", "cm/360"],
+  "related_slugs": [
+    "discord-timestamp",
+    "discord-embed"
+  ],
+  "tags": [
+    "FPS",
+    "CS2",
+    "Valorant",
+    "eDPI"
+  ],
+  "tags_en": [
+    "FPS",
+    "CS2",
+    "Valorant",
+    "cm/360"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 53,
-  "badge": "精准换算",
-  "badge_en": "Exact Yaw",
   "seo": {
-    "title": "FPS 鼠标灵敏度转换器 (CS2 / Valorant / Apex / OW2) · cm/360 计算",
-    "title_en": "FPS Mouse Sensitivity Converter & cm/360° Calculator (CS2, Valorant, Apex)",
-    "description": "在线换算不同 FPS 射击游戏之间的鼠标灵敏度，保持完全一致的物理转身距离（cm/360°）与 eDPI。",
-    "description_en": "Free mouse sensitivity converter to keep identical muscle memory (cm/360° and eDPI) when switching between CS2, Valorant, Apex, Overwatch 2, and more.",
-    "keywords": ["mouse sensitivity converter", "valorant to cs2 sensitivity", "cm/360 calculator", "鼠标灵敏度转换"],
+    "title": "FPS 鼠标灵敏度换算器 · CS2 / Valorant / Apex / OW2",
+    "title_en": "FPS Mouse Sensitivity & cm/360° Converter",
+    "description": "在线换算 CS2、Valorant、Apex、Overwatch 2 等游戏之间的鼠标灵敏度，保持完全一致的物理转身距离（cm/360°）与 eDPI。",
+    "description_en": "Convert mouse sensitivity across CS2, Valorant, Apex, and Overwatch 2 to preserve identical cm/360° muscle memory and eDPI.",
+    "keywords": [
+      "fps 鼠标灵敏度转换",
+      "valorant 转 cs2 灵敏度",
+      "apex 灵敏度换算",
+      "守望先锋2 灵敏度计算",
+      "cm 360 灵敏度计算",
+      "edpi 计算器",
+      "鼠标 dpi 换算灵敏度",
+      "漫威争锋 灵敏度转换",
+      "fps 通用手感换算"
+    ],
+    "keywords_en": [
+      "fps mouse sensitivity converter",
+      "valorant to cs2 sensitivity",
+      "apex legends sensitivity converter",
+      "cm per 360 calculator",
+      "edpi calculator online",
+      "mouse dpi sensitivity scaler",
+      "overwatch 2 marvel rivals sensitivity",
+      "rainbow six fortnite sensitivity converter"
+    ],
     "faq": [
       {
         "q": "跨游戏换算灵敏度的核心原理是什么？",
         "q_en": "How does cross-game sensitivity conversion work?",
         "a": "每款引擎定义了每移动 1 个鼠标计数转动的视角角度（Yaw 常数，例如 CS2/Apex 为 0.022，Valorant 为 0.07）。按 Target = Source × (SourceYaw / TargetYaw) × (SourceDPI / TargetDPI) 即可保证物理转身一周距离（cm/360°）完全一致。",
         "a_en": "Each game engine uses a fixed horizontal yaw scalar (e.g. 0.022 for CS2/Apex, 0.07 for Valorant). Matching yaw × sensitivity × DPI ensures your physical cm/360° travel stays identical."
+      },
+      {
+        "q": "换了更高 DPI 的鼠标怎么保持原来的手感？",
+        "q_en": "How do I keep the same feel after changing mouse DPI?",
+        "a": "直接把“原 DPI”与“目标 DPI”分别填成新旧数值（即使同一款游戏也可以互转），系统会按 eDPI 等效比例自动算出对应新灵敏度。",
+        "a_en": "Set From DPI and To DPI to your old and new values (even for the same game) and the calculator scales sensitivity proportionally to preserve your cm/360°."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见换算场景",
+        "heading_en": "Common Conversion Scenarios",
+        "points": [
+          "从 Valorant (无畏契约) 换去玩 CS2、Apex Legends、Overwatch 2、漫威争锋或彩虹六号时，保持完全相同的手腕/手臂转一圈物理距离（cm/360°）。",
+          "新换了 1600 DPI 或 3200 DPI 高回报率鼠标后，通过同时填写新旧 DPI 快速算出等效新游戏灵敏度（同一款游戏也能互相换算）。"
+        ],
+        "points_en": [
+          "Keep identical muscle memory (`cm/360°`) when switching from Valorant to CS2, Apex Legends, Overwatch 2, or Marvel Rivals.",
+          "Recalculate in-game sensitivity after upgrading mouse DPI (say 800 -> 1600 DPI)—works even when From and To are the same game."
+        ]
+      },
+      {
+        "heading": "支持游戏引擎与直达参数",
+        "heading_en": "Supported Games & URL Presets",
+        "points": [
+          "支持 11 款主流射击游戏/练枪工具：Valorant (Yaw `0.07`)、CS2 / CS:GO (`0.022`)、Apex Legends (`0.022`)、Overwatch 2 (`0.0066`)、Call of Duty / Warzone (`0.0066`)、Marvel Rivals (`0.0175`)、Rainbow Six Siege (`0.00572957795`)、Fortnite (`0.0055555556`)、Destiny 2 (`0.0066`)、Aim Lab / Source (`0.022`) 与 PUBG 基准参考 (`0.01`)。",
+          "同屏实时给出结果灵敏度、eDPI 以及精确 `cm/360°` / `in/360°` 物理转身周长。",
+          "折叠区支持常用 DPI 芯片（400 / 800 / 1600 / 3200）及「复制分享链接」（`?from=&to=&sens=&dpi_from=&dpi_to=`）。"
+        ],
+        "points_en": [
+          "Supports 11 titles with calibrated horizontal yaw scalars: Valorant, CS2, Apex Legends, Overwatch 2, CoD/Warzone, Marvel Rivals, Rainbow Six Siege, Fortnite (% slider), Destiny 2, Aim Lab, and PUBG (hipfire baseline).",
+          "Displays exact converted sensitivity, eDPI, `cm/360°`, and `in/360°` turn distance simultaneously.",
+          "Expandable drawer provides quick DPI chips and shareable deep links (`?from=&to=&sens=&dpi_from=&dpi_to=`)."
+        ]
+      },
+      {
+        "heading": "非标准游戏提示",
+        "heading_en": "Engine Caveat Note",
+        "points": [
+          "绝地求生（PUBG）默认滑块属于非线性映射，表中标注仅作为常规腰射 `0.01` 参考基准；不同瞄准开镜倍率（ADS）需结合各游戏独立开镜系数微调。"
+        ],
+        "points_en": [
+          "PUBG's sensitivity slider uses a non-linear curve, so the `0.01` baseline should be treated as an initial hipfire starting point; ADS zoom multipliers vary by scope."
+        ]
       }
     ]
-  },
-  "bridge": {
-    "title": "需要外区游戏点卡、Steam 礼品卡或低延迟加速？",
-    "title_en": "Looking for Discounted Game Keys & Gift Cards?",
-    "description": "查看透明比价的 Steam / PSN / Switch 点卡与游戏权益方案。",
-    "description_en": "Check transparent prices on game keys, gift cards, and gaming utilities in our catalog.",
-    "cta_label": "查看游戏与礼品卡",
-    "cta_label_en": "Browse Game Deals",
-    "category_hint": "游戏与礼品卡"
   }
 }

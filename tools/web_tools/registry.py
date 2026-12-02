@@ -13,7 +13,17 @@ from typing import Any, Iterable, Optional
 
 from core.config_loader import get_config, load_config_dict, resolve_config_path
 from core.runtime_io import atomic_write_json
-from tools.web_tools.schema import SLUG_RE, ComplianceZone, ToolBridge, ToolManifest, ToolPlugin, is_safe_href
+from tools.web_tools.schema import (
+    SLUG_RE,
+    ComplianceZone,
+    ToolBridge,
+    ToolFAQItem,
+    ToolGuideItem,
+    ToolManifest,
+    ToolPlugin,
+    ToolSEO,
+    is_safe_href,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -268,13 +278,17 @@ class ToolRegistry:
         return list(grouped.items())
 
     def list_related_plugins(self, plugin: ToolPlugin, *, limit: int = 4) -> list[ToolPlugin]:
-        """优先返回显式配置的协同工具，再用同场景板块/同分类及剩余启用工具补足。"""
+        """仅返回同属合规隔离安全边界内的协同工具（显式关联 + 同板块/同分类，绝不硬凑无关工具）。"""
         enabled = {p.slug: p for p in self.list_plugins(include_disabled=False)}
         selected: list[ToolPlugin] = []
         seen: set[str] = {plugin.slug}
+        src_zone = plugin.manifest.compliance_zone
 
         def _append(candidate: Optional[ToolPlugin]) -> None:
             if candidate is None or candidate.slug in seen or len(selected) >= limit:
+                return
+            # 合规主域工具页面绝不向访客推荐 isolated_grey 工具
+            if src_zone == "compliant" and candidate.manifest.compliance_zone != "compliant":
                 return
             seen.add(candidate.slug)
             selected.append(candidate)
@@ -286,9 +300,6 @@ class ToolRegistry:
         for cand in enabled.values():
             if resolve_group_label(cand, lang="zh") == target_group_zh or cand.manifest.category == plugin.manifest.category:
                 _append(cand)
-
-        for cand in enabled.values():
-            _append(cand)
 
         return selected
 
@@ -313,6 +324,17 @@ class ToolRegistry:
             if label:
                 counts[label] = counts.get(label, 0) + 1
         return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+
+    def resolve_public_base_url(self) -> str:
+        env_url = os.environ.get("VIRTUAL_SHOP_TOOLS_BASE_URL", "").strip().rstrip("/")
+        if env_url.startswith(("http://", "https://")) and is_safe_href(env_url):
+            return env_url
+        wt_cfg = get_config("web_tools", {})
+        if isinstance(wt_cfg, dict):
+            raw = str(wt_cfg.get("public_base_url", "")).strip().rstrip("/")
+            if raw.startswith(("http://", "https://")) and is_safe_href(raw):
+                return raw
+        return ""
 
     def resolve_store_base_url(self) -> str:
         env_url = os.environ.get("VIRTUAL_SHOP_STORE_URL", "").strip().rstrip("/")
@@ -412,75 +434,116 @@ def scaffold_plugin(
         slug=cleaned,
         title=zh_title,
         title_en=en_title,
-        summary="简洁快速的在线实用工具",
-        summary_en="Fast and lightweight online utility",
+        summary="纯浏览器本地运行的在线实用工具，打开即用",
+        summary_en="Fast client-side online utility running locally in your browser.",
         category="效率工具",
         category_en="Productivity",
         icon="🧰",
         group="效率工具",
         group_en="Productivity",
-        tags=["在线工具", "效率"],
-        tags_en=["Utility", "Productivity"],
+        layout="compact",
+        tags=["在线工具", "本地运行"],
+        tags_en=["Online Tool", "Client-Side"],
         compliance_zone=zone,
         default_enabled=True,
         order=200,
+        seo=ToolSEO(
+            title=zh_title,
+            title_en=en_title,
+            description=f"{zh_title}：免登录、纯浏览器本地运行，保护输入隐私。",
+            description_en=f"{en_title}: free, zero-login utility running locally in your browser.",
+            keywords=[zh_title, f"{zh_title} 在线"],
+            keywords_en=[en_title.lower(), f"{cleaned.replace('-', ' ')} online"],
+            faq=[
+                ToolFAQItem(
+                    q="输入的数据会上传到服务器吗？",
+                    q_en="Is my input data uploaded to a server?",
+                    a="不会。全部计算均在您的浏览器本地即时完成，输入内容不会离开您的设备。",
+                    a_en="No. All processing runs 100% locally in your browser without sending input data to any server.",
+                )
+            ],
+            guides=[
+                ToolGuideItem(
+                    heading="典型使用场景与输入说明",
+                    heading_en="Use Cases & Input Reference",
+                    points=[
+                        f"{zh_title}适用于零登录快速浏览器本地处理场景。",
+                    ],
+                    points_en=[
+                        f"{en_title} works directly in your browser without accounts or uploads.",
+                    ],
+                )
+            ],
+        ),
     )
     target_dir.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(target_dir / "plugin.json", manifest.model_dump())
+    atomic_write_json(target_dir / "plugin.json", manifest.model_dump(exclude_none=True))
 
     spec_md = f"""# `{cleaned}` · {zh_title}
 
 > 状态：草稿脚手架 | 合规域：`{zone}` | 所属板块：`效率工具`
 
 ## 1. 工具定位与核心目的
-说明本工具解决什么具体高频痛点，为何值得单独做一个开箱即用页面。
+说明本工具解决什么具体高频痛点，为何值得单独做一个开箱即用页面（参考 `tools/web_tools/README.md` 第三、四节默认规则）。
 
 ## 2. 目标用户与使用场景
-- **典型用户**：填写目标受众。
+- **典型用户**：填写目标受众与长尾搜索场景。
 - **高频触发场景**：填写用户何时打开、输入什么、带走什么结果。
 
 ## 3. 设计理念与不可妥协原则
-- **直觉简洁、零冗余干扰**。
-- **不暴露内部运营术语与虚假默认值**。
+- **首屏 3~5 控件、低频进折叠、直觉零负担**。
+- **宁缺毋滥**：严禁虚构输出或挂载无真实货源支持的商城 `bridge`。
 
 ## 4. 核心功能、算法口径与数据真源
-- 列出输入项、计算公式 / 规则版本与输出动作。
+- 列出输入项、计算公式 / 规则版本与输出动作（如支持 URL 查询参数预填请写明参数名）。
 
 ## 5. 用户体验关键打磨要点
-- 默认示例可一键运行、错误提示明确、复制有即时反馈、移动端 `390px` 无横向溢出、`?lang=en` 无中文残留。
+- 默认示例可一键运行（点击预设不得粗暴覆盖用户已填内容）、有清晰的「清空/恢复」入口、复制有即时反馈；
+- 使用 `--border` 与 `inherit`（禁用未定义的 `--line` / `--font-sans`）、`min-width: 0` 与 `.wt-wrap` 防长串溢出；
+- 移动端 `390px` 无横向溢出、`/en/t/{cleaned}` 与 `?lang=en` 下严禁出现任何中文或错误货币单位。
 
 ## 6. 合规域归属与业务桥接策略
-- 合规域：`{zone}`。说明是否挂载 `bridge` 卡片及合规依据。
+- 合规域：`{zone}`（`compliant` 页绝不互推 `isolated_grey` 工具）。
+- 仅当 `settings.py` / 独立库具备真实承接商品且业务天然顺畅时才配置 `bridge`；否则保持省略。
 
 ## 7. 明确非目标与验收清单
-- **非目标**：不接入外部付费 API / 不做账户登录墙。
-- **验收**：中英切换正常、本地单测与无头浏览器 E2E 零报错。
+- **非目标**：不接入外部付费 API / 不做账户登录墙 / 不放无意义装饰角标。
+- **验收**：完善 `seo.keywords_en`、2~3 条直接可见高频 `seo.faq`，以及页底默认折叠的 `seo.guides` 长尾场景/规格/排查速查；通过 `pytest` 与无头浏览器桌面+移动端+英文纯度巡检。
 """
     (target_dir / "SPEC.md").write_text(spec_md, encoding="utf-8")
 
     starter_view = f"""<div class="tool-grid-single" data-tool="{cleaned}">
   <div class="field-group">
-    <label class="field-label" data-i18n-zh="输入内容" data-i18n-en="Input"></label>
-    <textarea id="tool-input" class="input-textarea" rows="5" placeholder="Paste or type here..."></textarea>
+    <div class="card-head">
+      <label class="field-label" for="tool-input" data-i18n-zh="输入内容" data-i18n-en="Input"></label>
+      <button type="button" class="btn btn-ghost btn-sm" id="clear-btn" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+    </div>
+    <textarea id="tool-input" class="input-textarea" rows="5" data-ph-zh="在此粘贴或输入内容..." data-ph-en="Paste or type here..."></textarea>
   </div>
   <div class="btn-row">
     <button type="button" class="btn btn-primary" id="run-btn" data-i18n-zh="立即处理" data-i18n-en="Process"></button>
     <button type="button" class="btn btn-ghost" id="copy-btn" data-i18n-zh="复制结果" data-i18n-en="Copy Result"></button>
   </div>
   <div class="field-group">
-    <label class="field-label" data-i18n-zh="输出结果" data-i18n-en="Output"></label>
-    <pre id="tool-output" class="code-output"></pre>
+    <label class="field-label" for="tool-output" data-i18n-zh="输出结果" data-i18n-en="Output"></label>
+    <pre id="tool-output" class="code-output wt-wrap"></pre>
   </div>
 </div>
 <script>
 (function () {{
   const input = document.getElementById("tool-input");
   const output = document.getElementById("tool-output");
+  if (window.WT && window.WT.refreshI18n) window.WT.refreshI18n();
   document.getElementById("run-btn").addEventListener("click", () => {{
     output.textContent = input.value.trim();
   }});
-  document.getElementById("copy-btn").addEventListener("click", () => {{
-    if (window.WT) window.WT.copyText(output.textContent);
+  document.getElementById("clear-btn").addEventListener("click", () => {{
+    input.value = "";
+    output.textContent = "";
+    input.focus();
+  }});
+  document.getElementById("copy-btn").addEventListener("click", (e) => {{
+    if (window.WT) window.WT.copyText(output.textContent, e.currentTarget);
   }});
 }})();
 </script>

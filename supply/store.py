@@ -335,6 +335,15 @@ class SupplyStore:
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB save_run_summary failed: {exc}") from exc
 
+    def list_recent_runs(self, *, limit: int = 20) -> list[RunSummary]:
+        """按时间倒序读取最近 N 轮拉取批次记录，便于工作台复盘与感知异常波动。"""
+        safe_limit = min(max(1, int(limit)), 100)
+        try:
+            cursor = self._runs.find({}, {"_id": 0}).sort([("started_at", -1)]).limit(safe_limit)
+            return [RunSummary.model_validate(doc) for doc in cursor]
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB list_recent_runs failed: {exc}") from exc
+
     def get_offer_stats(self, source_id: Optional[str] = None) -> dict[str, Any]:
         """聚合统计 supply_offers 数量、类目分布、币种与最新状态汇总。"""
         try:

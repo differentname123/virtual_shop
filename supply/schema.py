@@ -302,6 +302,10 @@ class SourceStatusRecord(BaseModel):
     upserted_count: int = 0
     deactivated_count: int = 0
     active_db_count: int = 0
+    prev_fetched_count: Optional[int] = None
+    prev_active_count: Optional[int] = None
+    delta_count: Optional[int] = None
+    anomalies: list[str] = Field(default_factory=list)
 
     sample_titles: list[str] = Field(default_factory=list)
     sample_offers: list[dict[str, Any]] = Field(default_factory=list)
@@ -332,3 +336,5 @@ class RunSummary(BaseModel):
     total_fetched_offers: int = 0
     total_upserted_offers: int = 0
     source_ids: list[str] = Field(default_factory=list)
+    anomalies: list[dict[str, Any]] = Field(default_factory=list)
+    source_snapshots: list[dict[str, Any]] = Field(default_factory=list)

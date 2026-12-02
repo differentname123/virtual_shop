@@ -2,43 +2,114 @@
   "slug": "ai-proxy-rules",
   "title": "AI 代理分流规则",
   "title_en": "AI Proxy Rules Generator",
-  "summary": "一键生成 Clash、Shadowrocket 与 Sing-box 的 AI 独立分流规则",
-  "summary_en": "Generate Clash, Shadowrocket, and Sing-box routing rules for AI services.",
+  "summary": "生成 Clash、Shadowrocket 与 Sing-box 的 AI 独立分流规则",
+  "summary_en": "Generate Clash, Shadowrocket, and Sing-box routing rules for AI.",
   "category": "网络规则",
   "category_en": "Proxy Rules",
   "icon": "🧭",
   "group": "账号配置与安全",
   "group_en": "Account Setup & Security",
-  "related_slugs": ["2fa-totp", "us-address-generator", "ai-cost-calculator"],
-  "tags": ["Clash", "小火箭", "AI防封"],
-  "tags_en": ["Clash", "Mihomo", "Shadowrocket"],
+  "related_slugs": [
+    "2fa-totp",
+    "us-address-generator",
+    "ai-cost-calculator"
+  ],
+  "tags": [
+    "Clash",
+    "小火箭",
+    "AI防封"
+  ],
+  "tags_en": [
+    "Clash",
+    "Mihomo",
+    "Shadowrocket"
+  ],
   "compliance_zone": "isolated_grey",
   "default_enabled": true,
   "order": 18,
-  "badge": "多端通用",
-  "badge_en": "Multi-Client",
   "seo": {
-    "title": "Clash / Mihomo / Shadowrocket AI 防封分流规则在线生成器",
-    "title_en": "Clash / Mihomo / Shadowrocket AI Routing Rule Generator",
-    "description": "免费在线生成 OpenAI、Claude、Gemini、Cursor 独立分流规则与策略组模板，避免混用普通机房节点导致账号封禁或降智。",
-    "description_en": "Generate ready-to-paste Clash YAML, Shadowrocket, and Sing-box rulesets to route AI services through clean IP nodes.",
-    "keywords": ["clash openai 分流规则", "shadowrocket claude 规则", "ai分流配置生成"],
+    "title": "Clash / Mihomo / Shadowrocket AI 分流规则生成器",
+    "title_en": "Clash, Shadowrocket & Sing-box AI Routing Rules Generator",
+    "description": "在线生成 OpenAI、Claude、Gemini、Cursor 独立分流规则模板，支持纯离线内联域名与远程 RULE-SET，防止混用节点触发风控。",
+    "description_en": "Generate ready-to-paste Clash YAML, Shadowrocket, and Sing-box routing rules to isolate AI traffic onto dedicated nodes.",
+    "keywords": [
+      "clash openai 分流规则",
+      "mihomo ai 分流配置",
+      "shadowrocket claude 规则",
+      "singbox ai 分流",
+      "cursor 代理分流规则",
+      "gemini 分流规则",
+      "ai 独立策略组",
+      "clash 离线域名规则",
+      "ai 防飘节点配置"
+    ],
+    "keywords_en": [
+      "clash openai routing rules",
+      "mihomo claude ruleset",
+      "shadowrocket ai rules",
+      "sing-box ai domain rules",
+      "cursor copilot proxy rules",
+      "gemini routing config",
+      "inline clash domain suffix",
+      "ai split tunneling generator"
+    ],
     "faq": [
       {
         "q": "为什么必须把 AI 规则放在 GEOIP,CN 与 MATCH 之前？",
         "q_en": "Why must AI rules be placed before MATCH / FINAL?",
-        "a": "客户端自上而下顺序匹配规则。若放在兜底规则之后会被普通节点规则提前吞掉，导致 Claude 或 ChatGPT 飘到杂乱机房节点触发封号。",
-        "a_en": "Proxy clients evaluate rules top-down. Placing AI rules above catch-all rules prevents traffic from falling into noisy datacenter nodes."
+        "a": "代理客户端自上而下顺序匹配规则。若放在兜底规则之后会被普通规则提前吞掉，导致 Claude 或 ChatGPT 飘到杂乱节点。",
+        "a_en": "Proxy clients evaluate rules top-down. Placing AI rules above catch-all rules ensures traffic stays on your designated outbound group."
+      },
+      {
+        "q": "“纯离线内联域名”与“远程 RULE-SET”有什么区别？",
+        "q_en": "What is the difference between Inline Domains and Remote RULE-SET?",
+        "a": "默认生成的离线内联 DOMAIN-SUFFIX 不依赖拉取 GitHub/CDN 远程规则文件，导入即可生效且零拉取失败风险；远程 RULE-SET 则适合希望定期自动同步社区新增域名列表的场景。",
+        "a_en": "Inline DOMAIN-SUFFIX rules work immediately with zero external downloads, whereas remote RULE-SET entries periodically fetch community-maintained lists."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "适用场景",
+        "heading_en": "Use Cases",
+        "points": [
+          "日常流量走普通机场节点，但希望 ChatGPT / Claude / Gemini / Cursor 固定从纯净落地节点或家宽出站，避免混用被降智或封号。",
+          "内网环境无法稳定拉取 GitHub 远程 `RULE-SET` 时，直接生成离线内置域名清单（`DOMAIN-SUFFIX`），导入客户端零下载报错。",
+          "需要同时导出 Clash YAML、小火箭 Shadowrocket `.conf` 或 Sing-box `route.rules` JSON 片段。"
+        ],
+        "points_en": [
+          "Route OpenAI, Claude, Gemini, or Cursor exclusively through a clean dedicated outbound group without changing normal browsing.",
+          "Generate self-contained offline DOMAIN-SUFFIX configs that work reliably without fetching external GitHub RULE-SET URLs.",
+          "Export ready-to-use snippets or downloadable config files for Clash/Mihomo (.yaml), Shadowrocket (.conf), and Sing-box (.json)."
+        ]
+      },
+      {
+        "heading": "支持客户端与内置服务包",
+        "heading_en": "Supported Clients & Rule Packs",
+        "points": [
+          "三大格式：Clash / Mihomo (YAML)、Shadowrocket 小火箭 (.conf)、Sing-box (JSON)。",
+          "六大服务包：OpenAI / ChatGPT、Claude (Anthropic)、Google Gemini、Cursor / GitHub Copilot、Netflix、TikTok，支持“仅选 AI”或全选。",
+          "双模式切换：默认输出零依赖离线内联域名；展开下方选项可按需切换为远程自动更新 `RULE-SET`，并附出站国家码 `curl` 验真命令。"
+        ],
+        "points_en": [
+          "Formats: Clash / Mihomo YAML, Shadowrocket .conf, and Sing-box JSON (`route.rules`).",
+          "Rule packs: OpenAI, Claude, Gemini, Cursor/Copilot, Netflix, and TikTok with one-click AI-only or Select-All presets.",
+          "Supports offline inline rules (default) or remote RULE-SET mode plus a ready `curl cdn-cgi/trace` exit-node verification command."
+        ]
+      },
+      {
+        "heading": "规则不生效排查清单",
+        "heading_en": "Troubleshooting Rule Mismatches",
+        "points": [
+          "分流无效仍走香港/亚洲节点：90% 是因为您把 AI 规则粘贴到了 `GEOIP,CN` 或 `MATCH` 兜底规则的后面，导致提前命中。",
+          "修改完分流规则后浏览器仍报错：请先清空浏览器 Cookie 或重启对应桌面客户端（如 Cursor），清除旧连接池与风控状态。",
+          "Sing-box 解析失败：确保将生成的规则对象完整放进 `route.rules` 数组内部，并核对 `outbound` 与您的出站节点标签完全同名。"
+        ],
+        "points_en": [
+          "Traffic still exits via wrong region: place generated AI rules ABOVE `GEOIP,CN` and `MATCH` / `FINAL` catch-all rules.",
+          "Still blocked after updating rules: restart desktop apps (like Cursor) and clear stale session cookies before retrying.",
+          "Verify the outbound/proxy group name in this tool matches your client's actual policy group spelling exactly."
+        ]
       }
     ]
-  },
-  "bridge": {
-    "title": "还缺干净不降智的双 ISP / 原生住宅 IP 节点？",
-    "title_en": "Looking for Clean Residential / ISP Proxy Nodes?",
-    "description": "查看代理网络、VPS 与指纹浏览器等防风控基础设施。",
-    "description_en": "Explore residential proxies, clean VPS hosting, and anti-detect browsers in our catalog.",
-    "cta_label": "查看代理与 VPS 资源",
-    "cta_label_en": "Browse Proxies & VPS",
-    "category_hint": "代理网络"
   }
 }

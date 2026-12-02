@@ -12,21 +12,18 @@
     <div>
       <h1>{{ 'Online Web Tools' if lang == 'en' else '常用在线工具' }}</h1>
       <p>
-        {{ 'Fast utilities for developers, operations, and daily tasks.'
+        {{ 'Fast, zero-login utilities that run locally in your browser.'
            if lang == 'en'
-           else '常用开发、运维与日常效率工具，打开即用。' }}
+           else '免登录、纯本地运行的开发与日常效率工具，打开即用。' }}
       </p>
     </div>
 
-    <form class="hub-search-form" method="get" action="/">
+    <form class="hub-search-form" method="get" action="{{ '/en' if lang == 'en' else '/' }}">
       {% if selected_group %}
       <input type="hidden" name="group" value="{{ selected_group }}">
       {% endif %}
       {% if selected_category %}
       <input type="hidden" name="category" value="{{ selected_category }}">
-      {% endif %}
-      {% if lang == 'en' %}
-      <input type="hidden" name="lang" value="en">
       {% endif %}
       <input
         id="hub-search-input"
@@ -34,7 +31,7 @@
         type="search"
         name="q"
         value="{{ search_query or '' }}"
-        placeholder="{{ 'Filter tools (2FA, JSON, Base64, Hash...)' if lang == 'en' else '筛选工具：2FA、JSON、时间戳、压图、密码...' }}"
+        placeholder="{{ 'Filter tools (2FA, JSON, Cron, QR...)' if lang == 'en' else '筛选工具：JSON、时间戳、压图、2FA...' }}"
         autocomplete="off"
       >
       {% if is_filtered %}
@@ -71,13 +68,13 @@
         {% set t_cat = m.category_en if lang == 'en' and m.category_en else m.category %}
         <a
           class="card tool-card"
-          href="/t/{{ m.slug }}{% if lang == 'en' %}?lang=en{% endif %}"
-          data-search="{{ m.slug }} {{ m.title }} {{ m.title_en }} {{ m.summary }} {{ m.summary_en }} {{ grp_name }} {{ t_cat }} {{ m.tags|join(' ') }} {{ m.tags_en|join(' ') }}"
+          href="{{ '/en' if lang == 'en' else '' }}/t/{{ m.slug }}"
+          data-search="{{ (m.slug ~ ' ' ~ t_title ~ ' ' ~ t_summary ~ ' ' ~ grp_name ~ ' ' ~ t_cat ~ ' ' ~ (m.tags_en|join(' '))) if lang == 'en' else (m.slug ~ ' ' ~ m.title ~ ' ' ~ m.title_en ~ ' ' ~ m.summary ~ ' ' ~ m.summary_en ~ ' ' ~ grp_name ~ ' ' ~ t_cat ~ ' ' ~ (m.tags|join(' ')) ~ ' ' ~ (m.tags_en|join(' '))) }}"
         >
-          <div class="card-icon-row">
+          <div class="card-top">
             <span class="card-icon">{{ m.icon or '🧰' }}</span>
+            <h3 class="card-title">{{ t_title }}</h3>
           </div>
-          <h3 class="card-title">{{ t_title }}</h3>
           <p class="card-desc">{{ t_summary }}</p>
         </a>
         {% endfor %}

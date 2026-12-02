@@ -2,33 +2,109 @@
   "slug": "jwt-decoder",
   "title": "JWT 令牌解码",
   "title_en": "JWT Decoder",
-  "summary": "解析 JWT Token 的 Header、Payload 三段结构、字段说明与到期时间",
-  "summary_en": "Decode JWT headers, payload claims, and expiration times online.",
+  "summary": "解析 JWT Header、Payload 三段结构、字段含义与过期时间",
+  "summary_en": "Decode JWT headers, payload claims, and expiration times.",
   "category": "开发编码",
   "category_en": "Dev Tools",
   "icon": "🪪",
   "group": "开发与编码",
   "group_en": "Dev & Encoding",
-  "related_slugs": ["json-formatter", "base64-url-codec", "hash-text"],
-  "tags": ["JWT", "Token", "解码"],
-  "tags_en": ["JWT", "Token", "Decoder"],
+  "related_slugs": [
+    "json-formatter",
+    "base64-url-codec",
+    "hash-text"
+  ],
+  "tags": [
+    "JWT",
+    "Token",
+    "解码"
+  ],
+  "tags_en": [
+    "JWT",
+    "Token",
+    "Decoder"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 24,
-  "badge": "三段解读",
-  "badge_en": "Claims View",
   "seo": {
-    "title": "JWT Token 在线解码与过期时间查看器（含字段解读）",
+    "title": "JWT Token 在线解码与过期时间查看器",
     "title_en": "Online JWT Decoder & Claims Inspector",
-    "description": "粘贴 JWT 访问令牌（兼容 Bearer 前缀）立即解出 Header 与 Payload 三段结构，自动换算 exp/iat/nbf 过期状态。",
-    "description_en": "Inspect JWT Header and Payload claims, color-coded segments, and exp/iat/nbf expiration status.",
-    "keywords": ["jwt decoder", "jwt parser", "jwt 在线解析", "token 解码"],
+    "description": "粘贴 JWT 令牌（兼容 Bearer 前缀）立即解出 Header 与 Payload 三段结构，高亮分段并自动换算 exp/iat/nbf 过期状态。",
+    "description_en": "Decode JWT Header and Payload claims, view color-coded segments, and inspect exp/iat/nbf expiration timestamps locally.",
+    "keywords": [
+      "jwt 在线解码",
+      "jwt token 解析",
+      "bearer token 查看",
+      "jwt 过期时间查看",
+      "jwt payload 解析",
+      "jwt claims 含义",
+      "oauth token 解码",
+      "jwt header 查看",
+      "401 token 过期排查"
+    ],
+    "keywords_en": [
+      "jwt decoder online",
+      "decode bearer token",
+      "jwt payload viewer",
+      "jwt expiration checker",
+      "jwt claims inspector",
+      "oauth access token parser",
+      "base64url jwt decoder",
+      "inspect jwt exp iat"
+    ],
     "faq": [
       {
         "q": "JWT 的三段结构分别代表什么含义？",
         "q_en": "What do the three parts of a JWT represent?",
         "a": "用英文句点分隔的三段依次为：Header（签名算法与类型）、Payload（用户与有效期等声明，如 exp 到期时间、iat 签发时间）、Signature（服务端防篡改签名校验值）。",
         "a_en": "The three dot-separated Base64URL parts are Header (algorithm & type), Payload (claims like exp, iat, sub), and Signature (integrity proof)."
+      },
+      {
+        "q": "为什么不提供在线输入密钥校验或签发 JWT 的功能？",
+        "q_en": "Why does this tool only decode without asking for my signing secret?",
+        "a": "JWT Header 和 Payload 本身只是 Base64URL 编码而非加密，无需密钥即可安全读取。不让您输入服务端签发私钥能彻底杜绝凭证泄露风险。",
+        "a_en": "JWT headers and payloads are Base64URL-encoded, not encrypted. Never asking for your HMAC/RSA secret guarantees zero risk of credential leakage."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "接口返回 401 Unauthorized 时，从浏览器开发者工具直接整段复制 `Authorization: Bearer ...` 粘进来查看 `exp` 是否已过期、还差多久失效。",
+          "切换「声明明细 (Claims)」直观查看用户 ID（`sub`）、签发者（`iss`）、受众（`aud`）及自动翻译成本地时间的签发/生效时刻。"
+        ],
+        "points_en": [
+          "Debug 401 Unauthorized responses by pasting an entire `Bearer ...` header to see whether `exp` has expired and exact local timestamps.",
+          "Switch to the Claims view to read `iss`, `sub`, `aud`, `exp`, `nbf`, `iat`, and `jti` meanings alongside decoded Unix timestamps."
+        ]
+      },
+      {
+        "heading": "支持解析特性",
+        "heading_en": "Decoder Capabilities",
+        "points": [
+          "自动剥离常见的 `Bearer ` 前缀；上方三色分段条直观高亮 Header（算法/类型）、Payload（载荷声明）与 Signature（签名段）。",
+          "支持 UTF-8 中文/Emoji Base64URL 解码；支持 JSON 原文与 Claims 明细视图互切并分别一键复制 Header / Payload。",
+          "顶部直接给出绿色有效 / 红色已过期 / 无 `exp` 提示，绝不要求输入任何生产环境签名密钥。"
+        ],
+        "points_en": [
+          "Auto-strips `Bearer ` prefixes and color-codes Header, Payload, and Signature segments with a clear legend.",
+          "Decodes UTF-8 Base64URL safely and toggles between raw JSON and readable Claims mode with one-click Header/Payload copy.",
+          "Inspects read-only claims cleanly without ever prompting for signing secrets or private keys."
+        ]
+      },
+      {
+        "heading": "安全边界与常见解码疑问",
+        "heading_en": "Security Scope & Troubleshooting",
+        "points": [
+          "“未验证签名”是什么意思？JWT 的 Header 与 Payload 本身只做 Base64URL 编码（类似明信片，任何人都能解码看内容），但防伪验签必须且只能在服务端用密钥完成，切勿把生产私钥粘贴到任何网页。",
+          "遇到 JWE（5 段加密令牌 `. . . .`）会提示格式不匹配，目前仅支持标准 3 段 JWS 签名 JWT。"
+        ],
+        "points_en": [
+          "Signature not verified here: JWT headers and payloads are plain Base64URL JSON by design, while signature verification should always stay strictly server-side without sharing secrets.",
+          "Requires standard 3-segment JWS (`header.payload.signature`); 5-segment encrypted JWE tokens cannot be decoded without decryption keys."
+        ]
       }
     ]
   }

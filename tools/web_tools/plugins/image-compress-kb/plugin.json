@@ -2,43 +2,116 @@
   "slug": "image-compress-kb",
   "title": "图片压缩到指定 KB",
   "title_en": "Compress Image to KB",
-  "summary": "精确把图片压缩到 50KB / 100KB / 200KB 以内，支持粘贴截图与证件照尺寸预设",
-  "summary_en": "Compress images to exact 50KB, 100KB, or 200KB limits with Ctrl+V paste and ID presets.",
+  "summary": "把照片精准压到 50 / 100 / 200 KB 以内，支持截图粘贴",
+  "summary_en": "Compress images strictly under 50KB, 100KB, or 200KB locally.",
   "category": "图片工具",
   "category_en": "Image Tools",
   "icon": "🖼️",
   "group": "图片与色彩",
   "group_en": "Image & Color",
-  "related_slugs": ["qr-code", "color-converter", "ai-text-cleaner"],
-  "tags": ["精确KB", "证件照", "压缩"],
-  "tags_en": ["Exact KB", "ID Photo", "JPEG / WebP"],
+  "related_slugs": [
+    "qr-code",
+    "color-converter",
+    "base64-url-codec"
+  ],
+  "tags": [
+    "精确KB",
+    "证件照",
+    "压缩"
+  ],
+  "tags_en": [
+    "Exact KB",
+    "ID Photo",
+    "JPEG / WebP"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 40,
-  "badge": "精准控体积",
-  "badge_en": "Exact KB Cap",
   "seo": {
-    "title": "图片精准压缩到 100KB / 200KB / 50KB · 考试报名与证件照压缩",
-    "title_en": "Compress Image to 100KB / 200KB / 50KB Online",
-    "description": "输入目标 KB 大小（如 50KB、100KB、200KB），自动搜索最佳画质输出 JPEG 或 WebP，支持 1寸/护照尺寸与 1000B/1024B 切换。",
-    "description_en": "Compress JPG, PNG, and WebP images to stay strictly under 50KB, 100KB, or 200KB upload limits with ID dimension presets.",
-    "keywords": ["compress image to 100kb", "compress image to 200kb", "图片压缩到200kb", "图片压缩到100kb"],
+    "title": "图片压缩到指定 KB（50KB / 100KB / 200KB）",
+    "title_en": "Compress Image to 50KB, 100KB, or 200KB Online",
+    "description": "免上传纯浏览器本地压缩图片到 50KB、100KB、200KB 等严格体积上限，支持 Ctrl+V 贴截图与证件照尺寸预设。",
+    "description_en": "Compress JPG, PNG, WebP, or GIF images under exact KB upload caps in your browser with ID photo dimension presets.",
+    "keywords": [
+      "图片压缩到指定kb",
+      "照片压缩到100kb以内",
+      "证件照压缩到50kb",
+      "图片压缩到200kb",
+      "考公报名照片压缩",
+      "在线证件照尺寸裁剪",
+      "ctrl v 截图压缩",
+      "免上传本地图片压缩",
+      "jpeg webp 体积压缩"
+    ],
+    "keywords_en": [
+      "compress image to kb",
+      "compress image to 100kb",
+      "compress photo under 50kb",
+      "compress jpeg to 200kb",
+      "passport id photo resizer kb",
+      "browser local image compressor",
+      "paste screenshot compress kb",
+      "webp vs jpeg file size cap"
+    ],
     "faq": [
       {
         "q": "为什么输出格式仅提供 JPEG 与 WebP，没有 PNG？",
         "q_en": "Why are outputs JPEG or WebP instead of PNG?",
-        "a": "浏览器的 PNG 导出是无损压缩，不支持按质量百分比调节文件大小。为保证精准低于目标 KB 上限，工具将透明区域安全铺白底后以高质量 JPEG 或 WebP 二分搜索压出精确体积。",
-        "a_en": "Browser Canvas PNG encoding is lossless and ignores quality parameters. Exporting as JPEG or WebP (with clean white background fill) guarantees exact KB compliance."
+        "a": "浏览器 Canvas 导出 PNG 为无损格式，无法按画质百分比控制文件体积。为严格压进目标 KB 上限，工具会自动为透明图铺白底并二分搜索最佳 JPEG/WebP 质量。",
+        "a_en": "Browser Canvas PNG encoding is lossless and ignores quality settings. Exporting JPEG or WebP (with clean white background fill) guarantees exact KB compliance."
+      },
+      {
+        "q": "我的证件照或截图会上传到服务器吗？",
+        "q_en": "Are my photos uploaded to a server?",
+        "a": "不会。所有读图、缩放与编码均在您的浏览器本地内存完成，不产生任何图片上传流量，关闭页面即释放。",
+        "a_en": "No. All decoding, resizing, and compression run 100% locally in browser memory—your images never leave your device."
+      },
+      {
+        "q": "1000 B 与 1024 B 换算标准选哪个更稳妥？",
+        "q_en": "Should I choose 1000 B or 1024 B per KB?",
+        "a": "默认 1000 B 更保守：若报名系统按 1 KB = 1000 B 校验，输出体积会严格低于红线，避免出现显示 99 KB 却被拒收的情况。",
+        "a_en": "The default 1000 B/KB cap is safer for strict upload portals so a 100 KB limit is never rejected by decimal-vs-binary rounding."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见刚需场景",
+        "heading_en": "Common Scenarios",
+        "points": [
+          "考公、教师资格证、英语四六级、社保医保、学籍或各国签证报名系统强制要求“证件照必须小于 50KB / 100KB / 200KB”。",
+          "把电脑刚截好的高分辨率 PNG 截图直接按 `Ctrl+V` 粘进页面，零上传秒压成轻量图片发邮件、传博客或交工单。"
+        ],
+        "points_en": [
+          "Meet strict portal limits (50 KB, 100 KB, or 200 KB) for visa applications, exam registrations, and government uploads.",
+          "Press `Ctrl+V` right after taking a large PNG screenshot to shrink it locally before attaching to emails, tickets, or docs."
+        ]
+      },
+      {
+        "heading": "支持格式、证件尺寸与压缩策略",
+        "heading_en": "Formats, ID Presets & Algorithm",
+        "points": [
+          "输入支持 JPG / PNG / WebP / GIF（点选、拖拽或 `Ctrl+V` 粘贴），输出可选 JPEG（报名系统最通用）与 WebP；支持 URL 参数 `?kb=100` 预设目标上限。",
+          "折叠区内置三种常见证件照裁切规格：`1寸 (295×413 px)`、`大1寸/护照 (413×531 px)`、`美签方图 (600×600 px)`，以及最大边长限制（1920/1280/800px 或原图）。",
+          "支持切换 `1 KB = 1000 B（严格/报名系统保底红线）` 与 `1024 B（Windows 属性口径）`，通过 7 轮画质二分 + 自适应缩边确保严卡上限。"
+        ],
+        "points_en": [
+          "Accepts JPG, PNG, WebP, and GIF (file picker, drag-drop, or `Ctrl+V` paste) and exports strictly under your target cap in JPEG or WebP (`?kb=100` URL prefill supported).",
+          "Expandable presets cover ID dimensions (`295x413`, `413x531`, `600x600`), max edge caps (1920/1280/800 px), and 1000 B vs 1024 B definitions.",
+          "Runs a 7-step binary quality search followed by adaptive step-down resizing so output size reliably fits beneath your ceiling."
+        ]
+      },
+      {
+        "heading": "常见上传被拒排查",
+        "heading_en": "Troubleshooting Portal Rejections",
+        "points": [
+          "Windows 里显示 98 KB 却被系统提示超出 100 KB？因为部分系统按 1000 B = 1 KB 算，保持折叠区默认的「1000 B」标准或把上限稍微设低 2~5 KB 即可稳过。",
+          "透明 PNG 压缩成 JPG 变黑底怎么办？本工具已自动为您先铺上干净纯白底色，不会出现变黑情况。"
+        ],
+        "points_en": [
+          "If a portal rejects a photo that your OS reports as 99 KB, keep the default 1000 B/KB setting or aim 3–5 KB below the portal's limit.",
+          "Transparent PNGs are automatically composited over a clean white background before JPEG export so alpha regions never turn black."
+        ]
       }
     ]
-  },
-  "bridge": {
-    "title": "正在办理出国签证、留学申请或海外认证？",
-    "title_en": "Preparing Travel, Visas, or Overseas Applications?",
-    "description": "提前查看支持各国免插卡流量的海外 eSIM 套餐与学术效率工具。",
-    "description_en": "Explore travel eSIM data plans across 200+ countries and productivity tools in our store.",
-    "cta_label": "查看全球 eSIM 与效率工具",
-    "cta_label_en": "Explore eSIM & Tools",
-    "category_hint": "全球 eSIM"
   }
 }

@@ -134,13 +134,15 @@
     validateOnly();
   });
 
-  document.getElementById("jf-toquery").addEventListener("click", () => {
+  document.getElementById("jf-toquery").addEventListener("click", function () {
     const parsed = validateOnly();
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const usp = new URLSearchParams();
-      Object.entries(parsed).forEach(([k, v]) => usp.set(k, typeof v === "object" ? JSON.stringify(v) : String(v)));
-      window.WT.copyText(usp.toString());
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      window.WT.toast(window.WT.t("仅支持键值对 JSON 对象转 URL 参数", "Requires a valid JSON key-value object"));
+      return;
     }
+    const usp = new URLSearchParams();
+    Object.entries(parsed).forEach(([k, v]) => usp.set(k, typeof v === "object" ? JSON.stringify(v) : String(v)));
+    window.WT.copyText(usp.toString(), this);
   });
 
   document.getElementById("jf-sample").addEventListener("click", () => { inputEl.value = SAMPLE; validateOnly(); });

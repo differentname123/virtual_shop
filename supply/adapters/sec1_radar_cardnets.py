@@ -8,8 +8,6 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
-
 from supply.base import (
     BaseSourceAdapter,
     clean_text,
@@ -17,6 +15,7 @@ from supply.base import (
     html_to_markdown,
     infer_digital_category,
     normalize_delivery_mode,
+    parse_html_soup,
     parse_price_and_currency,
     stable_id,
     utc_now_iso,
@@ -174,7 +173,8 @@ class OpenPriceAdapter(BaseSourceAdapter):
                     mode_label = clean_text(m.group(1))
                     pv, _, ccy, pt = parse_price_and_currency(m.group(2), default_currency="CNY")
                     is_warranty_bucket = "质保" in mode_label
-                    norm_dm = "manual" if is_warranty_bucket else normalize_delivery_mode(mode_label, default="manual")
+                    # “写明质保XX天”是质保口径汇总而非具体履约方式，不能硬标成 manual
+                    norm_dm = "" if is_warranty_bucket else normalize_delivery_mode(mode_label, default="")
                     sub_offers.append(
                         self.make_offer(
                             external_id=stable_id("submode", pname, mode_label),
@@ -303,7 +303,8 @@ class AiApiPriceAdapter(BaseSourceAdapter):
                         stock_count = None
                     offer_url = str(q.get("url") or info.get("page_url") or "https://aiapiprice.com")
                     shop_name = clean_text(q.get("shop") or "")
-                    warranty = clean_text(q.get("warranty") or "")
+                    raw_war = clean_text(q.get("warranty") or "")
+                    warranty = "" if raw_war in ("", "未标注", "-") else raw_war
                     dur_val = clean_text(q.get("dur") or "")
                     detail_md = format_kv_markdown(
                         "商品规格与市场参考",
@@ -311,7 +312,7 @@ class AiApiPriceAdapter(BaseSourceAdapter):
                             ("完整原站标题", raw_title),
                             ("所属品类", sku_name),
                             ("周期/时长", dur_val),
-                            ("质保说明", warranty),
+                            ("质保说明", raw_war),
                             ("库存数量", stock_count),
                             ("店铺名称", shop_name),
                             ("全网最低参考价", f"¥{info['min_price_cny']}" if info.get("min_price_cny") is not None else ""),
@@ -320,11 +321,8 @@ class AiApiPriceAdapter(BaseSourceAdapter):
                             ("最近核验时间", clean_text(q.get("last_seen") or "")),
                         ],
                     )
-                    sku_dm = (
-                        "auto_card"
-                        if any(k in raw_title.lower() for k in ("卡密", "cdk", "成品", "普号", "白号", "自营", "自动"))
-                        else "manual"
-                    )
+                    # aiapiprice /data/*.json 原生报价未提供交付模式字段，如实留空不凭标题词猜写
+                    sku_dm = ""
                     out.append(
                         self.make_offer(
                             external_id=f"sku:{slug}:{stable_id(shop_name, raw_title, offer_url)}",
@@ -607,7 +605,7 @@ class ZhangHaoYaAdapter(BaseSourceAdapter):
         if not resp.ok:
             return self.result_from_http_failure(resp, method="html_parse")
 
-        soup = BeautifulSoup(resp.text, "lxml")
+        soup = parse_html_soup(resp.text)
         cards = soup.select("a.goods-link")
         if not cards:
             return self.make_result(
@@ -677,7 +675,7 @@ class ZhangHaoYaAdapter(BaseSourceAdapter):
         def _parse_zhy_detail(html: str) -> str:
             if not html:
                 return ""
-            dsoup = BeautifulSoup(html, "lxml")
+            dsoup = parse_html_soup(html)
             for noise_sel in (
                 ".purchase-content",
                 ".purchase-summary-details",
@@ -847,6 +845,29 @@ class CatCardAdapter(BaseSourceAdapter):
                 stock_cnt = None
             in_stock = (stock_cnt > 0) if stock_cnt is not None else True
 
+            spec_group = it.get("spec_group")
+            spec_lines: list[str] = []
+            p_max: Optional[float] = None
+            if isinstance(spec_group, dict) and isinstance(spec_group.get("specs"), list):
+                spec_prices: list[float] = []
+                for sp in spec_group["specs"]:
+                    if not isinstance(sp, dict) or sp.get("supply_paused"):
+                        continue
+                    sp_p = None
+                    try:
+                        sp_p = float(sp["price"]) if sp.get("price") is not None else None
+                    except (TypeError, ValueError):
+                        sp_p = None
+                    if sp_p is not None:
+                        spec_prices.append(sp_p)
+                        sp_name = clean_text(sp.get("spec_name") or sp.get("product_name") or "")
+                        sp_stock = sp.get("stock")
+                        spec_lines.append(f"- `{sp_name}`：**¥{sp_p:g}**（库存 {sp_stock if sp_stock is not None else '-'}）")
+                if spec_prices:
+                    pv = min(spec_prices)
+                    hi = max(spec_prices)
+                    p_max = hi if hi > pv else None
+
             desc = clean_text(it.get("description") or "")
             guide_md = html_to_markdown(str(it.get("usage_guide") or ""), base_url="https://catcard.uk")
             war = clean_text(it.get("warranty_info") or "")
@@ -855,8 +876,9 @@ class CatCardAdapter(BaseSourceAdapter):
                 for t in (it.get("tags") or [])
                 if isinstance(t, dict) and clean_text(t.get("text"))
             ]
+            spec_block = "#### 可选规格与实时库存\n" + "\n".join(spec_lines) if spec_lines else ""
             kv = format_kv_markdown(
-                "猫咔商品与代理信息",
+                "猫咔商品信息",
                 [
                     ("实时库存", stock_cnt),
                     ("累计销量", it.get("sales_count")),
@@ -864,11 +886,13 @@ class CatCardAdapter(BaseSourceAdapter):
                     ("商品类型", it.get("catalog_type")),
                 ],
             )
-            detail_md = "\n\n".join(s for s in (desc, guide_md, kv) if s)
+            detail_md = "\n\n".join(s for s in (spec_block, desc, guide_md, kv) if s)
             img = str(it.get("image_url") or "").strip()
             cover = urljoin("https://catcard.uk/", img) if img else ""
 
-            dm = "manual" if any(k in name for k in ("代过", "代充", "接码", "接马")) else "auto_card"
+            # catcard.uk /api/products 无交付方式字段，不凭标题关键词臆断 auto_card/manual，如实留空
+            dm = ""
+            price_text = f"¥{pv:g} ~ ¥{p_max:g}" if p_max else f"¥{pv:g}"
             offers.append(
                 self.make_offer(
                     external_id=pid,
@@ -878,7 +902,8 @@ class CatCardAdapter(BaseSourceAdapter):
                     raw_category="AI账号与代过",
                     category=_infer_ai_or_digital_cat(name),
                     price=pv,
-                    price_text=f"¥{pv:g}",
+                    price_max=p_max,
+                    price_text=price_text,
                     currency="CNY",
                     in_stock=in_stock,
                     stock_count=stock_cnt,
@@ -926,7 +951,7 @@ class AppPriceLensAdapter(BaseSourceAdapter):
         if not resp.ok:
             return self.result_from_http_failure(resp, method="html_parse")
 
-        soup = BeautifulSoup(resp.text, "lxml")
+        soup = parse_html_soup(resp.text)
         targets: list[tuple[str, str, str]] = []
         seen_paths: set[str] = set()
         ai_kw = ("chatgpt", "claude", "grok", "gemini", "notion", "tradingview", "shadowrocket", "pikpak", "infuse", "surfshark", "telegram")
@@ -965,7 +990,7 @@ class AppPriceLensAdapter(BaseSourceAdapter):
                 dr = active_c.get(app_url, use_proxy=resp.used_proxy)
                 if not dr.ok:
                     return None
-                dsoup = BeautifulSoup(dr.text, "lxml")
+                dsoup = parse_html_soup(dr.text)
                 h1 = dsoup.select_one("h1")
                 app_name = clean_text(h1.get_text(" ") if h1 else list_txt.split(" ")[0]) or href.split("/")[-1]
                 rows_data: list[list[str]] = []
@@ -1114,15 +1139,15 @@ def register_section1(registry: AdapterRegistry) -> None:
         AcgFakaAdapter(
             SourceMeta(
                 source_id="zhanghao66",
-                display_name="张号66 (zhanghao66.com)",
+                display_name="张号66 (www.zhanghao66.com)",
                 section=_SECTION,
                 section_name=_SECTION_NAME,
-                homepage="https://zhanghao66.com",
+                homepage="https://www.zhanghao66.com",
                 monetization_mode="resale_manual",
                 compliance_zone="isolated_grey",
-                notes="ACG-Faka 免登 JSON 接口；主售 Gemini/GPT/Claude/海外订阅，须物理隔离。",
+                notes="ACG-Faka 免登 JSON 接口；主售 Gemini/GPT/Claude/海外订阅，主域须走 www.zhanghao66.com（裸域可能触发连接重置），须物理隔离。",
             ),
-            base_url="https://zhanghao66.com",
+            base_url="https://www.zhanghao66.com",
         )
     )
     registry.register(

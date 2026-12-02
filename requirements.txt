@@ -1,5 +1,8 @@
 openai
 httpx
+requests
+curl_cffi
+beautifulsoup4
 Pillow
 fastapi
 uvicorn

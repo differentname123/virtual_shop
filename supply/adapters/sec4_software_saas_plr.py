@@ -16,6 +16,7 @@ from supply.base import (
     format_kv_markdown,
     html_to_markdown,
     infer_digital_category,
+    parse_html_soup,
     parse_price_and_currency,
     stable_id,
     utc_now_iso,
@@ -114,7 +115,7 @@ class LizhiAdapter(BaseSourceAdapter):
                     return self.result_from_http_failure(r, method="html_parse")
                 continue
             pages_scanned += 1
-            _extract_cards(BeautifulSoup(r.text, "lxml"))
+            _extract_cards(parse_html_soup(r.text))
 
         offers = list(seen.values())
         if not offers:
@@ -128,7 +129,7 @@ class LizhiAdapter(BaseSourceAdapter):
             )
 
         def _parse_lizhi_detail(html: str) -> str:
-            dsoup = BeautifulSoup(html or "", "lxml")
+            dsoup = parse_html_soup(html)
             sections: list[str] = []
             seen_blocks: set[str] = set()
             for sc in dsoup.find_all("script", attrs={"type": "application/ld+json"}):
@@ -213,7 +214,7 @@ class MairuanAdapter(BaseSourceAdapter):
         if not resp.ok:
             return self.result_from_http_failure(resp, method="html_parse")
 
-        soup = BeautifulSoup(resp.text, "lxml")
+        soup = parse_html_soup(resp.text)
         seen: dict[str, SupplyOffer] = {}
 
         def _scan_page(page_soup: BeautifulSoup, page_url: str) -> None:
@@ -283,7 +284,7 @@ class MairuanAdapter(BaseSourceAdapter):
         for cu in cat_urls:
             cr = client.get(cu, use_proxy=resp.used_proxy)
             if cr.ok:
-                _scan_page(BeautifulSoup(cr.text, "lxml"), cu)
+                _scan_page(parse_html_soup(cr.text), cu)
 
         offers = list(seen.values())
         if not offers:
@@ -297,7 +298,7 @@ class MairuanAdapter(BaseSourceAdapter):
             )
 
         def _parse_mairuan_detail(html: str, page_url: str) -> str:
-            dsoup = BeautifulSoup(html or "", "lxml")
+            dsoup = parse_html_soup(html)
             sections: list[str] = []
             for sel, title_hdr in (
                 (".technicalparam", "支持参数与授权说明"),
@@ -376,7 +377,7 @@ class AiviyAdapter(BaseSourceAdapter):
         if not resp.ok:
             return self.result_from_http_failure(resp, method="html_parse")
 
-        soup = BeautifulSoup(resp.text, "lxml")
+        soup = parse_html_soup(resp.text)
         seen: dict[str, SupplyOffer] = {}
         for a in soup.select("a[href*='/item/']"):
             href = (a.get("href") or "").strip()
@@ -440,7 +441,7 @@ class AiviyAdapter(BaseSourceAdapter):
                 headers={"Accept-Language": "zh-CN,zh;q=0.9", "Cookie": "currency=CNY"},
             )
             if dr.ok:
-                dsoup = BeautifulSoup(dr.text, "lxml")
+                dsoup = parse_html_soup(dr.text)
                 tc = dsoup.select_one(".detail-panel .tab-content, .tab-content")
                 if tc:
                     d_md = html_to_markdown(str(tc), base_url="https://www.aiviy.com/")
@@ -460,7 +461,7 @@ class AiviyAdapter(BaseSourceAdapter):
 
 
 def _parse_partnershare(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = parse_html_soup(resp.text)
     offers: list[SupplyOffer] = []
     seen: set[str] = set()
     for a in soup.select("a[href]"):
@@ -497,7 +498,7 @@ def _parse_partnershare(adapter: BaseSourceAdapter, resp: HttpResponse, now: str
 
 def _parse_envato_pricing(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
     """解析 Envato Elements 公开订阅套餐价格 ($16.50/mo 等)。"""
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = parse_html_soup(resp.text)
     offers: list[SupplyOffer] = []
     seen: set[str] = set()
     for node in soup.select("[class*='plan'], [class*='tier'], section, article, div"):

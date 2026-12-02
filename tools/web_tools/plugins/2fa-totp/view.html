@@ -36,8 +36,8 @@
           >------</div>
         </div>
         <div class="btn-row">
-          <span class="badge badge-muted mono" id="tfa-countdown">30s</span>
-          <button type="button" class="btn btn-primary" id="tfa-copy-single" data-i18n-zh="复制" data-i18n-en="Copy"></button>
+          <span class="badge badge-muted mono" id="tfa-countdown">--s</span>
+          <button type="button" class="btn btn-primary" id="tfa-copy-single" disabled data-i18n-zh="复制" data-i18n-en="Copy"></button>
         </div>
       </div>
       <div class="progress-track" style="height:4px;">
@@ -253,12 +253,14 @@
     lines.forEach((line, idx) => {
       const row = document.createElement("div");
       row.className = "wt-kv-row tfa-bulk-row";
+      row.style.gridTemplateColumns = "minmax(100px, 1fr) auto auto";
       try {
         const entry = parseEntry(line, `#${idx + 1}`);
         const lbl = document.createElement("span");
         lbl.className = "wt-kv-label";
         lbl.style.overflow = "hidden";
         lbl.style.textOverflow = "ellipsis";
+        lbl.style.whiteSpace = "nowrap";
         lbl.textContent = entry.label;
 
         const codeEl = document.createElement("span");
@@ -266,6 +268,7 @@
         codeEl.style.fontWeight = "800";
         codeEl.style.fontSize = "16px";
         codeEl.style.color = "var(--accent-dark)";
+        codeEl.style.cursor = "pointer";
         codeEl.textContent = "------";
 
         const rightBox = document.createElement("div");
@@ -279,6 +282,7 @@
         cp.textContent = window.WT.t("复制", "Copy");
         const rowRef = { entry, codeEl, remEl: rem, rawCode: "" };
         cp.addEventListener("click", () => window.WT.copyText(rowRef.rawCode, cp));
+        codeEl.addEventListener("click", () => window.WT.copyText(rowRef.rawCode, cp));
 
         rightBox.append(rem, cp);
         row.append(lbl, codeEl, rightBox);
@@ -304,11 +308,12 @@
         codeOut.textContent = "------";
         codeOut.dataset.rawCode = "";
         cdOut.className = "badge badge-muted mono";
-        cdOut.textContent = "30s";
+        cdOut.textContent = "--s";
         progressOut.className = "progress-bar";
         progressOut.style.width = "100%";
         labelOut.textContent = window.WT.t("动态验证码", "Verification Code");
         errOut.style.display = "none";
+        copySingleBtn.disabled = true;
         lastSingleCode = "";
         return;
       }
@@ -319,12 +324,14 @@
         codeOut.dataset.rawCode = res.code;
         labelOut.textContent = entry.label;
         errOut.style.display = "none";
+        copySingleBtn.disabled = false;
         lastSingleCode = res.code;
         applyProgressVisual(progressOut, cdOut, res.remain, res.period);
       } catch (err) {
         codeOut.textContent = "------";
         codeOut.dataset.rawCode = "";
         lastSingleCode = "";
+        copySingleBtn.disabled = true;
         errOut.textContent = err.message;
         errOut.style.display = "inline-flex";
       }

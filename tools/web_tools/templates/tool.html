@@ -7,7 +7,7 @@
 {% block content %}
 <div class="tool-shell tool-shell-{{ tool_layout or 'compact' }}">
   <nav class="breadcrumb" aria-label="Breadcrumb">
-    <a href="{{ '/?lang=en' if lang == 'en' else '/' }}">{{ 'Tools' if lang == 'en' else '首页' }}</a>
+    <a href="{{ '/en' if lang == 'en' else '/' }}">{{ 'Tools' if lang == 'en' else '首页' }}</a>
     <span class="breadcrumb-sep">/</span>
     <a href="{{ build_tools_index_url('', '', lang, tool_group) }}">{{ tool_group }}</a>
     <span class="breadcrumb-sep">/</span>
@@ -40,34 +40,58 @@
   </section>
   {% endif %}
 
-  {% if faq_items %}
-  <details class="wt-advanced tool-below-fold">
-    <summary>{{ 'About & FAQ' if lang == 'en' else '说明与常见问题' }}</summary>
-    <div class="faq-list">
-      {% for faq in faq_items %}
-      <div class="faq-block">
-        <div class="faq-q">{{ faq.q_en if lang == 'en' and faq.q_en else faq.q }}</div>
-        <p class="faq-a">{{ faq.a_en if lang == 'en' and faq.a_en else faq.a }}</p>
-      </div>
-      {% endfor %}
-    </div>
-  </details>
-  {% endif %}
-
   {% if related_plugins %}
   <section class="related-strip tool-below-fold">
-    <span class="related-heading">{{ 'Related:' if lang == 'en' else '常用搭配：' }}</span>
+    <span class="related-heading">{{ 'Related Tools:' if lang == 'en' else '常用搭配：' }}</span>
     <div class="related-grid">
       {% for rel in related_plugins %}
       {% set rm = rel.manifest %}
       {% set r_title = rm.title_en if lang == 'en' and rm.title_en else rm.title %}
-      <a class="related-card" href="/t/{{ rel.slug }}{% if lang == 'en' %}?lang=en{% endif %}">
+      <a class="related-card" href="{{ '/en' if lang == 'en' else '' }}/t/{{ rel.slug }}">
         <span>{{ rm.icon or '🧰' }}</span>
         <span>{{ r_title }}</span>
       </a>
       {% endfor %}
     </div>
   </section>
+  {% endif %}
+
+  {% if faq_items %}
+  <section class="tool-faq tool-below-fold" aria-label="{{ 'FAQ' if lang == 'en' else '常见问题' }}">
+    <h2 class="tool-faq-heading">{{ 'Frequently Asked Questions' if lang == 'en' else '常见问题与使用说明' }}</h2>
+    <div class="faq-list">
+      {% for faq in faq_items %}
+      <article class="faq-block">
+        <h3 class="faq-q">{{ faq.q_en if lang == 'en' and faq.q_en else faq.q }}</h3>
+        <p class="faq-a">{{ (faq.a_en if lang == 'en' and faq.a_en else faq.a)|inline_code }}</p>
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if guide_blocks %}
+  <details class="tool-ref-drawer tool-below-fold">
+    <summary class="tool-ref-summary">
+      <span>{{ 'Use Cases, Supported Specs & Troubleshooting' if lang == 'en' else '适用场景、支持规格与长尾排查速查' }}</span>
+    </summary>
+    <div class="tool-ref-body">
+      {% for blk in guide_blocks %}
+      {% set blk_head = blk.heading_en if lang == 'en' and blk.heading_en else blk.heading %}
+      {% set blk_pts = blk.points_en if lang == 'en' and blk.points_en else blk.points %}
+      <section class="tool-ref-group">
+        <h3 class="tool-ref-heading">{{ blk_head }}</h3>
+        {% if blk_pts %}
+        <ul class="tool-ref-list">
+          {% for pt in blk_pts %}
+          <li>{{ pt|inline_code }}</li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </section>
+      {% endfor %}
+    </div>
+  </details>
   {% endif %}
 </div>
 {% endblock %}

@@ -2,43 +2,119 @@
   "slug": "us-address-generator",
   "title": "美国免税州地址",
   "title_en": "US Tax-Free Address",
-  "summary": "生成 OR / DE / NH / MT / AK 五大免税州匹配城市邮编与区号资料",
-  "summary_en": "Generate matched city, ZIP code, and phone format across 5 US sales-tax-free states.",
+  "summary": "生成 OR / DE / NH / MT / AK 五大免税州匹配城市邮编与区号",
+  "summary_en": "Generate matched city, ZIP code, and phone format for 5 US tax-free states.",
   "category": "注册辅助",
   "category_en": "Account Setup",
   "icon": "📮",
   "group": "账号配置与安全",
   "group_en": "Account Setup & Security",
-  "related_slugs": ["2fa-totp", "ai-proxy-rules", "ai-cost-calculator"],
-  "tags": ["免税州", "Apple ID", "账单地址"],
-  "tags_en": ["Tax-Free States", "Billing", "ZIP Codes"],
+  "related_slugs": [
+    "2fa-totp",
+    "ai-proxy-rules",
+    "ai-cost-calculator"
+  ],
+  "tags": [
+    "免税州",
+    "Apple ID",
+    "账单地址"
+  ],
+  "tags_en": [
+    "Tax-Free States",
+    "Billing",
+    "ZIP Codes"
+  ],
   "compliance_zone": "isolated_grey",
   "default_enabled": true,
   "order": 17,
-  "badge": "5大免税州",
-  "badge_en": "5 Tax-Free States",
   "seo": {
-    "title": "美国免税州地址生成器 (OR/DE/MT/NH/AK) · Apple ID / 订阅账单",
-    "title_en": "US Tax-Free State Address Generator (Oregon, Delaware, Montana, NH, Alaska)",
-    "description": "一键生成俄勒冈、特拉华、蒙大拿、新罕布什尔、阿拉斯加等五大免税州匹配城市邮编与区号资料。",
-    "description_en": "Generate matched US city, state, ZIP code, and phone formats for sales-tax-free states (OR, DE, NH, MT, AK).",
-    "keywords": ["美国免税州地址生成器", "fake address generator", "俄勒冈地址", "apple id 美国地址"],
+    "title": "美国免税州地址生成器 (OR / DE / NH / MT / AK)",
+    "title_en": "US Tax-Free State Address Generator (OR, DE, NH, MT, AK)",
+    "description": "一键生成俄勒冈、特拉华、新罕布什尔、蒙大拿、阿拉斯加等五大免税州匹配城市、邮编与当地区号格式参考。",
+    "description_en": "Generate matched US city, state, ZIP code, and area-code phone formats for sales-tax-free states (OR, DE, NH, MT, AK).",
+    "keywords": [
+      "美国免税州地址生成器",
+      "俄勒冈免税州地址",
+      "特拉华免税州邮编",
+      "apple id 美区地址",
+      "新罕布什尔免税州",
+      "美区账号账单地址",
+      "美国真实邮编区号",
+      "us tax free address",
+      "免税州有哪些"
+    ],
+    "keywords_en": [
+      "us tax free address generator",
+      "oregon zip code generator",
+      "delaware billing address",
+      "apple id us address",
+      "new hampshire zip phone generator",
+      "montana alaska tax free state",
+      "us city state zip matcher",
+      "nanp phone format generator"
+    ],
     "faq": [
       {
         "q": "美国 5 个免税州到底该优先选哪几个？",
         "q_en": "Which US tax-free states have zero local sales tax too?",
-        "a": "俄勒冈（OR）、特拉华（DE）、新罕布什尔（NH）既无州销售税也无常规地方销售税；阿拉斯加（AK）仅安克雷奇（99501/99504）无市级税，其他部分市镇可能收 1%–7% 地方税。建议优先使用 OR / DE / NH。",
-        "a_en": "Oregon (OR), Delaware (DE), and New Hampshire (NH) have 0% state and no general local sales tax. In Alaska (AK), Anchorage has no city sales tax, whereas other cities may charge 1-7% local tax."
+        "a": "俄勒冈（OR）、特拉华（DE）、新罕布什尔（NH）既无州销售税也无常规地方销售税；阿拉斯加（AK）仅安克雷奇（99501/99504）无市级税。建议优先使用 OR / DE / NH。",
+        "a_en": "Oregon (OR), Delaware (DE), and New Hampshire (NH) have 0% state and no general local sales tax. In Alaska (AK), Anchorage has no city sales tax."
+      },
+      {
+        "q": "这些地址可以用来收寄实体包裹吗？",
+        "q_en": "Can these generated addresses receive physical mail or packages?",
+        "a": "不能。生成结果仅为符合美国城市、州代码、邮编与区号校验规律的数字表单测试参考，不对应真实收件信箱。",
+        "a_en": "No. Generated fields match valid US city, ZIP, and NANP area-code rules for billing/form formatting reference only, not physical mail delivery."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "注册美区 Apple ID、购买美区数字订阅或软件官网结账时，填写合乎规范且免征州销售税的账单地址（Billing Address）。",
+          "开发跨境电商、支付表单或海外注册流程时，按字段快速复制规范匹配的 City / State / ZIP / Phone 测试数据。"
+        ],
+        "points_en": [
+          "Fill compliant tax-free US billing format details for digital app stores and software subscriptions.",
+          "Generate properly matched City, State, ZIP, and NANP phone fixtures for e-commerce and checkout form testing."
+        ]
+      },
+      {
+        "heading": "内置州库与格式校验机制",
+        "heading_en": "Included States & Format Rules",
+        "points": [
+          "覆盖美国五大免消费税州：Oregon (OR 俄勒冈)、Delaware (DE 特拉华)、New Hampshire (NH 新罕布什尔)、Montana (MT 蒙大拿)、Alaska (AK 安克雷奇)，另附 California (CA) 与 New York (NY) 有税对照组。",
+          "城市、邮编与电话区号严格成对绑定，电话号码按北美 NANP 编号规则生成并自动避开 `555` 与 `N11` 保留号段。",
+          "支持单字段独立复制、整段纯文本复制及 JSON 导出，可从折叠区查看参考出生日期格式。"
+        ],
+        "points_en": [
+          "Covers all 5 US tax-free states (OR, DE, NH, MT, AK/Anchorage) plus taxable comparison baselines (CA, NY).",
+          "Every City, ZIP Code, and phone Area Code is strictly paired; phones conform to NANP format while excluding reserved `555` and `N11` ranges.",
+          "Offers per-field one-click copy, plain-text copy, JSON export, and optional reference DOB inside the expandable drawer."
+        ]
+      },
+      {
+        "heading": "税率差异与使用边界说明",
+        "heading_en": "Tax Nuances & Usage Boundaries",
+        "points": [
+          "OR（俄勒冈）、DE（特拉华）、NH（新罕布什尔）州税与常规地方税均为 0%，数字商品扣款最稳妥；AK 仅安克雷奇等特定地区无市税。",
+          "本工具生成的是符合美国门牌与邮编规则的数字账单格式样本，不可用于收寄真实快递包裹、银行开户或政府实名认证。"
+        ],
+        "points_en": [
+          "Oregon (OR), Delaware (DE), and New Hampshire (NH) have 0% state and local sales tax; Alaska varies outside major tax-free municipalities like Anchorage.",
+          "Generated records are synthetic billing-format references only—not valid physical delivery addresses or identity credentials."
+        ]
       }
     ]
   },
   "bridge": {
-    "title": "绑卡失败或懒得折腾外区注册？",
-    "title_en": "Billing Declined or Want a Ready-to-Use Setup?",
-    "description": "查看高稳定成品号、美区礼品卡与 AI 订阅代充比价方案。",
-    "description_en": "Browse ready-to-use AI subscriptions, gift cards, and verified accounts in our catalog.",
-    "cta_label": "查看礼品卡与 AI 账号",
-    "cta_label_en": "Browse Catalog",
+    "title": "绑卡失败或想省心直接使用成品订阅？",
+    "title_en": "Want a Ready-to-Use AI Subscription Instead?",
+    "description": "查看透明口径的 AI 订阅直充与独享账号精选方案。",
+    "description_en": "Browse verified ChatGPT Plus, Claude Pro, and Gemini subscription options.",
+    "cta_label": "查看 AI 订阅方案",
+    "cta_label_en": "Browse AI Plans",
     "category_hint": "AI 订阅"
   }
 }

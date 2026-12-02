@@ -33,7 +33,7 @@
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
     <div>
       <button type="button" class="btn btn-primary" onclick="openStorefrontModal({ _edit: false, route_type: 'markup', currency: 'CNY', enabled: true })">+ 新建前台独立商品</button>
-      <a class="btn btn-sm" href="/" style="margin-left:6px;">← 回去从「清洗选品台」挑选上架</a>
+      <a class="btn btn-sm" href="/" style="margin-left:6px;">← 回去从「上游原始报价」挑选上架</a>
     </div>
     <div style="display:flex;gap:6px;">
       <a class="pill {% if show_mode == 'managed' %}active{% endif %}" href="/storefront?show=managed">仅看手工独立库与规则自营 (推荐)</a>
@@ -112,7 +112,7 @@
         {% else %}
         <tr>
           <td colspan="6" class="muted" style="text-align:center;padding:28px;">
-            独立前台库暂无手工上架商品。点击上方「+ 新建前台独立商品」，或前往「1. 清洗选品台」挑选商品并一键上架即可！
+            独立前台库暂无手工上架商品。点击上方「+ 新建前台独立商品」，或前往「1. 上游原始报价」挑选商品并上架即可！
           </td>
         </tr>
         {% endfor %}

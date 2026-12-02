@@ -1,10 +1,10 @@
 <div class="tool-grid-single" data-tool="text-case-stats">
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;" id="tc-stats-grid">
-    <div class="wt-hero-output" style="padding:10px 12px;gap:2px;"><span class="field-label" data-i18n-zh="总字符数" data-i18n-en="Characters"></span><strong id="tc-chars" class="mono" style="font-size:20px;">0</strong></div>
-    <div class="wt-hero-output" style="padding:10px 12px;gap:2px;"><span class="field-label" data-i18n-zh="非空白字符" data-i18n-en="No Spaces"></span><strong id="tc-nospace" class="mono" style="font-size:20px;">0</strong></div>
-    <div class="wt-hero-output" style="padding:10px 12px;gap:2px;"><span class="field-label" data-i18n-zh="汉字数量" data-i18n-en="CJK Chars"></span><strong id="tc-cjk" class="mono" style="font-size:20px;">0</strong></div>
-    <div class="wt-hero-output" style="padding:10px 12px;gap:2px;"><span class="field-label" data-i18n-zh="英文词数" data-i18n-en="Words"></span><strong id="tc-words" class="mono" style="font-size:20px;">0</strong></div>
-    <div class="wt-hero-output" style="padding:10px 12px;gap:2px;"><span class="field-label" data-i18n-zh="UTF-8 字节 / 行" data-i18n-en="UTF-8 Bytes / Lines"></span><strong id="tc-bytes" class="mono" style="font-size:20px;">0</strong></div>
+  <div class="stat-grid" id="tc-stats-grid">
+    <div class="stat-card"><div class="stat-label" data-i18n-zh="总字符数" data-i18n-en="Characters"></div><div id="tc-chars" class="stat-value">0</div></div>
+    <div class="stat-card"><div class="stat-label" data-i18n-zh="非空白字符" data-i18n-en="No Spaces"></div><div id="tc-nospace" class="stat-value">0</div></div>
+    <div class="stat-card"><div class="stat-label" data-i18n-zh="汉字数量" data-i18n-en="CJK Chars"></div><div id="tc-cjk" class="stat-value">0</div></div>
+    <div class="stat-card"><div class="stat-label" data-i18n-zh="英文词数" data-i18n-en="Words"></div><div id="tc-words" class="stat-value">0</div></div>
+    <div class="stat-card"><div class="stat-label" data-i18n-zh="UTF-8 字节 · 行" data-i18n-en="Bytes · Lines"></div><div id="tc-bytes" class="stat-value" style="font-size:15px;">0</div></div>
   </div>
 
   <div class="field-group">
@@ -33,6 +33,7 @@
       <button type="button" class="btn btn-ghost btn-sm" data-tc-line="trim" data-i18n-zh="去空行与首尾空格" data-i18n-en="Trim Empty Lines"></button>
     </div>
     <div class="btn-row">
+      <button type="button" class="btn btn-ghost btn-sm" id="tc-undo" disabled data-i18n-zh="撤销" data-i18n-en="Undo"></button>
       <button type="button" class="btn btn-ghost btn-sm" id="tc-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
       <button type="button" class="btn btn-primary btn-sm" id="tc-copy" data-i18n-zh="复制文本" data-i18n-en="Copy"></button>
     </div>
@@ -42,7 +43,15 @@
 <script>
 (function () {
   const el = document.getElementById("tc-text");
+  const undoBtn = document.getElementById("tc-undo");
   const enc = new TextEncoder();
+  const historyStack = [];
+
+  function pushUndo() {
+    historyStack.push(el.value);
+    if (historyStack.length > 20) historyStack.shift();
+    undoBtn.disabled = false;
+  }
 
   function updateStats() {
     const t = el.value;
@@ -57,7 +66,7 @@
     document.getElementById("tc-nospace").textContent = String(noSpace);
     document.getElementById("tc-cjk").textContent = String(cjk);
     document.getElementById("tc-words").textContent = String(enWords);
-    document.getElementById("tc-bytes").textContent = `${bytes}B / ${lines}L`;
+    document.getElementById("tc-bytes").textContent = window.WT.t(`${bytes} B · ${lines} 行`, `${bytes} B · ${lines} L`);
   }
 
   function splitWords(line) {
@@ -90,6 +99,7 @@
 
   document.querySelectorAll("[data-tc-op]").forEach((b) => {
     b.addEventListener("click", () => {
+      pushUndo();
       const op = b.getAttribute("data-tc-op");
       el.value = el.value.replace(/\r\n/g, "\n").split("\n").map((l) => transformLine(l, op)).join("\n");
       updateStats();
@@ -98,6 +108,7 @@
 
   document.querySelectorAll("[data-tc-line]").forEach((b) => {
     b.addEventListener("click", () => {
+      pushUndo();
       const op = b.getAttribute("data-tc-line");
       let lines = el.value.replace(/\r\n/g, "\n").split("\n");
       if (op === "trim") lines = lines.map((l) => l.trim()).filter(Boolean);
@@ -108,8 +119,19 @@
     });
   });
 
+  undoBtn.addEventListener("click", () => {
+    if (!historyStack.length) return;
+    el.value = historyStack.pop();
+    undoBtn.disabled = historyStack.length === 0;
+    updateStats();
+  });
+
   el.addEventListener("input", updateStats);
-  document.getElementById("tc-clear").addEventListener("click", () => { el.value = ""; updateStats(); });
+  document.getElementById("tc-clear").addEventListener("click", () => {
+    if (el.value) pushUndo();
+    el.value = "";
+    updateStats();
+  });
   document.getElementById("tc-copy").addEventListener("click", function () { window.WT.copyText(el.value, this); });
 
   window.WT.refreshI18n();

@@ -12,10 +12,10 @@
       <label class="field-label" for="img-target-kb" data-i18n-zh="目标上限 (KB)" data-i18n-en="Max Size (KB)"></label>
       <input id="img-target-kb" type="number" min="5" max="10240" value="100" class="input-number mono" style="width:92px;">
       <button type="button" class="btn btn-ghost btn-sm" data-kb="50">50 KB</button>
-      <button type="button" class="btn btn-ghost btn-sm" data-kb="100">100 KB</button>
+      <button type="button" class="btn btn-dark btn-sm" data-kb="100">100 KB</button>
       <button type="button" class="btn btn-ghost btn-sm" data-kb="200">200 KB</button>
     </div>
-    <button type="button" class="btn btn-primary" id="img-run" disabled data-i18n-zh="重新压缩" data-i18n-en="Compress"></button>
+    <button type="button" class="btn btn-primary" id="img-run" style="display:none;" data-i18n-zh="重新压缩" data-i18n-en="Recompress"></button>
   </div>
 
   <div id="img-result-box" style="display:none;" class="wt-hero-output">
@@ -255,17 +255,32 @@
       if (src && typeof src.close === "function") src.close();
       if (jobId === currentJob) {
         runBtn.disabled = !activeFile;
-        runBtn.textContent = window.WT.t("重新压缩", "Compress");
+        runBtn.style.display = activeFile ? "inline-flex" : "none";
+        runBtn.textContent = window.WT.t("重新压缩", "Recompress");
       }
     }
+  }
+
+  function syncKbButtons() {
+    const val = String(Number(kbInput.value) || 0);
+    document.querySelectorAll("[data-kb]").forEach((btn) => {
+      btn.className = btn.getAttribute("data-kb") === val ? "btn btn-dark btn-sm" : "btn btn-ghost btn-sm";
+    });
   }
 
   function handleFile(file) {
     if (!file) return;
     activeFile = file;
+    runBtn.style.display = "inline-flex";
     clearBtn.style.display = "inline-flex";
     compressCurrent();
   }
+
+  const initKb = Number(new URLSearchParams(window.location.search).get("kb"));
+  if (initKb >= 5 && initKb <= 10240) {
+    kbInput.value = String(Math.round(initKb));
+  }
+  syncKbButtons();
 
   drop.addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", () => handleFile(fileInput.files[0]));
@@ -289,9 +304,11 @@
   document.querySelectorAll("[data-kb]").forEach((btn) => {
     btn.addEventListener("click", () => {
       kbInput.value = btn.getAttribute("data-kb");
+      syncKbButtons();
       if (activeFile) compressCurrent();
     });
   });
+  kbInput.addEventListener("input", syncKbButtons);
   kbInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && activeFile) compressCurrent();
   });
@@ -300,6 +317,7 @@
     activeFile = null;
     fileInput.value = "";
     runBtn.disabled = true;
+    runBtn.style.display = "none";
     clearBtn.style.display = "none";
     resultBox.style.display = "none";
     errEl.style.display = "none";

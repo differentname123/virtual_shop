@@ -2,33 +2,110 @@
   "slug": "text-case-stats",
   "title": "字数统计与命名转换",
   "title_en": "Word Count & Case Converter",
-  "summary": "实时统计中英文词数、字符、行数与 UTF-8 字节，并一键转驼峰/下划线/Slug 与行去重",
-  "summary_en": "Live character, CJK word, and UTF-8 byte counter plus camelCase/snake_case/Slug and line dedupe.",
+  "summary": "实时统计汉字/词数/UTF-8 字节，并一键转驼峰/下划线与行去重",
+  "summary_en": "Live word, CJK, and UTF-8 byte stats plus case transforms and dedupe.",
   "category": "文本处理",
   "category_en": "Text Utilities",
   "icon": "Aa",
   "group": "文本、链接与对比",
   "group_en": "Text, URL & Diff",
-  "related_slugs": ["ai-text-cleaner", "text-diff", "regex-tester"],
-  "tags": ["字数统计", "命名转换", "驼峰", "去重"],
-  "tags_en": ["Word Count", "Case Converter", "camelCase", "Dedupe"],
+  "related_slugs": [
+    "ai-text-cleaner",
+    "text-diff",
+    "regex-tester"
+  ],
+  "tags": [
+    "字数统计",
+    "命名转换",
+    "驼峰",
+    "去重"
+  ],
+  "tags_en": [
+    "Word Count",
+    "Case Converter",
+    "camelCase",
+    "Dedupe"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 32,
-  "badge": "统计+转换",
-  "badge_en": "Stats & Case",
   "seo": {
-    "title": "在线字数统计、UTF-8 字节计算与变量命名格式转换 (camelCase / snake_case)",
-    "title_en": "Word Counter, UTF-8 Byte Counter & Variable Case Converter",
-    "description": "实时统计总字符、汉字、英文单词、行数与 UTF-8 字节数，并支持批量把多行词组转成 camelCase、snake_case、kebab-case、URL Slug 以及文本行去重排序。",
-    "description_en": "Count characters, Chinese characters, English words, lines, and UTF-8 bytes live, convert identifiers across camel/snake/kebab cases, or dedupe/sort lines.",
-    "keywords": ["word counter", "case converter", "在线字数统计", "驼峰下划线转换"],
+    "title": "在线字数统计、UTF-8 字节与变量命名转换",
+    "title_en": "Word Counter, UTF-8 Byte Counter & Case Converter",
+    "description": "实时统计总字符、汉字、英文单词、行数与 UTF-8 字节数，支持 camelCase、snake_case、kebab-case、Slug 转换与文本行去重排序。",
+    "description_en": "Count characters, Chinese characters, English words, lines, and UTF-8 bytes live, convert camel/snake/kebab cases, or dedupe/sort lines.",
+    "keywords": [
+      "在线字数统计",
+      "utf8 字节数计算",
+      "驼峰命名转换",
+      "camelcase 转 snakecase",
+      "文本行去重",
+      "文本按行排序",
+      "英文单词计数",
+      "汉字数量统计",
+      "变量命名格式转换"
+    ],
+    "keywords_en": [
+      "word count tool",
+      "utf8 byte length counter",
+      "camelcase to snake case converter",
+      "pascal kebab case converter",
+      "line deduplicator online",
+      "sort lines alphabetically",
+      "character counter without spaces",
+      "bulk text case converter"
+    ],
     "faq": [
       {
         "q": "为什么这里同时给出总字符数与 UTF-8 字节数？",
         "q_en": "Why show both character length and UTF-8 byte size?",
-        "a": "前端界面常限制字数（例如 140 字符），而数据库列宽（VARCHAR/BLOB）或 MQTT/Webhook 载荷往往限制 UTF-8 字节数（每个常用汉字通常占 3 字节，Emoji 占 4 字节）。",
+        "a": "前端界面常限制字数（例如 140 字符），而数据库列宽（VARCHAR/BLOB）或 Webhook 载荷往往限制 UTF-8 字节数（常用汉字通常占 3 字节，Emoji 占 4 字节）。",
         "a_en": "UI limits often count characters, whereas databases, APIs, and SMS gateways enforce UTF-8 byte caps (3 bytes per common CJK char, 4 bytes per emoji)."
+      },
+      {
+        "q": "转换变量命名后发现改错了，可以恢复原来的文本吗？",
+        "q_en": "Can I undo a case transform or line sort?",
+        "a": "点击下方“撤销”按钮即可一步还原转换前的原始内容，避免误点丢失粘贴的长文本。",
+        "a_en": "Click the Undo button below the editor to restore your previous text state immediately."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "写文章、填简历/表单元字限制、或排查数据库 `VARCHAR` 字节超限（按 UTF-8 真实字节计，区分汉字占 3 字节与英文占 1 字节）。",
+          "把接口文档里一堆中划线/空格字段批量按行转换成编程用的 `camelCase`、`snake_case`、`PascalCase`、`CONSTANT_CASE` 或 `kebab-case`。",
+          "整理导出的邮箱列表、ID 清单或标签列表时一键按行去重、按字母升序排序并去除多余空行。"
+        ],
+        "points_en": [
+          "Check character limits alongside exact UTF-8 byte lengths (essential when a database column measures bytes instead of characters).",
+          "Batch convert multi-line field names into `camelCase`, `PascalCase`, `snake_case`, `CONSTANT_CASE`, or `kebab-case`.",
+          "Clean lists by deduplicating identical lines, sorting alphabetically, and trimming blank lines—with 1-step Undo."
+        ]
+      },
+      {
+        "heading": "统计口径与命名风格清单",
+        "heading_en": "Metrics & Supported Transforms",
+        "points": [
+          "实时 5 大统计指标：总字符数、非空白字符、汉字数量、英文词数、UTF-8 字节数与行数。",
+          "折叠转换面板含 8 种大小写与变量风格（`UPPERCASE`、`lowercase`、`Title Case`、`camelCase`、`PascalCase`、`snake_case`、`CONSTANT_CASE`、`kebab-case`）与 3 种行整理功能。",
+          "所有文本改动均保留单步「撤销」历史，点错转换风格可一键无损退回。"
+        ],
+        "points_en": [
+          "Live counters: Total Chars, Non-Space Chars, CJK Characters, English Words, and UTF-8 Bytes / Lines.",
+          "8 case transforms plus line deduplication, alphabetical sorting, empty-line removal, and a 1-step Undo button."
+        ]
+      },
+      {
+        "heading": "字符 vs 字节差异说明",
+        "heading_en": "Characters vs Bytes Notes",
+        "points": [
+          "为什么“字符数”只有 10，UTF-8 字节却显示 30？因为常见汉字在 UTF-8 编码下每个占 3 字节，常用 Emoji 占 4 字节，英文与数字占 1 字节。"
+        ],
+        "points_en": [
+          "UTF-8 byte length often exceeds visible character count because multi-byte CJK characters take 3 bytes each and Emojis take 4 bytes in UTF-8."
+        ]
       }
     ]
   }

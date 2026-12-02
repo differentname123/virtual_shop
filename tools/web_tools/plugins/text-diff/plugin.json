@@ -2,34 +2,106 @@
   "slug": "text-diff",
   "title": "文本与 JSON 差异对比",
   "title_en": "Text & JSON Diff",
-  "summary": "对比两段文本或配置的行级增删差异，支持 JSON 先美化排键后精确比对",
-  "summary_en": "Compare two texts line-by-line with optional JSON normalize & key-sort diffing.",
+  "summary": "行级高亮增删差异，支持 JSON 先美化按 Key 排序后精确比对",
+  "summary_en": "Line-by-line diff with optional JSON normalize and key sorting.",
   "category": "对比与文本",
   "category_en": "Diff & Text",
   "icon": "⚖️",
   "group": "文本、链接与对比",
   "group_en": "Text, URL & Diff",
+  "related_slugs": [
+    "json-formatter",
+    "text-case-stats",
+    "regex-tester"
+  ],
+  "tags": [
+    "Diff",
+    "文本对比",
+    "JSON对比"
+  ],
+  "tags_en": [
+    "Text Diff",
+    "JSON Diff",
+    "Compare"
+  ],
   "layout": "wide",
-  "related_slugs": ["json-formatter", "text-case-stats", "regex-tester"],
-  "tags": ["Diff", "文本对比", "JSON对比"],
-  "tags_en": ["Text Diff", "JSON Diff", "Compare"],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 31,
-  "badge": "含JSON排键",
-  "badge_en": "Text & JSON",
   "seo": {
     "title": "在线文本差异对比 & JSON 结构比对工具",
     "title_en": "Online Text Diff & Sorted JSON Comparison Tool",
-    "description": "粘贴左右两份代码、配置文件或 API JSON，自动执行行级对比标出增删行与行号，支持 JSON 先美化排序和忽略空白对比。",
-    "description_en": "Compare text files, configs, or API JSON payloads using line diff with optional JSON key sorting and whitespace ignore.",
-    "keywords": ["text diff", "json diff", "代码差异对比", "文本对比工具"],
+    "description": "粘贴左右两份代码、配置文件或 API JSON，自动执行行级对比标出增删行与行号，支持 JSON 先排键美化、忽略空白及差异补丁导出。",
+    "description_en": "Compare text files, configs, or JSON payloads line-by-line with optional JSON key sorting, whitespace ignore, and diff export.",
+    "keywords": [
+      "在线文本对比",
+      "json 差异对比",
+      "代码 diff 工具",
+      "配置文件对比",
+      "json 排键对比",
+      "文本找不同",
+      "两段文字差异高亮",
+      "导出 diff 补丁",
+      "在线 diff 对比"
+    ],
+    "keywords_en": [
+      "text diff online",
+      "json diff tool",
+      "compare two texts",
+      "sorted json comparison",
+      "code diff checker",
+      "ignore whitespace text diff",
+      "unified diff patch online",
+      "config diff viewer"
+    ],
     "faq": [
       {
         "q": "两个 JSON 只是字段顺序和缩进不一样，能对比出实际数据变化吗？",
         "q_en": "Can I diff two JSON objects with different formatting or key order?",
-        "a": "勾选顶部的“先美化并按 Key 排序 JSON”开关即可。工具会先将左右两份 JSON 递归按字母排好键名并统一 2 空格缩进，再执行行级对比。",
-        "a_en": "Yes. Enable 'Normalize & Sort JSON Keys' to recursively sort object keys and indent uniformly before diffing."
+        "a": "勾选顶部的“JSON 先美化排键”开关即可。工具会先将左右两份 JSON 递归按字母排好键名并统一 2 空格缩进，再执行行级对比。",
+        "a_en": "Yes. Enable 'Normalize & Sort JSON' to recursively sort object keys and indent uniformly before diffing."
+      },
+      {
+        "q": "对比的配置文件或敏感 JSON 会上传到服务器吗？",
+        "q_en": "Are my compared configs or JSON uploaded anywhere?",
+        "a": "不会。行级 LCS 差异计算完全在您的本地浏览器内完成，适合放心比对环境配置、接口报文与私钥以外的文本。",
+        "a_en": "Never. All diffing runs 100% locally in your browser with zero server transmission."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "比对开发/测试/生产三套环境的配置文件（`.env`、YAML、Nginx 配置），一眼看出到底多或少哪几行。",
+          "接口改造前后两份 JSON 返回字段顺序完全打乱时，勾选顶部「JSON 先美化排键」，直接对比出真正的数据字段变更。"
+        ],
+        "points_en": [
+          "Compare staging vs production configuration files or two drafts side-by-side to spot exact added and deleted lines.",
+          "Compare two API JSON responses whose keys were serialized in different orders by enabling JSON Prettify & Sort Keys."
+        ]
+      },
+      {
+        "heading": "支持对比开关与输出",
+        "heading_en": "Comparison Options",
+        "points": [
+          "提供三大实用开关：`JSON 先美化排键`（递归排字母序并统一 2 空格缩进）、`忽略空白`、`忽略大小写`。",
+          "采用行级前缀/后缀剪枝 + LCS 最长公共子序列算法，高亮标注双边行号与 `+ / -` 变更统计，支持「互换左右」与「复制差异补丁」。"
+        ],
+        "points_en": [
+          "Includes toggles for `JSON Prettify & Sort Keys`, `Ignore Whitespace`, and `Ignore Case`.",
+          "Displays dual line numbers, `+/-` change badges, left/right swap, and Unified Diff copy."
+        ]
+      },
+      {
+        "heading": "常见比对提示",
+        "heading_en": "Comparison Notes",
+        "points": [
+          "开启「JSON 先美化排键」若提示 JSON 解析报错，请检查左右某一侧是否不是标准 JSON（例如带有注释或缺少结尾括号）。"
+        ],
+        "points_en": [
+          "If `JSON Prettify & Sort Keys` reports a syntax error, ensure both panes contain valid RFC 8259 JSON before enabling JSON mode."
+        ]
       }
     ]
   }

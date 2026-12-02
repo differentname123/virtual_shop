@@ -2,33 +2,111 @@
   "slug": "base64-url-codec",
   "title": "Base64 / URL 编解码",
   "title_en": "Base64 & URL Encoder / Decoder",
-  "summary": "支持中文与 Emoji 无损 UTF-8 Base64 及 URL 编码/解码实时互转",
-  "summary_en": "UTF-8 safe Base64 and URL encoding/decoding directly in your browser.",
+  "summary": "支持中文与 Emoji 无损 UTF-8 Base64 及 URL 编解码",
+  "summary_en": "UTF-8 safe Base64 and URL encoding/decoding in your browser.",
   "category": "开发编码",
   "category_en": "Dev Tools",
   "icon": "⇄",
   "group": "开发与编码",
   "group_en": "Dev & Encoding",
-  "related_slugs": ["json-formatter", "hash-text", "jwt-decoder"],
-  "tags": ["Base64", "URL编码", "UTF-8"],
-  "tags_en": ["Base64", "URL Encode", "UTF-8"],
+  "related_slugs": [
+    "json-formatter",
+    "hash-text",
+    "jwt-decoder"
+  ],
+  "tags": [
+    "Base64",
+    "URL编码",
+    "UTF-8"
+  ],
+  "tags_en": [
+    "Base64",
+    "URL Encode",
+    "UTF-8"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 21,
-  "badge": "无损 UTF-8",
-  "badge_en": "UTF-8 Safe",
   "seo": {
-    "title": "Base64 与 URL 在线编码解码工具（支持中文 UTF-8）",
-    "title_en": "Base64 & URL Encoder/Decoder (UTF-8 Safe)",
-    "description": "在线进行 Base64（兼容 URL-Safe）与 URL 百分号编码/解码，完整支持中文与 Emoji。",
-    "description_en": "Encode and decode UTF-8 text using Base64 (with Base64URL support) and URL percent-encoding locally.",
-    "keywords": ["base64 encode decode", "url encoder", "base64 在线解码", "url 编码转换"],
+    "title": "Base64 与 URL 在线编解码（支持中文 UTF-8 & 图片预览）",
+    "title_en": "Base64 & URL Encoder/Decoder (UTF-8 & Base64URL)",
+    "description": "在线进行 Base64（兼容 URL-Safe）与 URL 百分号编码/解码，完整支持中文、Emoji 及 data:image 图片预览下载。",
+    "description_en": "Encode and decode UTF-8 text using Base64 (with Base64URL) and URL percent-encoding locally, with DataURI image preview.",
+    "keywords": [
+      "base64 在线编码解码",
+      "base64 中文解码",
+      "base64url 解码",
+      "url 编码解码",
+      "encodeuricomponent 在线",
+      "encodeuri 区别",
+      "datauri 图片预览",
+      "utf8 base64 转换",
+      "base64 乱码解决"
+    ],
+    "keywords_en": [
+      "base64 encode decode online",
+      "utf8 base64 decoder",
+      "base64url decoder",
+      "url encoder decoder",
+      "encodeuricomponent vs encodeuri",
+      "base64 data uri image preview",
+      "url safe base64 tool",
+      "decode chinese base64"
+    ],
     "faq": [
       {
         "q": "为什么有些网页 Base64 解码中文会变乱码？",
         "q_en": "Why do simple atob/btoa tools corrupt Chinese or Emoji characters?",
         "a": "原生 window.btoa 不支持多字节 Unicode。本工具先使用 TextEncoder/TextDecoder 做严格 UTF-8 字节转换，保证任何语言与 Emoji 双向无损。",
         "a_en": "Native window.btoa fails on non-Latin characters. This tool converts through UTF-8 TextEncoder/TextDecoder bytes so any language or emoji round-trips cleanly."
+      },
+      {
+        "q": "URL 编码里的 encodeURIComponent 与 encodeURI 有什么区别？",
+        "q_en": "What is the difference between encodeURIComponent and encodeURI?",
+        "a": "编码单个参数值时选 encodeURIComponent（会编码 /、?、&、=）；编码整条含参数的网址时选 encodeURI（保留网址结构符号，只转义空格与中文）。",
+        "a_en": "Use encodeURIComponent for individual query parameter values (encodes /, ?, &, =), and encodeURI for full URLs to keep protocol and path delimiters intact."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "解码含中文、日韩文或 Emoji 表情的 UTF-8 Base64 字符串，不会像老旧 `atob()` 工具那样输出乱码。",
+          "解码 JWT/OAuth 中常见带 `-`、`_` 且省略 `=` 补齐的 Base64URL 字符串，或将一段带 `data:image/png;base64,...` 编码还原出预览图下载。",
+          "对回调地址里的 URL 参数做百分比编码（区分「仅编参数值」还是「保留 `https://...?` 网址结构」）。"
+        ],
+        "points_en": [
+          "Encode or decode UTF-8 Base64 containing CJK characters and Emojis without Latin-1 mojibake corruption.",
+          "Decode padding-free Base64URL tokens (`-` / `_`) or paste `data:image/*;base64,...` URIs to preview and download images.",
+          "Safely encode callback query values (`encodeURIComponent`) or full URLs (`encodeURI`) cleanly."
+        ]
+      },
+      {
+        "heading": "支持模式与特性",
+        "heading_en": "Supported Modes & Capabilities",
+        "points": [
+          "四大组合一键切换：`Base64` / `URL` × `编码` / `解码`，支持输入实时转换及「↑ 结果填回输入并反转验证」。",
+          "Base64 编码支持开启 `URL-Safe (-_ 无 =)`；解码模式自动兼容标准 Base64、Base64URL 与常见图片 Data URI 预览导出。",
+          "底层使用严格 `TextEncoder` / `TextDecoder('utf-8', { fatal: true })`，遇到损坏字节序列会给出清晰错误提示。"
+        ],
+        "points_en": [
+          "Covers Base64/Base64URL and URL encode/decode with instant live updates and round-trip swap testing.",
+          "Auto-detects Base64 Data URI image strings (`data:image/...;base64,...`) in Decode mode and renders an inline preview + download button.",
+          "Uses strict fatal UTF-8 byte decoding (`TextDecoder`) so invalid byte sequences trigger clear alerts instead of silent corruption."
+        ]
+      },
+      {
+        "heading": "常见解码失败原因",
+        "heading_en": "Troubleshooting Decode Errors",
+        "points": [
+          "提示无效 Base64 字符：请检查粘贴时是否混入了前后说明文字或非 Base64 符号（注意图片 Data URI 保留完整 `data:image/...;base64,` 前缀同样支持直接解码）。",
+          "网址解码后变成 `+` 号还是空格？标准 URL 路径/查询按 `decodeURIComponent` 处理 `%20`；老式表单提交里的 `+` 若代表空格请先留意来源格式。"
+        ],
+        "points_en": [
+          "Invalid Base64 error: check for extra surrounding prose or non-alphabet symbols (full `data:image/*;base64,...` prefixes are handled automatically).",
+          "URL mode uses standard RFC percent-encoding (`%20`); switch between Component and Full-URL modes depending on whether delimiters like `/?&=` should stay intact."
+        ]
       }
     ]
   }

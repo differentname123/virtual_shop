@@ -6,9 +6,7 @@ import json
 import re
 from typing import Any, Optional
 
-from bs4 import BeautifulSoup
-
-from supply.base import BaseSourceAdapter, clean_text, html_to_markdown, utc_now_iso
+from supply.base import BaseSourceAdapter, clean_text, html_to_markdown, parse_html_soup, utc_now_iso
 from supply.http_client import SupplyHttpClient
 from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
 
@@ -18,7 +16,7 @@ _MAX_SHOPIFY_PAGES = 10  # 防止极端超大店无限翻页（单页 250 条，
 def _strip_html(html: str, max_len: int = 240) -> str:
     if not html:
         return ""
-    soup = BeautifulSoup(html, "lxml")
+    soup = parse_html_soup(html)
     return clean_text(soup.get_text(" "), max_len=max_len)
 
 

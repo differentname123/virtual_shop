@@ -2,33 +2,111 @@
   "slug": "base-converter",
   "title": "高精度进制转换",
   "title_en": "Arbitrary Base Converter",
-  "summary": "基于 BigInt 无精度丢失支持 2 到 62 进制互转，同屏输出 2/8/10/16/36/62 进制",
-  "summary_en": "Lossless BigInt number base converter across bases 2–62 with simultaneous common radix views.",
+  "summary": "基于 BigInt 无损支持 2~62 进制互转，同屏输出常见进制",
+  "summary_en": "Lossless BigInt base converter across bases 2–62 simultaneously.",
   "category": "数学与进制",
   "category_en": "Numbers & Radix",
   "icon": "0x",
   "group": "时间、正则与运维",
   "group_en": "Time, Regex & Ops",
-  "related_slugs": ["hash-text", "crontab-tool", "base64-url-codec"],
-  "tags": ["进制转换", "十六进制", "二进制", "BigInt"],
-  "tags_en": ["Hex", "Binary", "Base62", "BigInt"],
+  "related_slugs": [
+    "hash-text",
+    "crontab-tool",
+    "base64-url-codec"
+  ],
+  "tags": [
+    "进制转换",
+    "十六进制",
+    "二进制",
+    "BigInt"
+  ],
+  "tags_en": [
+    "Hex",
+    "Binary",
+    "Base62",
+    "BigInt"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 13,
-  "badge": "无损大数",
-  "badge_en": "BigInt Lossless",
   "seo": {
-    "title": "高精度任意进制转换器 (二进制 / 八进制 / 十进制 / 十六进制 / Base62)",
+    "title": "高精度任意进制转换器（2 / 8 / 10 / 16 / 62 进制）",
     "title_en": "Arbitrary-Precision Base Converter (Bin, Oct, Dec, Hex, Base62)",
-    "description": "输入任意超长整数，无浮点精度丢失互转 2 到 62 进制（短链 Base62、64位整数等），同屏对照并一键复制。",
-    "description_en": "Convert arbitrarily large integers across bases 2 through 62 losslessly via BigInt with simultaneous Hex, Binary, Octal, Decimal, and Base62 views.",
-    "keywords": ["base converter", "hex to decimal", "进制转换器", "base62 转换"],
+    "description": "输入任意超长整数，基于 BigInt 无精度丢失互转 2 到 62 进制（支持 64 位整数与 Base62 短链编码），同屏对照并一键复制。",
+    "description_en": "Convert arbitrarily large integers across bases 2–62 losslessly via BigInt with simultaneous Hex, Binary, Octal, Decimal, and Base62 views.",
+    "keywords": [
+      "在线进制转换器",
+      "十六进制转十进制",
+      "二进制转换工具",
+      "十进制转base62",
+      "64位大整数进制转换",
+      "任意进制互转",
+      "二进制补零显示",
+      "bigint 进制转换",
+      "雪花id转base62"
+    ],
+    "keywords_en": [
+      "arbitrary base converter",
+      "hex to decimal converter",
+      "binary to hex converter",
+      "bigint base62 converter",
+      "64 bit integer base converter",
+      "base36 base62 encoder",
+      "zero padded binary converter",
+      "2 to 62 radix converter"
+    ],
     "faq": [
       {
         "q": "超过 16 位的大整数转换时精度会丢失吗？",
         "q_en": "Do integers larger than 53 bits lose precision during conversion?",
-        "a": "不会。所有解析和除法取余运算全部使用任意精度大整数（BigInt）实现，64 位乃至上百位整数依然精确到个位。",
+        "a": "不会。所有解析和运算全部使用任意精度大整数（BigInt）实现，64 位乃至上百位整数依然精确到个位。",
         "a_en": "Never. All parsing and radix arithmetic execute with arbitrary-precision integers (BigInt), avoiding IEEE-754 53-bit truncation."
+      },
+      {
+        "q": "支持带 0x、0b、0o 前缀或负数吗？",
+        "q_en": "Does it support 0x, 0b, 0o prefixes and negative integers?",
+        "a": "支持。输入 16/2/8 进制时可保留 0x/0b/0o 前缀及下划线分隔符，也支持负号（-）转换。",
+        "a_en": "Yes. Prefixes like 0x, 0b, 0o, digit underscores, and negative integers are all parsed cleanly."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "后端开发将雪花 ID、数据库超长自增 ID（超出 16 位 JS 安全整数精度）无损转换成 Base62 或 Base36 短链接码。",
+          "嵌入式与协议调试时查看整数在 8/16/32/64 bit 下补零分组后的二进制位掩码表示（支持 URL `?val=&from=` 直达预设）。"
+        ],
+        "points_en": [
+          "Convert 64-bit Snowflake IDs or huge cryptographic integers into compact Base62 / Base36 strings without precision loss.",
+          "Inspect padded 8 / 16 / 32 / 64-bit binary representations during embedded or bitmask debugging (`?val=&from=` query supported)."
+        ]
+      },
+      {
+        "heading": "支持进制与精确边界",
+        "heading_en": "Supported Radices & Precision",
+        "points": [
+          "全流程采用原生 `BigInt` 运算，支持远超 `2^53 - 1` 的任意长度正负整数与 `0x`、`0b`、`0o` 常见前缀识别。",
+          "源进制一键切换 2 / 8 / 10 / 16 / 36 / 62 及自定义 2~62 进制；同屏同步输出二进制、八进制、十进制、十六进制、Base36、Base62 与自定义目标进制。",
+          "折叠选项提供二进制位宽补零（8/16/32/64-bit）与 16/36 进制字母大写切换。"
+        ],
+        "points_en": [
+          "Uses native `BigInt` math end-to-end so 64-bit `UINT64_MAX` and 100-digit numbers never round or lose digits.",
+          "Supports 2–62 custom source/target radices, negative integers, and `0x`/`0b`/`0o` prefixes simultaneously.",
+          "Expandable options let you pad binary output to 8, 16, 32, or 64 bits and toggle Hex/Base36 uppercase."
+        ]
+      },
+      {
+        "heading": "常见输入问题说明",
+        "heading_en": "Input & Base62 Notes",
+        "points": [
+          "为什么 Base62 输入大小写结果不一样？当进制 > 36 时按标准映射 `0-9` (0~9)、`A-Z` (10~35)、`a-z` (36~61) 严格区分大小写；36 进制及以下自动兼容大小写。",
+          "暂不支持带小数点的浮点数二进制转换（如 IEEE-754 浮点查看），仅针对整数编码。"
+        ],
+        "points_en": [
+          "Case sensitivity: radices <= 36 accept both upper and lower case; radices > 36 (such as Base62) distinguish `A-Z` (10–35) from `a-z` (36–61).",
+          "Integers only—fractional floating-point numbers are outside this tool's scope."
+        ]
       }
     ]
   }

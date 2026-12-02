@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
-"""本地内部运营工作台 FastAPI 应用：清洗聚合选品、前台独立商品库 CRUD、巡检告警与点击统计。"""
+"""本地内部运营工作台 FastAPI 应用：上游原始报价查看、前台独立商品库 CRUD、巡检告警与点击统计。"""
 from __future__ import annotations
 
-import json
 import re
 import threading
 from contextlib import asynccontextmanager
@@ -15,11 +14,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
-from catalog.curator import OfferGroupCard, build_operator_selection_view, cluster_offers_with_ai
 from catalog.schema import Item
 from catalog.store import ItemStore, StoreError
 from catalog.sync import (
     CATEGORY_LABELS,
+    DELIVERY_LABELS,
     evaluate_shop_listings,
     format_curated_price,
     is_valid_buy_url,
@@ -50,39 +49,6 @@ _ALERT_LABELS: dict[str, str] = {
     "currency_mismatch": "售价与上游成本币种不一致",
     "disabled": "已手工禁用",
 }
-
-
-def build_listing_snippet(offer: SupplyOffer, *, markup_ratio: float = 1.3) -> str:
-    """为指定上游报价生成可直接粘贴进 settings.py -> SHOP_LISTINGS 的 Python 字典片段。"""
-    raw_slug = f"{offer.source_id}-{offer.external_id}".lower()
-    slug = _SLUG_CLEAN_RE.sub("-", raw_slug).strip("-")[:48] or f"{offer.source_id}-item"
-    cat_label = CATEGORY_LABELS.get(offer.category, "AI 订阅")
-    currency = (offer.currency or "CNY").strip().upper() or "CNY"
-    if offer.price is not None and offer.price > 0:
-        sell_price = round(float(offer.price) * markup_ratio, 2)
-        cost_note = f"# 上游参考底价: {offer.price:g} {currency} ({offer.source_id})"
-    else:
-        sell_price = 0.0
-        cost_note = f"# 上游参考底价未知 ({offer.source_id})"
-
-    snippet_dict = {
-        "slug": slug,
-        "title": offer.title,
-        "category": cat_label,
-        "sell_price": sell_price,
-        "currency": currency,
-        "billing_cycle": offer.billing_cycle or "",
-        "buy_url": "https://你的链动小铺购买链接/待替换",
-        "upstream": f"{offer.source_id}:{offer.external_id}",
-        "summary": offer.summary[:120],
-        "tags": [t for t in offer.tags[:2] if t and ":" not in t],
-        "auto_hide_when_oos": True,
-        "min_margin_pct": 10.0,
-        "enabled": True,
-    }
-    body = json.dumps(snippet_dict, ensure_ascii=False, indent=4)
-    body = body.replace(": true", ": True").replace(": false", ": False").replace(": null", ": None")
-    return f"{cost_note}\n{body},"
 
 
 def _resolve_settings_obj(settings_module: Any) -> Any:
@@ -124,36 +90,30 @@ def _safe_settings_snapshot(settings_obj: Any) -> dict[str, Any]:
     }
 
 
-def _build_group_prefill(group: OfferGroupCard) -> dict[str, Any]:
-    """生成选品卡片一键上架到前台独立商品库的预填载荷（绝不在正文中漏出进货底价）。"""
-    best = group.best_offer.offer
-    route_type = "cps" if group.route_code == "cps" else "markup"
-    clean_tags = [t for t in (group.delivery_label, group.category_label) if t][:2]
-    summary_text = (best.summary or group.display_title)[:160]
-    detail_parts = [f"### 商品简介\n\n{group.display_title}"]
-    if group.warranty_clean and "未明确" not in group.warranty_clean:
-        detail_parts.append(f"- 质保说明：{group.warranty_clean}")
-    detail_parts.append(f"- 交付方式：{group.delivery_label}")
-    if best.detail_markdown.strip():
-        detail_parts.append(best.detail_markdown.strip())
-    cost_note = (
-        f"全网最低进货价: {group.currency} {group.min_price:g}"
-        f"（{group.source_count} 家在售 / 共 {group.offer_count} 条；最低源 {best.source_id}:{best.external_id}）"
-    )
+def _build_offer_prefill(offer: SupplyOffer) -> dict[str, Any]:
+    """按原始上游记录生成预填上架表单数据（保持原标题与事实，不捏造售价）。"""
+    raw_slug = f"{offer.source_id}-{offer.external_id}".lower()
+    slug = _SLUG_CLEAN_RE.sub("-", raw_slug).strip("-")[:48] or f"{offer.source_id}-item"
+    cat_label = CATEGORY_LABELS.get(offer.category, "其他虚拟品")
+    deliv_label = DELIVERY_LABELS.get((offer.delivery_mode or "").strip().lower(), "")
+    route_type = "cps" if (offer.delivery_mode or "").strip().lower() == "cps_redirect" else "markup"
+    currency = (offer.currency or "CNY").strip().upper() or "CNY"
+    price_desc = f"{currency} {offer.price:g}" if offer.price is not None else (offer.price_text or "未知")
+    cost_note = f"上游原始报价: {price_desc} | 来源: {offer.source_id}:{offer.external_id}"
     return {
-        "slug": group.suggested_slug,
-        "title": group.display_title,
-        "category": group.category_label,
+        "slug": slug,
+        "title": offer.title,
+        "category": cat_label,
         "route_type": route_type,
-        "sell_price": group.suggested_sell_price,
-        "currency": group.currency,
+        "sell_price": "",
+        "currency": currency,
         "original_price": "",
-        "url": best.url if route_type == "cps" else "",
-        "cover": best.cover if best.cover.lower().startswith(("http://", "https://", "/static/")) else "",
-        "summary": summary_text,
-        "tags": ", ".join(clean_tags),
-        "content": "\n\n".join(detail_parts),
-        "enabled": route_type == "cps" and bool(best.url),
+        "url": offer.url if route_type == "cps" else "",
+        "cover": offer.cover if offer.cover.lower().startswith(("http://", "https://", "/static/")) else "",
+        "summary": (offer.summary or "")[:160],
+        "tags": ", ".join(t for t in (deliv_label, cat_label) if t),
+        "content": offer.detail_markdown.strip() or (f"### 商品说明\n\n{offer.summary or offer.title}"),
+        "enabled": route_type == "cps" and bool(offer.url),
         "cost_note": cost_note,
     }
 
@@ -300,170 +260,56 @@ def create_workbench_app(
             "cfg": cfg,
         }
 
-    def _load_active_offers_pool(*, only_enabled_sources: bool, enabled_sources: list[str], source_id: str = "") -> list[SupplyOffer]:
-        if hasattr(active_supply, "list_active_offers_light"):
-            pool = active_supply.list_active_offers_light(limit=20000)
-        else:
-            pool = active_supply.query_offers(page_size=200)["items"]
-        if source_id:
-            return [o for o in pool if o.source_id == source_id]
-        if only_enabled_sources and enabled_sources:
-            enabled_set = set(enabled_sources)
-            return [o for o in pool if o.source_id in enabled_set]
-        return pool
-
-    def _collect_listed_lookup(listings: list[Mapping[str, Any]]) -> dict[str, list[str]]:
-        lookup: dict[str, list[str]] = {}
-        for entry in listings:
-            s = str(entry.get("slug") or "").strip()
-            if s:
-                lookup.setdefault(s, []).append(s)
-                for src, eid in normalize_upstream_keys(entry.get("upstream")):
-                    lookup.setdefault(f"{src}:{eid}", []).append(s)
-        if active_items is not None:
-            try:
-                for it in active_items.list_all_items(only_managed=True, limit=500):
-                    if it.enabled:
-                        lookup.setdefault(it.slug, []).append(it.slug)
-            except Exception:
-                pass
-        return lookup
-
     @app.get("/", response_class=HTMLResponse)
     async def offers_page(
         request: Request,
         q: str = "",
         source_id: str = "",
         category: str = "",
-        route: str = "",
-        currency: str = "",
         in_stock: str = "",
-        scope: str = "enabled",
-        view: str = "clean",
-        sort: str = "",
+        sort: str = "newest",
         page: int = 1,
     ) -> HTMLResponse:
         ctx = _ctx_base("offers")
-        view_mode = "raw" if view.strip().lower() == "raw" else "clean"
-        scope_mode = "all" if scope.strip().lower() == "all" else "enabled"
         only_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
         error_msg = ""
+        res = {"items": [], "total": 0, "page": 1, "page_size": 30, "total_pages": 1}
         source_options: list[str] = list(ctx["cfg"]["enabled_sources"])
 
         try:
+            res = active_supply.query_offers(
+                q=q.strip() or None,
+                source_id=source_id.strip() or None,
+                category=category.strip() or None,
+                in_stock_only=only_stock,
+                sort=sort.strip() or "newest",
+                page=page,
+                page_size=30,
+            )
             statuses = active_supply.list_source_statuses()
             for rec in statuses:
                 if rec.source_id not in source_options:
                     source_options.append(rec.source_id)
-        except Exception as exc:
-            error_msg = str(exc)
-
-        if view_mode == "raw":
-            raw_sort = sort.strip() or "price_asc"
-            res = {"items": [], "total": 0, "page": 1, "page_size": 30, "total_pages": 1}
-            try:
-                res = active_supply.query_offers(
-                    q=q.strip() or None,
-                    source_id=source_id.strip() or None,
-                    category=category.strip() or None,
-                    in_stock_only=only_stock,
-                    sort=raw_sort,
-                    page=page,
-                    page_size=30,
-                )
-            except (SupplyStoreError, Exception) as exc:
-                error_msg = str(exc)
-
-            rows = [
-                {
-                    "offer": offer,
-                    "cat_label": CATEGORY_LABELS.get(offer.category, offer.category),
-                    "snippet": build_listing_snippet(offer),
-                }
-                for offer in res["items"]
-            ]
-            ctx.update({
-                "page_title": "原始全量供货报价",
-                "view_mode": "raw",
-                "scope_mode": scope_mode,
-                "q": q.strip(),
-                "source_id": source_id.strip(),
-                "category": category.strip(),
-                "route": route.strip(),
-                "currency": currency.strip().upper(),
-                "in_stock_only": only_stock,
-                "sort": raw_sort,
-                "rows": rows,
-                "result": res,
-                "selection": None,
-                "group_cards": [],
-                "source_options": source_options,
-                "error_msg": error_msg,
-            })
-            return templates.TemplateResponse(request=request, name="offers.html", context=ctx)
-
-        # 默认「清洗聚合选品视图」：折叠 API 碎片/接码矩阵/缺货诱饵，合并多源同款，直接给出可上架决策卡
-        clean_sort = sort.strip() or "popular"
-        selection: dict[str, Any] = {
-            "groups": [],
-            "total_raw": 0,
-            "total_clean": 0,
-            "total_groups": 0,
-            "filtered_breakdown": {},
-            "category_counts": [],
-            "route_counts": {},
-            "currency_options": [],
-            "page": 1,
-            "page_size": 24,
-            "total_pages": 1,
-        }
-        try:
-            pool = _load_active_offers_pool(
-                only_enabled_sources=(scope_mode == "enabled"),
-                enabled_sources=ctx["cfg"]["enabled_sources"],
-                source_id=source_id.strip(),
-            )
-            listed_lookup = _collect_listed_lookup(ctx["cfg"]["shop_listings"])
-            selection = build_operator_selection_view(
-                pool,
-                category=category.strip(),
-                route_filter=route.strip(),
-                currency=currency.strip(),
-                q=q.strip(),
-                include_noise=False,
-                cps_sources=ctx["cfg"]["cps_sources"],
-                listed_titles_or_slugs=listed_lookup,
-                sort=clean_sort,
-                page=page,
-                page_size=24,
-            )
         except (SupplyStoreError, Exception) as exc:
             error_msg = str(exc)
 
-        group_cards = [
+        rows = [
             {
-                "group": g,
-                "prefill": _build_group_prefill(g),
-                "best_snippet": build_listing_snippet(g.best_offer.offer),
-                "candidate_snippets": [build_listing_snippet(c.offer) for c in g.candidates],
+                "offer": offer,
+                "cat_label": CATEGORY_LABELS.get(offer.category, offer.category),
+                "prefill": _build_offer_prefill(offer),
             }
-            for g in selection["groups"]
+            for offer in res["items"]
         ]
         ctx.update({
-            "page_title": "清洗聚合选品台",
-            "view_mode": "clean",
-            "scope_mode": scope_mode,
+            "page_title": "上游原始报价",
             "q": q.strip(),
             "source_id": source_id.strip(),
             "category": category.strip(),
-            "route": route.strip(),
-            "currency": currency.strip().upper(),
             "in_stock_only": only_stock,
-            "sort": clean_sort,
-            "rows": [],
-            "result": {"total": selection["total_groups"], "page": selection["page"], "total_pages": selection["total_pages"]},
-            "selection": selection,
-            "group_cards": group_cards,
+            "sort": sort.strip() or "newest",
+            "rows": rows,
+            "result": res,
             "source_options": source_options,
             "error_msg": error_msg,
         })
@@ -570,6 +416,7 @@ def create_workbench_app(
         ctx = _ctx_base("stats")
         enabled_set = set(ctx["cfg"]["enabled_sources"])
         source_statuses = []
+        recent_runs = []
         supply_stats: dict[str, Any] = {}
         error_msg = ""
         try:
@@ -580,6 +427,8 @@ def create_workbench_app(
                 else all_statuses
             )
             supply_stats = active_supply.get_offer_stats()
+            if hasattr(active_supply, "list_recent_runs"):
+                recent_runs = active_supply.list_recent_runs(limit=12)
         except Exception as exc:
             error_msg = str(exc)
 
@@ -595,9 +444,10 @@ def create_workbench_app(
             telemetry_summary = active_telemetry.get_summary(days=days)
 
         ctx.update({
-            "page_title": "源头健康与转化统计",
+            "page_title": "源头健康与复盘监控",
             "days": days,
             "source_statuses": source_statuses,
+            "recent_runs": recent_runs,
             "supply_stats": supply_stats,
             "telemetry": telemetry_summary,
             "error_msg": error_msg,
@@ -715,51 +565,6 @@ def create_workbench_app(
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
         return JSONResponse({"ok": True, "deactivated": count, "message": f"已下线 {count} 条旧预览商品，前台仅展示你的自建与精选商品"})
-
-    @app.post("/api/ai-cluster")
-    async def run_ai_cluster(request: Request) -> JSONResponse:
-        try:
-            payload = await request.json()
-        except Exception:
-            payload = {}
-        q = str((payload or {}).get("q") or "").strip().lower()
-        cat = str((payload or {}).get("category") or "").strip()
-        cfg = _safe_settings_snapshot(_resolve_settings_obj(settings_module))
-        try:
-            pool = _load_active_offers_pool(
-                only_enabled_sources=True,
-                enabled_sources=cfg["enabled_sources"],
-            )
-        except Exception as exc:
-            return JSONResponse({"ok": False, "error": f"读取货源失败: {exc}"}, status_code=500)
-
-        filtered = []
-        for o in pool:
-            if cat and o.category != cat and CATEGORY_LABELS.get(o.category, "") != cat:
-                continue
-            if q and not all(tok in f"{o.title} {o.summary} {o.source_id}".lower() for tok in q.split()):
-                continue
-            filtered.append(o)
-
-        proposals, trace = cluster_offers_with_ai(filtered, max_candidates=60)
-        if not proposals:
-            err = (trace or {}).get("error") or "未调用成功，请检查是否已配置可用大模型 API 密钥"
-            return JSONResponse({"ok": False, "error": str(err)}, status_code=400)
-        return JSONResponse({
-            "ok": True,
-            "proposals": [
-                {
-                    "suggested_slug": p.suggested_slug,
-                    "title": p.title,
-                    "category": CATEGORY_LABELS.get(p.category, p.category),
-                    "currency": p.currency,
-                    "min_cost": p.min_cost,
-                    "matched_keys": p.matched_keys,
-                    "buyer_notes": p.buyer_notes,
-                }
-                for p in proposals
-            ],
-        })
 
     @app.post("/api/refresh")
     async def trigger_refresh() -> JSONResponse:

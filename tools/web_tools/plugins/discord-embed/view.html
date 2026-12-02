@@ -135,18 +135,18 @@
     fieldsContainer.innerHTML = "";
     fields.forEach((f, idx) => {
       const row = document.createElement("div");
-      row.style.cssText = "display:grid;grid-template-columns:1fr 1.4fr auto auto;gap:6px;align-items:center;";
+      row.style.cssText = "display:grid;grid-template-columns:minmax(80px,1fr) minmax(110px,1.7fr) auto auto;gap:6px;align-items:center;";
 
       const nameIn = document.createElement("input");
       nameIn.className = "input-text";
-      nameIn.style.height = "32px";
+      nameIn.style.cssText = "height:32px;min-width:0;padding:0 8px;font-size:13px;";
       nameIn.placeholder = window.WT.t("字段名", "Field name");
       nameIn.value = f.name;
       nameIn.addEventListener("input", () => { f.name = nameIn.value; renderAll(); });
 
       const valIn = document.createElement("input");
       valIn.className = "input-text";
-      valIn.style.height = "32px";
+      valIn.style.cssText = "height:32px;min-width:0;padding:0 8px;font-size:13px;";
       valIn.placeholder = window.WT.t("字段值", "Field value");
       valIn.value = f.value;
       valIn.addEventListener("input", () => { f.value = valIn.value; renderAll(); });

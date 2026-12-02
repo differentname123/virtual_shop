@@ -17,7 +17,14 @@
     ></textarea>
   </div>
 
-  <div id="jwt-segs" class="wt-jwt-segs" style="display:none;"></div>
+  <div id="jwt-segs-wrap" style="display:none;flex-direction:column;gap:4px;">
+    <div style="font-size:11px;display:flex;gap:12px;flex-wrap:wrap;">
+      <span class="wt-jwt-h">● Header</span>
+      <span class="wt-jwt-p">● Payload</span>
+      <span class="wt-jwt-s">● Signature</span>
+    </div>
+    <div id="jwt-segs" class="wt-jwt-segs"></div>
+  </div>
 
   <div class="card-head">
     <div class="btn-row">
@@ -54,6 +61,7 @@
 <script>
 (function () {
   const inEl = document.getElementById("jwt-in");
+  const segsWrapEl = document.getElementById("jwt-segs-wrap");
   const segsEl = document.getElementById("jwt-segs");
   const headerEl = document.getElementById("jwt-header");
   const payloadEl = document.getElementById("jwt-payload");
@@ -96,7 +104,7 @@
 
   function renderColoredSegments(parts) {
     segsEl.innerHTML = "";
-    if (!parts.length) { segsEl.style.display = "none"; return; }
+    if (!parts.length) { segsWrapEl.style.display = "none"; return; }
     const cls = ["wt-jwt-h", "wt-jwt-p", "wt-jwt-s"];
     parts.forEach((seg, idx) => {
       if (idx > 0) segsEl.appendChild(document.createTextNode("."));
@@ -105,7 +113,7 @@
       span.textContent = seg;
       segsEl.appendChild(span);
     });
-    segsEl.style.display = "block";
+    segsWrapEl.style.display = "flex";
   }
 
   function renderClaims(pld) {
@@ -131,7 +139,8 @@
       btn.type = "button";
       btn.className = "btn btn-ghost btn-sm";
       btn.textContent = window.WT.t("复制", "Copy");
-      btn.addEventListener("click", () => window.WT.copyText(String(v), btn));
+      const rawCopyVal = typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
+      btn.addEventListener("click", () => window.WT.copyText(rawCopyVal, btn));
       row.append(lbl, valSpan, btn);
       claimsListEl.appendChild(row);
     });

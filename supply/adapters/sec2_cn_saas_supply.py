@@ -6,9 +6,7 @@ import re
 from typing import Any
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
-
-from supply.base import BaseSourceAdapter, clean_text, parse_price_and_currency, stable_id, utc_now_iso
+from supply.base import BaseSourceAdapter, clean_text, parse_html_soup, parse_price_and_currency, stable_id, utc_now_iso
 from supply.http_client import HttpResponse
 from supply.protocols.diagnostic import CredentialOrProbeAdapter
 from supply.registry import AdapterRegistry
@@ -20,7 +18,7 @@ _SECTION_NAME = "国内 SaaS 寄售 / 供销广场 & 企业级数字权益 API �
 
 def _parse_qianxiquan_categories(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
     """抽取千禧券官网公开展示的数字权益品类（不含需登录后才可见的拿货折扣价）。"""
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = parse_html_soup(resp.text)
     offers: list[SupplyOffer] = []
     seen: set[str] = set()
     for el in soup.select("a, .item, .card, li"):

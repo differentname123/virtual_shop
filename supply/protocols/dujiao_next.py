@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Callable, Optional
 from urllib.parse import urljoin
 
@@ -17,8 +16,6 @@ from supply.base import (
 )
 from supply.http_client import SupplyHttpClient
 from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
-
-_WARRANTY_RE = re.compile(r"(质保[^\n，,。；;]{1,24})")
 
 
 def _pick_i18n(val: Any) -> str:
@@ -192,8 +189,8 @@ class DujiaoNextAdapter(BaseSourceAdapter):
             content_html = _pick_i18n(item.get("content"))
             content_md = html_to_markdown(content_html, base_url=self.base_url)
 
-            m_war = _WARRANTY_RE.search(f"{title} {content_md}")
-            warranty = clean_text(m_war.group(1), max_len=40) if m_war else ("30天质保" if "30天" in title else "")
+            # Dujiao-Next 公开 JSON 无独立的质保字段，不从正文中用正则乱切截断文案，保持如实留空
+            warranty = ""
 
             sections: list[str] = []
             if desc_short:

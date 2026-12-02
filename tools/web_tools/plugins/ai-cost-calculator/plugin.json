@@ -2,42 +2,120 @@
   "slug": "ai-cost-calculator",
   "title": "AI 费用对比计算器",
   "title_en": "AI Plan vs API Calculator",
-  "summary": "对比包月会员与按量 API 的实际月花费，算出你的盈亏平衡点",
-  "summary_en": "Compare flat AI subscriptions against multi-turn pay-as-you-go API costs.",
+  "summary": "对比包月会员与按量 API 的实际月花费与盈亏平衡点",
+  "summary_en": "Compare flat AI subscriptions vs. pay-as-you-go API costs.",
   "category": "AI 选型",
   "category_en": "AI Selection",
   "icon": "🧮",
   "group": "AI 与社群工具",
   "group_en": "AI & Community",
-  "related_slugs": ["llm-vram", "ai-text-cleaner", "ai-proxy-rules"],
-  "tags": ["比价", "Token成本", "防买贵"],
-  "tags_en": ["Pricing", "Break-Even", "Tokens"],
+  "related_slugs": [
+    "llm-vram",
+    "ai-proxy-rules",
+    "2fa-totp"
+  ],
+  "tags": [
+    "比价",
+    "Token成本",
+    "防买贵"
+  ],
+  "tags_en": [
+    "Pricing",
+    "Break-Even",
+    "Tokens"
+  ],
   "compliance_zone": "isolated_grey",
   "default_enabled": true,
   "order": 51,
-  "badge": "省钱必算",
-  "badge_en": "Cost Compare",
   "seo": {
-    "title": "ChatGPT Plus / Claude 包月 vs API 按量费用计算器",
-    "title_en": "ChatGPT Plus / Claude Pro vs. API Cost Calculator",
-    "description": "输入每日提问次数、单次字数与对话轮数，真实核算多轮上下文叠加后的 API 月度费用与 $20 包月会员对比。",
-    "description_en": "Calculate whether a $20/month AI subscription or pay-as-you-go API is cheaper based on your daily messages and multi-turn length.",
-    "keywords": ["chatgpt plus vs api calculator", "ai 会员还是api", "大模型费用计算", "api 成本对比"],
+    "title": "ChatGPT / Claude 包月会员 vs 按量 API 费用计算器",
+    "title_en": "ChatGPT / Claude Flat Plan vs. API Cost Calculator",
+    "description": "输入每日会话次数、单次字数与追问轮数，精确核算多轮上下文重发后的 API 月费与包月会员对比，算出盈亏平衡点。",
+    "description_en": "Compare a flat AI subscription against multi-turn pay-as-you-go API token costs and find your daily break-even point.",
+    "keywords": [
+      "ai 会员还是 api",
+      "chatgpt plus 划算吗",
+      "claude pro 还是 api",
+      "大模型 api 费用计算器",
+      "token 价格计算",
+      "deepseek api 成本估算",
+      "多轮对话 token 消耗",
+      "ai 月费对比",
+      "api 盈亏平衡点"
+    ],
+    "keywords_en": [
+      "chatgpt plus vs api calculator",
+      "claude pro vs api cost",
+      "llm api pricing calculator",
+      "ai token cost estimator",
+      "multi turn api token calculator",
+      "deepseek api cost calculator",
+      "gpt 4o token pricing",
+      "ai subscription break even calculator"
+    ],
     "faq": [
       {
         "q": "为什么多轮对话时 API 费用比想象中贵很多？",
         "q_en": "Why does multi-turn chat cost more via pay-as-you-go API?",
         "a": "因为第 k 轮提问时，模型接口需要把前面 k-1 轮的全部历史问答作为 Input Token 重新发送计费（总输入开销近似按轮数 N×(N+1)/2 增长）。重度长对话往往包月更划算，而轻量零碎问答 API 便宜得多。",
         "a_en": "On each turn k of a chat, the API re-sends all k-1 previous messages as input tokens, growing input volume quadratically as N×(N+1)/2."
+      },
+      {
+        "q": "多少用量适合按量 API，多少用量建议直接包月？",
+        "q_en": "When is pay-as-you-go API cheaper than a flat monthly subscription?",
+        "a": "如果每天只问几次短问题、单次追问轮数少于 4 轮，按量 API 每月通常只需几美元；若每天高频写代码或分析长文档、单次对话动辄 8~15 轮，包月封顶更省心且不怕超支。",
+        "a_en": "For light, short Q&A sessions (a few times a day with under 4 turns), API billing often costs only a few dollars per month. Heavy multi-turn coding or document sessions favor a flat monthly plan."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "典型评估场景",
+        "heading_en": "Decision Scenarios",
+        "points": [
+          "个人办公或写代码纠结买 $20 包月会员，还是充值按量 API 配合开源客户端（如 Cherry Studio / ChatBox / Cursor）。",
+          "团队或重度写作者预估每天 20+ 轮长上下文追问在 GPT-4o、Claude Sonnet/Opus 或 DeepSeek V3 下的月账单。",
+          "自定义企业折扣/中转倍率和单月订阅单价，快速找出按量付费转包月的每天对话临界点。"
+        ],
+        "points_en": [
+          "Decide between a $20/mo flat subscription (ChatGPT Plus / Claude Pro) and pay-as-you-go API keys in BYOK clients.",
+          "Estimate monthly API bills for long multi-turn coding or research threads across GPT-4o, Claude Sonnet/Opus, or DeepSeek V3.",
+          "Model custom subscription prices, API multipliers, and daily session break-even thresholds."
+        ]
+      },
+      {
+        "heading": "内置模型与计算口径",
+        "heading_en": "Built-in Models & Formula",
+        "points": [
+          "内置 5 档参考定价：GPT-4o ($2.5/$10)、Claude Sonnet ($3/$15)、Gemini 2.5 Pro ($1.25/$10)、Claude Opus ($15/$75)、DeepSeek V3 ($0.27/$1.10)，并支持任意自定义单价。",
+          "折叠微调区可调整单次问答字数、每月天数、语种换算系数（纯中文 ~0.75、中英混排 ~0.50、纯英文 ~0.28 tokens/char）与 API 倍率。",
+          "多轮历史重发按等差叠加公式计算：输入总量含前 k-1 轮所有问答重传，真实还原无 Prompt Caching 时的上下文膨胀。"
+        ],
+        "points_en": [
+          "Includes GPT-4o ($2.5/$10), Claude Sonnet ($3/$15), Gemini 2.5 Pro ($1.25/$10), Claude Opus ($15/$75), DeepSeek V3 ($0.27/$1.10), plus Custom pricing.",
+          "Expandable settings let you tune prompt/reply length, active days/month, language density (0.28–0.75 tok/char), plan cost, and API multiplier.",
+          "Accurately models quadratic context growth when full conversation history is resent on every turn."
+        ]
+      },
+      {
+        "heading": "常见省钱误区提醒",
+        "heading_en": "Cost Estimation Tips",
+        "points": [
+          "开启“重度研报”或 10 轮以上长代码排错时，建议适时开新对话清空旧历史，否则按量 API 费用会呈平方级上涨。",
+          "实际使用支持 Prompt Caching 的客户端时，重复前缀输入费可能低至官网原价的 10%~25%，可在「API 折扣倍率」中下调对比。"
+        ],
+        "points_en": [
+          "Starting a fresh thread once a topic finishes prevents quadratic history token inflation on pay-as-you-go APIs.",
+          "If your client or provider applies Prompt Caching discounts on repeated context, reduce the API Price Multiplier in the expandable drawer."
+        ]
       }
     ]
   },
   "bridge": {
-    "title": "算清楚了哪档最划算？立刻查看对应严选渠道",
+    "title": "算清楚了哪档最划算？查看透明比价 AI 会员方案",
     "title_en": "Found Your Best-Value Tier?",
-    "description": "按实际使用频次挑选透明口径的 AI 独享会员、合租车位或低倍率 API 方案。",
-    "description_en": "Browse transparent AI subscriptions and API plans matched to your exact monthly budget.",
-    "cta_label": "查看推荐 AI 方案",
+    "description": "对比 ChatGPT Plus / Claude Pro / Gemini 等现货包月与代充方案。",
+    "description_en": "Browse verified ChatGPT Plus, Claude Pro, and Gemini subscription options.",
+    "cta_label": "查看 AI 订阅方案",
     "cta_label_en": "Browse AI Plans",
     "category_hint": "AI 订阅"
   }

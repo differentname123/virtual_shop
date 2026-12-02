@@ -2,33 +2,109 @@
   "slug": "uuid-generator",
   "title": "UUID v4 / v7 批量生成",
   "title_en": "UUID v4 / v7 Generator",
-  "summary": "批量生成 RFC 4122 UUID v4 与时间有序 UUID v7，支持去横线与大小写切换",
-  "summary_en": "Batch generate RFC 4122 v4 and RFC 9562 v7 UUIDs with hyphen and case toggles.",
+  "summary": "批量生成 RFC 4122 v4 与时间递增 v7，支持去横线与大小写",
+  "summary_en": "Batch generate RFC 4122 v4 and time-ordered v7 UUIDs.",
   "category": "开发编码",
   "category_en": "Dev Tools",
   "icon": "🆔",
   "group": "开发与编码",
   "group_en": "Dev & Encoding",
-  "related_slugs": ["password-generator", "json-formatter", "hash-text"],
-  "tags": ["UUID", "GUID", "批量生成"],
-  "tags_en": ["UUID", "GUID", "Batch"],
+  "related_slugs": [
+    "password-generator",
+    "json-formatter",
+    "hash-text"
+  ],
+  "tags": [
+    "UUID",
+    "GUID",
+    "批量生成"
+  ],
+  "tags_en": [
+    "UUID",
+    "GUID",
+    "Batch"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 23,
-  "badge": "v4 / v7",
-  "badge_en": "v4 & v7",
   "seo": {
-    "title": "UUID v4 / v7 在线批量生成器（支持去横线与大写）",
-    "title_en": "Bulk UUID v4 & v7 Generator Online (Hyphen & Case Options)",
-    "description": "一键生成 1 到 50 个标准 RFC 4122 UUID v4 或时间递增有序 UUID v7，支持去掉横线与切换大写。",
-    "description_en": "Generate batches of standard RFC 4122 v4 or time-ordered RFC 9562 v7 UUIDs online.",
-    "keywords": ["uuid generator", "uuid v4", "uuid v7", "guid 生成器", "批量生成 uuid"],
+    "title": "UUID v4 / v7 在线批量生成器（去横线 / 大小写）",
+    "title_en": "Bulk UUID v4 & v7 Generator Online",
+    "description": "一键生成 1 到 50 个标准 RFC 4122 UUID v4 或时间递增有序 UUID v7，支持去掉横线与切换大小写。",
+    "description_en": "Generate batches of standard RFC 4122 v4 or time-ordered RFC 9562 v7 UUIDs with hyphen and uppercase toggles.",
+    "keywords": [
+      "uuid 在线生成",
+      "uuid v4 生成器",
+      "uuid v7 批量生成",
+      "guid 生成器",
+      "uuid 去横线 32位",
+      "uuid 大写转换",
+      "rfc 9562 uuid v7",
+      "数据库主键 uuid",
+      "批量生成 guid"
+    ],
+    "keywords_en": [
+      "uuid generator online",
+      "uuid v4 generator",
+      "uuid v7 generator",
+      "bulk guid generator",
+      "32 char uuid without hyphens",
+      "uppercase uuid generator",
+      "rfc 9562 time ordered uuid",
+      "database primary key uuid"
+    ],
     "faq": [
       {
         "q": "UUID v4 与 UUID v7 有什么区别？开发数据库主键选哪个？",
         "q_en": "What is the difference between UUID v4 and UUID v7?",
         "a": "UUID v4 完全随机，作为数据库 B-Tree 主键容易产生页分裂；UUID v7（RFC 9562）前 48 位写入毫秒时间戳，既保持全球唯一性又按创建时间自然递增，写入索引性能更好。",
         "a_en": "UUID v4 is completely random, whereas UUID v7 (RFC 9562) prefixes a 48-bit millisecond timestamp so records sort chronologically and insert faster into B-Tree indexes."
+      },
+      {
+        "q": "什么时候需要勾选“去横线”或“大写”？",
+        "q_en": "When should I strip hyphens or use uppercase UUIDs?",
+        "a": "存储到 CHAR(32)、拼接 URL 路径或兼容部分要求 32 位纯十六进制串的系统时可勾选去横线；Windows 注册表/C# GUID 习惯使用大写格式。",
+        "a_en": "Strip hyphens for compact CHAR(32) fields or URL slugs; toggle uppercase for legacy Windows/GUID conventions."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "后端初始化配置密钥、Mock 测试数据主键、或前端临时生成单条/最多 50 条随机 UUID v4 或时间递增 UUID v7。",
+          "需要直接粘贴进 Java/Oracle/旧版数据库或文件命名时，一键勾选「去横线 -」变成 32 位连续字符与「大写」。"
+        ],
+        "points_en": [
+          "Generate 1 to 50 cryptographically random UUID v4 or time-ordered UUID v7 identifiers for database fixtures, API keys, and test payloads.",
+          "Toggle Hyphen removal (32-char compact format) or Uppercase in place without regenerating existing IDs."
+        ]
+      },
+      {
+        "heading": "支持版本与技术规范",
+        "heading_en": "Supported Versions & Specs",
+        "points": [
+          "支持 RFC 4122 UUID v4（加密级真随机）与 RFC 9562 UUID v7（48 位毫秒时间戳前导 + 12 位单调递增序列 + 版本/变体位）。",
+          "生成数量支持 1~50 条批量输出；切换格式开关时保留当前已经生成的那批 ID 只改格式，不乱跳刷新。",
+          "即使在未开 HTTPS 的内网环境（浏览器无 `crypto.randomUUID()`）也会自动退回 `crypto.getRandomValues` 安全生成。"
+        ],
+        "points_en": [
+          "Implements RFC 4122 UUID v4 and RFC 9562 UUID v7 (48-bit Unix ms prefix + 12-bit sub-ms sequence counter for monotonic sorting).",
+          "Supports 1–50 items per batch; formatting toggles restyle the current list instead of replacing generated IDs.",
+          "Safely falls back to `crypto.getRandomValues` when `crypto.randomUUID()` is unavailable on plain HTTP."
+        ]
+      },
+      {
+        "heading": "v4 vs v7 选型避坑",
+        "heading_en": "Choosing v4 vs v7",
+        "points": [
+          "若作为 MySQL / PostgreSQL 聚簇索引或 B+Tree 主键，强烈推荐 UUID v7，按生成时间自然递增可显著减少索引页分裂。",
+          "若用于对外暴露且绝对不能被反推出创建时间的邀请码或令牌，请选全随机的 UUID v4。"
+        ],
+        "points_en": [
+          "Database B-Tree primary keys: prefer UUID v7 so inserts stay roughly chronological instead of fragmenting index pages.",
+          "Unguessable public tokens: choose UUID v4 because UUID v7 reveals creation millisecond timestamps in its leading 48 bits."
+        ]
       }
     ]
   }

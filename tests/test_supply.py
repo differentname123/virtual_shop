@@ -44,9 +44,8 @@ from supply.protocols.acg_faka import AcgFakaAdapter, infer_acg_category
 from supply.protocols.dujiao_next import DujiaoNextAdapter
 from supply.protocols.html_catalog import extract_generic_pricing_cards
 from supply.protocols.shopify import ShopifyProductsAdapter
-from supply.quality_filter import filter_competitive_offers
 from supply.registry import set_source_enabled
-from supply.runner import run_ingestion
+from supply.runner import generate_markdown_report, run_ingestion
 from supply.schema import FetchStatus, RunSummary, SourceFetchResult, SourceMeta, SourceStatusRecord, SupplyOffer
 
 
@@ -116,8 +115,24 @@ class _FakeSupplyStore:
     def save_source_status(self, record: SourceStatusRecord) -> None:
         self.sources[record.source_id] = record
 
+    def list_source_statuses(self) -> list[SourceStatusRecord]:
+        return list(self.sources.values())
+
     def save_run_summary(self, summary: RunSummary) -> None:
         self.runs.append(summary)
+
+    def list_recent_runs(self, *, limit: int = 20) -> list[RunSummary]:
+        return list(reversed(self.runs))[:limit]
+
+    def get_offer_stats(self) -> dict[str, Any]:
+        active = [doc for doc in self.offers.values() if doc.get("active")]
+        return {
+            "total_active": len(active),
+            "total_all": len(self.offers),
+            "by_source": [],
+            "by_category": [],
+            "by_zone": [],
+        }
 
 
 def test_schema_validation_and_price_parser() -> None:
@@ -502,22 +517,8 @@ def test_supply_layer_import_boundaries() -> None:
                 assert node.module.split(".")[0] not in forbidden_roots, f"{py_file} imports {node.module}"
 
 
-def test_quality_filter_and_unlocked_adapters_offline() -> None:
+def test_unlocked_adapters_offline() -> None:
     now = "2026-12-02T00:00:00+00:00"
-    raw = [
-        SupplyOffer(source_id="test", external_id="1", title="ChatGPT Plus 30天代充", price=55.0, currency="CNY", fetched_at=now),
-        SupplyOffer(source_id="test", external_id="2", title="{{product.Name}}", price=2.0, currency="CNY", fetched_at=now),
-        SupplyOffer(source_id="test", external_id="3", title="免费领取腾讯会员教程", price=0.01, currency="CNY", fetched_at=now),
-        SupplyOffer(source_id="test", external_id="4", title="可口可乐 330ml 整箱", price=39.9, currency="CNY", fetched_at=now),
-        SupplyOffer(source_id="test", external_id="5", title="瑞幸咖啡生椰拿铁券", price=9.9, currency="CNY", fetched_at=now),
-        SupplyOffer(source_id="test", external_id="6", title="Amazon.de Germany", price=5.0, currency="EUR", fetched_at=now),
-        SupplyOffer(source_id="test", external_id="7", title="无价测试", price=None, fetched_at=now),
-        SupplyOffer(source_id="test", external_id="8", title="Steam Gift Card US", price=10.0, currency="USD", fetched_at=now),
-    ]
-    kept, dropped = filter_competitive_offers(raw)
-    assert [o.external_id for o in kept] == ["1", "8"]
-    assert dropped == 6
-
     # 测试解锁后的新适配器（nf_video 分->元折算、goingbus、airalo、eldorado、bwh、gogetssl）
     nf_res = NfVideoAdapter().fetch(
         _StubHttpClient({
@@ -717,7 +718,9 @@ def test_batch1_uniform_normalization_new_adapters_and_auto_providers() -> None:
     assert dj_res.status == FetchStatus.OK and dj_res.offers[0].price == 109.0
     assert dj_res.offers[0].delivery_mode == "auto_card"
     assert dj_res.offers[0].stock_count == 5
-    assert "30天" in dj_res.offers[0].warranty
+    # Dujiao-Next 无独立质保字段，不从正文中用正则乱切，原文完整保留于 detail_markdown
+    assert dj_res.offers[0].warranty == ""
+    assert "只质保30天订阅" in dj_res.offers[0].detail_markdown
 
     # 3. CatCardAdapter + AppPriceLensAdapter
     cat_res = CatCardAdapter().fetch(
@@ -862,3 +865,252 @@ def test_batch1_uniform_normalization_new_adapters_and_auto_providers() -> None:
     manual_dp = ManualGuideDeliveryProvider(candidates=[{"key": "cccrad:1", "currency": "CNY", "price": 109.0, "available": True, "url": "https://cc.example"}])
     m_res = manual_dp.deliver(DeliveryRequest(slug="gpt"), dry_run=False)
     assert m_res.ok is True and m_res.mode == "manual_guide" and "cccrad:1" in m_res.delivered_items[0]
+
+
+def test_adapter_ground_truth_fixes_acg_catcard_aiapi() -> None:
+    # 1. ACG-Faka 详情页校验：修复列表页旧价格(13 vs 26)、"即将售罄"误判无货、"可预定"误判无货以及 9999 说明占位价
+    acg = AcgFakaAdapter(
+        SourceMeta(
+            source_id="zhanghao66",
+            display_name="张号66",
+            section=1,
+            section_name="S1",
+            homepage="https://zh.example",
+        ),
+        base_url="https://zh.example",
+    )
+    stub = _StubHttpClient({
+        "https://zh.example/user/api/index/data": HttpResponse(
+            url="https://zh.example/user/api/index/data",
+            status_code=200,
+            text=json.dumps({"data": [{"id": 13, "name": "谷歌"}]}),
+        ),
+        "https://zh.example/user/api/index/commodity?category_id=13": HttpResponse(
+            url="https://zh.example/user/api/index/commodity?category_id=13",
+            status_code=200,
+            text=json.dumps({
+                "data": [
+                    {"id": 16, "name": "Gemini Pro 成品号", "price": 13, "stock": "已售罄", "stock_state": 0, "delivery_way": 0, "reservation_enabled": True},
+                    {"id": 488, "name": "Gemini Ultra 成品号", "price": 200, "stock": "即将售罄", "stock_state": 0, "delivery_way": 0},
+                    {"id": 152, "name": "GPT GO 官充", "price": 34, "stock": "已售罄", "stock_state": 0, "delivery_way": 0},
+                ]
+            }),
+        ),
+        "https://zh.example/user/api/index/commodityDetail?commodityId=16": HttpResponse(
+            url="https://zh.example/user/api/index/commodityDetail?commodityId=16",
+            status_code=200,
+            text=json.dumps({
+                "data": {
+                    "id": 16,
+                    "price": "26.00",
+                    "stock": "已售罄",
+                    "stock_raw": 0,
+                    "stock_state": 0,
+                    "reservation_enabled": True,
+                    "reservation_notice": "可按预约顺序发出",
+                    "share_url": "https://zh.example/item/16",
+                    "config": {"category": {"随机成品质保首登": "26.00", "美国成品质保一个月": "58.00"}},
+                }
+            }),
+        ),
+        "https://zh.example/user/api/index/commodityDetail?commodityId=488": HttpResponse(
+            url="https://zh.example/user/api/index/commodityDetail?commodityId=488",
+            status_code=200,
+            text=json.dumps({
+                "data": {
+                    "id": 488,
+                    "price": "230.00",
+                    "stock": "即将售罄",
+                    "stock_raw": 2,
+                    "stock_state": 1,
+                    "reservation_enabled": False,
+                    "config": {"category": {"5x成品": "230.00", "20x成品": "600.00"}},
+                }
+            }),
+        ),
+        "https://zh.example/user/api/index/commodityDetail?commodityId=152": HttpResponse(
+            url="https://zh.example/user/api/index/commodityDetail?commodityId=152",
+            status_code=200,
+            text=json.dumps({
+                "data": {
+                    "id": 152,
+                    "price": "30.00",
+                    "stock": "已售罄",
+                    "stock_raw": 0,
+                    "stock_state": 0,
+                    "reservation_enabled": False,
+                    "config": {"category": {"卡充": "30.00", "iOS充": "36.00", "说明文字勿拍": "9999.00"}},
+                }
+            }),
+        ),
+    })
+    res = acg.fetch(stub, {})  # type: ignore[arg-type]
+    by_id = {o.external_id: o for o in res.offers}
+
+    o16 = by_id["16"]
+    assert o16.price == 26.0 and o16.price_max == 58.0
+    assert o16.in_stock is True and "可预定" in o16.specs["stock_label"]
+    assert o16.url == "https://zh.example/item/16"
+    assert "随机成品质保首登" in o16.detail_markdown and "可按预约顺序发出" in o16.detail_markdown
+
+    o488 = by_id["488"]
+    assert o488.price == 230.0 and o488.price_max == 600.0
+    assert o488.in_stock is True and o488.stock_count == 2 and o488.specs["stock_label"] == "即将售罄"
+
+    o152 = by_id["152"]
+    assert o152.price == 30.0 and o152.price_max == 36.0  # 剔除 9999 说明占位价
+    assert o152.in_stock is False
+
+    # 2. CatCard spec_group 完整规格区间 & 不猜交付方式
+    cat_res = CatCardAdapter().fetch(
+        _StubHttpClient({
+            "https://catcard.uk/api/products": HttpResponse(
+                url="https://catcard.uk/api/products",
+                status_code=200,
+                text=json.dumps([
+                    {
+                        "id": 62,
+                        "name": "中转站额度",
+                        "price": 1,
+                        "stock": 266,
+                        "warranty_info": "",
+                        "catalog_type": "spec_group",
+                        "spec_group": {
+                            "specs": [
+                                {"product_id": 62, "spec_name": "1刀", "price": 1, "stock": 58, "supply_paused": False},
+                                {"product_id": 74, "spec_name": "1000刀", "price": 1000, "stock": 55, "supply_paused": False},
+                            ]
+                        },
+                    }
+                ]),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    c62 = cat_res.offers[0]
+    assert c62.price == 1.0 and c62.price_max == 1000.0 and c62.delivery_mode == ""
+
+    # 3. AiApiPrice 不凭标题关键词臆测交付方式，且 "未标注" 质保归为空
+    aiapi_res = AiApiPriceAdapter().fetch(
+        _StubHttpClient({
+            "https://aiapiprice.com/api/index.json": HttpResponse(
+                url="https://aiapiprice.com/api/index.json",
+                status_code=200,
+                text=json.dumps({"sku_pages": {"antigravity": {"name": "反重力", "data_url": "https://aiapiprice.com/data/antigravity.json"}}}),
+            ),
+            "https://aiapiprice.com/data/antigravity.json": HttpResponse(
+                url="https://aiapiprice.com/data/antigravity.json",
+                status_code=200,
+                text=json.dumps({"offers": [{"shop": "Demo", "raw": "反重力 24小时自助代过", "price": 5.5, "status": "in", "warranty": "未标注", "url": "https://shop.example/1"}]}),
+            ),
+            "https://aiapiprice.com/api/relays.json": HttpResponse(url="https://aiapiprice.com/api/relays.json", status_code=200, text=json.dumps({"stations": []})),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert aiapi_res.offers[0].delivery_mode == "" and aiapi_res.offers[0].warranty == ""
+
+
+def test_ingestion_monitoring_anomalies_logs_and_comparison_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from supply.registry import AdapterRegistry
+    import core.paths as core_paths
+    import supply.runner as runner_mod
+
+    round_state = {"count": 12}
+
+    class _DynamicAdapter(BaseSourceAdapter):
+        meta = SourceMeta(
+            source_id="dyn_src",
+            display_name="动态波动源",
+            section=1,
+            section_name="S1",
+            homepage="https://dyn.example",
+        )
+
+        def fetch(self, client: Any, config: dict[str, Any]) -> SourceFetchResult:
+            n = round_state["count"]
+            # 包含“咖啡/教程”等词也必须原样保留入库，不做擅自黑名单删除
+            offers = [
+                self.make_offer(external_id=f"item-{i}", title=f"商品 {i} 咖啡教程", price=10.0 + i, currency="CNY")
+                for i in range(n)
+            ]
+            return self.make_result(status=FetchStatus.OK, is_complete_snapshot=True, offers=offers)
+
+    class _BlockedAdapter(BaseSourceAdapter):
+        meta = SourceMeta(
+            source_id="blk_src",
+            display_name="拦截源",
+            section=1,
+            section_name="S1",
+            homepage="https://blk.example",
+        )
+
+        def fetch(self, client: Any, config: dict[str, Any]) -> SourceFetchResult:
+            return self.make_result(
+                status=FetchStatus.CHALLENGE_BLOCKED,
+                http_status=403,
+                blocker_type="waf_403",
+                blocker_detail="Cloudflare challenge",
+            )
+
+    reg = AdapterRegistry()
+    reg.register(_DynamicAdapter())
+    reg.register(_BlockedAdapter())
+    store = _FakeSupplyStore()
+
+    monkeypatch.setattr(core_paths, "DEFAULT_LOG_DIR", tmp_path)
+    monkeypatch.setattr(runner_mod, "DEFAULT_LOG_DIR", tmp_path)
+    monkeypatch.delenv("VIRTUAL_SHOP_LOG_DIR", raising=False)
+    monkeypatch.delenv("WEB_LOG_DIR", raising=False)
+
+    # 第 1 轮：dyn_src 抓到 12 条（未丢弃任何含“咖啡教程”条目），blk_src 403 被记入异常
+    s1, recs1 = run_ingestion(reg, store, workers=1)  # type: ignore[arg-type]
+    r1_map = {r.source_id: r for r in recs1}
+    assert r1_map["dyn_src"].fetched_count == 12
+    assert r1_map["dyn_src"].anomalies == []
+    assert any("403" in a for a in r1_map["blk_src"].anomalies)
+    assert len(s1.anomalies) == 1
+
+    # 第 2 轮：dyn_src 突发跌到 3 条（跌幅 > 50%），应触发数量骤降感知告警并记入日志与对比报告
+    round_state["count"] = 3
+    s2, recs2 = run_ingestion(reg, store, workers=1)  # type: ignore[arg-type]
+    r2_map = {r.source_id: r for r in recs2}
+    assert r2_map["dyn_src"].prev_fetched_count == 12
+    assert r2_map["dyn_src"].delta_count == -9
+    assert any("数量骤降" in a for a in r2_map["dyn_src"].anomalies)
+    assert len(s2.anomalies) == 2
+
+    log_txt = (tmp_path / "supply_sync.log").read_text(encoding="utf-8")
+    assert "dyn_src" in log_txt and "数量骤降" in log_txt and "blk_src" in log_txt
+    jsonl_lines = (tmp_path / "supply_runs.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    assert len(jsonl_lines) == 2
+
+    report_path = tmp_path / "SOURCE_INGESTION_REPORT.md"
+    generate_markdown_report(store, reg, report_path, enabled_sources=["dyn_src", "blk_src"])  # type: ignore[arg-type]
+    md = report_path.read_text(encoding="utf-8")
+    assert "## 二、数据源横向对比总表" in md
+    assert "★ `dyn_src`" in md
+    assert "数量骤降" in md
+    assert "## 三、异常监测与拦截告警详情" in md
+
+
+def test_html_parser_fallback_and_web_port_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    import supply.base as supply_base
+    import run_web
+
+    monkeypatch.setattr(supply_base, "_HTML_PARSER", "html.parser")
+    soup = supply_base.parse_html_soup("<div class='item'><b>GPT Plus</b><span>¥26.0</span></div>")
+    bold = soup.select_one("b")
+    assert bold is not None and bold.get_text() == "GPT Plus"
+    md = supply_base.html_to_markdown("<p>Hello <strong>World</strong></p><ul><li>A</li></ul>")
+    assert "Hello **World**" in md and "- A" in md
+
+    import socket
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    try:
+        busy_port = srv.getsockname()[1]
+        assert run_web._is_port_available("127.0.0.1", busy_port) is False
+    finally:
+        srv.close()
+    assert run_web._is_port_available("127.0.0.1", busy_port) is True

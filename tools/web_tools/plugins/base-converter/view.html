@@ -1,23 +1,25 @@
 <div class="tool-grid-single" data-tool="base-converter">
-  <div class="tool-two-col">
-    <div class="field-group">
+  <div class="field-group">
+    <div class="card-head">
       <label class="field-label" for="bc-input" data-i18n-zh="输入整数（支持 BigInt 超长整数与负号）" data-i18n-en="Input Integer (Arbitrary BigInt)"></label>
-      <input id="bc-input" type="text" class="input-text mono" value="18446744073709551615" data-ph-zh="输入数字或前缀 0x..." data-ph-en="Enter integer...">
+      <button type="button" class="btn btn-ghost btn-sm" id="bc-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
     </div>
-    <div class="field-group">
-      <label class="field-label" for="bc-from" data-i18n-zh="源进制 (2 - 62)" data-i18n-en="Input Base (2 - 62)"></label>
-      <select id="bc-from" class="input-select">
-        <option value="10" selected data-i18n-zh="10 进制 (Decimal)" data-i18n-en="Base 10 (Decimal)"></option>
-        <option value="16" data-i18n-zh="16 进制 (Hex)" data-i18n-en="Base 16 (Hex)"></option>
-        <option value="2" data-i18n-zh="2 进制 (Binary)" data-i18n-en="Base 2 (Binary)"></option>
-        <option value="8" data-i18n-zh="8 进制 (Octal)" data-i18n-en="Base 8 (Octal)"></option>
-        <option value="36" data-i18n-zh="36 进制 (0-9, a-z)" data-i18n-en="Base 36"></option>
-        <option value="62" data-i18n-zh="62 进制 (区分大小写)" data-i18n-en="Base 62 (Case-sensitive)"></option>
-      </select>
+    <input id="bc-input" type="text" class="input-text mono" value="18446744073709551615" data-ph-zh="输入数字或前缀 0x / 0b..." data-ph-en="Enter integer...">
+  </div>
+
+  <div class="card-head">
+    <span class="field-label" data-i18n-zh="源进制" data-i18n-en="Input Base"></span>
+    <div class="wt-seg" role="tablist">
+      <button type="button" class="wt-seg-btn" data-bc-base="2">2 (Bin)</button>
+      <button type="button" class="wt-seg-btn" data-bc-base="8">8 (Oct)</button>
+      <button type="button" class="wt-seg-btn active" data-bc-base="10">10 (Dec)</button>
+      <button type="button" class="wt-seg-btn" data-bc-base="16">16 (Hex)</button>
+      <button type="button" class="wt-seg-btn" data-bc-base="36">36</button>
+      <button type="button" class="wt-seg-btn" data-bc-base="62">62</button>
     </div>
   </div>
 
-  <div id="bc-err" class="badge badge-danger" style="display:none;"></div>
+  <div id="bc-err" class="badge badge-danger" style="display:none;align-self:flex-start;"></div>
 
   <div id="bc-rows" class="wt-kv-list"></div>
 
@@ -50,16 +52,28 @@
 (function () {
   const DIGITS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
   const inEl = document.getElementById("bc-input");
-  const fromEl = document.getElementById("bc-from");
   const customToEl = document.getElementById("bc-custom-to");
   const padEl = document.getElementById("bc-pad");
   const upperEl = document.getElementById("bc-upper");
   const errEl = document.getElementById("bc-err");
   const rowsEl = document.getElementById("bc-rows");
+  let fromBase = 10;
+
+  const params = new URLSearchParams(window.location.search);
+  const qBase = Number(params.get("from"));
+  if ([2, 8, 10, 16, 36, 62].includes(qBase)) fromBase = qBase;
+  const qVal = params.get("val");
+  if (qVal && qVal.trim()) inEl.value = qVal.trim();
+
+  function syncBaseBtns() {
+    document.querySelectorAll("[data-bc-base]").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.getAttribute("data-bc-base")) === fromBase);
+    });
+  }
 
   function parseBigIntBase(raw, base) {
     let s = raw.trim();
-    if (!s) throw new Error(window.WT.t("请输入要转换的数字", "Enter a number to convert"));
+    if (!s) return null;
     let neg = false;
     if (s[0] === "-") { neg = true; s = s.slice(1); }
     else if (s[0] === "+") { s = s.slice(1); }
@@ -97,7 +111,6 @@
   }
 
   function render() {
-    const fromBase = Number(fromEl.value) || 10;
     const customBase = Math.max(2, Math.min(62, Number(customToEl.value) || 62));
     const padBits = Number(padEl.value) || 0;
     const upper = upperEl.checked;
@@ -105,6 +118,10 @@
     try {
       const val = parseBigIntBase(inEl.value, fromBase);
       errEl.style.display = "none";
+      if (val === null) {
+        rowsEl.innerHTML = "";
+        return;
+      }
 
       let binStr = toBigIntBase(val, 2);
       if (padBits > 0 && !binStr.startsWith("-")) {
@@ -129,7 +146,7 @@
       }
 
       rowsEl.innerHTML = list.map(([lbl, v]) =>
-        `<div class="wt-kv-row"><span class="wt-kv-label">${window.WT.escapeHtml(lbl)}</span><span class="wt-kv-val mono">${window.WT.escapeHtml(v)}</span><button type="button" class="btn btn-ghost btn-sm" data-bc-copy="${window.WT.escapeHtml(v.replace(/\s+/g, ""))}">${window.WT.t("复制", "Copy")}</button></div>`
+        `<div class="wt-kv-row"><span class="wt-kv-label">${window.WT.escapeHtml(lbl)}</span><span class="wt-kv-val wt-wrap mono">${window.WT.escapeHtml(v)}</span><button type="button" class="btn btn-ghost btn-sm" data-bc-copy="${window.WT.escapeHtml(v.replace(/\s+/g, ""))}">${window.WT.t("复制", "Copy")}</button></div>`
       ).join("");
       rowsEl.querySelectorAll("[data-bc-copy]").forEach((b) => {
         b.addEventListener("click", () => window.WT.copyText(b.getAttribute("data-bc-copy"), b));
@@ -141,7 +158,16 @@
     }
   }
 
-  [inEl, fromEl, customToEl, padEl, upperEl].forEach((el) => el.addEventListener("input", render));
+  document.querySelectorAll("[data-bc-base]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      fromBase = Number(btn.getAttribute("data-bc-base")) || 10;
+      syncBaseBtns();
+      render();
+    });
+  });
+  document.getElementById("bc-clear").addEventListener("click", () => { inEl.value = ""; render(); });
+  [inEl, customToEl, padEl, upperEl].forEach((el) => el.addEventListener("input", render));
+  syncBaseBtns();
   window.WT.refreshI18n();
   render();
 })();

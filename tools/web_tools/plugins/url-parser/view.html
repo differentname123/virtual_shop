@@ -4,6 +4,7 @@
       <label class="field-label" for="up-input" data-i18n-zh="完整 URL 链接（支持双向修改）" data-i18n-en="Full URL (Two-way Sync)"></label>
       <div class="btn-row">
         <button type="button" class="btn btn-ghost btn-sm" id="up-strip-utm" data-i18n-zh="一键去 UTM 追踪" data-i18n-en="Strip Tracking"></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="up-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
         <button type="button" class="btn btn-primary btn-sm" id="up-copy" data-i18n-zh="复制链接" data-i18n-en="Copy URL"></button>
       </div>
     </div>
@@ -77,10 +78,10 @@
       return;
     }
     paramsEl.innerHTML = entries.map(([k, v], idx) =>
-      `<div class="wt-kv-row" data-param-row="${idx}" style="gap:8px;flex-wrap:wrap;">` +
-      `<input type="text" class="input-text mono" data-pkey value="${esc(k)}" style="flex:1;min-width:120px;padding:6px 10px;">` +
-      `<span class="mono" style="color:var(--muted);">=</span>` +
-      `<input type="text" class="input-text mono" data-pval value="${esc(v)}" style="flex:2;min-width:140px;padding:6px 10px;">` +
+      `<div class="wt-param-row" data-param-row="${idx}">` +
+      `<input type="text" class="input-text mono" data-pkey value="${esc(k)}" style="height:34px;font-size:13px;">` +
+      `<span class="mono wt-param-eq" style="color:var(--muted);">=</span>` +
+      `<input type="text" class="input-text mono" data-pval value="${esc(v)}" style="height:34px;font-size:13px;">` +
       `<button type="button" class="btn btn-ghost btn-sm" data-pdel title="Delete">×</button>` +
       `</div>`
     ).join("");
@@ -142,6 +143,13 @@
     currentUrl.searchParams.append("key", "value");
     inputEl.value = currentUrl.toString();
     renderParams(currentUrl);
+    const keys = paramsEl.querySelectorAll("[data-pkey]");
+    if (keys.length) { keys[keys.length - 1].focus(); keys[keys.length - 1].select(); }
+  });
+
+  document.getElementById("up-clear").addEventListener("click", () => {
+    inputEl.value = "";
+    parseInput();
   });
 
   document.getElementById("up-copy").addEventListener("click", function () {

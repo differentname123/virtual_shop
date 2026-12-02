@@ -101,9 +101,10 @@
   ];
 
   const GPUS = [
-    { name: "RTX 3060 / 4060 Laptop (8 GB)", vram: 8, bw: 256 },
-    { name: "RTX 3060 / 4070 (12 GB)", vram: 12, bw: 504 },
-    { name: "RTX 4060 Ti / 5060 Ti (16 GB)", vram: 16, bw: 288 },
+    { name: "RTX 4060 Laptop (8 GB)", vram: 8, bw: 256 },
+    { name: "RTX 3060 (12 GB)", vram: 12, bw: 360 },
+    { name: "RTX 4070 (12 GB)", vram: 12, bw: 504 },
+    { name: "RTX 4060 Ti (16 GB)", vram: 16, bw: 288 },
     { name: "RTX 3090 / 4090 (24 GB)", vram: 24, bw: 1008 },
     { name: "RTX 5090 (32 GB)", vram: 32, bw: 1792 },
     { name: "MacBook Pro 24 GB (~18 GB usable)", vram: 18, bw: 273 },
@@ -134,7 +135,7 @@
   MODELS.forEach((m) => modelEl.add(new Option(window.WT.t(m.zh, m.en), m.id)));
   GPUS.forEach((g, idx) => gpuEl.add(new Option(g.name, String(idx))));
   modelEl.value = "deepseek-32b";
-  gpuEl.value = "3";
+  gpuEl.value = "4";
 
   function calcFootprint(paramsB, bpw, gqaRatio, ctx, kvBytes) {
     const weightsGB = (paramsB * bpw) / 8;

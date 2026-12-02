@@ -8,8 +8,7 @@
     <div class="btn-row">
       <button type="button" class="btn btn-ghost btn-sm" id="dt-live-unit" data-i18n-zh="切换毫秒" data-i18n-en="ms"></button>
       <button type="button" class="btn btn-ghost btn-sm" id="dt-live-toggle" data-i18n-zh="暂停" data-i18n-en="Pause"></button>
-      <button type="button" class="btn btn-ghost btn-sm" id="dt-live-copy" data-i18n-zh="复制" data-i18n-en="Copy"></button>
-      <button type="button" class="btn btn-primary btn-sm" id="dt-fill-now" data-i18n-zh="填入转换" data-i18n-en="Use Now"></button>
+      <button type="button" class="btn btn-primary btn-sm" id="dt-live-copy" data-i18n-zh="复制" data-i18n-en="Copy"></button>
     </div>
   </div>
 
@@ -20,9 +19,9 @@
       <button type="button" class="wt-seg-btn" id="dt-tab-batch" data-i18n-zh="批量转换" data-i18n-en="Batch"></button>
       <button type="button" class="wt-seg-btn" id="dt-tab-discord" data-i18n-zh="Discord 标签" data-i18n-en="Discord Tags"></button>
     </div>
-    <div class="btn-row" style="flex:1;justify-content:flex-end;min-width:210px;">
-      <input id="dt-tz-filter" type="search" class="input-text" style="width:120px;height:32px;font-size:12px;" data-ph-zh="筛时区..." data-ph-en="Filter TZ...">
-      <select id="dt-tz-select" class="input-select" style="width:auto;max-width:250px;height:32px;font-size:12px;" aria-label="Timezone"></select>
+    <div class="btn-row" style="flex:1;justify-content:flex-end;min-width:240px;">
+      <input id="dt-tz-filter" type="search" class="input-text" style="width:108px;height:32px;font-size:12px;" data-ph-zh="筛时区..." data-ph-en="Filter TZ...">
+      <select id="dt-tz-select" class="input-select" style="width:auto;min-width:190px;max-width:100%;height:32px;font-size:12px;" aria-label="Timezone"></select>
     </div>
   </div>
 
@@ -68,7 +67,7 @@
         <span class="wt-kv-val" id="dt-out-target">-</span>
         <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-target" data-i18n-zh="复制" data-i18n-en="Copy"></button>
       </div>
-      <div class="wt-kv-row">
+      <div class="wt-kv-row" id="dt-row-local">
         <span class="wt-kv-label" data-i18n-zh="本机本地" data-i18n-en="Local Time"></span>
         <span class="wt-kv-val" id="dt-out-local">-</span>
         <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-local" data-i18n-zh="复制" data-i18n-en="Copy"></button>
@@ -96,31 +95,22 @@
       <div class="wt-kv-row">
         <span class="wt-kv-label" data-i18n-zh="相对时间" data-i18n-en="Relative"></span>
         <span class="wt-kv-val" id="dt-out-rel">-</span>
-        <button type="button" class="btn btn-ghost btn-sm" id="dt-copy-reltag" data-i18n-zh="复制 <t:R>" data-i18n-en="Copy <t:R>"></button>
+        <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-rel" data-i18n-zh="复制" data-i18n-en="Copy"></button>
       </div>
     </div>
 
     <details class="wt-advanced">
-      <summary data-i18n-zh="更多：ObjectID、Excel 日期序列与秒数时长换算" data-i18n-en="More: ObjectID, Excel Serial & Seconds Duration"></summary>
-      <div class="tool-grid-single" style="gap:10px;">
-        <div class="wt-kv-list">
-          <div class="wt-kv-row">
-            <span class="wt-kv-label">Mongo ObjectID</span>
-            <span class="wt-kv-val" id="dt-out-oid">-</span>
-            <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-oid" data-i18n-zh="复制" data-i18n-en="Copy"></button>
-          </div>
-          <div class="wt-kv-row">
-            <span class="wt-kv-label" data-i18n-zh="Excel 序列日" data-i18n-en="Excel Serial"></span>
-            <span class="wt-kv-val" id="dt-out-excel">-</span>
-            <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-excel" data-i18n-zh="复制" data-i18n-en="Copy"></button>
-          </div>
+      <summary data-i18n-zh="更多格式：Mongo ObjectID 与 Excel 日期序列" data-i18n-en="More Formats: Mongo ObjectID & Excel Serial"></summary>
+      <div class="wt-kv-list">
+        <div class="wt-kv-row">
+          <span class="wt-kv-label">Mongo ObjectID</span>
+          <span class="wt-kv-val" id="dt-out-oid">-</span>
+          <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-oid" data-i18n-zh="复制" data-i18n-en="Copy"></button>
         </div>
-        <div class="card-head">
-          <div class="btn-row">
-            <label class="field-label" for="dt-dur-sec" style="font-size:12px;" data-i18n-zh="秒数转时长：" data-i18n-en="Seconds → Duration:"></label>
-            <input id="dt-dur-sec" type="number" class="input-number mono" style="width:130px;height:30px;font-size:12px;" value="1209600">
-          </div>
-          <span id="dt-dur-out" class="badge badge-ok mono">14d 0h 0m 0s</span>
+        <div class="wt-kv-row">
+          <span class="wt-kv-label" data-i18n-zh="Excel 序列日" data-i18n-en="Excel Serial"></span>
+          <span class="wt-kv-val" id="dt-out-excel">-</span>
+          <button type="button" class="btn btn-ghost btn-sm dt-cp" data-target="dt-out-excel" data-i18n-zh="复制" data-i18n-en="Copy"></button>
         </div>
       </div>
     </details>
@@ -238,9 +228,8 @@
     const matched = mergedZones.filter((z) => !q || z.toLowerCase().includes(q));
     matched.forEach((z) => {
       const off = formatTzOffsetLabel(nowMs, z);
-      const hm = formatTzIsoLike(nowMs, z).slice(11, 16);
-      const prefix = z === localTz ? `[${window.WT.t("本机", "Local")}] ` : "";
-      tzSelectEl.add(new Option(`${prefix}${z} (${off} · ${hm})`, z));
+      const prefix = z === localTz ? `${window.WT.t("本机", "Local")} · ` : "";
+      tzSelectEl.add(new Option(`${prefix}${z} (${off})`, z));
     });
     if (matched.includes(prev)) tzSelectEl.value = prev;
   }
@@ -406,6 +395,7 @@
     document.getElementById("dt-lbl-target").textContent = tz.split("/").pop().replace(/_/g, " ");
     document.getElementById("dt-human-lbl").textContent = `${window.WT.t("目标时区时间", "Date & Time")} (${targetOff})`;
     document.getElementById("dt-out-target").textContent = `${targetStr} (${targetOff})`;
+    document.getElementById("dt-row-local").style.display = tz === localTz ? "none" : "grid";
     document.getElementById("dt-out-local").textContent = `${localStr} (${localOff})`;
     document.getElementById("dt-out-utc").textContent = new Date(activeMs).toUTCString();
     document.getElementById("dt-out-sec").textContent = String(sec);
@@ -467,12 +457,6 @@
     renderOutputs("tz");
   });
 
-  document.getElementById("dt-fill-now").addEventListener("click", () => {
-    activeMs = Date.now();
-    unitHintEl.textContent = window.WT.t("此刻", "Now");
-    renderOutputs("preset");
-  });
-
   document.querySelectorAll("[data-offset]").forEach((btn) => {
     btn.addEventListener("click", () => {
       activeMs = Math.floor(Date.now() / 1000) * 1000 + (Number(btn.getAttribute("data-offset")) || 0) * 1000;
@@ -506,26 +490,10 @@
       if (el) window.WT.copyText(el.textContent, btn);
     });
   });
-  document.getElementById("dt-copy-reltag").addEventListener("click", function () {
-    window.WT.copyText(`<t:${Math.floor(activeMs / 1000)}:R>`, this);
-  });
   document.getElementById("dt-copy-combo").addEventListener("click", function () {
     const sec = Math.floor(activeMs / 1000);
     window.WT.copyText(`<t:${sec}:F> (<t:${sec}:R>)`, this);
   });
-
-  // Seconds duration helper
-  const durInEl = document.getElementById("dt-dur-sec");
-  const durOutEl = document.getElementById("dt-dur-out");
-  function updateDuration() {
-    let rem = Math.max(0, Math.trunc(Math.abs(Number(durInEl.value) || 0)));
-    const days = Math.floor(rem / 86400); rem %= 86400;
-    const hrs = Math.floor(rem / 3600); rem %= 3600;
-    const mins = Math.floor(rem / 60); const secs = rem % 60;
-    durOutEl.textContent = `${days}d ${hrs}h ${mins}m ${secs}s`;
-  }
-  durInEl.addEventListener("input", updateDuration);
-  updateDuration();
 
   // Mode Tabs
   const panes = {
@@ -594,6 +562,8 @@
     });
   }
 
+  batchInEl.addEventListener("input", runBatch);
+  batchDirEl.addEventListener("change", runBatch);
   document.getElementById("dt-batch-run").addEventListener("click", runBatch);
   document.getElementById("dt-batch-copy-col").addEventListener("click", function () {
     if (!lastBatchResults.length) runBatch();

@@ -2,44 +2,107 @@
   "slug": "discord-embed",
   "title": "Discord 卡片构建器",
   "title_en": "Discord Embed Builder",
-  "summary": "实时暗色预览制作 Discord Embed，导出 JSON、cURL 或机器人代码",
-  "summary_en": "Design Discord Embed messages visually and export JSON, cURL, or bot code.",
+  "summary": "可视化预览制作 Discord Embed，导出 JSON 与机器人代码",
+  "summary_en": "Design Discord Embed messages visually and export JSON or bot code.",
   "category": "社群工具",
   "category_en": "Community",
   "icon": "🎨",
   "group": "AI 与社群工具",
   "group_en": "AI & Community",
-  "layout": "wide",
-  "related_slugs": ["discord-timestamp", "json-formatter", "color-converter"],
-  "tags": ["Discord", "Embed", "Bot", "JSON"],
-  "tags_en": ["Discord", "Embed", "Webhook", "Bot"],
+  "related_slugs": [
+    "discord-timestamp",
+    "json-formatter",
+    "color-converter"
+  ],
+  "tags": [
+    "Discord",
+    "Embed",
+    "Bot",
+    "JSON"
+  ],
+  "tags_en": [
+    "Discord",
+    "Embed",
+    "Webhook",
+    "Bot"
+  ],
   "compliance_zone": "compliant",
+  "layout": "wide",
   "default_enabled": true,
   "order": 54,
-  "badge": "可视化导出",
-  "badge_en": "Visual Export",
   "seo": {
-    "title": "Discord Embed 可视化构建器 & Webhook JSON 代码生成器",
-    "title_en": "Discord Embed Builder & JSON Generator (discord.js / discord.py)",
-    "description": "在线可视化制作 Discord 彩色边框富文本卡片，实时预览并一键复制标准 Embed JSON 及 cURL / 机器人代码。",
-    "description_en": "Visual Discord Embed generator with dark-theme preview, custom color bar, fields, and ready-to-use JSON, cURL, and bot code.",
-    "keywords": ["discord embed builder", "discord embed generator", "discord webhook json", "discord 卡片生成器"],
+    "title": "Discord Embed 可视化构建器 & Webhook JSON 生成",
+    "title_en": "Discord Embed Builder & Webhook JSON Generator",
+    "description": "在线可视化制作 Discord 富文本卡片，实时暗色预览与字数限额校验，一键复制标准 Embed JSON、cURL、discord.js 与 discord.py 代码。",
+    "description_en": "Visual Discord Embed builder with live dark-theme preview, character limit checks, and export to JSON, cURL, discord.js, and discord.py.",
+    "keywords": [
+      "discord embed 生成器",
+      "discord webhook json 生成",
+      "discord 富文本卡片构建器",
+      "discord.js embed 代码",
+      "discord.py embed 生成",
+      "discord curl webhook",
+      "discord 卡片实时预览",
+      "discord embed 字数限制"
+    ],
+    "keywords_en": [
+      "discord embed builder",
+      "discord webhook json generator",
+      "discord embed preview online",
+      "discord.js embedbuilder code",
+      "discord.py embed from dict",
+      "discord curl webhook generator",
+      "discord embed character limits"
+    ],
     "faq": [
       {
         "q": "为什么提供 cURL 命令而不是直接从浏览器按钮发到 Discord Webhook？",
         "q_en": "Why export cURL / JSON instead of sending directly from the browser?",
-        "a": "Discord Webhook 接口会拦截第三方网页的跨域请求（CORS），且在网页里粘贴真实 Webhook 密钥存在泄露风险。复制生成的 JSON 或 cURL 到服务端/终端发送最安全可靠。",
-        "a_en": "Discord blocks direct browser CORS requests to webhooks and pasting live webhook tokens on third-party sites risks leaks. Running the generated cURL or bot snippet locally keeps your token safe."
+        "a": "在网页端输入真实 Webhook Token 存在泄露风险且受 CORS 限制。复制生成的 JSON 或 cURL 到自己终端或服务端发送更安全可控。",
+        "a_en": "Pasting live webhook tokens on third-party websites risks credential exposure. Running the exported JSON, cURL, or bot code locally keeps your webhook secret safe."
+      },
+      {
+        "q": "Discord Embed 有哪些字数和字段数量限制？",
+        "q_en": "What are Discord's character and field limits for an Embed?",
+        "a": "单条 Embed 最多 25 个字段（Fields），总文本不超过 6000 字符（标题 ≤ 256，正文 ≤ 4096，页脚 ≤ 2048）。上方计数器超出时会自动变红提示。",
+        "a_en": "An Embed allows up to 25 fields and 6,000 total characters (256 for title, 4,096 for description, 2,048 for footer). The counter warns immediately if exceeded."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "游戏社群、开源项目或 AI 机器人管理员在线搭好公告规则/欢迎卡片效果，先用暗色界面确认换行与并排字段对齐无误后再发。",
+          "程序员快速导出可复制的标准 Webhook JSON、终端 Shell cURL、`discord.js` 或 `discord.py` 代码直接贴进服务端项目。"
+        ],
+        "points_en": [
+          "Design server rules, changelogs, or welcome announcements visually in Discord dark theme before publishing.",
+          "Export clean Webhook JSON, Shell cURL, `discord.js`, or `discord.py` snippets straight into your bot or automation scripts."
+        ]
+      },
+      {
+        "heading": "支持属性与官方限额校验",
+        "heading_en": "Supported Properties & Discord Limits",
+        "points": [
+          "支持 Title、Description、Accent 边栏色卡、Footer、最多 25 个 Fields（支持勾选并排 `inline`），折叠区支持 Author、标题链接、右上缩略图 URL、底部大图 URL 与时间戳。",
+          "实时核对 Discord 官方限制并在超出时变红预警：总字符 `<= 6000`、标题 `<= 256`、正文 `<= 4096`、单个字段名 `<= 256` / 值 `<= 1024`、页脚 `<= 2048`、Fields `<= 25`。"
+        ],
+        "points_en": [
+          "Edits Title, Description, Accent color, Footer, up to 25 Fields (with inline toggle), plus Author, URLs, Thumbnail, Banner Image, and Timestamp inside the drawer.",
+          "Live character limit tracking against Discord's specs: 6,000 total, 256 title, 4,096 description, 2,048 footer, and max 25 fields."
+        ]
+      },
+      {
+        "heading": "为什么不在网页直接点发送？",
+        "heading_en": "Webhook Security Note",
+        "points": [
+          "Discord Webhook URL 本身包含敏感发送凭证且接口受浏览器 CORS 策略限制；复制本工具导出的 JSON 或 cURL 到自己的服务器/终端发送才不会泄露密钥。"
+        ],
+        "points_en": [
+          "Never paste live Discord Webhook tokens into third-party websites; copy the exported payload or cURL snippet and run it from your own terminal or backend."
+        ]
       }
     ]
-  },
-  "bridge": {
-    "title": "7×24 小时托管你的 Discord 机器人或 Webhook 服务？",
-    "title_en": "Need Always-On Hosting for Your Discord Bot?",
-    "description": "查看低成本高稳定的海外 VPS 服务器与开发 API 工具。",
-    "description_en": "Compare affordable reliable VPS providers and AI APIs for running community bots 24/7.",
-    "cta_label": "查看云服务器与开发工具",
-    "cta_label_en": "Browse VPS & APIs",
-    "category_hint": "云服务器"
   }
 }

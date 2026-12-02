@@ -8,13 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
-
 from supply.base import (
     BaseSourceAdapter,
     clean_text,
     format_kv_markdown,
     html_to_markdown,
+    parse_html_soup,
     parse_price_and_currency,
     stable_id,
     utc_now_iso,
@@ -168,8 +167,8 @@ class BitrefillAdapter(BaseSourceAdapter):
                     for fq in faq_list[:5]:
                         if not isinstance(fq, dict):
                             continue
-                        q_txt = clean_text(BeautifulSoup(_pick_lang(fq.get("question")), "lxml").get_text(" "))
-                        a_txt = clean_text(BeautifulSoup(_pick_lang(fq.get("answer")), "lxml").get_text(" "), max_len=300)
+                        q_txt = clean_text(parse_html_soup(_pick_lang(fq.get("question"))).get_text(" "))
+                        a_txt = clean_text(parse_html_soup(_pick_lang(fq.get("answer"))).get_text(" "), max_len=300)
                         if q_txt and a_txt:
                             faq_lines.append(f"- **Q: {q_txt}**\n  {a_txt}")
                     if len(faq_lines) > 1:
@@ -391,7 +390,7 @@ class DriffleAdapter(BaseSourceAdapter):
                     currency="USD" if price_val is not None else "",
                     original_price=mrp_val if mrp_val and price_val and mrp_val > price_val else None,
                     in_stock=True,
-                    delivery_mode="manual",
+                    delivery_mode="",
                     url=f"https://driffle.com/{slug}" if slug else "https://driffle.com",
                     cover=str(it.get("image") or ""),
                     tags=[str(it.get("regionName") or ""), str(it.get("productType") or "")],
@@ -607,7 +606,7 @@ class EldoradoAdapter(BaseSourceAdapter):
 
 def _parse_z2u_offers(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
     """解析 Z2U 商品列表页 `div.productCardStyle-2` 实时美元报价。"""
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = parse_html_soup(resp.text)
     offers: list[SupplyOffer] = []
     seen: set[str] = set()
     for card in soup.select("div.productCardStyle-2, div.itemList"):
@@ -653,7 +652,7 @@ def _parse_z2u_offers(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) 
 
 
 def _parse_cn_api_market(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = parse_html_soup(resp.text)
     base = resp.final_url or adapter.meta.homepage
     offers: list[SupplyOffer] = []
     seen: set[str] = set()

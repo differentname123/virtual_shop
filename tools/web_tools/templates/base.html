@@ -3,8 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="robots" content="index, follow">
-  <title>{{ page_title }} · {{ site_title }}</title>
+  <meta name="robots" content="{{ robots_meta or 'index, follow' }}">
+  {% if site_verifications and site_verifications.google %}
+  <meta name="google-site-verification" content="{{ site_verifications.google }}">
+  {% endif %}
+  {% if site_verifications and site_verifications.baidu %}
+  <meta name="baidu-site-verification" content="{{ site_verifications.baidu }}">
+  {% endif %}
+  {% if site_verifications and site_verifications.bing %}
+  <meta name="msvalidate.01" content="{{ site_verifications.bing }}">
+  {% endif %}
+  <title>{% if page_title|length > 34 %}{{ page_title }}{% else %}{{ page_title }} · {{ site_title }}{% endif %}</title>
   {% if meta_description %}
   <meta name="description" content="{{ meta_description }}">
   {% endif %}
@@ -17,7 +26,7 @@
   {% if hreflang_zh and hreflang_en %}
   <link rel="alternate" hreflang="zh-CN" href="{{ hreflang_zh }}">
   <link rel="alternate" hreflang="en" href="{{ hreflang_en }}">
-  <link rel="alternate" hreflang="x-default" href="{{ hreflang_zh }}">
+  <link rel="alternate" hreflang="x-default" href="{{ hreflang_en }}">
   {% endif %}
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="{{ site_title }}">
@@ -40,15 +49,15 @@
 
   <div class="app-shell">
     <aside id="wt-sidebar" class="sidebar" aria-label="{{ 'Tool navigation' if lang == 'en' else '工具目录' }}">
-      <a class="sidebar-brand" href="{{ '/?lang=en' if lang == 'en' else '/' }}">
+      <a class="sidebar-brand" href="{{ '/en' if lang == 'en' else '/' }}">
         <div class="sidebar-brand-title">{{ site_title }}</div>
-        <div class="sidebar-brand-sub">{{ 'Online Utilities' if lang == 'en' else '在线工具合集' }}</div>
+        <div class="sidebar-brand-sub">{{ 'Zero-Login · Browser Local' if lang == 'en' else '免登录 · 纯本地运行' }}</div>
       </a>
 
       <nav class="sidebar-nav">
-        <a class="sidebar-link {% if not active_slug %}active{% endif %}" href="{{ '/?lang=en' if lang == 'en' else '/' }}">
+        <a class="sidebar-link {% if not active_slug %}active{% endif %}" href="{{ '/en' if lang == 'en' else '/' }}">
           <span class="sidebar-icon">🏠</span>
-          <span class="sidebar-label">{{ 'All Tools' if lang == 'en' else '全部工具总览' }}</span>
+          <span class="sidebar-label">{{ 'All Tools' if lang == 'en' else '全部工具' }}</span>
         </a>
 
         {% if nav_groups %}
@@ -63,7 +72,7 @@
             {% set item_title = m.title_en if lang == 'en' and m.title_en else m.title %}
             <a
               class="sidebar-link {% if active_slug == m.slug %}active{% endif %}"
-              href="/t/{{ m.slug }}{% if lang == 'en' %}?lang=en{% endif %}"
+              href="{{ '/en' if lang == 'en' else '' }}/t/{{ m.slug }}"
             >
               <span class="sidebar-icon">{{ m.icon or '🧰' }}</span>
               <span class="sidebar-label">{{ item_title }}</span>
@@ -86,12 +95,12 @@
               aria-label="{{ 'Open navigation' if lang == 'en' else '打开工具菜单' }}"
               aria-expanded="false"
             >☰</button>
-            <a class="icon-btn" href="{{ '/?lang=en' if lang == 'en' else '/' }}" title="{{ 'Home' if lang == 'en' else '首页' }}">⌂</a>
+            <a class="icon-btn" href="{{ '/en' if lang == 'en' else '/' }}" title="{{ 'Home' if lang == 'en' else '首页' }}">⌂</a>
 
             {% if nav_groups %}
             <details id="wt-switcher" class="switcher">
               <summary class="switcher-btn">
-                <span class="switcher-placeholder">{{ 'Search tools...' if lang == 'en' else '快速搜索工具...' }}</span>
+                <span class="switcher-placeholder">{{ 'Jump to tool...' if lang == 'en' else '快速切换工具...' }}</span>
                 <span class="switcher-kbd">Ctrl+K</span>
               </summary>
               <div class="switcher-panel">
@@ -111,8 +120,8 @@
                     {% set item_title = m.title_en if lang == 'en' and m.title_en else m.title %}
                     <a
                       class="switcher-item {% if active_slug == m.slug %}active{% endif %}"
-                      href="/t/{{ m.slug }}{% if lang == 'en' %}?lang=en{% endif %}"
-                      data-search="{{ m.slug }} {{ m.title }} {{ m.title_en }} {{ grp_name }} {{ m.tags|join(' ') }} {{ m.tags_en|join(' ') }}"
+                      href="{{ '/en' if lang == 'en' else '' }}/t/{{ m.slug }}"
+                      data-search="{{ (m.slug ~ ' ' ~ item_title ~ ' ' ~ grp_name ~ ' ' ~ (m.tags_en|join(' '))) if lang == 'en' else (m.slug ~ ' ' ~ m.title ~ ' ' ~ m.title_en ~ ' ' ~ grp_name ~ ' ' ~ (m.tags|join(' ')) ~ ' ' ~ (m.tags_en|join(' '))) }}"
                     >
                       <span class="switcher-icon">{{ m.icon or '🧰' }}</span>
                       <span class="switcher-name">{{ item_title }}</span>
@@ -149,10 +158,9 @@
       </main>
 
       <footer class="footer">
-        <span>{{ site_title }}</span>
+        <span>{{ site_title }} · {{ '100% Client-Side · Zero Data Upload' if lang == 'en' else '纯浏览器本地运行 · 输入数据不上传' }}</span>
         <span>
-          <a href="{{ '/?lang=en' if lang == 'en' else '/' }}">{{ 'All Tools' if lang == 'en' else '全部工具' }}</a> ·
-          <a href="/sitemap.xml">sitemap.xml</a>
+          <a href="{{ '/en' if lang == 'en' else '/' }}">{{ 'All Tools' if lang == 'en' else '全部工具' }}</a>
         </span>
       </footer>
     </div>

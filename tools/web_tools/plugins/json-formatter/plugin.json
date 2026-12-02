@@ -2,33 +2,113 @@
   "slug": "json-formatter",
   "title": "JSON 格式化与校验",
   "title_en": "JSON Formatter & Validator",
-  "summary": "一键美化排版、压缩单行与实时检查 JSON 语法，支持按 Key 排序及去转义",
-  "summary_en": "Prettify, minify, validate, sort keys, and escape/unescape JSON online.",
+  "summary": "实时检查语法并格式化/压缩 JSON，支持按 Key 排序与去转义",
+  "summary_en": "Format, minify, validate, sort keys, and unescape JSON locally.",
   "category": "开发编码",
   "category_en": "Dev Tools",
   "icon": "{ }",
   "group": "开发与编码",
   "group_en": "Dev & Encoding",
-  "related_slugs": ["text-diff", "jwt-decoder", "base64-url-codec"],
-  "tags": ["JSON", "格式化", "压缩", "校验"],
-  "tags_en": ["JSON", "Format", "Minify", "Validate"],
+  "related_slugs": [
+    "text-diff",
+    "jwt-decoder",
+    "base64-url-codec"
+  ],
+  "tags": [
+    "JSON",
+    "格式化",
+    "压缩",
+    "校验"
+  ],
+  "tags_en": [
+    "JSON",
+    "Format",
+    "Minify",
+    "Validate"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 20,
-  "badge": "实时校验",
-  "badge_en": "Live Check",
   "seo": {
-    "title": "JSON 在线格式化、压缩与语法校验工具（含 Key 排序 / 去转义）",
+    "title": "JSON 在线格式化、压缩与语法校验工具",
     "title_en": "Online JSON Formatter, Validator & Key Sorter",
-    "description": "在线美化 2/4 空格 JSON、单行压缩、即时语法错误提示，并支持按 Key 递归排序、Unicode 转中文及去转义。",
-    "description_en": "Format, minify, validate, sort keys, unescape, and convert JSON payloads to URL query parameters online.",
-    "keywords": ["json formatter", "json validator", "json 格式化", "json 压缩", "json 排序"],
+    "description": "在线美化 2/4 空格 JSON、单行压缩、即时语法报错提示，并支持按 Key 递归排序、Unicode 转中文、去斜杠转义与转 URL Query 参数。",
+    "description_en": "Prettify, minify, validate, sort keys, unescape logs, decode Unicode, and convert JSON objects to URL query strings online.",
+    "keywords": [
+      "json 在线格式化",
+      "json 校验工具",
+      "json 压缩",
+      "json 去转义",
+      "json 按 key 排序",
+      "unicode 转中文",
+      "json 转 url 参数",
+      "json 语法报错排查",
+      "bejson 替代"
+    ],
+    "keywords_en": [
+      "json formatter online",
+      "json validator",
+      "json minify compress",
+      "json unescape online",
+      "sort json keys recursively",
+      "unicode uxxxx to text",
+      "json to query string",
+      "json syntax error checker"
+    ],
     "faq": [
       {
         "q": "为什么贴入 JS 对象或带注释/尾随逗号的 JSON 会提示报错？",
         "q_en": "Why do single quotes or trailing commas fail validation?",
         "a": "标准 RFC 8259 JSON 严格要求所有键名与字符串使用双引号，且不支持注释和末尾多余逗号。遇到带斜杠转义日志可先点击下方“去除转义”。",
         "a_en": "Standard RFC 8259 JSON requires double-quoted keys and disallows comments or trailing commas. Use 'Unescape' for stringified JSON logs."
+      },
+      {
+        "q": "如何清理日志里满屏的 \\\" 或 \\u4e2d\\u6587 转义字符？",
+        "q_en": "How do I clean escaped quotes (\\\") or \\uXXXX Unicode logs?",
+        "a": "展开编辑区下方的实用处理栏，依次点击“去除转义”或“Unicode → 中文”，再点“格式化”即可一键还原为清晰的可读 JSON。",
+        "a_en": "Open the More toolbar below the editor and click 'Unescape' or 'Unicode → Text', then hit Format to make log strings readable."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "把接口日志里挤成一行的 JSON 报文一键按 2 空格或 4 空格美化展开，排查字段结构或复制发给同事。",
+          "清理 Java / Go / Nginx 日志中带满屏 `\\\"` 和 `\\n` 的转义字符串，以及 `\\u4e2d\\u6587` Unicode 编码还原成可读文字。",
+          "把扁平配置 JSON 对象一键转换成 URL 查询参数，或在提交配置前递归按字母排序 Key 名方便比对。"
+        ],
+        "points_en": [
+          "Prettify single-line API payloads with 2-space or 4-space indentation, or minify multi-line configs for environment variables.",
+          "Unescape log strings packed with `\\\"`, `\\n`, or `\\uXXXX` Unicode sequences back into clean readable JSON.",
+          "Recursively sort object keys alphabetically or convert flat JSON objects into URL query strings."
+        ]
+      },
+      {
+        "heading": "支持功能清单",
+        "heading_en": "Supported Features",
+        "points": [
+          "主界面支持 2 空格 / 4 空格格式化、单行压缩、实时语法校验与顶层键/数组元素数量统计。",
+          "展开「更多实用处理」支持：按 Key 递归排序、去除斜杠转义、添加字符串转义、`\\uXXXX` 转中文、以及扁平 JSON 对象转 URL 参数。",
+          "全程基于浏览器原生 `JSON.parse`，无网络上传、无服务端保存。"
+        ],
+        "points_en": [
+          "Primary actions: 2-space / 4-space pretty print, compact minify, syntax status pill, and top-level count.",
+          "Expandable utilities: recursive key sorting, string escape/unescape, `\\uXXXX` Unicode decode, and object-to-query conversion.",
+          "Runs locally on native `JSON.parse` without uploading sensitive payloads."
+        ]
+      },
+      {
+        "heading": "常见 JSON 报错排查",
+        "heading_en": "Common Syntax Error Fixes",
+        "points": [
+          "提示 Unexpected token 或期望双引号：标准 JSON 的 Key 与字符串必须用英文双引号 `\"`，不能使用 JS 单引号 `'`、注释 `//` 或末尾多余逗号。",
+          "点击「转 URL 参数」提示仅支持扁平对象：URL 查询参数需要是 `{key: value}` 键值对象，纯数组 `[1, 2]` 无法直接映射为查询串。"
+        ],
+        "points_en": [
+          "Unexpected token errors: RFC 8259 JSON forbids single quotes `'`, trailing commas after the last item, and `//` comments.",
+          "JSON-to-Query expects a key-value JSON object; root arrays or primitives cannot be serialized as named query params."
+        ]
       }
     ]
   }

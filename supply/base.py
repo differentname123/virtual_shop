@@ -217,6 +217,23 @@ def _resolve_abs_url(raw: str, base_url: str) -> str:
     return val if val.startswith(("http://", "https://")) else ""
 
 
+def _pick_html_parser() -> str:
+    """优先使用 lxml；运行环境缺少 lxml 扩展时自动退化为标准库 html.parser。"""
+    try:
+        BeautifulSoup("", "lxml")
+        return "lxml"
+    except Exception:
+        return "html.parser"
+
+
+_HTML_PARSER: str = _pick_html_parser()
+
+
+def parse_html_soup(raw_html: Any) -> BeautifulSoup:
+    """统一 HTML 解析入口（SSOT：避免各处硬编码 "lxml" 在缺依赖环境直接崩溃）。"""
+    return BeautifulSoup("" if raw_html is None else str(raw_html), _HTML_PARSER)
+
+
 def html_to_markdown(
     html: str,
     *,
@@ -229,7 +246,7 @@ def html_to_markdown(
         return ""
 
     raw_html = _TEMPLATE_EXPR_RE.sub("", str(html))
-    soup = BeautifulSoup(raw_html, "lxml")
+    soup = parse_html_soup(raw_html)
     for tag_name in ("script", "style", "noscript", "iframe", "svg", "form", "button", "input", "select", "textarea"):
         for el in soup.find_all(tag_name):
             el.decompose()

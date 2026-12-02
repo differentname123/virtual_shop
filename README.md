@@ -16,8 +16,9 @@ virtual_shop/
 ├── AGENTS.md                   # 全局最高工程约束与变更自检清单
 ├── BLUEPRINT.md                # 产品第一性原理与四层业务架构蓝图
 ├── README.md                   # 本文件：目录边界、依赖方向、配置与切换指引
-├── settings.py                 # 纯代码总配置（改后重启 run.py 即生效：货源/链动小铺加价清单/CPS参数/定时同步）
-├── run.py                      # 单入口启动脚本（同时拉起前台展示站 8888、内部工作台 8889 与后台刷新线程）
+├── settings.py                 # 纯代码总配置（改后重启对应脚本即生效：货源清单/定时参数/前台独立发布策略）
+├── run_sync.py                 # 脚本 1：上游货源定时拉取、异常感知、日志复盘与对比文档生成
+├── run_web.py                  # 脚本 2：启动公开普通展示前台 (8888) 与本机工作台/源监控 (8889)
 ├── config.example.json         # 可选本地密钥模板（如数据库账密 config.local.json，不入 git）
 ├── pytest.ini                  # 测试配置（pythonpath = .）
 ├── requirements.txt            # 运行与测试依赖
@@ -113,7 +114,7 @@ virtual_shop/
 
 ## 五、可拔插在线工具箱 (`tools/web_tools`) 使用与增删指南
 
-每个网页工具独立存放在 `tools/web_tools/plugins/<slug>/`（含 `plugin.json` + `view.html` + `SPEC.md`），支持**统一总台导航跳转**、**热插拔**与**双合规域物理隔离**。详细架构与各工具设计定稿见 [`tools/web_tools/README.md`](./tools/web_tools/README.md)。
+每个网页工具独立存放在 `tools/web_tools/plugins/<slug>/`（含 `plugin.json` + `view.html` + `SPEC.md`），支持**统一总台导航跳转**、**热插拔**与**双合规域物理隔离**。详细架构、插件默认规矩与各工具设计定稿见 [`tools/web_tools/README.md`](./tools/web_tools/README.md)；域名部署、搜索引擎收录提交与冷启动获客实操见 [`tools/web_tools/LAUNCH_AND_GROWTH.md`](./tools/web_tools/LAUNCH_AND_GROWTH.md)。
 
 ```powershell
 # 一键启动工具总台并自动打开浏览器（http://127.0.0.1:8890）

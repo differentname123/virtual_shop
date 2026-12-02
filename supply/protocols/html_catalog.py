@@ -7,13 +7,12 @@ import re
 from typing import Any, Callable, Optional
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
-
 from supply.base import (
     BaseSourceAdapter,
     clean_text,
     format_kv_markdown,
     html_to_markdown,
+    parse_html_soup,
     parse_price_and_currency,
     stable_id,
     utc_now_iso,
@@ -92,7 +91,7 @@ def extract_next_rsc_payloads(html: str) -> list[Any]:
 
 def extract_json_ld_objects(html: str) -> list[dict[str, Any]]:
     """提取页面内全部合法 JSON-LD 对象（展开 @graph 与数组）。"""
-    soup = BeautifulSoup(html or "", "lxml")
+    soup = parse_html_soup(html)
     objs: list[dict[str, Any]] = []
 
     def _collect(node: Any) -> None:
@@ -289,7 +288,7 @@ def extract_generic_pricing_cards(
     严禁把 FAQ、营销标题或“免费试用/Frequently”误判为 ¥0/$0 套餐。
     """
     now = fetched_at or utc_now_iso()
-    soup = BeautifulSoup(html or "", "lxml")
+    soup = parse_html_soup(html)
     candidates = soup.select(
         "[class*='price'], [class*='pricing'], [class*='plan'], [class*='tier'], "
         "[class*='package'], [class*='card'], section, article"

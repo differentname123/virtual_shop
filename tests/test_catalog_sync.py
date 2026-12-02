@@ -268,37 +268,75 @@ def test_two_route_curated_markup_oos_failover_and_monetized_only() -> None:
     assert [c["key"] for c in ev_rule["candidates"]] == ["cccrad:cc1", "catcard:c46"]
 
 
-def test_ai_catalog_clustering_uses_authentic_lowest_cost() -> None:
-    from catalog.curator import cluster_offers_with_ai
+def test_bulk_upsert_protects_manual_db_items() -> None:
+    from catalog.schema import Item, item_to_doc
+    from catalog.store import ItemStore
 
-    offers = [
-        _make_offer(source_id="cccrad", external_id="1", title="ChatGPT Plus 菲区官充", price=109.0, currency="CNY", in_stock=True),
-        _make_offer(source_id="ai_iq6", external_id="1", title="ChatGPT Plus 月卡", price=110.0, currency="CNY", in_stock=True),
-        _make_offer(source_id="catcard", external_id="oos", title="缺货商品", price=10.0, currency="CNY", in_stock=False),
-    ]
+    docs: dict[str, dict[str, object]] = {
+        "my-manual": item_to_doc(Item(
+            slug="my-manual",
+            title="我手动维护的自营品",
+            summary="绝不被同步覆盖",
+            category="AI 订阅",
+            price="¥149",
+            price_value=149.0,
+            currency="CNY",
+            source_id="manual_db",
+            route_type="markup",
+            rank_score=2000.0,
+            url="https://ldxp.example/buy/manual",
+            enabled=True,
+        )),
+        "old-preview": item_to_doc(Item(
+            slug="old-preview",
+            title="旧预览商品",
+            category="AI 订阅",
+            price="¥10",
+            source_id="openprice",
+            url="https://openprice.example/1",
+            enabled=True,
+        )),
+    }
 
-    def _fake_llm(*args, **kwargs):
-        # 故意模拟模型返回错的 min_cost=1.0 与伪造 key，验证 curator 按真实库内数据校正且忽略不存在 key
-        return (
-            {
-                "products": [
-                    {
-                        "suggested_slug": "chatgpt-plus-1m",
-                        "title": "ChatGPT Plus 官充月卡",
-                        "category": "AI 订阅",
-                        "currency": "CNY",
-                        "min_cost": 1.0,
-                        "matched_keys": ["cccrad:1", "ai_iq6:1", "fake:missing"],
-                        "buyer_notes": "质保30天订阅",
-                    }
-                ]
-            },
-            {"ok": True},
-        )
+    class _FakeCollection:
+        def find(self, query, proj=None):
+            sids = set(query.get("source_id", {}).get("$in", []))
+            return [{"slug": k} for k, d in docs.items() if not sids or d.get("source_id") in sids]
 
-    proposals, trace = cluster_offers_with_ai(offers, llm_caller=_fake_llm)
-    assert trace["ok"] is True and len(proposals) == 1
-    p = proposals[0]
-    assert p.suggested_slug == "chatgpt-plus-1m"
-    assert p.min_cost == 109.0
-    assert p.matched_keys == ["cccrad:1", "ai_iq6:1"]
+        def bulk_write(self, ops, ordered=False):
+            for op in ops:
+                slug = op._filter["slug"]
+                docs[slug] = op._doc
+
+        def update_many(self, flt, upd):
+            nin_slugs = set(flt.get("slug", {}).get("$nin", []))
+            nin_sids = set(flt.get("source_id", {}).get("$nin", []))
+            changed = 0
+            for k, d in docs.items():
+                if k not in nin_slugs and d.get("source_id") not in nin_sids and d.get("enabled") is True:
+                    d["enabled"] = False
+                    changed += 1
+            return type("_R", (), {"modified_count": changed})()
+
+    store = object.__new__(ItemStore)
+    store._collection = _FakeCollection()  # type: ignore[attr-defined]
+
+    synced = Item(
+        slug="self-item",
+        title="规则同步商品",
+        category="AI 订阅",
+        price="¥99",
+        source_id="self",
+        url="https://ldxp.example/buy/self",
+        enabled=True,
+    )
+    # 故意混入同 slug 的尝试覆盖条目，验证不会覆盖手工库
+    stomp_attempt = synced.model_copy(update={"slug": "my-manual", "title": "不应覆盖", "source_id": "openprice"})
+    upserted, deactivated = store.bulk_upsert_items([synced, stomp_attempt], deactivate_missing=True)
+
+    assert upserted == 1
+    assert deactivated == 1
+    assert docs["my-manual"]["title"] == "我手动维护的自营品"
+    assert docs["my-manual"]["enabled"] is True
+    assert docs["old-preview"]["enabled"] is False
+    assert docs["self-item"]["enabled"] is True

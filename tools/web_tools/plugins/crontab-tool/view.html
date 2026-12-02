@@ -1,6 +1,6 @@
 <div class="tool-grid-single" data-tool="crontab-tool">
   <div class="wt-hero-output" style="gap:12px;">
-    <div id="cron-meaning" style="font-size:19px;font-weight:700;color:var(--text);line-height:1.4;"></div>
+    <div id="cron-meaning" style="font-size:18px;font-weight:700;color:var(--text);line-height:1.4;"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
       <input id="cron-expr" type="text" class="input-text mono" value="*/15 9-18 * * 1-5" style="font-size:18px;font-weight:700;letter-spacing:0.04em;flex:1;min-width:210px;" aria-label="Cron Expression">
       <button type="button" class="btn btn-primary btn-sm" id="cron-copy" data-i18n-zh="复制表达式" data-i18n-en="Copy"></button>
@@ -16,7 +16,7 @@
     </div>
   </div>
 
-  <div id="cron-fields" class="wt-kv-list"></div>
+  <div id="cron-fields" class="wt-cron-pills"></div>
 
   <div class="field-group">
     <div class="card-head">
@@ -52,6 +52,9 @@
   const fieldsEl = document.getElementById("cron-fields");
   const nextEl = document.getElementById("cron-next");
   let useUtc = false;
+
+  const initExpr = new URLSearchParams(window.location.search).get("expr");
+  if (initExpr && initExpr.trim()) exprEl.value = initExpr.trim();
 
   function parseField(raw, min, max, nameMap, isDow) {
     const token = raw.trim().toLowerCase();
@@ -118,31 +121,66 @@
     };
   }
 
-  function describeField(f, zhUnit, enUnit, dowMode) {
-    if (f.isStar) return window.WT.t(`每${zhUnit} (*)`, `Every ${enUnit} (*)`);
-    const stepM = f.raw.match(/^\*\/(\d+)$/);
-    if (stepM) return window.WT.t(`每隔 ${stepM[1]} ${zhUnit}`, `Every ${stepM[1]} ${enUnit}(s)`);
-    if (dowMode) {
-      const labels = f.sorted.map((v) => window.WT.t(DOW_ZH[v], DOW_EN[v]));
-      return labels.join(", ");
+  function isContiguous(arr) {
+    if (arr.length < 3) return false;
+    for (let i = 1; i < arr.length; i++) {
+      if (arr[i] !== arr[i - 1] + 1) return false;
     }
-    if (f.sorted.length <= 6) return f.sorted.map((n) => String(n)).join(", ");
-    return `${f.sorted.slice(0, 4).join(", ")} … (${f.sorted.length})`;
+    return true;
+  }
+
+  function formatHourRange(sortedHours) {
+    const pad2 = (h) => String(h).padStart(2, "0");
+    if (isContiguous(sortedHours)) {
+      const s = pad2(sortedHours[0]);
+      const e = pad2(sortedHours[sortedHours.length - 1]);
+      return window.WT.t(`${s}:00–${e}:59`, `between ${s}:00 and ${e}:59`);
+    }
+    if (sortedHours.length <= 4) {
+      return window.WT.t(
+        `${sortedHours.map((h) => pad2(h) + "点").join("/")}`,
+        `during hour ${sortedHours.map(pad2).join(", ")}`
+      );
+    }
+    return window.WT.t(`${sortedHours.length} 个指定小时内`, `across ${sortedHours.length} hours`);
+  }
+
+  function formatDowReadable(sortedDow) {
+    const key = sortedDow.join(",");
+    if (key === "1,2,3,4,5") return window.WT.t("工作日（周一至周五）", "Mon through Fri");
+    if (key === "0,6") return window.WT.t("周末（周六、周日）", "on weekends");
+    if (isContiguous(sortedDow)) {
+      return window.WT.t(
+        `${DOW_ZH[sortedDow[0]]}至${DOW_ZH[sortedDow[sortedDow.length - 1]]}`,
+        `${DOW_EN[sortedDow[0]]}–${DOW_EN[sortedDow[sortedDow.length - 1]]}`
+      );
+    }
+    return sortedDow.map((d) => window.WT.t(DOW_ZH[d], DOW_EN[d])).join(window.WT.t("、", ", "));
+  }
+
+  function describeField(f, zhUnit, enUnit, dowMode) {
+    if (f.isStar) return window.WT.t(`每${zhUnit}`, `Every ${enUnit}`);
+    const stepM = f.raw.match(/^\*\/(\d+)$/);
+    if (stepM) return window.WT.t(`每 ${stepM[1]} ${zhUnit}`, `Every ${stepM[1]} ${enUnit}s`);
+    if (dowMode) return formatDowReadable(f.sorted);
+    if (isContiguous(f.sorted)) return `${f.sorted[0]}–${f.sorted[f.sorted.length - 1]}`;
+    if (f.sorted.length <= 4) return f.sorted.join(", ");
+    return `${f.sorted.slice(0, 3).join(", ")}…`;
   }
 
   function buildHumanSummary(c) {
     const minStr = c.min.isStar
       ? window.WT.t("每分钟", "every minute")
-      : (c.min.raw.startsWith("*/") ? window.WT.t(`每隔 ${c.min.raw.slice(2)} 分钟`, `every ${c.min.raw.slice(2)} minutes`) : window.WT.t(`第 ${c.min.sorted.join("/")} 分`, `at minute ${c.min.sorted.join("/")}`));
+      : (c.min.raw.startsWith("*/") ? window.WT.t(`每隔 ${c.min.raw.slice(2)} 分钟`, `every ${c.min.raw.slice(2)} minutes`) : window.WT.t(`第 ${c.min.sorted.join("/")} 分`, `at minute ${c.min.sorted.join(", ")}`));
     const hrStr = c.hour.isStar
       ? ""
-      : (c.hour.raw.startsWith("*/") ? window.WT.t(`每隔 ${c.hour.raw.slice(2)} 小时的`, `every ${c.hour.raw.slice(2)} hours `) : window.WT.t(`在 ${c.hour.sorted.map((h) => String(h).padStart(2, "0")).join("/")} 点`, `during hour ${c.hour.sorted.map((h) => String(h).padStart(2, "0")).join("/")}`));
-    const domStr = c.dom.isStar ? "" : window.WT.t(`每月 ${c.dom.sorted.join("/")} 日`, `on day ${c.dom.sorted.join("/")}`);
-    const monStr = c.month.isStar ? "" : window.WT.t(`${c.month.sorted.join("/")} 月`, `in month ${c.month.sorted.join("/")}`);
-    const dowStr = c.dow.isStar ? "" : window.WT.t(`仅${c.dow.sorted.map((d) => DOW_ZH[d]).join("、")}`, `on ${c.dow.sorted.map((d) => DOW_EN[d]).join(", ")}`);
+      : (c.hour.raw.startsWith("*/") ? window.WT.t(`每 ${c.hour.raw.slice(2)} 小时`, `every ${c.hour.raw.slice(2)} hours`) : formatHourRange(c.hour.sorted));
+    const domStr = c.dom.isStar ? "" : window.WT.t(`每月 ${c.dom.sorted.join("/")} 日`, `on day ${c.dom.sorted.join(", ")}`);
+    const monStr = c.month.isStar ? "" : window.WT.t(`${c.month.sorted.join("/")} 月`, `in month ${c.month.sorted.join(", ")}`);
+    const dowStr = c.dow.isStar ? "" : formatDowReadable(c.dow.sorted);
 
     const timePart = (!c.hour.isStar && !c.min.isStar && c.hour.sorted.length === 1 && c.min.sorted.length === 1)
-      ? window.WT.t(`每天 ${String(c.hour.sorted[0]).padStart(2, "0")}:${String(c.min.sorted[0]).padStart(2, "0")}`, `At ${String(c.hour.sorted[0]).padStart(2, "0")}:${String(c.min.sorted[0]).padStart(2, "0")}`)
+      ? window.WT.t(`每天 ${String(c.hour.sorted[0]).padStart(2, "0")}:${String(c.min.sorted[0]).padStart(2, "0")}`, `at ${String(c.hour.sorted[0]).padStart(2, "0")}:${String(c.min.sorted[0]).padStart(2, "0")}`)
       : [hrStr, minStr].filter(Boolean).join(" ");
 
     const dayParts = (!c.dom.isStar && !c.dow.isStar)
@@ -150,7 +188,7 @@
       : [monStr, domStr, dowStr].filter(Boolean).join(" · ");
 
     const joined = [dayParts, timePart].filter(Boolean).join(window.WT.t("，", ", "));
-    return window.WT.t(`${joined} 触发执行`, `Runs ${joined}`);
+    return window.WT.t(`${joined} 执行`, `Runs ${joined}`);
   }
 
   function dayMatches(c, dom, dow) {
@@ -237,14 +275,18 @@
       meaningEl.textContent = buildHumanSummary(c);
 
       const defs = [
-        [window.WT.t("分钟 (0-59)", "Minute (0-59)"), c.cols[0], describeField(c.min, "分钟", "minute", false)],
-        [window.WT.t("小时 (0-23)", "Hour (0-23)"), c.cols[1], describeField(c.hour, "小时", "hour", false)],
-        [window.WT.t("日期 (1-31)", "Day (1-31)"), c.cols[2], describeField(c.dom, "天", "day", false)],
-        [window.WT.t("月份 (1-12)", "Month (1-12)"), c.cols[3], describeField(c.month, "月", "month", false)],
-        [window.WT.t("星期 (0-6)", "Weekday (0-6)"), c.cols[4], describeField(c.dow, "星期", "weekday", true)]
+        [window.WT.t("分 (0-59)", "Minute"), c.cols[0], describeField(c.min, "分钟", "min", false)],
+        [window.WT.t("时 (0-23)", "Hour"), c.cols[1], describeField(c.hour, "小时", "hr", false)],
+        [window.WT.t("日 (1-31)", "Day"), c.cols[2], describeField(c.dom, "天", "day", false)],
+        [window.WT.t("月 (1-12)", "Month"), c.cols[3], describeField(c.month, "月", "mo", false)],
+        [window.WT.t("周 (0-6)", "Weekday"), c.cols[4], describeField(c.dow, "星期", "day", true)]
       ];
       fieldsEl.innerHTML = defs.map(([label, rawCol, desc]) =>
-        `<div class="wt-kv-row"><span class="wt-kv-label">${window.WT.escapeHtml(label)}</span><span class="wt-kv-val" style="display:flex;gap:10px;flex-wrap:wrap;"><strong class="mono">${window.WT.escapeHtml(rawCol)}</strong><span style="color:var(--muted);font-family:var(--font-sans);">${window.WT.escapeHtml(desc)}</span></span></div>`
+        `<div class="wt-cron-pill" title="${window.WT.escapeHtml(desc)}">` +
+        `<span class="wt-cron-pill-lbl">${window.WT.escapeHtml(label)}</span>` +
+        `<span class="wt-cron-pill-code">${window.WT.escapeHtml(rawCol)}</span>` +
+        `<span class="wt-cron-pill-desc">${window.WT.escapeHtml(desc)}</span>` +
+        `</div>`
       ).join("");
 
       const runs = computeNextRuns(c, 7, useUtc);

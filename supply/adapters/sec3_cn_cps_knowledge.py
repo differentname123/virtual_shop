@@ -7,9 +7,7 @@ import re
 from typing import Any
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
-
-from supply.base import BaseSourceAdapter, clean_text, parse_price_and_currency, stable_id, utc_now_iso
+from supply.base import BaseSourceAdapter, clean_text, parse_html_soup, parse_price_and_currency, stable_id, utc_now_iso
 from supply.http_client import HttpResponse, SupplyHttpClient
 from supply.protocols.diagnostic import CredentialOrProbeAdapter
 from supply.registry import AdapterRegistry
@@ -231,7 +229,7 @@ def _fetch_mbd_showcase(adapter: BaseSourceAdapter, client: SupplyHttpClient, co
 
 def _parse_htknow_or_paperyy(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
     """抽取海豚知道官网资费版本或 PaperYY 免费/付费查重服务说明。"""
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = parse_html_soup(resp.text)
     offers: list[SupplyOffer] = []
     if adapter.meta.source_id == "paperyy":
         for card in soup.select(".card, .item, .service-item, .box, li"):

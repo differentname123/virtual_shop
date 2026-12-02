@@ -2,33 +2,107 @@
   "slug": "url-parser",
   "title": "URL 拆解与参数编辑",
   "title_en": "URL Parser & Query Editor",
-  "summary": "解析 URL 协议、主机与路径，表格化增删 Query 参数并一键清除 UTM 追踪尾巴",
-  "summary_en": "Parse URL components, edit query parameters in a live table, and strip UTM tracking tags.",
+  "summary": "拆解链接参数并支持行内编辑，一键清除 UTM 追踪尾巴",
+  "summary_en": "Parse URL components, edit query params live, and strip UTM tags.",
   "category": "链接与文本",
   "category_en": "URL & Text",
   "icon": "🔗",
   "group": "文本、链接与对比",
   "group_en": "Text, URL & Diff",
-  "related_slugs": ["base64-url-codec", "qr-code", "text-diff"],
-  "tags": ["URL解析", "Query参数", "去UTM"],
-  "tags_en": ["URL Parser", "Query Params", "Strip UTM"],
+  "related_slugs": [
+    "base64-url-codec",
+    "qr-code",
+    "text-diff"
+  ],
+  "tags": [
+    "URL解析",
+    "Query参数",
+    "去UTM"
+  ],
+  "tags_en": [
+    "URL Parser",
+    "Query Params",
+    "Strip UTM"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 30,
-  "badge": "一键去追踪",
-  "badge_en": "Strip UTM",
   "seo": {
-    "title": "URL 网址拆解器、Query 参数编辑器与一键去除 UTM 追踪参数工具",
-    "title_en": "URL Parser, Query String Editor & UTM Tracking Stripper",
-    "description": "粘贴长链接即刻拆出协议、域名、端口、路径和全部 Query 参数，在线增删改参数或一键剔除 utm_source/fbclid/spm 生成干净链接。",
-    "description_en": "Inspect protocols, hosts, paths, and query parameters visually in your browser, edit them live, or remove UTM tracking tags with one click.",
-    "keywords": ["url parser", "query string editor", "remove utm parameters", "url 参数解析"],
+    "title": "URL 参数拆解编辑器 & 一键去除 UTM 追踪参数",
+    "title_en": "URL Parser, Query String Editor & UTM Stripper",
+    "description": "粘贴链接即刻拆出协议、域名、端口、路径和 Query 参数，表格行内实时增删改参数或一键剔除 utm_source/fbclid/spm 生成干净网址。",
+    "description_en": "Inspect protocols, hosts, paths, and query parameters visually, edit them live, or remove UTM tracking tags in one click.",
+    "keywords": [
+      "url 解析工具",
+      "query 参数编辑器",
+      "去除 utm 参数",
+      "清理追踪链接",
+      "链接参数拆解",
+      "fbclid gclid 清除",
+      "网址中文解码",
+      "url 参数转 json",
+      "修改 url 参数"
+    ],
+    "keywords_en": [
+      "url parser online",
+      "query string editor",
+      "remove utm parameters",
+      "strip fbclid gclid from url",
+      "clean tracking links",
+      "decode url parameters",
+      "url query to json",
+      "edit query params live"
+    ],
     "faq": [
       {
         "q": "一键“去除追踪参数”会删掉哪些常见参数？",
         "q_en": "Which parameters are removed by the Strip Tracking button?",
-        "a": "会清除 utm_*、fbclid、gclid、mc_cid、mc_eid、spm、from、_hsenc 等常见广告/来源追踪参数，同时保留真正决定页面内容与分页的业务参数。",
-        "a_en": "Removes common attribution parameters like utm_*, fbclid, gclid, mc_cid, mc_eid, spm, and _hsenc while preserving functional query keys."
+        "a": "会清除 utm_*、fbclid、gclid、dclid、msclkid、yclid、mc_cid、mc_eid、spm、_hsenc、_hsmi 等常见广告归因追踪参数，保留决定页面内容的业务参数。",
+        "a_en": "Removes common tracking parameters like utm_*, fbclid, gclid, dclid, msclkid, mc_cid, mc_eid, spm, and _hsenc while preserving functional query keys."
+      },
+      {
+        "q": "在表格里修改参数会同步更新上方的完整链接吗？",
+        "q_en": "Do edits in the parameter table update the full URL above?",
+        "a": "会双向实时同步。修改任意参数名或参数值、添加或删除行，上方的完整 URL 都会立刻按标准百分比编码重新生成。",
+        "a_en": "Yes, edits sync in real time. Modifying, adding, or deleting any row immediately re-encodes the full URL above."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "把公众号、推特 X、广告落地页或电商分享链接里的 `utm_source`、`fbclid`、`gclid`、`spm` 等跟踪尾巴一键抹掉，保留干净原始链接。",
+          "调试 OAuth 登录回调地址、前端跳转地址中的复杂中文或嵌套参数，在表格里逐行新增/删改 Key 与 Value 后直接复制回写结果。"
+        ],
+        "points_en": [
+          "Strip analytics and ad tracking parameters (`utm_*`, `fbclid`, `gclid`, `spm`, etc.) before sharing clean links.",
+          "Inspect decoded UTF-8 query parameters in OAuth callbacks or webhook URLs, edit rows inline, and export Query JSON."
+        ]
+      },
+      {
+        "heading": "支持清理规则与联动能力",
+        "heading_en": "Tracking Stripper & Capabilities",
+        "points": [
+          "基于浏览器原生 `new URL()` 精确拆解 Protocol、Hostname、Port、Pathname 与 `#Hash`，完美支持多个同名 Key 参数。",
+          "「一键去 UTM 追踪」自动识别并清除 `utm_*`、`fbclid`、`gclid`、`dclid`、`msclkid`、`yclid`、`mc_cid`、`mc_eid`、`spm`、`_hsenc`、`_hsmi`。",
+          "表格与上方完整 URL 实时双向联动，中文参数自动以可读原文编辑并按标准百分比编码回填，支持「复制参数 JSON」。"
+        ],
+        "points_en": [
+          "Parses Protocol, Hostname, Port, Pathname, Hash, and duplicate keys via native `new URL()`.",
+          "One-click Strip Tracking removes `utm_*`, `fbclid`, `gclid`, `dclid`, `msclkid`, `yclid`, `mc_cid`, `mc_eid`, `spm`, `_hsenc`, and `_hsmi`.",
+          "Live two-way sync automatically percent-encodes UTF-8 edits and lets you copy all query params as JSON."
+        ]
+      },
+      {
+        "heading": "输入规范说明",
+        "heading_en": "Input Notes",
+        "points": [
+          "粘贴的网址必须以 `http://`、`https://` 等协议开头（例如只贴 `example.com?a=1` 会提示缺少协议头）；不发送网络请求去还原短链接，保护访问隐私。"
+        ],
+        "points_en": [
+          "Include a URL scheme such as `https://` when pasting links; this tool never follows redirects over the network, keeping your URLs completely private."
+        ]
       }
     ]
   }

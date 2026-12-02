@@ -144,7 +144,12 @@ def _cmd_stats(args: argparse.Namespace) -> int:
 def _cmd_report(args: argparse.Namespace, registry: AdapterRegistry) -> int:
     store = SupplyStore()
     try:
-        out = generate_markdown_report(store, registry, Path(args.output))
+        try:
+            import settings as app_settings  # type: ignore[import-not-found]
+            enabled = getattr(app_settings, "ENABLED_SOURCES", None)
+        except Exception:
+            enabled = None
+        out = generate_markdown_report(store, registry, Path(args.output), enabled_sources=enabled)
         print(f"报告已生成: {out}")
         return 0
     except SupplyStoreError as exc:

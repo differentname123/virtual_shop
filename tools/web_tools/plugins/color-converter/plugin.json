@@ -2,33 +2,107 @@
   "slug": "color-converter",
   "title": "颜色互转与对比度",
   "title_en": "Color Converter & WCAG Contrast",
-  "summary": "拾色或输入 HEX/RGB/HSL 实时互转全部色彩格式，并核验 WCAG 黑白字对比度",
-  "summary_en": "Convert HEX, RGB, HSL, HSV, and CMYK live with WCAG AA/AAA text contrast checking.",
+  "summary": "拾色或输入 HEX/RGB/HSL 实时互转，并核验 WCAG 黑白字对比度",
+  "summary_en": "Convert HEX, RGB, HSL, HSV, CMYK live with WCAG contrast checks.",
   "category": "设计与色彩",
   "category_en": "Design & Color",
   "icon": "🎨",
   "group": "图片与色彩",
   "group_en": "Image & Color",
-  "related_slugs": ["qr-code", "image-compress-kb", "discord-embed"],
-  "tags": ["颜色转换", "HEX", "HSL", "对比度"],
-  "tags_en": ["Color", "HEX", "RGB", "WCAG"],
+  "related_slugs": [
+    "qr-code",
+    "image-compress-kb",
+    "discord-embed"
+  ],
+  "tags": [
+    "颜色转换",
+    "HEX",
+    "HSL",
+    "对比度"
+  ],
+  "tags_en": [
+    "Color",
+    "HEX",
+    "RGB",
+    "WCAG"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 42,
-  "badge": "含对比度",
-  "badge_en": "WCAG Check",
   "seo": {
-    "title": "在线颜色格式转换器 (HEX / RGB / HSL / HSV / CMYK) & WCAG 对比度检测",
-    "title_en": "Color Format Converter (HEX, RGB, HSL, HSV, CMYK) & WCAG Contrast Checker",
-    "description": "输入或选取任意颜色，即时输出 HEX、RGB、HSL、HSV、CMYK 及 CSS 变量格式，同时给出黑字/白字叠加在当前背景下的 WCAG 对比度评级。",
+    "title": "颜色格式互转器 (HEX / RGB / HSL / CMYK) & WCAG 对比度",
+    "title_en": "Color Converter (HEX, RGB, HSL, CMYK) & WCAG Contrast",
+    "description": "输入或拾取任意颜色，实时互转 HEX、RGB、HSL、HSV、CMYK，并即时核验黑白文字叠加在该底色上的 WCAG AA/AAA 可读性对比度。",
     "description_en": "Pick or paste any HEX, RGB, or HSL color to convert all color models instantly and check WCAG AA/AAA readability against black and white text.",
-    "keywords": ["color converter", "hex to rgb", "wcag contrast checker", "颜色格式转换"],
+    "keywords": [
+      "在线颜色转换器",
+      "hex 转 rgb 工具",
+      "rgb 转 hsl cmyk",
+      "wcag 对比度检测器",
+      "网页配色无障碍校验",
+      "css 颜色格式互转",
+      "十六进制颜色选择器",
+      "颜色亮度对比度",
+      "ui 配色对比度"
+    ],
+    "keywords_en": [
+      "color converter hex rgb hsl",
+      "wcag contrast checker",
+      "hex to rgb hsl cmyk",
+      "css color picker online",
+      "accessibility color contrast ratio",
+      "hsv hsb to hex converter",
+      "web design contrast aa aaa",
+      "cmyk color converter"
+    ],
     "faq": [
       {
         "q": "WCAG AA 与 AAA 对比度标准分别代表什么？",
         "q_en": "What do WCAG AA and AAA contrast ratios mean?",
         "a": "网页无障碍标准建议普通正文文字与背景颜色的亮度对比度至少达到 4.5:1（AA 级可读），7.0:1 为 AAA 级高可读性；大号加粗标题至少需 3.0:1。",
         "a_en": "WCAG recommends at least 4.5:1 contrast for normal body text (AA), 7.0:1 for enhanced readability (AAA), and 3.0:1 for large bold text."
+      },
+      {
+        "q": "HEX、RGB、HSL 与 CMYK 分别适合什么场景？",
+        "q_en": "When should I use HEX, RGB, HSL, or CMYK?",
+        "a": "HEX 与 RGB 常用于网页 CSS 和 UI 设计稿；HSL 方便微调明暗与饱和度制作悬停配色；CMYK 用于印刷物料参考（屏幕光色转印刷色会有轻微色差）。",
+        "a_en": "HEX and RGB are standard for CSS and digital UIs, HSL makes lightness/saturation tweaks intuitive, and CMYK gives a reference breakdown for print design."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "前端开发或 UI 设计把设计稿里的 `rgb(37, 99, 235)`、`hsl(...)` 或三位简写 `#09f` 统一互转成 CSS HEX / RGBA / HSV / 印刷参考 CMYK（支持 `?c=` 直达预设色）。",
+          "上线网页按钮或卡片前，瞬间看清该背景色上放白色文字 vs 黑色文字各自对比度是否达到 WCAG 2.1 `AA`（>= 4.5:1）或 `AAA`（>= 7.0:1）。"
+        ],
+        "points_en": [
+          "Convert `#HEX`, shorthand `#09f`, `rgb()`, and `hsl()` values into CSS-ready formats plus CMYK print estimates (`?c=` query supported).",
+          "Preview white and black text side-by-side against any accent background to check WCAG 2.1 AA (4.5:1) and AAA (7.0:1) legibility."
+        ]
+      },
+      {
+        "heading": "支持色彩空间与精度",
+        "heading_en": "Supported Formats & Formulas",
+        "points": [
+          "输出带一键复制：`HEX`、`RGB`、`RGBA`、`HSL`、`HSV / HSB`、`CMYK`，配原生取色盘与直观色卡预设圆点。",
+          "WCAG 对比度严格遵循 W3C sRGB γ 线性化相对亮度公式 `(L1 + 0.05) / (L2 + 0.05)`，准确区分普通正文、仅大号文字（>= 3.0:1）与不通过状态。"
+        ],
+        "points_en": [
+          "Outputs `HEX`, `RGB`, `RGBA`, `HSL`, `HSV / HSB`, and `CMYK` with copy buttons, native picker, and preset swatches.",
+          "Uses exact W3C WCAG 2.1 sRGB linearization luminance math `(L1 + 0.05) / (L2 + 0.05)`."
+        ]
+      },
+      {
+        "heading": "屏幕与印刷色差说明",
+        "heading_en": "Print vs Screen Note",
+        "points": [
+          "CMYK 数值基于标准 sRGB 到 CMYK 数学换算，仅供常见物料对照参考；专业印刷打样受纸张与油墨特性影响仍需以专业 ICC 色卡为准。"
+        ],
+        "points_en": [
+          "CMYK values are derived mathematically from sRGB for quick reference; commercial offset printing should always rely on calibrated ICC profiles."
+        ]
       }
     ]
   }

@@ -11,7 +11,10 @@
     <div style="display:flex;flex-direction:column;gap:12px;">
       <div id="qr-panel-text">
         <div class="field-group">
-          <label class="field-label" for="qr-text" data-i18n-zh="二维码内容（支持网址、任意文本、中文）" data-i18n-en="QR Content (URL, text, or UTF-8)"></label>
+          <div class="card-head">
+            <label class="field-label" for="qr-text" data-i18n-zh="二维码内容（网址、文本、中文）" data-i18n-en="QR Content (URL, text, UTF-8)"></label>
+            <button type="button" class="btn btn-ghost btn-sm" id="qr-clear" data-i18n-zh="清空" data-i18n-en="Clear"></button>
+          </div>
           <textarea id="qr-text" class="input-textarea" rows="5">https://example.com</textarea>
         </div>
       </div>
@@ -56,18 +59,19 @@
           <div class="field-group">
             <label class="field-label" data-i18n-zh="前景 / 背景色" data-i18n-en="Foreground / Background"></label>
             <div class="btn-row" style="height:40px;align-items:center;">
-              <input id="qr-fg" type="color" value="#0F172A" style="width:44px;height:36px;border:1px solid var(--line);border-radius:8px;padding:2px;cursor:pointer;">
-              <input id="qr-bg" type="color" value="#FFFFFF" style="width:44px;height:36px;border:1px solid var(--line);border-radius:8px;padding:2px;cursor:pointer;">
+              <input id="qr-fg" type="color" value="#0F172A" style="width:44px;height:36px;border:1px solid var(--border);border-radius:8px;padding:2px;cursor:pointer;background:var(--surface);">
+              <input id="qr-bg" type="color" value="#FFFFFF" style="width:44px;height:36px;border:1px solid var(--border);border-radius:8px;padding:2px;cursor:pointer;background:var(--surface);">
             </div>
           </div>
         </div>
       </details>
 
-      <div id="qr-err" class="badge badge-danger" style="display:none;"></div>
+      <div id="qr-err" class="badge badge-danger" style="display:none;align-self:flex-start;"></div>
+      <div id="qr-contrast-warn" class="badge badge-warn" style="display:none;align-self:flex-start;"></div>
     </div>
 
     <div class="wt-hero-output" style="align-items:center;text-align:center;">
-      <div id="qr-preview" style="background:#FFFFFF;padding:12px;border-radius:12px;border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;max-width:100%;"></div>
+      <div id="qr-preview" style="background:#FFFFFF;padding:12px;border-radius:12px;border:1px solid var(--border);display:inline-flex;align-items:center;justify-content:center;max-width:100%;"></div>
       <div class="btn-row" style="justify-content:center;margin-top:6px;">
         <button type="button" class="btn btn-primary btn-sm" id="qr-dl-png" data-i18n-zh="下载 PNG" data-i18n-en="Download PNG"></button>
         <button type="button" class="btn btn-ghost btn-sm" id="qr-dl-svg" data-i18n-zh="下载 SVG" data-i18n-en="Download SVG"></button>
@@ -389,6 +393,15 @@
   const previewEl = document.getElementById("qr-preview");
   const metaEl = document.getElementById("qr-meta");
   const errEl = document.getElementById("qr-err");
+  const contrastWarnEl = document.getElementById("qr-contrast-warn");
+
+  function hexLum(hex) {
+    const m = String(hex || "").match(/^#([0-9a-f]{6})$/i);
+    if (!m) return 0;
+    const f = (c) => { const s = c / 255; return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+    const r = parseInt(m[1].slice(0, 2), 16), g = parseInt(m[1].slice(2, 4), 16), b = parseInt(m[1].slice(4, 6), 16);
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  }
 
   function escWifi(str) {
     return str.replace(/([\\;,:"])/g, "\\$1");
@@ -417,7 +430,24 @@
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${full} ${full}" width="240" height="240" shape-rendering="crispEdges"><rect width="${full}" height="${full}" fill="${bg}"/><path d="${rects.join("")}" fill="${fg}"/></svg>`;
   }
 
+  function syncWifiPassField() {
+    const isOpen = encEl.value === "nopass";
+    passEl.disabled = isOpen;
+    if (isOpen) passEl.style.opacity = "0.5";
+    else passEl.style.opacity = "1";
+  }
+
   function render() {
+    syncWifiPassField();
+    const l1 = hexLum(fgEl.value), l2 = hexLum(bgEl.value);
+    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    if (ratio < 3.0) {
+      contrastWarnEl.textContent = window.WT.t("⚠️ 前景色与背景色过近，手机可能无法识别", "⚠️ Low contrast colors may fail to scan");
+      contrastWarnEl.style.display = "inline-flex";
+    } else {
+      contrastWarnEl.style.display = "none";
+    }
+
     const payload = currentPayload();
     if (!payload) {
       previewEl.innerHTML = "";
@@ -442,14 +472,25 @@
     metaEl.textContent = `V${res.ver} (${res.size}×${res.size}) · ${eclEl.value} · ${res.byteLen} B`;
   }
 
+  function switchQrMode(nextMode) {
+    mode = nextMode;
+    document.querySelectorAll("[data-qr-mode]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-qr-mode") === mode));
+    document.getElementById("qr-panel-text").style.display = mode === "text" ? "block" : "none";
+    document.getElementById("qr-panel-wifi").style.display = mode === "wifi" ? "block" : "none";
+    render();
+  }
+
   document.querySelectorAll("[data-qr-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      mode = btn.getAttribute("data-qr-mode");
-      document.querySelectorAll("[data-qr-mode]").forEach((b) => b.classList.toggle("active", b === btn));
-      document.getElementById("qr-panel-text").style.display = mode === "text" ? "block" : "none";
-      document.getElementById("qr-panel-wifi").style.display = mode === "wifi" ? "block" : "none";
-      render();
-    });
+    btn.addEventListener("click", () => switchQrMode(btn.getAttribute("data-qr-mode")));
+  });
+
+  const qParams = new URLSearchParams(window.location.search);
+  if (qParams.get("text")) textEl.value = qParams.get("text");
+  if (qParams.get("mode") === "wifi") switchQrMode("wifi");
+
+  document.getElementById("qr-clear").addEventListener("click", () => {
+    textEl.value = "";
+    render();
   });
 
   [textEl, ssidEl, encEl, passEl, hiddenEl, eclEl, fgEl, bgEl].forEach((el) => el.addEventListener("input", render));
@@ -461,7 +502,9 @@
     const a = document.createElement("a");
     a.href = url;
     a.download = "qrcode.svg";
+    document.body.appendChild(a);
     a.click();
+    a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
@@ -485,7 +528,9 @@
     const a = document.createElement("a");
     a.href = canvas.toDataURL("image/png");
     a.download = "qrcode.png";
+    document.body.appendChild(a);
     a.click();
+    a.remove();
   });
 
   document.getElementById("qr-copy-svg").addEventListener("click", function () {

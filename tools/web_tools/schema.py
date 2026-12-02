@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -25,12 +26,30 @@ def is_safe_href(value: str) -> bool:
 
 
 class ToolFAQItem(BaseModel):
-    """工具页 FAQ 条目（用于前端折叠问答与 FAQPage JSON-LD）。"""
+    """工具页直接可见的 FAQ 条目（用于高频核心问答与 FAQPage JSON-LD）。"""
 
     q: str = Field(..., min_length=1, max_length=240)
     q_en: str = Field("", max_length=240)
     a: str = Field(..., min_length=1, max_length=2000)
     a_en: str = Field("", max_length=2000)
+
+
+class ToolGuideItem(BaseModel):
+    """页底默认折叠参考区单组条目（承接长尾适用场景、支持规格与排查速查）。"""
+
+    heading: str = Field(..., min_length=1, max_length=160)
+    heading_en: str = Field("", max_length=160)
+    points: list[str] = Field(default_factory=list)
+    points_en: list[str] = Field(default_factory=list)
+
+    @field_validator("points", "points_en", mode="before")
+    @classmethod
+    def _clean_points(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError("points 必须为列表")
+        return [str(v).strip() for v in value if str(v).strip()][:8]
 
 
 class ToolSEO(BaseModel):
@@ -41,7 +60,23 @@ class ToolSEO(BaseModel):
     description: str = Field("", max_length=320)
     description_en: str = Field("", max_length=320)
     keywords: list[str] = Field(default_factory=list)
+    keywords_en: list[str] = Field(default_factory=list)
     faq: list[ToolFAQItem] = Field(default_factory=list)
+    guides: list[ToolGuideItem] = Field(default_factory=list)
+
+    @field_validator("keywords", "keywords_en", mode="before")
+    @classmethod
+    def _clean_keywords(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError("keywords 必须为列表")
+        return [str(v).strip() for v in value if str(v).strip()][:12]
+
+    @field_validator("guides", mode="after")
+    @classmethod
+    def _cap_guides(cls, value: list[ToolGuideItem]) -> list[ToolGuideItem]:
+        return value[:5]
 
 
 class ToolBridge(BaseModel):
@@ -142,3 +177,16 @@ class ToolPlugin(BaseModel):
 
     def read_view_html(self) -> str:
         return self.view_path.read_text(encoding="utf-8")
+
+    def lastmod_date(self) -> str:
+        """返回插件清单或视图文件的最近修改日期（YYYY-MM-DD），用于 sitemap.xml。"""
+        mtimes: list[float] = []
+        for path in (self.view_path, self.plugin_dir / "plugin.json"):
+            try:
+                if path.exists():
+                    mtimes.append(path.stat().st_mtime)
+            except OSError:
+                continue
+        if not mtimes:
+            return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return datetime.fromtimestamp(max(mtimes), tz=timezone.utc).strftime("%Y-%m-%d")

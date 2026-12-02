@@ -2,33 +2,107 @@
   "slug": "qr-code",
   "title": "二维码与 WiFi 生成",
   "title_en": "QR Code & WiFi Generator",
-  "summary": "即时生成文本、链接与 WiFi 免密扫码二维码，支持导出 SVG / PNG",
-  "summary_en": "Generate QR codes for URLs, UTF-8 text, and WiFi networks with SVG and PNG export.",
+  "summary": "离线生成文本、网址与 WiFi 扫码二维码，支持导出 SVG / PNG",
+  "summary_en": "Generate text, URL, and WiFi QR codes locally with SVG/PNG export.",
   "category": "图片与视觉",
   "category_en": "Image & Visual",
   "icon": "📱",
   "group": "图片与色彩",
   "group_en": "Image & Color",
-  "related_slugs": ["url-parser", "image-compress-kb", "color-converter"],
-  "tags": ["二维码", "WiFi", "SVG"],
-  "tags_en": ["QR Code", "WiFi", "SVG"],
+  "related_slugs": [
+    "url-parser",
+    "image-compress-kb",
+    "color-converter"
+  ],
+  "tags": [
+    "二维码",
+    "WiFi",
+    "SVG"
+  ],
+  "tags_en": [
+    "QR Code",
+    "WiFi",
+    "SVG"
+  ],
   "compliance_zone": "compliant",
   "default_enabled": true,
   "order": 41,
-  "badge": "SVG/PNG",
-  "badge_en": "SVG / PNG",
   "seo": {
-    "title": "免费在线二维码生成器（网址 / 中文 / WiFi 扫码 / SVG & PNG 导出）",
-    "title_en": "Free QR Code & WiFi QR Generator (SVG / PNG Export)",
-    "description": "即时编码网址、文本与 WiFi 名称密码为标准二维码，支持自定义配色、容错等级与高清 SVG / PNG 导出。",
-    "description_en": "Create high-resolution SVG and PNG QR codes for links, UTF-8 text, and instant WiFi join credentials online.",
-    "keywords": ["qr code generator", "wifi qr code", "在线二维码生成", "wifi二维码生成"],
+    "title": "免费在线二维码生成器 · 网址 / 中文 / WiFi 扫码连网",
+    "title_en": "Free QR Code & WiFi QR Generator (SVG / PNG)",
+    "description": "纯浏览器离线生成网址、中文文本与 WiFi 免输密码二维码，静态真码永不过期，支持自定义配色、容错等级与高清 SVG / PNG 下载。",
+    "description_en": "Create permanent static SVG and PNG QR codes for URLs, UTF-8 text, and instant WiFi join credentials locally in your browser.",
+    "keywords": [
+      "在线二维码生成器",
+      "wifi 二维码制作",
+      "永久有效静态二维码",
+      "中文文本转二维码",
+      "svg 矢量二维码导出",
+      "透明高清二维码 png",
+      "扫码连 wifi 生成器",
+      "qr code 容错率设置",
+      "无广告离线二维码"
+    ],
+    "keywords_en": [
+      "qr code generator online",
+      "wifi qr code generator",
+      "static permanent qr code",
+      "svg qr code generator",
+      "png qr code download",
+      "utf8 chinese emoji qr code",
+      "custom color qr code contrast",
+      "offline client side qr generator"
+    ],
     "faq": [
       {
         "q": "如何制作手机扫码即可直接连网的 WiFi 二维码？",
         "q_en": "How do WiFi QR codes connect phones automatically?",
         "a": "切换到顶部“WiFi 扫码连网”，填入 WiFi 名称、加密方式（常见为 WPA/WPA2）与密码即可生成符合 WIFI:T:WPA;S:...;; 标准的二维码，iPhone 与安卓相机扫码均会直接弹出加入网络提示。",
         "a_en": "Switch to the WiFi Network tab, enter your SSID and WPA/WPA2 password to encode a standard WIFI: payload supported directly by iOS and Android cameras."
+      },
+      {
+        "q": "生成的二维码会有有效期或扫码次数限制吗？",
+        "q_en": "Do these QR codes expire or track scans?",
+        "a": "永远不会。所有内容均按标准静态码直接编入黑白矩阵，不经过第三方短链中转，没有过期时间也绝不统计或拦截扫码。",
+        "a_en": "Never. Everything is encoded directly into a permanent static QR matrix with zero third-party redirects, scan limits, or expiration."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "家里、办公室、咖啡店或民宿制作“手机一扫自动连接 WiFi”卡片，不用客人一遍遍问复杂密码（支持 `?mode=wifi` 直达）。",
+          "为印刷海报、名片、说明书或网页下载高清 PNG 与无损放大不糊的 SVG 矢量二维码（支持 `?text=` 预填网址）。"
+        ],
+        "points_en": [
+          "Create scan-to-join WiFi cards for guests, studios, offices, or rentals (`?mode=wifi` supported).",
+          "Export crisp PNG bitmaps or infinite-resolution SVG vectors for print flyers, packaging, docs, and websites (`?text=` supported)."
+        ]
+      },
+      {
+        "heading": "编码规范与可调参数",
+        "heading_en": "Standards & Customization",
+        "points": [
+          "遵循 ISO/IEC 18004 标准（Versions 1~14 + 8 种掩码罚分择优），完整 UTF-8 编码支持长中文与 Emoji。",
+          "WiFi 模式支持 `WPA/WPA2/WPA3`、`WEP` 与开放无密码网络（自动禁用密码框），按标准转义特殊符号，并支持隐藏 SSID 勾选。",
+          "折叠高级设置支持 L (7%) / M (15%) / Q (25%) / H (30%) 四级容错与自定义前/背景配色，并在反差不足时实时预警防扫不出。"
+        ],
+        "points_en": [
+          "Follows ISO/IEC 18004 (Versions 1–14, full UTF-8 byte mode for CJK and Emoji, 8-mask penalty scoring).",
+          "WiFi mode supports `WPA/WPA2/WPA3`, `WEP`, Open (`nopass`), Hidden SSIDs, and automatic special-character escaping.",
+          "Expandable settings configure L/M/Q/H error correction plus custom foreground/background colors with low-contrast alerts."
+        ]
+      },
+      {
+        "heading": "扫码失败避坑提醒",
+        "heading_en": "Scanning Reliability Tips",
+        "points": [
+          "如果内容特别长（超过几百字）提示超过当前容量，建议先缩短文字或去掉不必要追踪参数后再生成；若颜色搭配太浅导致扫码困难，留意页面低对比度黄色提醒并改回深前景+浅背景。"
+        ],
+        "points_en": [
+          "Keep URLs concise for lower-density, faster-scanning codes; avoid light foregrounds or inverted dark backgrounds flagged by the low-contrast check."
+        ]
       }
     ]
   }

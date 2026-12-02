@@ -10,7 +10,7 @@
   <div class="field-group">
     <label class="field-label" for="rx-pattern" data-i18n-zh="正则表达式与标志位" data-i18n-en="Regular Expression & Flags"></label>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-      <div style="display:flex;align-items:center;flex:1;min-width:220px;border:1px solid var(--line);border-radius:10px;background:#FFF;padding:0 10px;">
+      <div style="display:flex;align-items:center;flex:1;min-width:220px;border:1px solid var(--border);border-radius:8px;background:var(--surface-alt);padding:0 10px;">
         <span class="mono" style="color:var(--muted);font-weight:700;">/</span>
         <input id="rx-pattern" type="text" class="mono" value="(?<user>[\w.+-]+)@(?<domain>[\w-]+\.[\w.-]+)" style="border:none;outline:none;padding:9px 8px;width:100%;font-size:14px;background:transparent;">
         <span class="mono" style="color:var(--muted);font-weight:700;">/</span>
@@ -46,7 +46,10 @@
       <div id="rx-hl" class="wt-regex-hl mono"></div>
     </div>
     <div class="field-group" style="margin-top:12px;">
-      <label class="field-label" data-i18n-zh="捕获详情（前 25 条）" data-i18n-en="Match Details (up to 25)"></label>
+      <div class="card-head">
+        <label class="field-label" data-i18n-zh="捕获详情（前 25 条）" data-i18n-en="Match Details (up to 25)"></label>
+        <button type="button" class="btn btn-ghost btn-sm" id="rx-copy-matches" data-i18n-zh="复制全部匹配" data-i18n-en="Copy Matches"></button>
+      </div>
       <div id="rx-groups" class="wt-kv-list"></div>
     </div>
   </div>
@@ -159,9 +162,13 @@
     if (flags.includes("i")) pyFlags.push("re.I");
     if (flags.includes("m")) pyFlags.push("re.M");
     if (flags.includes("s")) pyFlags.push("re.S");
-    const pyPattern = pattern.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\(\?<([a-zA-Z_]\w*)>/g, "(?P<$1>");
-    snippetEl.textContent = `// JavaScript\nconst re = /${pattern}/${flags};\n\n# Python\nimport re\nre.findall(r"${pattern}", text${pyFlags.length ? ", " + pyFlags.join(" | ") : ""})`;
+    const pyPattern = pattern.replace(/"/g, '\\"').replace(/\(\?<([a-zA-Z_]\w*)>/g, "(?P<$1>");
+    snippetEl.textContent = `// JavaScript\nconst re = /${pattern}/${flags};\n\n# Python\nimport re\nre.findall(r"${pyPattern}", text${pyFlags.length ? ", " + pyFlags.join(" | ") : ""})`;
+    lastMatches = matches;
   }
+
+  let lastMatches = [];
+  const SAMPLE_TEXTS = new Set(Object.values(PRESETS).map((x) => x.t));
 
   document.querySelectorAll("[data-rx-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -178,9 +185,15 @@
       const pre = PRESETS[btn.getAttribute("data-rx-preset")];
       if (!pre) return;
       patEl.value = pre.p;
-      textEl.value = pre.t;
+      if (!textEl.value.trim() || SAMPLE_TEXTS.has(textEl.value)) {
+        textEl.value = pre.t;
+      }
       run();
     });
+  });
+
+  document.getElementById("rx-copy-matches").addEventListener("click", function () {
+    window.WT.copyText(lastMatches.map((m) => m.text).join("\n"), this);
   });
 
   [patEl, textEl, replEl].forEach((el) => el.addEventListener("input", run));

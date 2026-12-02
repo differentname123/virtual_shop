@@ -90,25 +90,39 @@
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   }
 
+  function isImageDataUri(val) {
+    return /^data:(image\/(png|jpeg|jpg|webp|gif));base64,[A-Za-z0-9+/=\s]+$/i.test(String(val || "").trim());
+  }
+
   function updateImagePreview(candidate) {
-    const m = String(candidate || "").trim().match(/^data:(image\/(png|jpeg|jpg|webp|gif));base64,[A-Za-z0-9+/=]+$/i);
+    const cleaned = String(candidate || "").trim();
+    const m = cleaned.match(/^data:(image\/(png|jpeg|jpg|webp|gif));base64,[A-Za-z0-9+/=\s]+$/i);
     if (m) {
-      imgPrev.src = candidate.trim();
-      imgDl.href = candidate.trim();
+      imgPrev.src = cleaned;
+      imgDl.href = cleaned;
       imgDl.download = `decoded.${m[2].toLowerCase() === "jpeg" ? "jpg" : m[2].toLowerCase()}`;
       imgBox.style.display = "flex";
-    } else {
-      imgBox.style.display = "none";
-      imgPrev.removeAttribute("src");
+      return m[1];
     }
+    imgBox.style.display = "none";
+    imgPrev.removeAttribute("src");
+    return "";
   }
 
   function convert() {
     const raw = inEl.value;
     errEl.style.display = "none";
-    updateImagePreview(raw);
+    const imgMime = updateImagePreview(raw);
     if (!raw) {
       outEl.value = "";
+      return;
+    }
+    if (codecMode === "b64" && direction === "dec" && imgMime) {
+      const approxBytes = Math.round((raw.split(",")[1] || "").replace(/[\s=]/g, "").length * 0.75);
+      outEl.value = window.WT.t(
+        `[二进制图片数据: ${imgMime} · 约 ${(approxBytes / 1024).toFixed(1)} KB — 请在下方预览或下载]`,
+        `[Binary image payload: ${imgMime} · ~${(approxBytes / 1024).toFixed(1)} KB — preview and download below]`
+      );
       return;
     }
     try {

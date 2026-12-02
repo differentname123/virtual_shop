@@ -14,30 +14,16 @@
     <div class="btn-row">
       <button type="button" class="btn btn-primary" id="addr-gen" data-i18n-zh="换一组" data-i18n-en="Regenerate"></button>
       <button type="button" class="btn btn-ghost" id="addr-copy-text" data-i18n-zh="复制纯文本" data-i18n-en="Copy Text"></button>
+      <button type="button" class="btn btn-ghost" id="addr-copy-json" data-i18n-zh="复制 JSON" data-i18n-en="JSON"></button>
     </div>
   </div>
 
-  <div id="addr-tax-badge" class="badge badge-ok" style="align-self:flex-start;"></div>
+  <div class="card-head">
+    <span id="addr-tax-badge" class="badge badge-ok"></span>
+    <span style="font-size:12px;color:var(--muted);" data-i18n-zh="仅用于数字账单格式参考，非真实收件地址" data-i18n-en="Billing format reference only, not a mail drop"></span>
+  </div>
 
   <div id="addr-rows" class="wt-kv-list"></div>
-
-  <details class="wt-advanced">
-    <summary data-i18n-zh="快捷州切换与 JSON / 生日参考" data-i18n-en="Quick State Chips, JSON & DOB"></summary>
-    <div class="tool-grid-single" style="gap:10px;">
-      <div class="btn-row">
-        <button type="button" class="btn btn-dark btn-sm" data-quick-state="OR">OR</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-quick-state="DE">DE</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-quick-state="NH">NH</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-quick-state="MT">MT</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-quick-state="AK">AK</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="addr-copy-json" data-i18n-zh="复制 JSON" data-i18n-en="Copy JSON"></button>
-      </div>
-      <div style="font-size:12px;color:var(--muted);">
-        <span data-i18n-zh="参考生日：" data-i18n-en="DOB Reference: "></span><span id="addr-dob" class="mono"></span>
-        · <span data-i18n-zh="仅用于数字账单格式与测试参考，非真实收件地址" data-i18n-en="Formatted billing reference only, not a physical mail drop"></span>
-      </div>
-    </div>
-  </details>
 </div>
 
 <script>
@@ -104,8 +90,6 @@
   const stateEl = document.getElementById("addr-state");
   const rowsEl = document.getElementById("addr-rows");
   const badgeEl = document.getElementById("addr-tax-badge");
-  const dobEl = document.getElementById("addr-dob");
-  const quickBtns = Array.from(document.querySelectorAll("[data-quick-state]"));
   let currentProfile = {};
 
   function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
@@ -114,12 +98,6 @@
     let n = randInt(201, 899);
     while (n === 555 || (n % 100 === 11)) n = randInt(201, 899);
     return n;
-  }
-
-  function syncQuickChips() {
-    quickBtns.forEach((b) => {
-      b.className = b.getAttribute("data-quick-state") === stateEl.value ? "btn btn-dark btn-sm" : "btn btn-ghost btn-sm";
-    });
   }
 
   function generate() {
@@ -132,7 +110,6 @@
     const zip = pick(cityObj.zips);
     const area = pick(cityObj.areas);
     const phone = `${area}-${validExchange()}-${String(randInt(1000, 9999))}`;
-    const dob = `${randInt(1982, 2004)}-${String(randInt(1, 12)).padStart(2, "0")}-${String(randInt(1, 28)).padStart(2, "0")}`;
 
     currentProfile = {
       first_name: firstName,
@@ -144,12 +121,9 @@
       state_code: st.abbr,
       zip_code: zip,
       phone: phone,
-      dob_ref: dob,
       country: "United States"
     };
 
-    syncQuickChips();
-    dobEl.textContent = dob;
     badgeEl.textContent = window.WT.t(st.taxNoteZh, st.taxNoteEn);
     badgeEl.className = (st.abbr === "CA" || st.abbr === "NY") ? "badge badge-warn" : "badge badge-ok";
 
@@ -184,12 +158,6 @@
   }
 
   stateEl.addEventListener("change", generate);
-  quickBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      stateEl.value = btn.getAttribute("data-quick-state");
-      generate();
-    });
-  });
   document.getElementById("addr-gen").addEventListener("click", generate);
   document.getElementById("addr-copy-text").addEventListener("click", function () {
     const p = currentProfile;

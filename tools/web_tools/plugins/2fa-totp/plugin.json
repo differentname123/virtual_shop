@@ -2,27 +2,58 @@
   "slug": "2fa-totp",
   "title": "2FA 双重验证取码",
   "title_en": "2FA TOTP Generator",
-  "summary": "输入 2FA Base32 密钥或 otpauth:// 链接，实时获取 6 位或 8 位动态验证码（支持批量）",
-  "summary_en": "Generate 6/8-digit RFC 6238 TOTP codes from Base32 secrets or otpauth:// URIs.",
+  "summary": "输入 Base32 密钥或 otpauth:// 链接，实时获取 6/8 位动态验证码",
+  "summary_en": "Compute 6/8-digit RFC 6238 TOTP codes locally (single & bulk).",
   "category": "账号安全",
   "category_en": "Account Security",
   "icon": "🔐",
   "group": "账号配置与安全",
   "group_en": "Account Setup & Security",
-  "related_slugs": ["us-address-generator", "ai-proxy-rules", "ai-cost-calculator"],
-  "tags": ["2FA", "TOTP", "批量取码"],
-  "tags_en": ["2FA", "TOTP", "RFC 6238"],
+  "related_slugs": [
+    "us-address-generator",
+    "ai-proxy-rules",
+    "password-generator"
+  ],
+  "tags": [
+    "2FA",
+    "TOTP",
+    "批量取码"
+  ],
+  "tags_en": [
+    "2FA",
+    "TOTP",
+    "RFC 6238"
+  ],
   "compliance_zone": "isolated_grey",
   "default_enabled": true,
   "order": 15,
-  "badge": "单条+批量",
-  "badge_en": "Single & Bulk",
   "seo": {
     "title": "2FA 在线双重验证码生成器（单条 + 批量看板）",
-    "title_en": "Online 2FA TOTP Code Generator (Single & Bulk Authenticator)",
-    "description": "输入 2FA 密钥或批量账号密钥列表，遵循 RFC 6238 标准实时计算动态验证码与倒计时。",
-    "description_en": "Generate RFC 6238 2FA TOTP verification codes and countdowns from Base32 secrets or otpauth:// URIs.",
-    "keywords": ["2fa generator", "totp authenticator online", "2fa 在线取码", "批量2fa", "google authenticator online"],
+    "title_en": "Online 2FA TOTP Authenticator (Single & Bulk)",
+    "description": "输入 2FA Base32 密钥或批量账号列表，遵循 RFC 6238 标准纯本地实时计算 6/8 位动态验证码与 30 秒倒计时。",
+    "description_en": "Generate RFC 6238 2FA TOTP verification codes and countdowns locally from Base32 secrets or otpauth:// URIs.",
+    "keywords": [
+      "2fa 在线取码",
+      "2fa 验证码生成器",
+      "totp 在线验证",
+      "google authenticator 网页版",
+      "批量 2fa 取码",
+      "otpauth 解析",
+      "base32 密钥取码",
+      "双重验证在线工具",
+      "2fa.live 替代"
+    ],
+    "keywords_en": [
+      "2fa generator",
+      "totp authenticator online",
+      "2fa code generator",
+      "google authenticator web",
+      "bulk 2fa generator",
+      "otpauth uri parser",
+      "base32 totp online",
+      "2fa.live alternative",
+      "6 digit 2fa code"
+    ],
     "faq": [
       {
         "q": "为什么有时生成的 6 位验证码提示无效？",
@@ -35,16 +66,66 @@
         "q_en": "What input formats does Bulk Mode support?",
         "a": "每行一条即可，支持纯密钥、账号----密钥、备注:密钥、逗号分隔，或直接粘贴 otpauth://totp/... 链接。",
         "a_en": "One per line: raw Base32 secret, label----secret, label:secret, label,secret, or full otpauth://totp/... URIs."
+      },
+      {
+        "q": "输入 2FA 密钥会上传或保存在网站里吗？",
+        "q_en": "Are my 2FA secrets uploaded or saved?",
+        "a": "绝不上传也不缓存。HMAC-SHA1 算码全部在您的浏览器本地执行，关闭或刷新页面后即完全清空。",
+        "a_en": "Never. All HMAC calculations run locally in memory and are cleared as soon as you close or refresh the page."
+      }
+    ],
+    "guides": [
+      {
+        "heading": "常见使用场景",
+        "heading_en": "Common Use Cases",
+        "points": [
+          "电脑端临时登录 GitHub、AWS、Cloudflare、Discord、Google 等账号但手机不在手边时快速取码。",
+          "多账号运营/测试团队在批量看板中同时监控多条密钥的 30 秒倒计时动态码，点击验证码即可复制。",
+          "从备份迁移出的 `otpauth://totp/...` 二维码链接文本中直接提取并计算一次性验证码。"
+        ],
+        "points_en": [
+          "Generate 6-digit login codes on desktop for GitHub, AWS, Discord, or Cloudflare without picking up your phone.",
+          "Monitor dozens of test accounts side-by-side in Bulk Mode with click-to-copy 30-second countdown codes.",
+          "Extract and compute codes directly from exported `otpauth://totp/...` migration URIs."
+        ]
+      },
+      {
+        "heading": "支持标准与输入格式",
+        "heading_en": "Supported Standards & Input Formats",
+        "points": [
+          "严格遵循 RFC 6238 / RFC 4226 TOTP 标准（默认 30 秒步长、6 位数字、HMAC-SHA1）；通过 `otpauth://` 兼容 8 位数字、自定义周期及 SHA-256 / SHA-512。",
+          "单条输入自动忽略 Base32 密钥中的空格与 `-` 连字符，无需手工删改。",
+          "批量看板兼容纯密钥、`备注----密钥`、`账号----密码----密钥` 以及整行 `otpauth://` 链接。"
+        ],
+        "points_en": [
+          "Implements RFC 6238 / RFC 4226 TOTP (30s period, 6 digits, HMAC-SHA1 default; `otpauth://` also supports 8 digits, custom periods, SHA-256, and SHA-512).",
+          "Single Mode automatically strips whitespace and hyphens from Base32 secrets.",
+          "Bulk Mode auto-parses raw Base32 keys, `label----secret`, `user----pass----secret`, and full `otpauth://` URIs."
+        ]
+      },
+      {
+        "heading": "常见报错与取码失败排查",
+        "heading_en": "Troubleshooting Invalid Codes",
+        "points": [
+          "提示“无效 Base32 密钥”：标准 Base32 只包含字母 A-Z 与数字 2-7，请检查是否误输入了 `0`、`1`、`8`、`9` 或中文字符。",
+          "验证码总是差一点点失效：请核对当前电脑或手机系统时间与互联网标准时间是否偏差超过 30 秒（TOTP 完全依赖本机时钟）。",
+          "多段格式识别错位：若一行中有多组随机字符串，建议改用明确的 `备注----2FA密钥` 或标准 `otpauth://` 格式。"
+        ],
+        "points_en": [
+          "Invalid Base32 error: standard Base32 only allows A-Z and 2-7 (digits 0, 1, 8, and 9 are invalid).",
+          "Code rejected by website: verify your device clock is synced within 30 seconds of UTC.",
+          "HTTPS recommended for SHA-256 / SHA-512 `otpauth://` URIs; standard SHA-1 works everywhere via pure JS fallback."
+        ]
       }
     ]
   },
   "bridge": {
-    "title": "需要稳定独享海外账号、AI 会员或接码服务？",
-    "title_en": "Need Reliable AI Accounts or Verification Services?",
-    "description": "查看现货透明口径的 AI 订阅、独享账号与接码渠道汇总。",
-    "description_en": "Browse verified accounts, AI subscriptions, and verification services in our catalog.",
-    "cta_label": "查看 AI 与账号精选",
-    "cta_label_en": "Browse Catalog",
+    "title": "需要稳定独享 AI 订阅或成品账号？",
+    "title_en": "Need Verified AI Subscriptions or Solo Accounts?",
+    "description": "查看透明口径的 ChatGPT Plus / Claude Pro / Gemini 等现货方案。",
+    "description_en": "Browse verified ChatGPT Plus, Claude Pro, and Gemini subscription options.",
+    "cta_label": "查看 AI 订阅精选",
+    "cta_label_en": "Browse AI Plans",
     "category_hint": "AI 订阅"
   }
 }
