@@ -229,6 +229,25 @@
    - **人机校验 / JS 挑战拦截（不破解不绕过）**：`apsgo.com`（SHA-256 工作量证明 PoW）、`edu.csdn.net`（HTTP 521 JS WAF）、`coding.imooc.com` / `gaoding.com`（混淆 JS 挑战）、以及 `racknerd` / `dmit` / `contabo` / `namecheap` / `namesilo` / `iproyal` / `saily` / `sms_man` / `fanatical` / `gamivo` / `kinguin` / `appsumo` / `creativemarket` / `artlist` / `canva` / `ui8` / `warriorplus` / `gamma` / `tensorart` / `adobe` / `shutterstock` / `fiverr` 等（Cloudflare / 403 / CAPTCHA）。
    - **HTTP 451 / 405 / 断连**：`time.geekbang.org/serv/v3/product/list` 返回 `451`、`www.fulu.com` 返回 `405`、`boundlessplr.com` 服务端断连、`freemius.com` 返回 `520`。
 3. **统一适配器按源调度入口**：
-   - 运行 `python -m supply.cli list` 查看全部 199 个适配器与状态；
+   - 运行 `python -m supply.cli list` 查看全部 241 个适配器与状态；
    - 运行 `python -m supply.cli fetch --all` 默认仅拉取高竞争力核心源（`core_high_value`），或用 `--sources <id1,id2>` / `--section <1-7>` 按需拉取；
    - 运行 `python -m supply.cli enable/disable <source_id>` 灵活控制默认启停。
+4. **国外 AI & 高毛利海外会员补录建档与首期极简闭环源头清单**：
+   - **新补录建档的 14 个独立/海外源**（均已正式录入适配器注册表并置为 `default_enabled=False`，通过 `python -m supply.cli list` 随时可查可启，防止遗漏；目前价格动态已由 `aiapiprice` / `openprice` 间接聚合盯盘）：
+     - 海外同梯队集市：`ggsel`（`https://ggsel.net`，俄区/东欧 AI 会员与数字卡密自动发卡大市）；
+     - 独立建站 AI 一手厂与老牌 API 中转站（13 个）：`catcard`（`catcard.uk`，Claude 过 KYC 普号 ¥90 / 代过 ¥100，原生招代理）、`cccrad`（`cccrad.uk`，GPT Plus 菲区 24h 官充 ¥109 / Pro 10x ¥1,015）、`ai_iq6`（`ai.iq6.cn`，GPT Go 埃及 ¥28.98 / Pro100 智利 ¥620 / Codex 接码 ¥1）、`ccdawang`（`ccdawang.win`，GPT Plus 半价 ¥55）、`qifeng_ai`（`shop.qifeng-ai.com`，Claude KYC Portal 门户 ¥200 / Persona ¥100）、`tuzifaka`（`tuzifaka.net`，Claude Max 5X 官充 ¥720）、`burstpro`（`burstpro.ai.online`，Claude Pro/Max 高库存直充 ¥140）、`xxxyan`（`xxxyan.cc`，Midjourney 代充 ¥80）、`kelie_faka`（`123456787kelie.top`，Grok Plus 月卡 ¥30.73）、`aisou_pro`（`aisou.pro`，Grok+X+Cursor 三合一 ¥52）、`aixuvo`（`aixuvo.top`，Grok Plus ¥38）、`happyapi`（`happyapi.org`，817 天老站 343 模型低价中转，须小额实测稳定性）、`tehuio`（`tehuio.com`，0 刀虚拟卡 BIN 451311 ¥6 / Codex 纯 Pro 池 ¥100 / Gemini Ultra 20x ¥690）。
+   - **币种错标排雷实证**：`ellaixshop.com` 在 `aiapiprice` 中被误抓为人民币（如 `17.12`、`75.08`），核验原站实为 USD 美元定价（约 ¥123 / ¥540），**非低价源头，切勿纳入低价榜**。
+   - **首期极简 5 大核心支柱（仅 6 个已跑通源头 ID）**：`openprice` + `aiapiprice`（国内全网特渠底价与中转雷达，自动盯住上述国内厂与 `16688`/`ldxp` 底价店铺）+ `driffle`（Perplexity Pro 1年 $0.59 / LinkedIn 3月 $0.71 / Notion 3月 $1.04 / YouTube 3月 $2.62 暴利激活码）+ `plati_market`（ChatGPT $4.20 / Gemini 6月 $3.24 / Netflix $0.70 / Claude API $0.05 海外自动发卡大卖）+ `fivesim` & `zhanghaoya`（OpenAI/Gemini $0.04~$0.064 接码与 ¥0.05~¥0.10 OAuth2 邮箱 5~50 倍全自动 API 基建）。
+5. **全球高信息差扩展频道实证补录（2026-12-02 对 43 个候选源并发探活）**：
+   - **已实测 HTTP 200 无挑战、并新注册入库的 28 个高价值频道**（均设为 `default_enabled=False` 备查，按 7 大套利维度划分）：
+     - **跨区定价套利雷达（5 个）**：`apppricelens`（`apppricelens.com`，203KB，App Store/AI 50+ 国低价雷达）、`geopriced`（`geopriced.com`，347KB，全球订阅制跨区套利雷达）、`allkeyshop`（`allkeyshop.com`，468KB，全球 Key 比价聚合）、`isthereanydeal`（`isthereanydeal.com`，319KB，正版商店史低雷达/带 API）、`eshop_prices`（`eshop-prices.com`，116KB，50+ 国 Switch 跨区低价雷达）。
+     - **俄区/全球超低价账号大市（5 个，均 `isolated_grey`）**：`funpay`（`funpay.com`，621KB，俄区最大 C2C 内卷市场）、`wmcentre`（`wmcentre.net`，62KB，东欧 Digiseller 老牌发卡集市）、`g2g`（`g2g.com`，364KB，全球最大英文数字托管市场）、`accsmarket`（`accsmarket.com`，882KB，全球批号老市场）、`darkstore`（`dark.shopping`，743KB，俄区自动化批号带 API）。
+     - **欧美 1 折终身买断（LTD）与低价 Key（5 个，均 `compliant`）**：`stacksocial`（`stacksocial.com`，986KB，正版软件 1~2 折买断+CPS）、`dealmirror`（`dealmirror.com`，488KB，SaaS/AI 买断+CPS）、`royalcdkeys`（`royalcdkeys.com`，716KB，超低价 Windows/Office/订阅码）、`k4g`（`k4g.com`，526KB，低价 Key/订阅码）、`instant_gaming`（`instant-gaming.com`，472KB，高折游戏/充值卡+CPS）。
+     - **海外头部 AI & 流媒体拼车（2 个，均 `isolated_grey`）**：`gamsgo`（`gamsgo.com`，597KB，支持中文直出、最高省 85%+联盟）、`spliiit`（`spliiit.com`，139KB，欧洲订阅拼车大站）。
+     - **美国物理实卡接码 & 极低价批发邮箱 API（4 个，均 `isolated_grey`）**：`textverified`（`textverified.com`，145KB，美国纯物理 SIM 专过 OpenAI/Claude）、`juicysms`（`juicysms.com`，218KB）、`onlinesim`（`onlinesim.io`，314KB）、`firstmail`（`firstmail.ltd`，42KB，极低价 IMAP/OAuth 批发邮箱）。
+     - **低价区/加密礼品卡直采（2 个，均 `compliant`）**：`mtcgame`（`mtcgame.com`，467KB，土耳其/中东折扣礼品卡）、`coinsbee`（`coinsbee.com`，112KB，加密直购各国礼品卡）。
+     - **AI 模型 API & 分布式 GPU 算力聚合（5 个，均 `compliant`）**：`openrouter`（`openrouter.ai/api/v1/models`，908KB 纯 JSON 免登基准）、`deepinfra`（`deepinfra.com`，639KB，超低价开源 LLM 推理）、`together_ai`（`together.ai`，653KB）、`shadeform`（`shadeform.ai`，766KB，多云 GPU 算力聚合）、`salad`（`salad.com`，40KB，低至 $0.015/hr 分布式消费级 GPU）。
+   - **同批实测淘汰/受阻记录（不盲目浪费时间）**：
+     - **已停运 / 404**：`daisysms.com`（已确认停运）、`pitchground.com`（HTTP 404）。
+     - **WAF / Cloudflare / 403 拦截（不破解不绕过）**：`difmark.com`、`hrkgame.com`、`cdkeys.com`、`gg.deals`、`bundlehunt.com`、`sharesub.com`、`smspool.net`、`oyunfor.com`、`dundle.com`、`hstock.org`（HTTP 403）。
+     - **连接超时 / 断连**：`coosub.com`、`kopeechka.store`、`hotmailbox.me`。

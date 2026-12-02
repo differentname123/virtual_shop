@@ -816,3 +816,69 @@ def register_section7(registry: AdapterRegistry) -> None:
                 requirements_to_unblock=req,
             )
         )
+
+    registry.register(
+        CredentialOrProbeAdapter(
+            SourceMeta(
+                source_id="ggsel",
+                display_name="GGsel (ggsel.net)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://ggsel.net",
+                monetization_mode="resale_manual",
+                compliance_zone="isolated_grey",
+                default_enabled=False,
+                requires_proxy=True,
+                requires_auth=False,
+                notes="俄区/东欧大型数字商品与 AI 会员自动发卡集市（与 plati_market 同梯队，常见超低价 ChatGPT/Midjourney/Cursor/Netflix/Spotify），先建档备查。",
+            ),
+            requirements_to_unblock="已建档备查；后续若需扩充海外低价自动发卡通道，补齐公开搜索/商品接口解析器并启用即可。",
+            default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+        )
+    )
+
+    # 全球低价数字大市、Key 全网比价雷达与土区/加密货币礼品卡直采源（2026-12-02 并发探活 HTTP 200 验证，先建档备查）
+    extra_global_markets = [
+        ("funpay", "FunPay (funpay.com)", "https://funpay.com/en/", "resale_manual", "isolated_grey",
+         "俄罗斯最大 C2C 游戏/AI/订阅交易集市，价格极度内卷（实测 HTTP 200 621KB）。"),
+        ("wmcentre", "WMCentre (wmcentre.net)", "https://wmcentre.net/en/", "resale_manual", "isolated_grey",
+         "东欧 Digiseller 生态老牌数字商品与 AI/流媒体自动发卡集市（实测 HTTP 200 62KB）。"),
+        ("g2g", "G2G (g2g.com)", "https://www.g2g.com", "resale_manual", "isolated_grey",
+         "全球最大英文游戏/AI 账号/订阅/礼品卡托管交易市场（实测 HTTP 200 364KB）。"),
+        ("k4g", "K4G (k4g.com)", "https://k4g.com", "resale_manual", "compliant",
+         "全球低价软件 Key、订阅码与游戏激活码集市（实测 HTTP 200 526KB）。"),
+        ("royalcdkeys", "RoyalCDKeys (royalcdkeys.com)", "https://royalcdkeys.com", "resale_manual", "compliant",
+         "全球超低价 Windows/Office/工具软件激活码与试用订阅源（实测 HTTP 200 716KB）。"),
+        ("instant_gaming", "Instant Gaming (instant-gaming.com)", "https://www.instant-gaming.com", "cps_affiliate", "compliant",
+         "全球高折扣正版游戏与充值卡平台，支持联盟返佣（实测 HTTP 200 472KB）。"),
+        ("allkeyshop", "AllKeyShop (allkeyshop.com)", "https://www.allkeyshop.com/blog/", "radar_reference", "compliant",
+         "全球数字 Key 全网比价聚合雷达（实测 HTTP 200 468KB）。"),
+        ("isthereanydeal", "IsThereAnyDeal (isthereanydeal.com)", "https://isthereanydeal.com", "radar_reference", "compliant",
+         "全球正版数字商店历史最低价与全网打折雷达，提供公开 API（实测 HTTP 200 319KB）。"),
+        ("eshop_prices", "eShop-Prices (eshop-prices.com)", "https://eshop-prices.com", "radar_reference", "compliant",
+         "全球 50+ 国家 Nintendo Switch eShop 跨区低价套利雷达（实测 HTTP 200 116KB）。"),
+        ("mtcgame", "MTCGame (mtcgame.com)", "https://www.mtcgame.com", "resale_manual", "compliant",
+         "土耳其/中东及全球折扣礼品卡直采源（实测 HTTP 200 467KB）。"),
+        ("coinsbee", "Coinsbee (coinsbee.com)", "https://www.coinsbee.com/en/", "resale_manual", "compliant",
+         "全球加密货币直购各国 Apple/Google/流媒体礼品卡平台（实测 HTTP 200 112KB）。"),
+    ]
+    for sid, name, url, mode, zone, notes in extra_global_markets:
+        registry.register(
+            CredentialOrProbeAdapter(
+                SourceMeta(
+                    source_id=sid,
+                    display_name=name,
+                    section=_SECTION,
+                    section_name=_SECTION_NAME,
+                    homepage=url,
+                    monetization_mode=mode,
+                    compliance_zone=zone,
+                    default_enabled=False,
+                    requires_proxy=True,
+                    requires_auth=False,
+                    notes=notes,
+                ),
+                requirements_to_unblock="已通过并发探活建档备查；后续按优先级补齐公开接口/HTML 解析器并启用即可。",
+                default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+            )
+        )

@@ -5,6 +5,7 @@
 - 最高工程与 AI 协作准则：[`AGENTS.md`](./AGENTS.md)
 - 产品本质、商业闭环与四层业务蓝图：[`BLUEPRINT.md`](./BLUEPRINT.md)
 - 上游货源与承接渠道实证清单：[`supply/UPSTREAM_SOURCES.md`](./supply/UPSTREAM_SOURCES.md)
+- 全球公用引流工具矩阵百科与选品思路库：[`tools/TRAFFIC_TOOLS_CATALOG.md`](./tools/TRAFFIC_TOOLS_CATALOG.md)
 
 ---
 
@@ -41,6 +42,7 @@ virtual_shop/
 ├── prompts/                    # 全仓 LLM 提示词模板单一真源（严禁硬编码在业务代码里）
 │
 ├── tools/                      # 独立实用工具区（与主商店进程及重依赖物理隔离）
+│   ├── TRAFFIC_TOOLS_CATALOG.md # 全球+中文 150 个公用引流工具全景百科与落地路线图
 │   ├── _browser_lock.py        # 跨线程/跨进程可重入 user_data_dir 文件锁
 │   └── google_login/           # Google 账号安全验证工具（独立运行）
 │       ├── static/index.html   # 前端验证页（保持原样）

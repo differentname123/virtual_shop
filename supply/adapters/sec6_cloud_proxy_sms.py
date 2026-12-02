@@ -928,3 +928,33 @@ def register_section6(registry: AdapterRegistry) -> None:
                 requirements_to_unblock=req,
             )
         )
+
+    # 美国物理 SIM 非 VoIP 及欧洲低价实卡接码 API（2026-12-02 并发探活 HTTP 200 验证，先建档备查）
+    extra_non_voip_sms = [
+        ("textverified", "TextVerified (textverified.com)", "https://www.textverified.com", ["api_key"],
+         "美国纯物理 SIM 非 VoIP 接码王（DaisySMS 停运后过 OpenAI/Claude 严风控首选，$0.25+/次，实测 HTTP 200 145KB）。"),
+        ("juicysms", "JuicySMS (juicysms.com)", "https://juicysms.com", ["api_key"],
+         "欧美低价临时实卡接码 API，收不到码不扣费（实测 HTTP 200 218KB）。"),
+        ("onlinesim", "OnlineSim (onlinesim.io)", "https://onlinesim.io", ["api_key"],
+         "老牌全球多国接码与长租号码 API 平台（实测 HTTP 200 314KB）。"),
+    ]
+    for sid, name, url, af, notes in extra_non_voip_sms:
+        registry.register(
+            CredentialOrProbeAdapter(
+                SourceMeta(
+                    source_id=sid,
+                    display_name=name,
+                    section=_SECTION,
+                    section_name=_SECTION_NAME,
+                    homepage=url,
+                    monetization_mode="resale_api",
+                    compliance_zone="isolated_grey",
+                    default_enabled=False,
+                    requires_proxy=True,
+                    requires_auth=True,
+                    auth_fields=af,
+                    notes=notes,
+                ),
+                requirements_to_unblock=f"在 {url} 注册充值并配置 {', '.join(af)} 后按需接入。",
+            )
+        )

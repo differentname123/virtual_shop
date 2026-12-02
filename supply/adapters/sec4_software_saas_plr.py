@@ -797,3 +797,31 @@ def register_section4(registry: AdapterRegistry) -> None:
                 custom_parser=parser,
             )
         )
+
+    # 海外高折扣正版终身买断（LTD）特惠站（2026-12-02 并发探活 HTTP 200 验证，先建档备查）
+    ltd_deal_sites = [
+        ("stacksocial", "StackSocial (stacksocial.com)", "https://www.stacksocial.com",
+         "欧美最大正版软件/VPN/AI 工具 1~2 折终身买断（LTD）官方合作大站，带 CPS 联盟（实测 HTTP 200 986KB）。"),
+        ("dealmirror", "DealMirror (dealmirror.com)", "https://dealmirror.com",
+         "海外 SaaS 与 AI 工具终身买断特惠站，高佣 CPS（实测 HTTP 200 488KB）。"),
+    ]
+    for sid, name, url, notes in ltd_deal_sites:
+        registry.register(
+            CredentialOrProbeAdapter(
+                SourceMeta(
+                    source_id=sid,
+                    display_name=name,
+                    section=_SECTION,
+                    section_name=_SECTION_NAME,
+                    homepage=url,
+                    monetization_mode="cps_affiliate",
+                    compliance_zone="compliant",
+                    default_enabled=False,
+                    requires_proxy=True,
+                    requires_auth=False,
+                    notes=notes,
+                ),
+                requirements_to_unblock="已通过并发探活建档备查；后续可补齐公开特惠列表解析器并启用。",
+                default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+            )
+        )

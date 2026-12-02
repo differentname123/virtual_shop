@@ -903,3 +903,86 @@ def register_section1(registry: AdapterRegistry) -> None:
             requirements_to_unblock="需人工登录 https://www.ldxp.cn 商户后台并复制有效会话 cookie 至 config.local.json -> supply.sources.ldxp.cookie（或在后台直接操作一键对接）。",
         )
     )
+
+    # 独立建站 AI 源头厂与老牌 API 中转站（先建档备查，默认不直爬以免重复请求）
+    cataloged_ai_factories = [
+        ("catcard", "猫咔 AI (catcard.uk)", "https://catcard.uk", "resale_manual",
+         "Claude 过 KYC 独享普号 ¥90 / 代过 ¥100，原生招代理；当前通过 aiapiprice 间接监控，按需直连。"),
+        ("cccrad", "CC 卡网 (cccrad.uk)", "https://cccrad.uk", "resale_manual",
+         "ChatGPT Plus 菲区 24h 自动官充 ¥109 / Pro 10x ¥1,015 / Pro 25x 智利 ¥3,100；当前通过 aiapiprice 间接监控。"),
+        ("ai_iq6", "IQ6 AI (ai.iq6.cn)", "https://ai.iq6.cn", "resale_manual",
+         "GPT Go 埃及 ¥28.98 / Plus 菲区 ¥110 / Pro100 智利 ¥620 / Codex 接码 ¥1；当前通过 aiapiprice 间接监控。"),
+        ("ccdawang", "大王 AI (ccdawang.win)", "https://ccdawang.win", "resale_manual",
+         "GPT Plus 菲区半价官充 ¥55 / 正价 ¥112 / Pro 5x 智利 ¥625；当前通过 aiapiprice 间接监控。"),
+        ("qifeng_ai", "奇风 AI (shop.qifeng-ai.com)", "https://shop.qifeng-ai.com", "resale_manual",
+         "Claude KYC Persona 验证 ¥100 / Portal 门户验证 ¥200；当前通过 aiapiprice 间接监控。"),
+        ("tuzifaka", "兔子发卡 (tuzifaka.net)", "https://tuzifaka.net", "resale_manual",
+         "Claude Max 5X 官方充值月卡 ¥720；当前通过 openprice 间接监控。"),
+        ("burstpro", "BurstPro 智选商城 (burstpro.ai.online)", "https://burstpro.ai.online", "resale_manual",
+         "Claude Pro/Max 高库存自助直充 CDK ¥140；当前通过 openprice 间接监控。"),
+        ("xxxyan", "乄杂货小店 (xxxyan.cc)", "https://xxxyan.cc", "resale_manual",
+         "Midjourney 会员代充 ¥80；当前通过 openprice 间接监控。"),
+        ("kelie_faka", "可列卡网 (123456787kelie.top)", "https://123456787kelie.top", "resale_manual",
+         "Grok Plus 月卡 ¥30.73 / 超低价 Gmail 与普号；当前通过 aiapiprice 间接监控。"),
+        ("aisou_pro", "Aisou 智充 (aisou.pro)", "https://aisou.pro", "resale_manual",
+         "Grok+X+Cursor 三合一 Plus 月卡 ¥52；当前通过 aiapiprice 间接监控。"),
+        ("aixuvo", "云际小铺 (aixuvo.top)", "https://aixuvo.top", "resale_manual",
+         "Grok Plus 月卡 ¥38；当前通过 openprice 间接监控。"),
+        ("happyapi", "Happy API (happyapi.org)", "https://happyapi.org", "resale_api",
+         "站龄 817 天老牌 AI API 中转站（343 模型，穿透倍率后真实成本 GPT ¥0.20 / Claude ¥0.45 / Gemini ¥0.06）；接入前须小额实测稳定性，当前通过 aiapiprice 中转库监控。"),
+        ("tehuio", "特惠 AI (tehuio.com)", "https://tehuio.com", "resale_manual",
+         "0 刀虚拟卡 BIN 451311 ¥6 / 100 刀 Codex 纯 Pro 号池 ¥100 / Gemini Ultra 20x ¥690；当前通过 aiapiprice 间接监控。"),
+    ]
+    for sid, name, url, mode, notes in cataloged_ai_factories:
+        registry.register(
+            CredentialOrProbeAdapter(
+                SourceMeta(
+                    source_id=sid,
+                    display_name=name,
+                    section=_SECTION,
+                    section_name=_SECTION_NAME,
+                    homepage=url,
+                    monetization_mode=mode,
+                    compliance_zone="isolated_grey",
+                    default_enabled=False,
+                    requires_auth=False,
+                    notes=notes,
+                ),
+                requirements_to_unblock="已建档备查（当前价格已由 aiapiprice/openprice 间接聚合监控）；若需脱离聚合站独立直采，按该站前端商品接口补齐专用解析器并启用即可。",
+                default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+            )
+        )
+
+    # 海外跨区定价套利雷达与批量账号/批发邮箱频道（2026-12-02 并发探活 HTTP 200 验证，先建档备查）
+    overseas_radar_and_bulk = [
+        ("apppricelens", "AppPriceLens (apppricelens.com)", "https://apppricelens.com", "radar_reference", "compliant",
+         "全球 50+ 国家 App Store 与 AI 订阅跨区底价实时比价雷达（实测 HTTP 200 203KB）。"),
+        ("geopriced", "GeoPriced (geopriced.com)", "https://geopriced.com", "radar_reference", "compliant",
+         "全球订阅制服务（AI/流媒体/SaaS）跨国定价套利对比雷达（实测 HTTP 200 347KB）。"),
+        ("accsmarket", "AccsMarket (accsmarket.com)", "https://accsmarket.com", "resale_manual", "isolated_grey",
+         "全球老牌社媒/邮箱/AI 账号批量采购市场，公开价格目录（实测 HTTP 200 882KB），须物理隔离。"),
+        ("darkstore", "DarkStore (dark.shopping)", "https://dark.shopping", "resale_api", "isolated_grey",
+         "俄区自动化批量账号发卡大市，支持 API 对接（实测 HTTP 200 743KB），须物理隔离。"),
+        ("firstmail", "FirstMail (firstmail.ltd)", "https://firstmail.ltd", "resale_api", "isolated_grey",
+         "全球极低价 IMAP/OAuth 批发邮箱 API（$0.001~$0.01/个，实测 HTTP 200 42KB），须物理隔离。"),
+    ]
+    for sid, name, url, mode, zone, notes in overseas_radar_and_bulk:
+        registry.register(
+            CredentialOrProbeAdapter(
+                SourceMeta(
+                    source_id=sid,
+                    display_name=name,
+                    section=_SECTION,
+                    section_name=_SECTION_NAME,
+                    homepage=url,
+                    monetization_mode=mode,
+                    compliance_zone=zone,
+                    default_enabled=False,
+                    requires_proxy=True,
+                    requires_auth=False,
+                    notes=notes,
+                ),
+                requirements_to_unblock="已通过并发探活建档备查；后续按优先顺序补齐专用解析器并启用即可直采。",
+                default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+            )
+        )

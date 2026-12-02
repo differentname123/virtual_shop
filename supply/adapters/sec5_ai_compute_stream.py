@@ -899,3 +899,41 @@ def register_section5(registry: AdapterRegistry) -> None:
                 custom_parser=parser,
             )
         )
+
+    # 全球 AI API/GPU 算力聚合基准站与海外头部拼车合租平台（2026-12-02 并发探活 HTTP 200 验证，先建档备查）
+    extra_ai_and_carpool = [
+        ("openrouter", "OpenRouter (openrouter.ai)", "https://openrouter.ai/api/v1/models", "tool_backend", "compliant",
+         "全球最大 LLM 路由聚合，/api/v1/models 免登直出 908KB 纯 JSON 300+ 模型公开定价基准。"),
+        ("deepinfra", "DeepInfra (deepinfra.com)", "https://deepinfra.com/pricing", "tool_backend", "compliant",
+         "全球最低价开源大模型（DeepSeek/Llama/Qwen）推理 API 之一（实测 HTTP 200 639KB）。"),
+        ("together_ai", "Together AI (together.ai)", "https://www.together.ai/pricing", "tool_backend", "compliant",
+         "海外主流开源模型推理与微调低价 API（实测 HTTP 200 653KB）。"),
+        ("shadeform", "Shadeform (shadeform.ai)", "https://www.shadeform.ai", "tool_backend", "compliant",
+         "全球多云 GPU 算力实时比价与一键调度聚合平台（实测 HTTP 200 766KB）。"),
+        ("salad", "SaladCloud (salad.com)", "https://salad.com/pricing", "tool_backend", "compliant",
+         "全球分布式消费级 GPU 算力云，低至 $0.015/小时（实测 HTTP 200 40KB）。"),
+        ("gamsgo", "GamsGo (gamsgo.com)", "https://www.gamsgo.com", "cps_affiliate", "isolated_grey",
+         "全球头部 AI + 流媒体合租平台（中文直出，GPT/Midjourney/Netflix/YouTube/Spotify 最高省 85%，带联盟返佣，实测 HTTP 200 597KB）。"),
+        ("spliiit", "Spliiit (spliiit.com)", "https://www.spliiit.com/en", "cps_affiliate", "isolated_grey",
+         "欧洲大型订阅合租拼车平台（覆盖影音/软件/AI 家庭车位，实测 HTTP 200 139KB）。"),
+    ]
+    for sid, name, url, mode, zone, notes in extra_ai_and_carpool:
+        registry.register(
+            CredentialOrProbeAdapter(
+                SourceMeta(
+                    source_id=sid,
+                    display_name=name,
+                    section=_SECTION,
+                    section_name=_SECTION_NAME,
+                    homepage=url,
+                    monetization_mode=mode,
+                    compliance_zone=zone,
+                    default_enabled=False,
+                    requires_proxy=True,
+                    requires_auth=False,
+                    notes=notes,
+                ),
+                requirements_to_unblock="已通过并发探活建档备查；后续按需补齐 JSON/价格页解析器并启用即可。",
+                default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+            )
+        )
