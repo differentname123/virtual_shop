@@ -166,18 +166,24 @@ class OpenPriceAdapter(BaseSourceAdapter):
                     return (pname, "", sub_offers)
                 overview_md = _extract_op_markdown_overview(r.text)
                 # 从二级 Markdown 速览段抽取按交付方式的拆分报价（如：成品号最低 ¥11.80（554 家有货））
+                # 仅保留每页首次出现的速览匹配，避免后续 FAQ 段落重复命中并覆盖首条
+                seen_sub_ids: set[str] = set()
                 for m in re.finditer(
                     r"(成品号|代充|卡密|车位\s*/\s*拼车|拼车|写明质保[^最低]*)\s*最低\s*([¥￥]\s*[0-9]+(?:\.[0-9]+)?)",
                     r.text,
                 ):
                     mode_label = clean_text(m.group(1))
+                    ext_id = stable_id("submode", pname, mode_label)
+                    if ext_id in seen_sub_ids:
+                        continue
+                    seen_sub_ids.add(ext_id)
                     pv, _, ccy, pt = parse_price_and_currency(m.group(2), default_currency="CNY")
                     is_warranty_bucket = "质保" in mode_label
                     # “写明质保XX天”是质保口径汇总而非具体履约方式，不能硬标成 manual
                     norm_dm = "" if is_warranty_bucket else normalize_delivery_mode(mode_label, default="")
                     sub_offers.append(
                         self.make_offer(
-                            external_id=stable_id("submode", pname, mode_label),
+                            external_id=ext_id,
                             title=f"{pname}（{mode_label}最低）",
                             fetched_at=now,
                             summary=f"OpenPrice 交付维度汇总：{pname} - {mode_label}",
@@ -200,8 +206,9 @@ class OpenPriceAdapter(BaseSourceAdapter):
             return (pname, overview_md, sub_offers)
 
         overview_by_pname: dict[str, str] = {}
+        target_subs = unique_subs[:200]  # 安全上限：覆盖全量索引子页，防止截断丢失详情
         with ThreadPoolExecutor(max_workers=6) as pool:
-            for pname, ov_md, sub_list in pool.map(_fetch_sub, unique_subs[:40]):  # 有界上限：覆盖全部索引子页
+            for pname, ov_md, sub_list in pool.map(_fetch_sub, target_subs):
                 if ov_md:
                     overview_by_pname[pname] = ov_md
                 offers.extend(sub_list)
@@ -219,7 +226,7 @@ class OpenPriceAdapter(BaseSourceAdapter):
             method="markdown_feed",
             used_proxy=idx_resp.used_proxy,
             http_status=idx_resp.status_code,
-            data_quality_notes=f"解析 /md/index.md（{len(rows)} 个主品种）+ {len(unique_subs[:40])} 个订阅详情页，共 {len(offers)} 条报价",
+            data_quality_notes=f"解析 /md/index.md（{len(rows)} 个主品种）+ {len(target_subs)} 个订阅详情页，共 {len(offers)} 条报价",
             fetched_at=now,
         )
 
@@ -439,16 +446,29 @@ class AiApiPriceAdapter(BaseSourceAdapter):
             except Exception:
                 pass
 
+        # 同一店铺同链接若出现在多子口径中，按在库优先、库存多优先去重，保证抓取数与入库数一致
+        deduped_map: dict[str, SupplyOffer] = {}
+        for off in offers:
+            prev = deduped_map.get(off.external_id)
+            if prev is None:
+                deduped_map[off.external_id] = off
+            else:
+                prev_rank = (1 if prev.in_stock is True else 0, prev.stock_count or 0)
+                cur_rank = (1 if off.in_stock is True else 0, off.stock_count or 0)
+                if cur_rank > prev_rank:
+                    deduped_map[off.external_id] = off
+        deduped_offers = list(deduped_map.values())
+
         return self.make_result(
             status=FetchStatus.OK if failed_skus == 0 else FetchStatus.PARTIAL,
-            offers=offers,
+            offers=deduped_offers,
             is_complete_snapshot=(failed_skus == 0 and relay_count > 0),
             method="json_api",
             used_proxy=idx_resp.used_proxy,
             http_status=idx_resp.status_code,
             data_quality_notes=(
                 f"抓取 {len(sku_pages)} 个干净品类 JSON + {relay_count} 家 API 中转站，"
-                f"共 {len(offers)} 条实时报价（失败 SKU: {failed_skus}）"
+                f"共 {len(deduped_offers)} 条实时报价（失败 SKU: {failed_skus}）"
             ),
             fetched_at=now,
         )
@@ -536,11 +556,23 @@ class _PriceCheckRadarAdapter(BaseSourceAdapter):
                 logo = str(row.get("site_logo") or "")
                 if logo.startswith("/"):
                     logo = urljoin(self.base_url, logo)
+                sys_name = clean_text(row.get("system_name") or "-")
+                detail_md = format_kv_markdown(
+                    "比价雷达报价明细",
+                    [
+                        ("搜索关键词", kw),
+                        ("完整商品标题", name),
+                        ("所属站点/店铺", site_name or "-"),
+                        ("发卡系统", sys_name),
+                        ("标价", f"¥{price_val:g}" if price_val is not None else ""),
+                        ("来源页面", item_url),
+                    ],
+                )
                 seen[ext_id] = self.make_offer(
                     external_id=ext_id,
                     title=name,
                     fetched_at=now,
-                    summary=f"关键词[{kw}] | 平台: {site_name or '-'} | 系统: {clean_text(row.get('system_name') or '-')}",
+                    summary=f"关键词[{kw}] | 平台: {site_name or '-'} | 系统: {sys_name}",
                     raw_category=kw,
                     category=_infer_ai_or_digital_cat(name) if self.default_category == "ai_subscription" else self.default_category,
                     price=price_val,
@@ -550,7 +582,8 @@ class _PriceCheckRadarAdapter(BaseSourceAdapter):
                     url=item_url,
                     cover=logo,
                     shop_name=site_name,
-                    tags=[kw, clean_text(row.get("system_name") or "")],
+                    detail_markdown=detail_md,
+                    tags=[kw, sys_name],
                     specs={
                         "site_id": site_id,
                         "system_key": row.get("system_key"),

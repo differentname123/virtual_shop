@@ -718,8 +718,33 @@ def sync_supply_to_catalog(
     supply_store = SupplyStore()
     item_store = ItemStore()
     try:
-        supply_store.ping()
         item_store.ping()
+
+        # monetized_only 且未配置任何自营规则或 CPS 联盟参数时，跳过全量读取 supply_offers（避免无意义大库扫描）
+        if active_mode == "monetized_only" and not active_listings and not active_cps:
+            deactivated = 0
+            if not dry_run:
+                item_store.ensure_indexes()
+                if not keep_existing:
+                    res = item_store._collection.update_many(
+                        {"enabled": True, "source_id": {"$ne": "manual_db"}},
+                        {"$set": {"enabled": False}},
+                    )
+                    deactivated = int(res.modified_count)
+            return {
+                "mongo_uri": mask_mongo_uri(item_store.config.uri),
+                "db": item_store.config.db,
+                "collection": item_store.config.collection,
+                "publish_mode": active_mode,
+                "source_offers_read": 0,
+                "canonical_items": 0,
+                "upserted": 0,
+                "deactivated": deactivated,
+                "dry_run": dry_run,
+                "categories": {},
+            }
+
+        supply_store.ping()
 
         raw_offers = list(supply_store._offers.find({"active": True}, {"_id": 0}))
         offers = [SupplyOffer.model_validate(doc) for doc in raw_offers]

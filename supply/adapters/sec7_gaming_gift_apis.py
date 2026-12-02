@@ -394,27 +394,35 @@ class DriffleAdapter(BaseSourceAdapter):
                     url=f"https://driffle.com/{slug}" if slug else "https://driffle.com",
                     cover=str(it.get("image") or ""),
                     tags=[str(it.get("regionName") or ""), str(it.get("productType") or "")],
+                    specs={
+                        "offer_id": it.get("offerId"),
+                        "product_id": it.get("productId"),
+                        "slug": slug,
+                        "region_name": it.get("regionName"),
+                        "product_type": it.get("productType"),
+                        "bucket": bucket_name,
+                    },
                 )
         offers = list(seen.values())
 
         # 并发补抓 Driffle 商品详情页 __NEXT_DATA__，提取游戏介绍、区域限制、激活说明与配置要求
-        def _fetch_driffle_detail(idx: int) -> tuple[int, str]:
+        def _fetch_driffle_detail(idx: int) -> tuple[int, str, dict[str, Any]]:
             u = offers[idx].url
             if u == "https://driffle.com":
-                return (idx, "")
+                return (idx, "", {})
             c = SupplyHttpClient(timeout=10.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
             active_c = c if c is not None else client
             try:
                 dr = active_c.get(u, use_proxy=True)
                 if not dr.ok:
-                    return (idx, "")
+                    return (idx, "", {})
                 sub_nd = extract_next_data(dr.text)
                 if not sub_nd:
-                    return (idx, "")
+                    return (idx, "", {})
                 p_data = ((sub_nd.get("props") or {}).get("pageProps") or {}).get("product") or {}
                 pdata = p_data.get("data") if isinstance(p_data.get("data"), dict) else p_data
                 if not isinstance(pdata, dict):
-                    return (idx, "")
+                    return (idx, "", {})
                 sections: list[str] = []
                 notice = html_to_markdown(str(pdata.get("notice") or ""), base_url="https://driffle.com")
                 if notice:
@@ -423,17 +431,20 @@ class DriffleAdapter(BaseSourceAdapter):
                 if reg_lim:
                     sections.append(f"#### 区域限制\n{reg_lim}")
                 works = (pdata.get("worksIn") or {}) if isinstance(pdata.get("worksIn"), dict) else {}
+                publishers = [p.get("name") for p in (pdata.get("publishers") or []) if isinstance(p, dict) and p.get("name")]
+                developers = [d.get("name") for d in (pdata.get("developers") or []) if isinstance(d, dict) and d.get("name")]
+                allowed_cnt = len(works.get("allowedCountries") or []) if works.get("allowedCountries") else None
                 kv = format_kv_markdown(
                     "游戏与激活信息",
                     [
                         ("平台", pdata.get("platform")),
                         ("地区版本", (pdata.get("productRegion") or {}).get("name") if isinstance(pdata.get("productRegion"), dict) else pdata.get("productRegion")),
-                        ("发行商", [p.get("name") for p in (pdata.get("publishers") or []) if isinstance(p, dict) and p.get("name")]),
-                        ("开发商", [d.get("name") for d in (pdata.get("developers") or []) if isinstance(d, dict) and d.get("name")]),
+                        ("发行商", publishers),
+                        ("开发商", developers),
                         ("支持语言", pdata.get("language")),
                         ("类型标签", pdata.get("genres")),
                         ("发行日期", pdata.get("releaseDate")),
-                        ("可激活国家数", len(works.get("allowedCountries") or []) if works.get("allowedCountries") else None),
+                        ("可激活国家数", allowed_cnt),
                     ],
                 )
                 if kv:
@@ -453,9 +464,17 @@ class DriffleAdapter(BaseSourceAdapter):
                                         req_lines.append(f"- **{plat_name} ({tier_name})**：" + " | ".join(parts))
                     if len(req_lines) > 1:
                         sections.append("\n".join(req_lines))
-                return (idx, "\n\n".join(sections))
+                extra_specs = {
+                    "platform": pdata.get("platform"),
+                    "release_date": pdata.get("releaseDate"),
+                    "publishers": publishers,
+                    "developers": developers,
+                    "allowed_countries_count": allowed_cnt,
+                }
+                clean_extra = {k: v for k, v in extra_specs.items() if v not in (None, "", [])}
+                return (idx, "\n\n".join(sections), clean_extra)
             except Exception:
-                return (idx, "")
+                return (idx, "", {})
             finally:
                 if c is not None:
                     c.close()
@@ -464,16 +483,30 @@ class DriffleAdapter(BaseSourceAdapter):
         if offers:
             if isinstance(client, SupplyHttpClient):
                 with ThreadPoolExecutor(max_workers=8) as pool:
-                    for idx, d_md in pool.map(_fetch_driffle_detail, range(len(offers))):
+                    for idx, d_md, extra_sp in pool.map(_fetch_driffle_detail, range(len(offers))):
+                        upd: dict[str, Any] = {}
                         if d_md:
-                            offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
+                            upd["detail_markdown"] = d_md
                             enriched += 1
+                        if extra_sp:
+                            merged_sp = dict(offers[idx].specs)
+                            merged_sp.update(extra_sp)
+                            upd["specs"] = merged_sp
+                        if upd:
+                            offers[idx] = offers[idx].model_copy(update=upd)
             else:
                 for idx in range(len(offers)):
-                    _, d_md = _fetch_driffle_detail(idx)
+                    _, d_md, extra_sp = _fetch_driffle_detail(idx)
+                    upd = {}
                     if d_md:
-                        offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
+                        upd["detail_markdown"] = d_md
                         enriched += 1
+                    if extra_sp:
+                        merged_sp = dict(offers[idx].specs)
+                        merged_sp.update(extra_sp)
+                        upd["specs"] = merged_sp
+                    if upd:
+                        offers[idx] = offers[idx].model_copy(update=upd)
 
         return self.make_result(
             status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,

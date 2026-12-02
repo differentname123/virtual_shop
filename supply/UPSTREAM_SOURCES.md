@@ -264,3 +264,15 @@
      - 全适配器由 `BaseSourceAdapter.make_offer()` 通过 `normalize_delivery_mode()` 统一归一为封闭 `delivery_mode` 枚举，分类统一走单一真源 `infer_digital_category()`；
      - 全部运行配置集中收口至根目录 `settings.py`（改代码重运行 `python run.py` 即生效，零命令行依赖），`run.py` 集成后台定时拉取与同步前台守护线程；`gateway/app.py` 的 `/go/<slug>` 支持通过 `CUSTOM_OUTBOUND_URLS`（跳转己方发卡/收款链接）与 `AFFILIATE_QUERY_PARAMS`（追加 CPS 推广参数）直接闭合外跳链路；
      - `ellaixshop.com` 在 `aiapiprice` 中存在人民币币种错标，选品时需注意甄别。
+
+---
+
+## 第五部分：2026-12-03 Layer 1 协议完整度与运行态加固实证补录
+
+1. **接口完整度与直达链接实测突破**：
+   - **`cn.goingbus.com`（环球巴士）**：除了 `/api/product/platforms/best/seller`（仅 5 条），`/api/product/platforms?category_id=1..5`（及 `extra_category_ids`）免鉴权返回全部 **49** 个平台 SKU，并附带 `tags`、`aliases`、`help_link`、`updated_time` 完整字段。
+   - **`nf.video`（银河录像局）**：商品 `detailRoute` 字段可直接拼出独立详情落地页 `https://nf.video/product/<detailRoute>/`（实测 HTTP 200），不再全部指向根域名 `https://nf.video/`。
+   - **`gamsgo.com`（GamsGo）**：代理出口节点易触发 Cloudflare 403，而**直连** `https://www.gamsgo.com/` 实测稳定 HTTP 200 返回 91 条方案（保留页面原生结算币种，不伪造汇率）。
+   - **`deepinfra.com`（DeepInfra）**：`GET https://api.deepinfra.com/models/list` 免登返回 **413** 个模型完整 JSON 与多模态计费字段（`tokens` / `input_tokens` / `image_units` / `output_length` / `input_character_length` / `input_length` / `time`），已升级为正式 `DeepInfraAdapter` 适配器。
+   - **`zhanghaoya.com`（账号鸭）**：2026-12-03 实测直连与代理访问 `www.zhanghaoya.com` / `zhanghaoya.com` 均返回 `HTTP 403 (cf-mitigated=challenge)`；遵循不绕过反爬验证且不自动停用/跳过原定数据源原则，保留在 `ENABLED_SOURCES` 中按轮正常请求，失败状态与连续失败次数原样写入 `logs/supply_sync.log` 与 `supply/SOURCE_INGESTION_REPORT.md` 供人工排查。
+   - **`openprice.club` & `dujiao_next` & `5sim`/`grizzlysms`**：修复 `openprice` 详情页 FAQ 重复正则导致的 74 条主键覆盖碰撞与 `[:40]` 截断；`dujiao_next` 补齐 `pagination` 全量翻页；`5sim`/`grizzlysms` 补齐确定性排序与全量快照下线，消除非全量源僵尸条目堆积。

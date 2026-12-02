@@ -99,36 +99,74 @@ class DujiaoNextAdapter(BaseSourceAdapter):
             except Exception:
                 pass
 
-        prod_resp = client.get(
-            f"{self.base_url}/api/v1/public/products",
-            use_proxy=self.meta.requires_proxy,
-            auto_proxy_fallback=True,
-        )
-        if not prod_resp.ok:
-            return self.result_from_http_failure(prod_resp, method="json_api")
+        rows: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        last_resp = cfg_resp
+        partial = False
+        max_pages = 20
 
-        try:
-            payload = json.loads(prod_resp.text)
-        except Exception as exc:
-            return self.make_result(
-                status=FetchStatus.ERROR,
-                method="json_api",
-                used_proxy=prod_resp.used_proxy,
-                http_status=prod_resp.status_code,
-                blocker_type="invalid_json",
-                blocker_detail=f"/api/v1/public/products 解析失败: {exc}",
+        for page in range(1, max_pages + 1):
+            prod_resp = client.get(
+                f"{self.base_url}/api/v1/public/products",
+                params={"page": page, "page_size": 50},
+                use_proxy=self.meta.requires_proxy,
+                auto_proxy_fallback=True,
             )
+            last_resp = prod_resp
+            if not prod_resp.ok:
+                if page == 1:
+                    return self.result_from_http_failure(prod_resp, method="json_api")
+                partial = True
+                break
 
-        rows = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(rows, list) or not rows:
-            return self.make_result(
-                status=FetchStatus.NO_PUBLIC_CATALOG,
-                method="json_api",
-                used_proxy=prod_resp.used_proxy,
-                http_status=prod_resp.status_code,
-                blocker_type="empty_products",
-                blocker_detail="/api/v1/public/products 返回空商品列表",
-            )
+            try:
+                payload = json.loads(prod_resp.text)
+            except Exception as exc:
+                if page == 1:
+                    return self.make_result(
+                        status=FetchStatus.ERROR,
+                        method="json_api",
+                        used_proxy=prod_resp.used_proxy,
+                        http_status=prod_resp.status_code,
+                        blocker_type="invalid_json",
+                        blocker_detail=f"/api/v1/public/products 解析失败: {exc}",
+                    )
+                partial = True
+                break
+
+            page_rows = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(page_rows, list) or not page_rows:
+                if page == 1:
+                    return self.make_result(
+                        status=FetchStatus.NO_PUBLIC_CATALOG,
+                        method="json_api",
+                        used_proxy=prod_resp.used_proxy,
+                        http_status=prod_resp.status_code,
+                        blocker_type="empty_products",
+                        blocker_detail="/api/v1/public/products 返回空商品列表",
+                    )
+                break
+
+            added_this_page = 0
+            for item in page_rows:
+                if not isinstance(item, dict) or item.get("id") is None:
+                    continue
+                iid = str(item["id"])
+                if iid in seen_ids:
+                    continue
+                seen_ids.add(iid)
+                rows.append(item)
+                added_this_page += 1
+
+            pagination = payload.get("pagination") if isinstance(payload, dict) else None
+            total_page = 1
+            if isinstance(pagination, dict) and pagination.get("total_page"):
+                try:
+                    total_page = max(1, int(pagination["total_page"]))
+                except (TypeError, ValueError):
+                    total_page = 1
+            if page >= total_page or added_this_page == 0:
+                break
 
         offers: list[SupplyOffer] = []
         for item in rows:
@@ -241,13 +279,18 @@ class DujiaoNextAdapter(BaseSourceAdapter):
                 )
             )
 
+        final_status = (
+            FetchStatus.PARTIAL
+            if (partial and offers)
+            else (FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG)
+        )
         return self.make_result(
-            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            status=final_status,
             offers=offers,
-            is_complete_snapshot=True,
+            is_complete_snapshot=(not partial and bool(offers)),
             method="json_api",
-            used_proxy=prod_resp.used_proxy,
-            http_status=prod_resp.status_code,
+            used_proxy=last_resp.used_proxy,
+            http_status=last_resp.status_code,
             data_quality_notes=f"通过 Dujiao-Next /api/v1/public/products 抓取 {len(offers)} 个商品（币种 {currency}）",
             fetched_at=now,
         )

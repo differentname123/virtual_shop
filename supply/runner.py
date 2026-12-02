@@ -8,12 +8,13 @@ import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from core.logging_utils import configure_named_logger, format_exc_summary, is_file_logging_disabled
 from core.paths import DEFAULT_LOG_DIR
-from core.runtime_io import append_bounded_jsonl
+from core.runtime_io import append_bounded_jsonl, atomic_write_text
 from supply.base import BaseSourceAdapter, utc_now_iso
 from supply.http_client import SupplyHttpClient
 from supply.registry import AdapterRegistry
@@ -130,8 +131,11 @@ def _write_retrospective_logs(summary: RunSummary, records: list[SourceStatusRec
             f"  {r.source_id:<16} | {r.status.value:<17} | 抓={r.fetched_count:<5} (较上轮 {delta_str:>6}) | "
             f"在库={r.active_db_count:<5} | HTTP={str(r.http_status or '-'):<4} | {r.duration_ms:>5}ms | {r.method or '-'}"
         )
+        fail_suffix = f" | 连续失败={r.consecutive_failures}" if r.consecutive_failures > 0 else ""
         if r.anomalies:
-            sync_logger.warning("%s | 异常: %s", base, " ; ".join(r.anomalies))
+            sync_logger.warning("%s%s | 异常: %s", base, fail_suffix, " ; ".join(r.anomalies))
+        elif fail_suffix:
+            sync_logger.warning("%s%s", base, fail_suffix)
         else:
             sync_logger.info(base)
 
@@ -197,10 +201,12 @@ def run_ingestion(
     dry_run: bool = False,
     workers: int = 4,
     timeout: float = 15.0,
+    stale_ttl_hours: float = 48.0,
     progress_cb: Optional[Any] = None,
 ) -> tuple[RunSummary, list[SourceStatusRecord]]:
     """按筛选条件执行适配器抓取并写入 MongoDB；完整保留原站抓取结果并记录逐源监控异常与复盘日志。"""
-    started_iso = utc_now_iso()
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    started_iso = now_dt.isoformat()
     t0 = time.perf_counter()
     run_id = uuid.uuid4().hex[:12]
 
@@ -226,27 +232,29 @@ def run_ingestion(
     results_by_id: dict[str, SourceFetchResult] = {}
     cfgs_by_id = {a.meta.source_id: registry.source_config(a) for a in adapters}
 
+    done_count = 0
     max_workers = max(1, min(int(workers), max(1, len(adapters))))
-    if max_workers == 1 or len(adapters) <= 1:
-        for idx, adapter in enumerate(adapters, 1):
-            sid = adapter.meta.source_id
-            res = _execute_single_adapter(adapter, cfgs_by_id[sid], timeout=timeout)
-            results_by_id[sid] = res
-            if progress_cb:
-                progress_cb(idx, len(adapters), res)
-    else:
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            future_map = {
-                pool.submit(_execute_single_adapter, adapter, cfgs_by_id[adapter.meta.source_id], timeout=timeout): adapter
-                for adapter in adapters
-            }
-            done_count = 0
-            for fut in as_completed(future_map):
+    if adapters:
+        if max_workers == 1 or len(adapters) <= 1:
+            for adapter in adapters:
+                sid = adapter.meta.source_id
+                res = _execute_single_adapter(adapter, cfgs_by_id[sid], timeout=timeout)
+                results_by_id[sid] = res
                 done_count += 1
-                res = fut.result()
-                results_by_id[res.meta.source_id] = res
                 if progress_cb:
                     progress_cb(done_count, len(adapters), res)
+        else:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                future_map = {
+                    pool.submit(_execute_single_adapter, adapter, cfgs_by_id[adapter.meta.source_id], timeout=timeout): adapter
+                    for adapter in adapters
+                }
+                for fut in as_completed(future_map):
+                    done_count += 1
+                    res = fut.result()
+                    results_by_id[res.meta.source_id] = res
+                    if progress_cb:
+                        progress_cb(done_count, len(adapters), res)
 
     records: list[SourceStatusRecord] = []
     status_counter: Counter[str] = Counter()
@@ -264,6 +272,7 @@ def run_ingestion(
 
         upserted = 0
         deactivated = 0
+        stale_deactivated = 0
         active_db = 0
 
         if not dry_run and store is not None:
@@ -275,12 +284,36 @@ def run_ingestion(
                     res.offers,
                     deactivate_missing=should_deactivate,
                 )
+            # 对非全量快照源（采样/Top-N）：仅在本轮 OK 且有产出时，按 TTL 自动下线长期未再出现的高龄僵尸条
+            if (
+                res.status == FetchStatus.OK
+                and res.offers
+                and not res.is_complete_snapshot
+                and stale_ttl_hours > 0
+                and hasattr(store, "deactivate_stale_offers")
+            ):
+                cutoff_iso = (datetime.now(timezone.utc) - timedelta(hours=float(stale_ttl_hours))).replace(microsecond=0).isoformat()
+                stale_deactivated = store.deactivate_stale_offers(sid, cutoff_iso)
+                deactivated += stale_deactivated
             active_db = store.count_active_offers(sid)
 
         prev_fetched = prev_rec.fetched_count if prev_rec is not None else None
         prev_active = prev_rec.active_db_count if prev_rec is not None else None
         delta_count = (len(res.offers) - prev_fetched) if prev_fetched is not None else None
+
         anomalies = _detect_source_anomalies(res, prev_rec)
+        prev_fail_cnt = prev_rec.consecutive_failures if prev_rec is not None else 0
+        prev_ok_at = prev_rec.last_success_at if prev_rec is not None else ""
+        prev_err_at = prev_rec.last_error_at if prev_rec is not None else ""
+        if res.status == FetchStatus.OK or (res.status == FetchStatus.PARTIAL and bool(res.offers)):
+            consec_failures = 0
+            last_success_at = res.fetched_at or started_iso
+            last_error_at = prev_err_at
+        else:
+            consec_failures = prev_fail_cnt + 1
+            last_success_at = prev_ok_at
+            last_error_at = res.fetched_at or started_iso
+
         if anomalies:
             run_anomalies.append({
                 "source_id": sid,
@@ -303,6 +336,7 @@ def run_ingestion(
             "method": res.method,
             "used_proxy": res.used_proxy,
             "blocker_type": res.blocker_type,
+            "consecutive_failures": consec_failures,
         })
 
         coverage, price_summary, currencies, cats = _compute_offer_stats(res.offers)
@@ -348,6 +382,10 @@ def run_ingestion(
             requirements_to_unblock=res.requirements_to_unblock,
             data_quality_notes=res.data_quality_notes,
             fetched_at=res.fetched_at,
+            consecutive_failures=consec_failures,
+            last_success_at=last_success_at,
+            last_error_at=last_error_at,
+            stale_deactivated_count=stale_deactivated,
         )
 
         if not dry_run and store is not None:
@@ -516,8 +554,13 @@ def generate_markdown_report(
             f"- **最近拉取**：`{rec.fetched_at}` | **状态**：`{rec.status.value}` (HTTP `{rec.http_status or '-'}`) | "
             f"**方式**：`{rec.method or '-'}` | **耗时**：`{rec.duration_ms} ms` | **全量快照**：`{rec.is_complete_snapshot}`"
         )
+        if rec.consecutive_failures > 0 or rec.last_success_at or rec.last_error_at:
+            lines.append(
+                f"- **通道健康**：连续失败 `{rec.consecutive_failures}` 次 | 上次成功 `{rec.last_success_at or '-'}` | 最近失败 `{rec.last_error_at or '-'}`"
+            )
         delta_desc = f"（较上轮 {rec.delta_count:+d}）" if rec.delta_count is not None else "（基线首轮）"
-        lines.append(f"- **数量**：本轮抓到 **{rec.fetched_count}** 条{delta_desc}，库内活跃 **{rec.active_db_count}** 条")
+        stale_desc = f"（本轮过期下线 {rec.stale_deactivated_count} 条）" if rec.stale_deactivated_count > 0 else ""
+        lines.append(f"- **数量**：本轮抓到 **{rec.fetched_count}** 条{delta_desc}，库内活跃 **{rec.active_db_count}** 条{stale_desc}")
         if rec.fetched_count > 0:
             cov_str = ", ".join(f"`{k}` {v}%" for k, v in rec.fields_coverage.items())
             lines.append(f"- **价格与币种**：{rec.price_range_summary or '-'}")
@@ -556,6 +599,5 @@ def generate_markdown_report(
     lines.append("")
 
     target = Path(output_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    atomic_write_text(target, "\n".join(lines))
     return target

@@ -25,6 +25,7 @@ SUPPLY_EVENTS_COLLECTION = "supply_events"
 
 _BULK_BATCH_SIZE = 500
 _EVENT_TTL_SECONDS = 30 * 86400  # 异动事件保留 30 天自动清理，防止长期堆积占满存储
+_RUN_TTL_SECONDS = 90 * 86400  # 批次运行审计保留 90 天自动清理，防止 supply_runs 无限增长
 _MAX_EVENTS_PER_RUN = 100  # 单源单次最多记录 100 条异动，防止上游改 ID 或整批改版时写爆事件表
 _MAX_QUERY_PAGE_SIZE = 60
 
@@ -224,12 +225,14 @@ class SupplyStore:
         try:
             self._offers.create_index([("source_id", 1), ("external_id", 1)], unique=True)
             self._offers.create_index([("source_id", 1), ("active", 1)])
+            self._offers.create_index([("active", 1), ("fetched_at", -1)])
             self._offers.create_index([("category", 1), ("active", 1)])
             self._offers.create_index([("active", 1), ("source_id", 1), ("category", 1)])
             self._offers.create_index([("compliance_zone", 1)])
 
             self._sources.create_index("source_id", unique=True)
             self._runs.create_index([("started_at", -1)])
+            self._runs.create_index("created_at", expireAfterSeconds=_RUN_TTL_SECONDS)
             self._events.create_index("created_at", expireAfterSeconds=_EVENT_TTL_SECONDS)
             self._events.create_index([("created_at", -1), ("source_id", 1)])
         except PyMongoError as exc:
@@ -309,6 +312,24 @@ class SupplyStore:
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB count_active_offers({source_id}) failed: {exc}") from exc
 
+    def deactivate_stale_offers(self, source_id: str, older_than_iso: str) -> int:
+        """将超过 TTL 未在最新成功抓取中出现的非全量快照旧条目标记为 active=False。"""
+        cutoff = str(older_than_iso or "").strip()
+        if not cutoff:
+            return 0
+        try:
+            res = self._offers.update_many(
+                {
+                    "source_id": source_id,
+                    "active": True,
+                    "fetched_at": {"$lt": cutoff},
+                },
+                {"$set": {"active": False}},
+            )
+            return int(res.modified_count)
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB deactivate_stale_offers({source_id}) failed: {exc}") from exc
+
     def save_source_status(self, record: SourceStatusRecord) -> None:
         """按 source_id 幂等保存最新采集状态摘要。"""
         try:
@@ -329,9 +350,11 @@ class SupplyStore:
             raise SupplyStoreError(f"MongoDB list_source_statuses failed: {exc}") from exc
 
     def save_run_summary(self, summary: RunSummary) -> None:
-        """追加保存单次采集任务审计摘要。"""
+        """追加保存单次采集任务审计摘要（附带 BSON Date created_at 供 90 天 TTL 清理）。"""
         try:
-            self._runs.insert_one(summary.model_dump(mode="python"))
+            doc = summary.model_dump(mode="python")
+            doc["created_at"] = datetime.now(timezone.utc)
+            self._runs.insert_one(doc)
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB save_run_summary failed: {exc}") from exc
 

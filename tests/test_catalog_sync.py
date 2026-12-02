@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 from catalog.sync import (
     build_catalog_items,
     format_authentic_original_price,
@@ -340,3 +342,55 @@ def test_bulk_upsert_protects_manual_db_items() -> None:
     assert docs["my-manual"]["enabled"] is True
     assert docs["old-preview"]["enabled"] is False
     assert docs["self-item"]["enabled"] is True
+
+
+def test_sync_supply_to_catalog_short_circuits_empty_monetized_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    from catalog import sync as cat_sync
+
+    supply_read_called = {"called": False}
+
+    class _MockSupplyStore:
+        def __init__(self) -> None:
+            class _Coll:
+                def find(self, *args, **kwargs):
+                    supply_read_called["called"] = True
+                    return []
+            self._offers = _Coll()
+            self._sources = _Coll()
+
+        def ping(self) -> None:
+            supply_read_called["called"] = True
+
+        def close(self) -> None:
+            pass
+
+    class _MockCol:
+        def __init__(self) -> None:
+            self.updated = False
+
+        def update_many(self, flt, upd):
+            self.updated = True
+            return type("_R", (), {"modified_count": 2})()
+
+    class _MockItemStore:
+        def __init__(self) -> None:
+            self.config = type("_Cfg", (), {"uri": "mongodb://localhost:27017", "db": "test", "collection": "products"})()
+            self._collection = _MockCol()
+
+        def ping(self) -> None:
+            pass
+
+        def ensure_indexes(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(cat_sync, "SupplyStore", _MockSupplyStore)
+    monkeypatch.setattr(cat_sync, "ItemStore", _MockItemStore)
+
+    res = cat_sync.sync_supply_to_catalog(publish_mode="monetized_only", shop_listings=[], cps_sources={})
+    assert supply_read_called["called"] is False
+    assert res["source_offers_read"] == 0
+    assert res["canonical_items"] == 0
+    assert res["deactivated"] == 2

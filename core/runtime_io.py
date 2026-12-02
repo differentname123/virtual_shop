@@ -10,28 +10,36 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
 
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
 _PROMPT_CACHE_LOCK = threading.Lock()
 _JSONL_LOCK = threading.Lock()
 # path_str -> (mtime_ns, size, content)
 _PROMPT_CACHE: Dict[str, Tuple[int, int, str]] = {}
 
 
-def atomic_write_json(
+class SyncLockBusyError(RuntimeError):
+    """跨进程非阻塞文件锁已被另一进程持有时抛出。"""
+
+
+def atomic_write_text(
     path: Path | str,
-    data: Any,
+    text: str,
     *,
+    encoding: str = "utf-8",
     fsync: bool = False,
     retries: int = 5,
-    indent: Optional[int] = 2,
 ) -> None:
-    """原子写入 JSON 文件：同目录临时文件 + 可选 fsync + Windows 并发替换退避重试。"""
+    """原子写入文本文件：同目录临时文件 + 可选 fsync + Windows 并发替换退避重试。"""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.parent / f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    payload = json.dumps(data, ensure_ascii=False, indent=indent)
     try:
-        with tmp.open("w", encoding="utf-8", newline="\n") as fh:
-            fh.write(payload)
+        with tmp.open("w", encoding=encoding, newline="\n") as fh:
+            fh.write(text)
             if fsync:
                 fh.flush()
                 os.fsync(fh.fileno())
@@ -50,6 +58,93 @@ def atomic_write_json(
                 tmp.unlink()
             except OSError:
                 pass
+
+
+def atomic_write_json(
+    path: Path | str,
+    data: Any,
+    *,
+    fsync: bool = False,
+    retries: int = 5,
+    indent: Optional[int] = 2,
+) -> None:
+    """原子写入 JSON 文件（复用 atomic_write_text 单一真源）。"""
+    payload = json.dumps(data, ensure_ascii=False, indent=indent)
+    atomic_write_text(path, payload, encoding="utf-8", fsync=fsync, retries=retries)
+
+
+class CrossProcessFileLock:
+    """跨平台（Windows msvcrt / POSIX fcntl）内核级文件锁，防止多进程并发冲突。"""
+
+    def __init__(self, path: Path | str, *, blocking: bool = False) -> None:
+        self.path = Path(path)
+        self._blocking = blocking
+        self._fd: Optional[int] = None
+
+    def acquire(self, *, blocking: Optional[bool] = None) -> bool:
+        """获取文件锁；非阻塞模式下若锁已被占用则返回 False。"""
+        if self._fd is not None:
+            return True
+        use_blocking = self._blocking if blocking is None else bool(blocking)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOINHERIT", 0)
+        fd = os.open(self.path, flags, 0o666)
+        try:
+            try:
+                os.set_inheritable(fd, False)
+            except Exception:
+                pass
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"L")
+            while True:
+                try:
+                    if os.name == "nt":
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_LOCK if use_blocking else msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(fd, fcntl.LOCK_EX if use_blocking else (fcntl.LOCK_EX | fcntl.LOCK_NB))
+                    self._fd = fd
+                    return True
+                except OSError:
+                    if not use_blocking:
+                        os.close(fd)
+                        return False
+                    time.sleep(0.05)
+        except BaseException:
+            if self._fd is None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            raise
+
+    def release(self) -> None:
+        """确定性解锁并关闭文件描述符。"""
+        fd = self._fd
+        self._fd = None
+        if fd is None:
+            return
+        try:
+            if os.name == "nt":
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def __enter__(self) -> "CrossProcessFileLock":
+        if not self.acquire():
+            raise SyncLockBusyError(f"同步锁已被另一进程持有: {self.path}")
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.release()
 
 
 def append_bounded_jsonl(

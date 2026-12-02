@@ -373,7 +373,7 @@ class SiliconFlowAdapter(BaseSourceAdapter):
 
 
 class GoingBusAdapter(BaseSourceAdapter):
-    """环球巴士（cn.goingbus.com）：直调公开商品 JSON 接口 `/api/product/platforms/best/seller` 与 `/card`。"""
+    """环球巴士（cn.goingbus.com）：直调 `/best/seller` 与 `/api/product/platforms?category_id=...` 全量目录。"""
 
     meta = SourceMeta(
         source_id="goingbus",
@@ -392,7 +392,7 @@ class GoingBusAdapter(BaseSourceAdapter):
         if not resp.ok:
             return self.result_from_http_failure(resp, method="json_api")
         try:
-            rows = json.loads(resp.text).get("data") or []
+            best_rows = json.loads(resp.text).get("data") or []
         except Exception as exc:
             return self.make_result(
                 status=FetchStatus.ERROR,
@@ -403,11 +403,65 @@ class GoingBusAdapter(BaseSourceAdapter):
                 blocker_detail=f"goingbus JSON 解析失败: {exc}",
             )
 
-        offers: list[SupplyOffer] = []
-        for row in rows:
-            if not isinstance(row, dict) or not row.get("name"):
+        rows_by_id: dict[str, dict[str, Any]] = {}
+
+        def _ingest_rows(raw_rows: Any, cat_hint: Optional[int] = None) -> list[int]:
+            found_extra_cats: list[int] = []
+            if not isinstance(raw_rows, list):
+                return found_extra_cats
+            for row in raw_rows:
+                if not isinstance(row, dict) or not row.get("name"):
+                    continue
+                pid = str(row.get("id") or stable_id(row["name"]))
+                if pid not in rows_by_id:
+                    entry = dict(row)
+                    if cat_hint is not None and not entry.get("category_id"):
+                        entry["category_id"] = cat_hint
+                    rows_by_id[pid] = entry
+                for ec in row.get("extra_category_ids") or []:
+                    try:
+                        ec_i = int(ec)
+                        if ec_i > 0:
+                            found_extra_cats.append(ec_i)
+                    except (TypeError, ValueError):
+                        pass
+            return found_extra_cats
+
+        pending_cats: list[int] = [1, 2, 3, 4, 5]
+        for ec_i in _ingest_rows(best_rows):
+            if ec_i not in pending_cats:
+                pending_cats.append(ec_i)
+
+        scanned_cats: set[int] = set()
+        cat_ok_count = 0
+        failed_cat_reqs = 0
+        # 有界上限：最多扫描 20 个分类防止未知扩展 ID 无限循环
+        while pending_cats and len(scanned_cats) < 20:
+            cid = pending_cats.pop(0)
+            if cid in scanned_cats:
                 continue
-            pid = str(row.get("id") or stable_id(row["name"]))
+            scanned_cats.add(cid)
+            cr = client.get(
+                "https://cn.goingbus.com/api/product/platforms",
+                params={"category_id": cid},
+                use_proxy=resp.used_proxy,
+            )
+            if not cr.ok:
+                if cr.error or cr.status_code >= 500 or (cr.challenge and cr.challenge.blocked):
+                    failed_cat_reqs += 1
+                continue
+            try:
+                c_rows = json.loads(cr.text).get("data") or []
+            except Exception:
+                failed_cat_reqs += 1
+                continue
+            cat_ok_count += 1
+            for ec_i in _ingest_rows(c_rows, cat_hint=cid):
+                if ec_i not in scanned_cats and ec_i not in pending_cats:
+                    pending_cats.append(ec_i)
+
+        offers: list[SupplyOffer] = []
+        for pid, row in rows_by_id.items():
             name = clean_text(row.get("name"))
             price_raw = row.get("price")
             try:
@@ -423,6 +477,10 @@ class GoingBusAdapter(BaseSourceAdapter):
                 or re.search(r"(?<![a-z])ai(?![a-z])", name_low)
                 else "streaming_shared"
             )
+            raw_tags = [clean_text(t) for t in (row.get("tags") or []) if clean_text(t)] if isinstance(row.get("tags"), list) else []
+            aliases = [clean_text(a) for a in (row.get("aliases") or []) if clean_text(a)] if isinstance(row.get("aliases"), list) else []
+            help_link = str(row.get("help_link") or "").strip()
+
             gb_sections: list[str] = []
             desc = clean_text(row.get("description") or "")
             if desc:
@@ -438,6 +496,9 @@ class GoingBusAdapter(BaseSourceAdapter):
                     ("座位/成团显示", row.get("seat_display")),
                     ("团购规则", row.get("group_display")),
                     ("累计订单数", row.get("order_count")),
+                    ("标签", raw_tags),
+                    ("别名", aliases),
+                    ("帮助教程", help_link),
                     ("备注", row.get("remark")),
                 ],
             )
@@ -459,21 +520,31 @@ class GoingBusAdapter(BaseSourceAdapter):
                     delivery_mode="cps_redirect",
                     url="https://cn.goingbus.com/",
                     detail_markdown="\n\n".join(gb_sections),
+                    tags=raw_tags[:8],
                     specs={
+                        "category_id": row.get("category_id"),
+                        "extra_category_ids": row.get("extra_category_ids"),
+                        "price_duration": row.get("price_duration"),
+                        "is_hot": bool(row.get("is_hot")),
+                        "aliases": aliases,
+                        "help_link": help_link,
                         "order_count": row.get("order_count"),
                         "seat_display": row.get("seat_display"),
                         "group_display": row.get("group_display"),
                     },
+                    source_updated_at=str(row.get("updated_time") or ""),
                 )
             )
         return self.make_result(
             status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
             offers=offers,
-            is_complete_snapshot=False,
+            is_complete_snapshot=(failed_cat_reqs == 0 and cat_ok_count > 0),
             method="json_api",
             used_proxy=resp.used_proxy,
             http_status=resp.status_code,
-            data_quality_notes=f"通过环球巴士 /api/product/platforms/best/seller 获取 {len(offers)} 条实时热销合租价格",
+            data_quality_notes=(
+                f"通过环球巴士 /best/seller + {cat_ok_count} 个分类接口获取 {len(offers)} 条实时合租报价"
+            ),
             fetched_at=now,
         )
 
@@ -558,9 +629,15 @@ class NfVideoAdapter(BaseSourceAdapter):
                 pay_desc = clean_text(item.get("payDesc") or "")
                 buy_desc = clean_text(item.get("buyDesc") or "")
                 og_desc = clean_text(item.get("ogDescription") or "")
+                notify_msg = clean_text(item.get("notifyMsg") or "")
+                detail_route = clean_text(item.get("detailRoute") or "").strip("/")
+                offer_url = f"https://nf.video/product/{detail_route}/" if detail_route else "https://nf.video/"
+
                 nf_sections: list[str] = []
                 if og_desc:
                     nf_sections.append(og_desc)
+                if notify_msg:
+                    nf_sections.append(f"> {notify_msg}")
                 raw_mobile_tags = item.get("mobileTags")
                 if isinstance(raw_mobile_tags, str) and raw_mobile_tags.startswith("["):
                     try:
@@ -599,12 +676,21 @@ class NfVideoAdapter(BaseSourceAdapter):
                     billing_cycle=f"{months}m" if months and 0 < int(months) < 120 else "",
                     in_stock=True,
                     delivery_mode="cps_redirect",
-                    url=f"https://nf.video/",
+                    url=offer_url,
                     cover=str(item.get("img") or item.get("logo") or ""),
                     warranty="",
                     detail_markdown="\n\n".join(nf_sections),
                     tags=tags[:8],
-                    specs={"months": months, "sold": item.get("sold"), "raw_price_cents": cents},
+                    specs={
+                        "months": months,
+                        "sold": item.get("sold"),
+                        "raw_price_cents": cents,
+                        "detail_route": detail_route,
+                        "header_tag": clean_text(item.get("headerTag") or ""),
+                        "og_title": clean_text(item.get("ogTitle") or ""),
+                        "notify_msg": notify_msg,
+                        "is_gift": bool(item.get("isGift") or item.get("isGptGift")),
+                    },
                 )
 
         offers = list(seen.values())
@@ -794,10 +880,9 @@ class OpenRouterAdapter(BaseSourceAdapter):
             priced_rows.append((prio, mid, m, round(p_in, 4), round(p_out, 4)))
 
         priced_rows.sort(key=lambda r: (r[0], r[1]))
-        # 保留前 350 个主流付费模型，避免数百个低使用率冷门开源微调变体刷屏
-        kept = priced_rows[:350]
+        # 完整保留全部有效计费模型（不做任意截断），确保全量模型价格基线无缺失
         offers: list[SupplyOffer] = []
-        for _, mid, m, p_in, p_out in kept:
+        for _, mid, m, p_in, p_out in priced_rows:
             name = clean_text(m.get("name") or mid)
             ctx = m.get("context_length")
             detail_sections: list[str] = []
@@ -844,11 +929,11 @@ class OpenRouterAdapter(BaseSourceAdapter):
         return self.make_result(
             status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
             offers=offers,
-            is_complete_snapshot=False,
+            is_complete_snapshot=True,
             method="json_api",
             used_proxy=resp.used_proxy,
             http_status=resp.status_code,
-            data_quality_notes=f"通过 OpenRouter /api/v1/models 拉取 {len(priced_rows)} 个付费模型，收录主流前 {len(offers)} 个",
+            data_quality_notes=f"通过 OpenRouter /api/v1/models 完整拉取全部 {len(offers)} 个付费模型官方单价",
             fetched_at=now,
         )
 
@@ -997,6 +1082,185 @@ class HappyApiAdapter(BaseSourceAdapter):
         )
 
 
+class DeepInfraAdapter(BaseSourceAdapter):
+    """DeepInfra：通过免登 `/models/list` 公开 JSON 接口拉取 400+ 开源大模型与多模态按量美元定价。"""
+
+    meta = SourceMeta(
+        source_id="deepinfra",
+        display_name="DeepInfra (deepinfra.com)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://deepinfra.com/models",
+        monetization_mode="tool_backend",
+        compliance_zone="compliant",
+        requires_proxy=True,
+        notes="全球低价开源大模型（Qwen/DeepSeek/Llama/FLUX/Whisper）推理 API，/models/list 公开全量单价与规格。",
+    )
+
+    @staticmethod
+    def _fnum(val: Any) -> Optional[float]:
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            f = float(val)
+            return f if f > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://api.deepinfra.com/models/list", use_proxy=True, timeout=25.0)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="json_api")
+        try:
+            models = json.loads(resp.text)
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"DeepInfra /models/list 解析失败: {exc}",
+            )
+        if not isinstance(models, list):
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="empty_models",
+                blocker_detail="DeepInfra /models/list 未返回模型数组",
+            )
+
+        offers: list[SupplyOffer] = []
+        seen: set[str] = set()
+        for m in models:
+            if not isinstance(m, dict):
+                continue
+            mname = clean_text(m.get("model_name"))
+            if not mname or mname in seen:
+                continue
+            pricing = m.get("pricing")
+            if not isinstance(pricing, dict):
+                continue
+            ptype = str(pricing.get("type") or "").strip().lower()
+            mtype = clean_text(m.get("type") or "ai_api")
+
+            p_val: Optional[float] = None
+            p_max: Optional[float] = None
+            p_text = ""
+            unit_desc = ""
+
+            if ptype == "tokens":
+                p_in = self._fnum(pricing.get("cents_per_input_token"))
+                p_out = self._fnum(pricing.get("cents_per_output_token"))
+                if p_in is not None:
+                    p_val = round(p_in * 10000.0, 6)
+                    out_usd = round(p_out * 10000.0, 6) if p_out is not None else None
+                    if out_usd is not None and out_usd > p_val:
+                        p_max = out_usd
+                    p_text = f"${p_val:g}/1M tokens"
+                    unit_desc = f"输入 ${p_val:g} / 输出 ${out_usd or '-'} USD 每百万 tokens"
+            elif ptype == "input_tokens":
+                p_in = self._fnum(pricing.get("cents_per_input_token"))
+                if p_in is not None:
+                    p_val = round(p_in * 10000.0, 6)
+                    p_text = f"${p_val:g}/1M tokens"
+                    unit_desc = f"${p_val:g} USD / 1M input tokens"
+            elif ptype == "image_units":
+                p_img = self._fnum(pricing.get("cents_per_image_unit"))
+                if p_img is not None:
+                    p_val = round(p_img / 100.0, 6)
+                    p_text = f"${p_val:g}/image"
+                    unit_desc = f"${p_val:g} USD / 张"
+            elif ptype == "output_length":
+                p_sec = self._fnum(pricing.get("cents_per_output_sec"))
+                if p_sec is not None:
+                    p_val = round(p_sec / 100.0, 6)
+                    p_text = f"${p_val:g}/sec"
+                    unit_desc = f"${p_val:g} USD / 输出秒"
+            elif ptype == "input_character_length":
+                p_chr = self._fnum(pricing.get("cents_per_input_chars"))
+                if p_chr is not None:
+                    p_val = round(p_chr * 10000.0, 6)
+                    p_text = f"${p_val:g}/1M chars"
+                    unit_desc = f"${p_val:g} USD / 百万字符"
+            elif ptype == "input_length":
+                p_in_sec = self._fnum(pricing.get("cents_per_input_sec"))
+                if p_in_sec is not None:
+                    p_val = round(p_in_sec * 0.6, 6)
+                    p_text = f"${p_val:g}/min"
+                    unit_desc = f"${p_val:g} USD / 输入分钟"
+            elif ptype == "time":
+                p_sec = self._fnum(pricing.get("cents_per_sec"))
+                if p_sec is not None:
+                    p_val = round(p_sec / 100.0, 6)
+                    p_text = f"${p_val:g}/sec"
+                    unit_desc = f"${p_val:g} USD / 秒"
+
+            if p_val is None or p_val <= 0:
+                continue
+
+            seen.add(mname)
+            raw_tags = [clean_text(t) for t in (m.get("tags") or []) if clean_text(t)] if isinstance(m.get("tags"), list) else []
+            desc = clean_text(m.get("description") or "")
+            max_toks = m.get("max_tokens") or m.get("context_length")
+            quant = clean_text(m.get("quantization") or "")
+            kv = format_kv_markdown(
+                "DeepInfra 模型与官方定价",
+                [
+                    ("模型 ID", f"`{mname}`"),
+                    ("模型类型", mtype),
+                    ("计费方式", ptype),
+                    ("单价明细", unit_desc),
+                    ("上下文/最大 Token", max_toks),
+                    ("量化精度", quant),
+                    ("完整定价说明", clean_text(pricing.get("full") or pricing.get("short") or "")),
+                    ("OpenAI 兼容端点", "POST https://api.deepinfra.com/v1/openai/chat/completions"),
+                ],
+            )
+            detail_md = "\n\n".join(s for s in (desc, kv) if s)
+            offers.append(
+                self.make_offer(
+                    external_id=mname,
+                    title=f"{mname} (DeepInfra)",
+                    fetched_at=now,
+                    summary=f"{mtype} | {unit_desc}" + (f" | {quant}" if quant else ""),
+                    raw_category=mtype,
+                    category="ai_api",
+                    price=p_val,
+                    price_max=p_max,
+                    price_text=p_text,
+                    currency="USD",
+                    in_stock=True,
+                    delivery_mode="api_call",
+                    url=f"https://deepinfra.com/{mname}",
+                    detail_markdown=detail_md,
+                    tags=["deepinfra", mtype, *raw_tags[:4]],
+                    specs={
+                        "model_name": mname,
+                        "model_type": mtype,
+                        "pricing_type": ptype,
+                        "max_tokens": max_toks,
+                        "quantization": quant,
+                        "raw_pricing": {k: v for k, v in pricing.items() if v is not None},
+                    },
+                )
+            )
+
+        return self.make_result(
+            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="json_api",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"通过 DeepInfra /models/list 完整拉取 {len(offers)} 个付费模型多模态单价",
+            fetched_at=now,
+        )
+
+
 class GamsGoAdapter(BaseSourceAdapter):
     """GamsGo（gamsgo.com）：解析首页 `__NUXT_DATA__` 全量 AI 与流媒体合租车位价格（保留页面实际结算币种）。"""
 
@@ -1008,13 +1272,13 @@ class GamsGoAdapter(BaseSourceAdapter):
         homepage="https://www.gamsgo.com",
         monetization_mode="cps_affiliate",
         compliance_zone="isolated_grey",
-        requires_proxy=True,
-        notes="全球头部 AI 与流媒体合租平台（支持中文，GPT/Netflix/YouTube/Spotify/Suno/Adobe 带联盟分润）。",
+        requires_proxy=False,
+        notes="全球头部 AI 与流媒体合租平台（直连可正常返回 Nuxt SSR，代理节点易触发 Cloudflare 403）。",
     )
 
     def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
         now = utc_now_iso()
-        resp = client.get("https://www.gamsgo.com/", use_proxy=True)
+        resp = client.get("https://www.gamsgo.com/", use_proxy=False, auto_proxy_fallback=True)
         if not resp.ok:
             return self.result_from_http_failure(resp, method="html_parse")
         nuxt = extract_nuxt_data(resp.text)
@@ -1266,11 +1530,10 @@ def register_section5(registry: AdapterRegistry) -> None:
     registry.register(OpenRouterAdapter())
     registry.register(HappyApiAdapter())
     registry.register(GamsGoAdapter())
+    registry.register(DeepInfraAdapter())
 
     # 全球算力聚合与开源模型 API（已保留为扩展候选，default_enabled=False 备查）
     extra_ai_and_carpool = [
-        ("deepinfra", "DeepInfra (deepinfra.com)", "https://deepinfra.com/pricing", "tool_backend", "compliant",
-         "全球最低价开源大模型（DeepSeek/Llama/Qwen）推理 API 之一（实测 HTTP 200 639KB）。"),
         ("together_ai", "Together AI (together.ai)", "https://www.together.ai/pricing", "tool_backend", "compliant",
          "海外主流开源模型推理与微调低价 API（实测 HTTP 200 653KB）。"),
         ("shadeform", "Shadeform (shadeform.ai)", "https://www.shadeform.ai", "tool_backend", "compliant",

@@ -190,6 +190,7 @@ class SupplyHttpClient:
                     proxy=self._proxy_url,
                     timeout=self.timeout,
                     follow_redirects=True,
+                    trust_env=False,
                 )
             return self._proxy_client
         if self._direct_client is None:
@@ -197,6 +198,7 @@ class SupplyHttpClient:
                 headers=headers,
                 timeout=self.timeout,
                 follow_redirects=True,
+                trust_env=False,
             )
         return self._direct_client
 

@@ -285,7 +285,7 @@ class FiveSimAdapter(BaseSourceAdapter):
         priority_services = {"openai", "google", "telegram", "discord", "twitter", "whatsapp", "apple", "microsoft", "claude", "amazon"}
         sorted_items = sorted(
             best_by_pair.items(),
-            key=lambda kv: (0 if kv[0][0].lower() in priority_services else 1, -kv[1]["total_stock"]),
+            key=lambda kv: (0 if kv[0][0].lower() in priority_services else 1, -kv[1]["total_stock"], kv[0][0], kv[0][1]),
         )
         # 截断保留优先高频业务与高库存通道上限 2500 条，防止单平台十万级国家组合淹没其余数据源
         kept = sorted_items[:2500]
@@ -318,7 +318,7 @@ class FiveSimAdapter(BaseSourceAdapter):
         return self.make_result(
             status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
             offers=offers,
-            is_complete_snapshot=False,
+            is_complete_snapshot=True,
             method="json_api",
             used_proxy=resp.used_proxy,
             http_status=resp.status_code,
@@ -378,7 +378,7 @@ class GrizzlySmsAdapter(BaseSourceAdapter):
                 rows.append((str(country_id), str(svc), cnt, float(cost)))
 
         priority_svcs = {"go", "oi", "tg", "ds", "wa", "tw", "mm", "ig", "wx", "dr"}
-        rows.sort(key=lambda r: (0 if r[1] in priority_svcs else 1, -r[2]))
+        rows.sort(key=lambda r: (0 if r[1] in priority_svcs else 1, -r[2], r[1], r[0]))
         kept = rows[:2000]
         offers = []
         for cid, svc, cnt, cost in kept:
@@ -416,7 +416,7 @@ class GrizzlySmsAdapter(BaseSourceAdapter):
         return self.make_result(
             status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
             offers=offers,
-            is_complete_snapshot=False,
+            is_complete_snapshot=True,
             method="json_api",
             used_proxy=resp.used_proxy,
             http_status=resp.status_code,

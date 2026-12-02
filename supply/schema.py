@@ -320,6 +320,11 @@ class SourceStatusRecord(BaseModel):
     data_quality_notes: str = ""
     fetched_at: str = ""
 
+    consecutive_failures: int = 0
+    last_success_at: str = ""
+    last_error_at: str = ""
+    stale_deactivated_count: int = 0
+
 
 class RunSummary(BaseModel):
     """单次批量采集任务审计记录（写入 `supply_runs`）。"""

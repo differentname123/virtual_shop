@@ -19,55 +19,75 @@ from pathlib import Path
 import settings as app_settings
 from catalog.sync import sync_supply_to_catalog
 from core.logging_utils import configure_console_encoding
+from core.paths import DEFAULT_LOG_DIR
+from core.runtime_io import CrossProcessFileLock, SyncLockBusyError
 from supply.adapters import build_default_registry
 from supply.runner import generate_markdown_report, run_ingestion
 from supply.store import SupplyStore
 
 _DEFAULT_REPORT_PATH = Path(__file__).resolve().parent / "supply" / "SOURCE_INGESTION_REPORT.md"
+_SYNC_LOCK_PATH = DEFAULT_LOG_DIR / ".supply_sync.lock"
 
 
 def run_once_sync(*, update_report: bool = True) -> dict[str, object]:
-    """执行单轮上游采集、监控记账、日志复盘与文档更新。"""
-    sources = [str(s).strip() for s in getattr(app_settings, "ENABLED_SOURCES", []) if str(s).strip()]
-    workers = max(1, int(getattr(app_settings, "AUTO_SYNC_WORKERS", 4)))
-    timeout = float(getattr(app_settings, "AUTO_SYNC_TIMEOUT_SECONDS", 25.0))
-
-    registry = build_default_registry()
-    store = SupplyStore()
+    """执行单轮上游采集、监控记账、日志复盘与文档更新（跨进程独占锁防并发互踩）。"""
+    lock = CrossProcessFileLock(_SYNC_LOCK_PATH, blocking=False)
     try:
-        summary, _ = run_ingestion(
-            registry,
-            store,
-            sources=sources,
-            workers=workers,
-            timeout=timeout,
-        )
-        if update_report:
-            generate_markdown_report(
-                store,
-                registry,
-                _DEFAULT_REPORT_PATH,
-                enabled_sources=sources,
-            )
-    finally:
-        store.close()
+        with lock:
+            sources = [str(s).strip() for s in getattr(app_settings, "ENABLED_SOURCES", []) if str(s).strip()]
+            workers = max(1, int(getattr(app_settings, "AUTO_SYNC_WORKERS", 4)))
+            timeout = float(getattr(app_settings, "AUTO_SYNC_TIMEOUT_SECONDS", 25.0))
 
-    # 若用户在 settings.py 配了显式 SHOP_LISTINGS/CPS_SOURCES，则受控更新它们（同时保留前台手工独立库 manual_db）
-    cat_res = sync_supply_to_catalog()
-    return {
-        "run_id": summary.run_id,
-        "sources": summary.total_selected,
-        "fetched": summary.total_fetched_offers,
-        "upserted": summary.total_upserted_offers,
-        "status": summary.counts_by_status,
-        "anomalies": [a.get("source_id") for a in summary.anomalies],
-        "catalog_items": cat_res.get("canonical_items", 0),
-    }
+            registry = build_default_registry()
+            store = SupplyStore()
+            try:
+                summary, _ = run_ingestion(
+                    registry,
+                    store,
+                    sources=sources,
+                    workers=workers,
+                    timeout=timeout,
+                )
+                if update_report:
+                    generate_markdown_report(
+                        store,
+                        registry,
+                        _DEFAULT_REPORT_PATH,
+                        enabled_sources=sources,
+                    )
+            finally:
+                store.close()
+
+            # 若用户在 settings.py 配了显式 SHOP_LISTINGS/CPS_SOURCES，则受控更新它们（同时保留前台手工独立库 manual_db）
+            cat_res = sync_supply_to_catalog()
+            return {
+                "run_id": summary.run_id,
+                "sources": summary.total_selected,
+                "fetched": summary.total_fetched_offers,
+                "upserted": summary.total_upserted_offers,
+                "status": summary.counts_by_status,
+                "anomalies": [a.get("source_id") for a in summary.anomalies],
+                "catalog_items": cat_res.get("canonical_items", 0),
+                "skipped": False,
+            }
+    except SyncLockBusyError:
+        return {
+            "run_id": "",
+            "sources": 0,
+            "fetched": 0,
+            "upserted": 0,
+            "status": {},
+            "anomalies": [],
+            "catalog_items": 0,
+            "skipped": True,
+            "reason": "sync_already_running",
+        }
 
 
 def main() -> int:
     configure_console_encoding()
-    once = "--once" in sys.argv[1:]
+    args = set(sys.argv[1:])
+    once = "--once" in args
     interval_min = int(getattr(app_settings, "AUTO_SYNC_INTERVAL_MINUTES", 120))
     # 最低间隔 60 秒，防止误配成 0 触发高频请求被源站封禁
     interval_sec = max(60, interval_min * 60)
@@ -79,11 +99,14 @@ def main() -> int:
     while True:
         try:
             res = run_once_sync(update_report=True)
-            anom_txt = f" | 异常源: {res['anomalies']}" if res["anomalies"] else " | 全部正常"
-            print(
-                f"[run_sync] 批次 {res['run_id']} 完成 | 源数={res['sources']} | "
-                f"抓取={res['fetched']} | 入库={res['upserted']} | 状态={res['status']}{anom_txt}"
-            )
+            if res.get("skipped"):
+                print("[run_sync] 检测到另一进程正在同步中，本轮已安全跳过（防双写互踩）。")
+            else:
+                anom_txt = f" | 异常源: {res['anomalies']}" if res["anomalies"] else " | 全部正常"
+                print(
+                    f"[run_sync] 批次 {res['run_id']} 完成 | 源数={res['sources']} | "
+                    f"抓取={res['fetched']} | 入库={res['upserted']} | 状态={res['status']}{anom_txt}"
+                )
         except Exception as exc:
             print(f"[run_sync] 本轮执行异常: {exc}", file=sys.stderr)
             if once:

@@ -112,6 +112,14 @@ class _FakeSupplyStore:
     def count_active_offers(self, source_id: str) -> int:
         return sum(1 for (sid, _), doc in self.offers.items() if sid == source_id and doc.get("active"))
 
+    def deactivate_stale_offers(self, source_id: str, older_than_iso: str) -> int:
+        deactivated = 0
+        for (sid, _), doc in self.offers.items():
+            if sid == source_id and doc.get("active") and str(doc.get("fetched_at") or "") < older_than_iso:
+                doc["active"] = False
+                deactivated += 1
+        return deactivated
+
     def save_source_status(self, record: SourceStatusRecord) -> None:
         self.sources[record.source_id] = record
 
@@ -1114,3 +1122,253 @@ def test_html_parser_fallback_and_web_port_probe(monkeypatch: pytest.MonkeyPatch
     finally:
         srv.close()
     assert run_web._is_port_available("127.0.0.1", busy_port) is True
+
+
+def test_failure_tracking_stale_expiry_and_file_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timedelta, timezone
+    from core.runtime_io import CrossProcessFileLock, SyncLockBusyError, atomic_write_text
+    from supply.registry import AdapterRegistry
+
+    # 1. atomic_write_text & CrossProcessFileLock
+    txt_file = tmp_path / "atomic_report.md"
+    atomic_write_text(txt_file, "# Hello\nWorld\n")
+    assert txt_file.read_text(encoding="utf-8") == "# Hello\nWorld\n"
+
+    lock_path = tmp_path / ".sync.lock"
+    lock1 = CrossProcessFileLock(lock_path, blocking=False)
+    lock2 = CrossProcessFileLock(lock_path, blocking=False)
+    with lock1:
+        assert lock2.acquire(blocking=False) is False
+        with pytest.raises(SyncLockBusyError):
+            with lock2:
+                pass
+    assert lock2.acquire(blocking=False) is True
+    lock2.release()
+
+    # 2. Failure streak observability (never auto-skipped), stale expiry & recovery reset
+    monkeypatch.setenv("VIRTUAL_SHOP_LOG_DIR", "-")
+    calls = {"blk": 0}
+    mode = {"recover": False}
+
+    class _FlakyBlockAdapter(BaseSourceAdapter):
+        meta = SourceMeta(
+            source_id="flaky_blk",
+            display_name="Flaky",
+            section=1,
+            section_name="S1",
+            homepage="https://flaky.example",
+        )
+
+        def fetch(self, client: Any, config: dict[str, Any]) -> SourceFetchResult:
+            calls["blk"] += 1
+            if mode["recover"]:
+                return self.make_result(
+                    status=FetchStatus.OK,
+                    is_complete_snapshot=True,
+                    offers=[self.make_offer(external_id="x1", title="Recovered", price=9.9, currency="CNY")],
+                )
+            return self.make_result(
+                status=FetchStatus.CHALLENGE_BLOCKED,
+                http_status=403,
+                blocker_type="cloudflare_challenge",
+                blocker_detail="CF 403",
+            )
+
+    class _PartialSamplingAdapter(BaseSourceAdapter):
+        meta = SourceMeta(
+            source_id="sample_src",
+            display_name="Sample",
+            section=1,
+            section_name="S1",
+            homepage="https://sample.example",
+        )
+
+        def fetch(self, client: Any, config: dict[str, Any]) -> SourceFetchResult:
+            return self.make_result(
+                status=FetchStatus.OK,
+                is_complete_snapshot=False,
+                offers=[self.make_offer(external_id="fresh-1", title="Fresh", price=12.0, currency="USD")],
+            )
+
+    old_ts = (datetime.now(timezone.utc) - timedelta(hours=72)).replace(microsecond=0).isoformat()
+    reg = AdapterRegistry()
+    reg.register(_FlakyBlockAdapter())
+    reg.register(_PartialSamplingAdapter())
+    store = _FakeSupplyStore(
+        initial_offers={
+            ("sample_src", "zombie-old"): {
+                "source_id": "sample_src",
+                "external_id": "zombie-old",
+                "active": True,
+                "fetched_at": old_ts,
+            }
+        }
+    )
+
+    # Round 1: 1st block -> consecutive_failures=1, last_error_at set; sample_src expires 72h zombie
+    _, recs1 = run_ingestion(reg, store, workers=1, stale_ttl_hours=48.0)  # type: ignore[arg-type]
+    m1 = {r.source_id: r for r in recs1}
+    assert calls["blk"] == 1
+    assert m1["flaky_blk"].consecutive_failures == 1
+    assert m1["flaky_blk"].last_error_at != ""
+    assert m1["flaky_blk"].last_success_at == ""
+    assert store.offers[("sample_src", "zombie-old")]["active"] is False
+    assert m1["sample_src"].stale_deactivated_count == 1
+
+    # Round 2: 2nd block -> consecutive_failures=2 (NOT skipped)
+    _, recs2 = run_ingestion(reg, store, workers=1)  # type: ignore[arg-type]
+    m2 = {r.source_id: r for r in recs2}
+    assert calls["blk"] == 2 and m2["flaky_blk"].consecutive_failures == 2
+
+    # Round 3: 3rd block -> still attempted normally (never skipped)
+    _, recs3 = run_ingestion(reg, store, workers=1)  # type: ignore[arg-type]
+    m3 = {r.source_id: r for r in recs3}
+    assert calls["blk"] == 3
+    assert m3["flaky_blk"].status == FetchStatus.CHALLENGE_BLOCKED
+    assert m3["flaky_blk"].consecutive_failures == 3
+
+    # Verify report renders pure failure tracking without cooldown
+    report_path = tmp_path / "REPORT.md"
+    generate_markdown_report(store, reg, report_path, enabled_sources=["flaky_blk", "sample_src"])  # type: ignore[arg-type]
+    report_txt = report_path.read_text(encoding="utf-8")
+    assert "通道健康" in report_txt and "最近失败" in report_txt and "冷却至" not in report_txt
+
+    # Round 4: recovered -> resets failure count & updates last_success_at
+    mode["recover"] = True
+    _, recs4 = run_ingestion(reg, store, workers=1)  # type: ignore[arg-type]
+    m4 = {r.source_id: r for r in recs4}
+    assert calls["blk"] == 4 and m4["flaky_blk"].status == FetchStatus.OK
+    assert m4["flaky_blk"].consecutive_failures == 0 and m4["flaky_blk"].last_success_at != ""
+
+
+def test_layer1_adapter_completeness_and_deepinfra_offline() -> None:
+    from supply.adapters.sec5_ai_compute_stream import DeepInfraAdapter
+
+    # 1. DujiaoNext pagination: 2 pages full & page-2 failure partial
+    dj = DujiaoNextAdapter(
+        SourceMeta(source_id="dj_pg", display_name="DJ", section=1, section_name="S1", homepage="https://dj.example"),
+        base_url="https://dj.example",
+    )
+    dj_full = dj.fetch(
+        _StubHttpClient({
+            "https://dj.example/api/v1/public/config": HttpResponse(url="https://dj.example/api/v1/public/config", status_code=200, text='{"data":{"currency":"CNY"}}'),
+            "https://dj.example/api/v1/public/products?page=1&page_size=50": HttpResponse(
+                url="https://dj.example/api/v1/public/products?page=1&page_size=50",
+                status_code=200,
+                text=json.dumps({"data": [{"id": 1, "title": {"zh-CN": "P1"}, "price_amount": "10"}], "pagination": {"page": 1, "total_page": 2}}),
+            ),
+            "https://dj.example/api/v1/public/products?page=2&page_size=50": HttpResponse(
+                url="https://dj.example/api/v1/public/products?page=2&page_size=50",
+                status_code=200,
+                text=json.dumps({"data": [{"id": 2, "title": {"zh-CN": "P2"}, "price_amount": "20"}], "pagination": {"page": 2, "total_page": 2}}),
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert dj_full.status == FetchStatus.OK and dj_full.is_complete_snapshot is True
+    assert [o.external_id for o in dj_full.offers] == ["1", "2"]
+
+    dj_part = dj.fetch(
+        _StubHttpClient({
+            "https://dj.example/api/v1/public/config": HttpResponse(url="https://dj.example/api/v1/public/config", status_code=200, text='{"data":{"currency":"CNY"}}'),
+            "https://dj.example/api/v1/public/products?page=1&page_size=50": HttpResponse(
+                url="https://dj.example/api/v1/public/products?page=1&page_size=50",
+                status_code=200,
+                text=json.dumps({"data": [{"id": 1, "title": {"zh-CN": "P1"}, "price_amount": "10"}], "pagination": {"page": 1, "total_page": 2}}),
+            ),
+            "https://dj.example/api/v1/public/products?page=2&page_size=50": HttpResponse(url="https://dj.example/api/v1/public/products?page=2&page_size=50", status_code=500, text="err"),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert dj_part.status == FetchStatus.PARTIAL and dj_part.is_complete_snapshot is False and len(dj_part.offers) == 1
+
+    # 2. OpenPrice subpage duplicate regex match deduplication (first match wins)
+    op_res = OpenPriceAdapter().fetch(
+        _StubHttpClient({
+            "https://openprice.club/md/index.md": HttpResponse(
+                url="https://openprice.club/md/index.md",
+                status_code=200,
+                text="| 商品 | 最低价 | 是否有货 | 最低价店铺 | 有货报价 | 在卖店铺 | 比价页 |\n| --- | --- | --- | --- | --- | --- | --- |\n| GPT Plus | ¥11.80 | 有货 | 小熊 | 10/20 | 5 | [查看](https://openprice.club/md/subscriptions/gpt-plus.md) |\n",
+            ),
+            "https://openprice.club/md/subscriptions/gpt-plus.md": HttpResponse(
+                url="https://openprice.club/md/subscriptions/gpt-plus.md",
+                status_code=200,
+                text="## 价格速览\n- 成品号最低 ¥11.80\n## FAQ\n成品号最低 ¥99.00\n",
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    sub_matches = [o for o in op_res.offers if "成品号最低" in o.title]
+    assert len(sub_matches) == 1 and sub_matches[0].price == 11.8
+
+    # 3. GoingBus multi-category merge + NfVideo detailRoute URL
+    gb_res = GoingBusAdapter().fetch(
+        _StubHttpClient({
+            "https://cn.goingbus.com/api/product/platforms/best/seller": HttpResponse(
+                url="https://cn.goingbus.com/api/product/platforms/best/seller",
+                status_code=200,
+                text=json.dumps({"data": [{"id": 2, "name": "Netflix", "price": 29.99, "tags": ["4K", "独享"], "updated_time": "2026-12-02"}]}),
+            ),
+            "https://cn.goingbus.com/api/product/platforms?category_id=1": HttpResponse(
+                url="https://cn.goingbus.com/api/product/platforms?category_id=1",
+                status_code=200,
+                text=json.dumps({"data": [{"id": 2, "name": "Netflix", "price": 29.99}, {"id": 66, "name": "ChatGPT镜像版", "price": 28.88}]}),
+            ),
+            "https://cn.goingbus.com/api/product/platforms": HttpResponse(
+                url="https://cn.goingbus.com/api/product/platforms",
+                status_code=200,
+                text=json.dumps({"data": []}),
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert gb_res.status == FetchStatus.OK and gb_res.is_complete_snapshot is True
+    assert {o.external_id for o in gb_res.offers} == {"2", "66"}
+    assert gb_res.offers[0].tags == ["4K", "独享"] and gb_res.offers[0].source_updated_at == "2026-12-02"
+
+    nf_res = NfVideoAdapter().fetch(
+        _StubHttpClient({
+            "https://nf.video/8081/api/applets/goods/get/homePage": HttpResponse(
+                url="https://nf.video/8081/api/applets/goods/get/homePage",
+                status_code=200,
+                text=json.dumps({"data": [{"id": "18", "title": "GPT Plus", "price": "2900", "detailRoute": "gpt-plus", "notifyMsg": "请先登录"}]}),
+            ),
+            "https://nf.video/8081/api/applets/goods/get/categoryGoods": HttpResponse(
+                url="https://nf.video/8081/api/applets/goods/get/categoryGoods",
+                status_code=200,
+                text=json.dumps({"data": []}),
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert nf_res.offers[0].url == "https://nf.video/product/gpt-plus/"
+    assert "请先登录" in nf_res.offers[0].detail_markdown
+
+    # 4. DeepInfra multi-modal pricing types
+    di_res = DeepInfraAdapter().fetch(
+        _StubHttpClient({
+            "https://api.deepinfra.com/models/list": HttpResponse(
+                url="https://api.deepinfra.com/models/list",
+                status_code=200,
+                text=json.dumps([
+                    {"model_name": "Qwen/Qwen3", "type": "text-generation", "pricing": {"type": "tokens", "cents_per_input_token": 0.0002, "cents_per_output_token": 0.0006, "full": None}},
+                    {"model_name": "bfl/FLUX-2", "type": "text-to-image", "pricing": {"type": "image_units", "cents_per_image_unit": 1.5}},
+                    {"model_name": "video/V1", "type": "text-to-video", "pricing": {"type": "output_length", "cents_per_output_sec": 2.25}},
+                    {"model_name": "tts/C1", "type": "text-to-speech", "pricing": {"type": "input_character_length", "cents_per_input_chars": 0.001}},
+                    {"model_name": "asr/W1", "type": "automatic-speech-recognition", "pricing": {"type": "input_length", "cents_per_input_sec": 0.00075}},
+                    {"model_name": "clip/T1", "type": "embeddings", "pricing": {"type": "time", "cents_per_sec": 0.05}},
+                    {"model_name": "free/None", "type": "other", "pricing": {"type": "tokens", "cents_per_input_token": None}},
+                ]),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert di_res.status == FetchStatus.OK and di_res.is_complete_snapshot is True
+    by_di = {o.external_id: o for o in di_res.offers}
+    assert set(by_di.keys()) == {"Qwen/Qwen3", "bfl/FLUX-2", "video/V1", "tts/C1", "asr/W1", "clip/T1"}
+    assert by_di["Qwen/Qwen3"].price == 2.0 and by_di["Qwen/Qwen3"].price_max == 6.0
+    assert by_di["bfl/FLUX-2"].price == 0.015 and by_di["bfl/FLUX-2"].price_text == "$0.015/image"
+    assert by_di["video/V1"].price == 0.0225
+    assert by_di["tts/C1"].price == 10.0
+    assert by_di["asr/W1"].price == 0.00045
+    assert by_di["clip/T1"].price == 0.0005
