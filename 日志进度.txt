@@ -23,10 +23,11 @@
         2.按“100% 确定才过滤 + 剔除无竞争力官网原价页 + 排除 AI API 中转站/Token 推理”收口为 73 个启用源 / 193 个屏蔽源
         3.清空历史旧库与同步日志后，完成 73 源基线重跑（d99d66d1ee38，43 源有效出数、36,816 条有效商品）并输出 34 个非正常源逐站诊断与恢复优先级路线图
         4.免盾零出数核心源专用协议恢复（geopriced 208 / funpay 212 / mobimatter 171 / g2g 105 / esimdb 86 / turgame 24 / seagm 24 / eneba 9，共新增 839 条；d07441f04af7 增量入库后 73 源中 51 个有效出数、总有效商品达 37,655 条），补充单元测试并更新 UPSTREAM_SOURCES.md 与 SOURCE_INGESTION_REPORT.md
+        5.确立“上游保持 73 源全拉、下游按 6 类自动化/可货源对接类型精准筛选”架构：恢复 settings.py 为 73 启用 / 193 排除并恢复库内 38,458 条全量活跃商品（其中 28,668 条可自动化/可对接：发卡一键对接 21,139 条[含链动小铺 13,917 / 16688 卡网 5,596 / 云猫 1,414 / ACG-Faka 197 / Dujiao-Next 15]、全自动 API 5,742 条、一次配码 CPS 1,359 条、买断发卡 428 条）；工作台报价池 / 新增自动化对接类型筛选与角标，/automation 扩展至 18 个一次配码 CPS + 6 路个人全自动 API 实时询价/dry_run + 发卡对接平台统计面板
 
     待完成:
-        1.重启正在运行的 `python run_sync.py` 后台守护进程，使后续定时周期自动加载新恢复的 8 个专用适配器
-        2.基于新拉取的 37,655 条干净货源库挑选爆品，对接自动发货/CPS 外跳链路并推进主站最小卖货通路
-        3.为已支持 API Key 的遇盾/受限源按需填入凭据（herosms/sms_man/zhanghaoya/bitrefill/kinguin/partnershare，及补全 smspva/textverified/juicysms），并在后台按需评估其余高防站或冗余域名（如 namecheap/namesilo/saily）
+        1.重启 `python run_sync.py` 与 `python run_web.py`，使恢复后的 73 源全量定时拉取与新版工作台（`/` 自动化筛选 + `/automation` 对接中心）生效
+        2.在 `http://127.0.0.1:8889/?automation=faka_dock` 筛选链动小铺/16688/异次元/独角等可一键对接货源挑选爆品，并在 `http://127.0.0.1:8889/automation` 为推荐 CPS 渠道（银河录像局/环球巴士/搬瓦工/Plati等）配置推广码立即同步上线
+        3.按需在 `/automation` 填入个人 API 密钥或对暂未解锁的高防/登录源补充官方面板凭据，跑通主站真实公网部署与转化统计
 
 

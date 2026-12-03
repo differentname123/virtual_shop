@@ -35,10 +35,10 @@ AUTO_SYNC_INTERVAL_MINUTES: int = 120     # 定时拉取间隔（分钟）
 AUTO_SYNC_WORKERS: int = 10               # 并发抓取线程数（无头浏览器仍由内部 Semaphore(2) 严格限流）
 AUTO_SYNC_TIMEOUT_SECONDS: float = 20.0   # 单请求超时（秒）
 
-# 当前启用的供货源头（73 个高性价比/低价差/未完全重复货源；其余 193 个已 100% 确认淘汰及用户明确排除的中转站写入下方 EXCLUDED_SOURCES）
-# 说明：对遇盾/限流/未配密钥/断连的合理来源保持启用并在 logs/supply_sync.log 与监测档案如实记录原站网址与原因，绝不静默跳过。
+# 当前启用的供货源头（73 个全量高价值/低价差/未完全重复货源；上游全量拉取不过滤，下游可在工作台按“自动化/可货源对接类型”筛选）
+# 说明：其余 193 个已 100% 确认淘汰、纯官网原价及用户明确排除的中转站写入下方 EXCLUDED_SOURCES；遇盾/未配密钥源保持启用并如实落盘。
 ENABLED_SOURCES: list[str] = [
-    # --- 1. 聚合比价与低价雷达（8 个：剔除 92%~95% 纯重复的 aibijia/shadeform、中转站聚合与红海/欧美游戏聚合）---
+    # --- 1. 聚合比价与卡网货源对接雷达（8 个，含大量链动小铺 wzyp/ldxp、16688 卡网、云猫、异次元可一键对接店）---
     "openprice",        # OpenPrice (openprice.club)
     "cardnav",          # 卡网大全 CardNav (cardnav.xyz)
     "aiapiprice",       # 别买贵 (aiapiprice.com)
@@ -110,7 +110,7 @@ ENABLED_SOURCES: list[str] = [
     "geopriced",        # GeoPriced (geopriced.com)
     "namecheap",        # Namecheap (namecheap.com)
     "namesilo",         # NameSilo (namesilo.com)
-    # --- 7. 长尾多品类合租 & 保留发卡单站 & 出海联盟（7 个）---
+    # --- 7. 长尾多品类合租 & 可对接发卡单站 & 出海联盟（7 个）---
     "goingbus",         # 环球巴士 (goingbus.com)
     "gamsgo",           # GamsGo (gamsgo.com)
     "nf_video",         # 银河录像局 (nf.video)
@@ -336,19 +336,25 @@ PUBLISH_MODE: str = "monetized_only"
 # 如希望在代码里固定配置加价/跳转清单，可写在这里；平时推荐直接在 127.0.0.1:8889/storefront 界面维护
 SHOP_LISTINGS: list[dict[str, object]] = []
 
-# 纯佣金直跳参数（按 source_id 或域名配置推广参数，例如 {"nf_video": {"aff": "你的推广码"}}）
+# 纯佣金直跳参数（按 source_id 或域名配置推广参数；推荐直接在 127.0.0.1:8889/automation 保存到 config.local.json，实时热生效）
 CPS_SOURCES: dict[str, dict[str, str]] = {}
 
 
 # ==============================================================================
-# 4. 自动化 API 密钥（如仅做拉取比价与展示，保持留空即可；需要自动调接口采购时再填写）
+# 4. 自动化 API 密钥（推荐直接在 127.0.0.1:8889/automation 填入并保存到 config.local.json，避免明文进代码）
 # ==============================================================================
 API_SOURCES: dict[str, dict[str, str]] = {
     "fivesim": {"api_key": ""},
     "grizzlysms": {"api_key": ""},
+    "onlinesim": {"api_key": ""},
+    "smspva": {"apikey": ""},
+    "gogetssl": {"user": "", "pass": ""},
+    "proxy_seller": {"api_key": ""},
     "zhanghaoya": {"extract_key": ""},
-    "openrouter": {"api_key": ""},
-    "happyapi": {"api_key": ""},
+    "herosms": {"api_key": ""},
+    "sms_man": {"token": ""},
+    "textverified": {"api_key": ""},
+    "juicysms": {"api_key": ""},
 }
 
 LOCAL_API_URL: str = "http://127.0.0.1:8317/v1"

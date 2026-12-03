@@ -109,9 +109,11 @@ def main() -> int:
                     if failed_cnt > 0
                     else " | 全部正常"
                 )
+                status_map = res.get("status") or {}
+                active_ok = int(status_map.get("ok", 0)) + int(status_map.get("partial", 0))
                 print(
-                    f"[run_sync] 批次 {res['run_id']} 完成 | 源数={res['sources']} | "
-                    f"抓取={res['fetched']} | 入库={res['upserted']} | 状态={res['status']}{anom_txt}"
+                    f"[run_sync] 批次 {res['run_id']} 完成 | 有货出数={active_ok}/{res['sources']} | "
+                    f"抓取={res['fetched']} | 入库={res['upserted']} | 状态={status_map}{anom_txt}"
                 )
         except Exception as exc:
             print(f"[run_sync] 本轮执行异常: {exc}", file=sys.stderr)

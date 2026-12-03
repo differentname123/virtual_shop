@@ -343,3 +343,13 @@
      - `turgame`（`ok`，**`24`** 条）：跨区礼品卡源经 Varnish/代理出口可能交替返回 `1,97 USD` 与 `100,00 TL`/`₺` 两种币别页面，`TurgameAdapter` 对非区间组合单品页补充了本地 `TRY`/`TL`/`₺` 欧洲小数逗号解析兜底；
      - `seagm`（`ok`，**`24`** 条）& `eneba`（`ok`，**`9`** 条）：钻取详情页 `Product` JSON-LD `AggregateOffer` 读取最低卖家挂单价（随代理出口可能呈 `CNY` / `KRW` 本地结算币种）；
    - **未恢复源实证收口**：`coinsbee`、`offgamers`、`whop` 为纯前端 CSR SPA 暂无免登 SSR/公开接口（保持 `no_public_catalog`）；`partnershare`、`apsdai` 待用户填入后台 Cookie/Token；`16` 个 `challenge_blocked` 与 `g2a`（超时）保持真实状态落盘监控。
+8. **2026-12-04 全量 73 源保持拉取 + 下游 6 类自动化/货源对接精准标注筛选（[`fulfillment.py`](fulfillment.py) + 工作台 `/automation` & `/`）**：
+   - 遵循「上游保持全量拉取、`AGENTS.md` 单向正交边界、下游按可自动化/可对接能力精准过滤」原则：[`settings.py`](../settings.py) 恢复全量 **73 个启用源** / **193 个排除源**，MongoDB 全量恢复为 **`38,458` 条**有效商品（`51 / 73` 源活跃出货、`products = 0`）。
+   - **实盘验证的全量 6 类自动化/对接分布（[`classify_offer_automation`](fulfillment.py) SSOT，与工作台 MongoDB 筛选严格 1:1 对齐）**：
+     - **全部可自动化 / 可对接（`28,668` 条，占比 `74.5%`）**：
+       1. **`faka_dock` 发卡一键货源对接 / 共享店铺（`21,139` 条）**：链动小铺 `wzyp.cn`/`ldxp.cn`（`13,917`）、`16688.store`/`16688.com.cn`（`5,596`）、云猫寄售 `catfk.com`（`1,414`）、ACG-Faka 异次元 `kelie_faka`（`197`）、Dujiao-Next 独角 `qifeng_ai`（`15`）；
+       2. **`api_auto` 全自动采购 API（`5,742` 条）**：含工作台已接通实盘询价与 `dry_run` 的 6 路（`fivesim` 2500 / `grizzlysms` 2000 / `onlinesim` 120 / `smspva` 69 / `gogetssl` 56 / `proxy_seller` 5）以及支持 API 提取的 `porkbun`（900）、`turgame`（24）、`darkstore`（12+）、`firstmail`（3）、`textverified`（3）、`juicysms`（1）与遇盾待配 Key 的 `zhanghaoya`/`herosms`/`sms_man`；
+       3. **`cps_redirect` 一次配码 CPS 直跳（`1,359` 条）**：扩展工作台 `/automation` 至 **18 个**全站统一配码源（`nf_video`、`goingbus`、`bandwagonhost`、`stacksocial`、`dealmirror`、`codecanyon`、`themeforest`、`decodo`、`eneba`、`plati_market`、`wmcentre`、`ggsel`、`mobimatter`、`driffle`、`k4g`、`g2g`、`accsmarket`、`webshare`；注 `porkbun` 已停用开放联盟改为 API/大使制，而 `mobimatter` 兼具 10% CPS 与 Partner REST API）；
+       4. **`buyout_plr` 一次买断自动发卡（`428` 条）**：`resellready`（213）、`systemdigitalstudio`（200）、`idplr`（11）、`plr_me`（4）；
+     - **非自动化 / 纯参照（`9,790` 条，占比 `25.5%`）**：`manual_only` 需人工去上游下单小店（`6,605` 条）+ `radar_ref` 纯价格参照（`3,185` 条）。
+   - **工作台联动落地**：`/` 原始报价池支持下拉按全部 6 类自动化/可对接模式筛选并带彩色角标；`/automation` 同屏集中展示 **18 个一次配码 CPS**、**6 个全自动采购 API** 与 **发卡生态一键对接平台现货看板**，推广码保存至 `config.local.json` 后前台 `/go/{slug}` 实时热生效。

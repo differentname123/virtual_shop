@@ -394,3 +394,56 @@ def test_sync_supply_to_catalog_short_circuits_empty_monetized_only(monkeypatch:
     assert res["source_offers_read"] == 0
     assert res["canonical_items"] == 0
     assert res["deactivated"] == 2
+
+
+def test_local_cps_persistence_and_gateway_hot_reload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from core.config_loader import invalidate_config_cache, load_cps_sources, save_cps_source
+    from gateway.app import create_app
+
+    cfg_file = tmp_path / "cfg.json"
+    cfg_file.write_text('{"proxy_url": "http://127.0.0.1:7890"}', encoding="utf-8")
+    monkeypatch.setenv("VIRTUAL_SHOP_CONFIG_FILE", str(cfg_file))
+    invalidate_config_cache()
+
+    assert load_cps_sources() == {}
+
+    offer = _make_offer(
+        source_id="nf_video",
+        external_id="nf-1",
+        title="银河 Netflix 车位",
+        price=29.0,
+        currency="CNY",
+        url="https://nf.video/product/netflix/",
+    )
+    save_cps_source("nf_video", {"aff": "hot88"})
+    raw_saved = cfg_file.read_text(encoding="utf-8")
+    # 不污染独立配置文件，且仅写入 cps_sources
+    assert "ENABLED_SOURCES" not in raw_saved
+    assert load_cps_sources() == {"nf_video": {"aff": "hot88"}}
+
+    items = build_catalog_items([offer], source_display_names={"nf_video": "银河录像局"}, publish_mode="monetized_only", cps_sources=load_cps_sources())
+    assert len(items) == 1 and items[0].route_type == "cps"
+
+    class _MinStore:
+        def __init__(self, rows: list[Any]) -> None:
+            self._by_slug = {it.slug: it for it in rows}
+
+        def get_by_slug(self, slug: str) -> Any:
+            return self._by_slug.get(slug)
+
+    gw_app = create_app(store=_MinStore(items))  # type: ignore[arg-type]
+    client = TestClient(gw_app)
+    r_go = client.get(f"/go/{items[0].slug}", follow_redirects=False)
+    assert r_go.status_code == 302 and "aff=hot88" in r_go.headers["location"]
+
+    # 更新参数无需重建 Gateway app，下一次 /go/ 自动热加载新参数
+    save_cps_source("nf_video", {"aff": "hot99"})
+    r_go2 = client.get(f"/go/{items[0].slug}", follow_redirects=False)
+    assert r_go2.status_code == 302 and "aff=hot99" in r_go2.headers["location"]
+
+    # 清空后立即撤销
+    save_cps_source("nf_video", {})
+    assert load_cps_sources() == {}
+

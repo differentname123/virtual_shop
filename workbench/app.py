@@ -2,13 +2,14 @@
 """本地内部运营工作台 FastAPI 应用：上游原始报价查看、前台独立商品库 CRUD、巡检告警与点击统计。"""
 from __future__ import annotations
 
+import math
 import re
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -23,14 +24,45 @@ from catalog.sync import (
     format_curated_price,
     is_valid_buy_url,
     normalize_upstream_keys,
+    sync_supply_to_catalog,
 )
+from core.config_loader import (
+    load_config_dict,
+    load_cps_sources,
+    mask_secret,
+    save_cps_source,
+    save_supply_source_credentials,
+)
+from supply.fulfillment import (
+    AGGREGATOR_DOCK_SOURCE_IDS,
+    AGGREGATOR_SELF_HOSTS,
+    API_AUTO_SOURCE_IDS,
+    API_CHANNEL_GUIDES,
+    AUTOMATION_FILTER_LABELS,
+    ApiRealtimeDeliveryProvider,
+    BUYOUT_PLR_SOURCE_IDS,
+    CPS_CHANNEL_GUIDES,
+    CPS_SOURCE_IDS,
+    DeliveryRequest,
+    FAKA_DOCK_HOST_PLATFORMS,
+    FAKA_DOCK_HOST_REGEX,
+    FAKA_DOCK_SOURCE_IDS,
+    FAKA_DOCK_SOURCE_PLATFORMS,
+    RADAR_ONLY_SOURCE_IDS,
+    classify_offer_automation,
+    get_auto_provider,
+)
+from supply.http_client import SupplyHttpClient
 from supply.schema import SupplyOffer
 from supply.store import SupplyStore, SupplyStoreError
 from telemetry.store import TelemetryStore, TelemetryStoreProtocol
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
+_PARAM_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 _ALLOWED_ROUTE_TYPES = ("markup", "cps", "direct")
+_CPS_GUIDES_BY_ID = {g["source_id"]: g for g in CPS_CHANNEL_GUIDES}
+_API_GUIDES_BY_ID = {g["source_id"]: g for g in API_CHANNEL_GUIDES}
 
 _EVENT_LABELS: dict[str, str] = {
     "price_up": "上游涨价",
@@ -61,27 +93,249 @@ def _resolve_settings_obj(settings_module: Any) -> Any:
         return object()
 
 
-def _safe_settings_snapshot(settings_obj: Any) -> dict[str, Any]:
-    raw_listings = getattr(settings_obj, "SHOP_LISTINGS", [])
+def _preview_cps_url(raw_url: str, params: Mapping[str, str]) -> str:
+    """在样本 URL 上拼接预览推广参数（零副作用）。"""
+    u = (raw_url or "").strip()
+    clean = {str(k).strip(): str(v).strip() for k, v in params.items() if str(k).strip() and str(v).strip()}
+    if not u or not clean:
+        return u
+    parts = urlsplit(u)
+    merged = dict(parse_qsl(parts.query, keep_blank_values=True))
+    merged.update(clean)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(merged), parts.fragment))
+
+
+def _build_automation_mongo_filter(automation: str) -> Optional[dict[str, Any]]:
+    """根据 fulfillment SSOT 常量构建与 classify_offer_automation 完全一致的 MongoDB 查询条件。"""
+    faka_cond: dict[str, Any] = {
+        "$or": [
+            {"url": {"$regex": FAKA_DOCK_HOST_REGEX, "$options": "i"}},
+            {"source_id": {"$in": sorted(FAKA_DOCK_SOURCE_IDS)}},
+        ]
+    }
+    cps_raw: dict[str, Any] = {
+        "$or": [
+            {"source_id": {"$in": sorted(CPS_SOURCE_IDS)}},
+            {"monetization_mode": "cps_affiliate"},
+            {"delivery_mode": "cps_redirect"},
+        ]
+    }
+    buyout_raw: dict[str, Any] = {
+        "$or": [
+            {"source_id": {"$in": sorted(BUYOUT_PLR_SOURCE_IDS)}},
+            {"monetization_mode": "buyout_plr"},
+        ]
+    }
+    auto_all_cond: dict[str, Any] = {
+        "$or": [
+            faka_cond,
+            {"source_id": {"$in": sorted(API_AUTO_SOURCE_IDS | CPS_SOURCE_IDS | BUYOUT_PLR_SOURCE_IDS)}},
+            {"monetization_mode": {"$in": ["cps_affiliate", "buyout_plr"]}},
+            {"delivery_mode": "cps_redirect"},
+        ]
+    }
+    self_hosts_rx = (
+        r"^https?://(?:[^/]+\.)?(?:"
+        + "|".join(re.escape(h) for h in sorted(AGGREGATOR_SELF_HOSTS))
+        + r")(?:[:/]|$)"
+    )
+    radar_raw: dict[str, Any] = {
+        "$or": [
+            {"source_id": {"$in": sorted(RADAR_ONLY_SOURCE_IDS)}},
+            {
+                "$and": [
+                    {"source_id": {"$in": sorted(AGGREGATOR_DOCK_SOURCE_IDS)}},
+                    {"url": {"$regex": self_hosts_rx, "$options": "i"}},
+                ]
+            },
+        ]
+    }
+
+    if automation == "faka_dock":
+        return faka_cond
+    if automation == "api_auto":
+        return {"$and": [{"$nor": [faka_cond]}, {"source_id": {"$in": sorted(API_AUTO_SOURCE_IDS)}}]}
+    if automation == "cps_redirect":
+        return {"$and": [{"$nor": [faka_cond]}, {"source_id": {"$nin": sorted(API_AUTO_SOURCE_IDS)}}, cps_raw]}
+    if automation == "buyout_plr":
+        return {
+            "$and": [
+                {"$nor": [faka_cond]},
+                {"source_id": {"$nin": sorted(API_AUTO_SOURCE_IDS | CPS_SOURCE_IDS)}},
+                {"monetization_mode": {"$ne": "cps_affiliate"}},
+                {"delivery_mode": {"$ne": "cps_redirect"}},
+                buyout_raw,
+            ]
+        }
+    if automation == "auto_all":
+        return auto_all_cond
+    if automation == "radar_ref":
+        return {"$and": [{"$nor": [auto_all_cond]}, radar_raw]}
+    if automation == "manual_only":
+        return {"$nor": [auto_all_cond, radar_raw]}
+    return None
+
+
+def _query_offers_filtered(
+    supply_store: Any,
+    *,
+    q: str,
+    source_id: str,
+    category: str,
+    in_stock_only: bool,
+    automation: str,
+    sort: str,
+    page: int,
+    page_size: int = 30,
+) -> dict[str, Any]:
+    """支持按自动化/可货源对接类型精确筛选（MongoDB 直查 + 内存替身回退）。"""
+    auto_filter = _build_automation_mongo_filter(automation)
+    if auto_filter is None:
+        return supply_store.query_offers(
+            q=q or None,
+            source_id=source_id or None,
+            category=category or None,
+            in_stock_only=in_stock_only,
+            sort=sort,
+            page=page,
+            page_size=page_size,
+        )
+
+    coll = getattr(supply_store, "_offers", None)
+    if coll is None:
+        raw_res = supply_store.query_offers(
+            q=q or None,
+            source_id=source_id or None,
+            category=category or None,
+            in_stock_only=in_stock_only,
+            sort=sort,
+            page=1,
+            page_size=60,
+        )
+        matched = []
+        for off in raw_res.get("items") or []:
+            code, _ = classify_offer_automation(
+                source_id=off.source_id,
+                url=off.url,
+                delivery_mode=off.delivery_mode,
+                monetization_mode=off.monetization_mode,
+            )
+            if (automation == "auto_all" and code in ("faka_dock", "api_auto", "cps_redirect", "buyout_plr")) or code == automation:
+                matched.append(off)
+        total = len(matched)
+        total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
+        safe_page = min(max(1, page), total_pages)
+        start = (safe_page - 1) * page_size
+        return {"items": matched[start : start + page_size], "total": total, "page": safe_page, "page_size": page_size, "total_pages": total_pages}
+
+    clauses: list[dict[str, Any]] = [{"active": True}, auto_filter]
+    if source_id:
+        clauses.append({"source_id": source_id})
+    if category:
+        clauses.append({"category": category})
+    if in_stock_only:
+        clauses.append({"in_stock": True})
+    if q:
+        for tok in q[:100].split()[:5]:
+            rx = {"$regex": re.escape(tok), "$options": "i"}
+            clauses.append({"$or": [{"title": rx}, {"summary": rx}, {"raw_category": rx}, {"external_id": rx}, {"shop_name": rx}]})
+
+    mongo_q: dict[str, Any] = {"$and": clauses} if len(clauses) > 1 else clauses[0]
+    total = int(coll.count_documents(mongo_q))
+    total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
+    safe_page = min(max(1, page), total_pages) if total > 0 else 1
+    skip = (safe_page - 1) * page_size
+
+    if total == 0:
+        docs: list[dict[str, Any]] = []
+    elif sort in ("price_asc", "price_desc"):
+        pdir = 1 if sort == "price_asc" else -1
+        pipeline = [
+            {"$match": mongo_q},
+            {
+                "$addFields": {
+                    "_pmiss": {"$cond": [{"$in": [{"$type": "$price"}, ["double", "int", "long", "decimal"]]}, 0, 1]},
+                    "_cur_rank": {
+                        "$switch": {
+                            "branches": [
+                                {"case": {"$in": ["$currency", ["CNY", "RMB", ""]]}, "then": 0},
+                                {"case": {"$eq": ["$currency", "USD"]}, "then": 1},
+                                {"case": {"$eq": ["$currency", "EUR"]}, "then": 2},
+                                {"case": {"$eq": ["$currency", "GBP"]}, "then": 3},
+                            ],
+                            "default": 4,
+                        }
+                    },
+                }
+            },
+            {"$sort": {"_pmiss": 1, "_cur_rank": 1, "currency": 1, "price": pdir, "source_id": 1, "external_id": 1}},
+            {"$skip": skip},
+            {"$limit": page_size},
+            {"$project": {"_id": 0, "_pmiss": 0, "_cur_rank": 0}},
+        ]
+        docs = list(coll.aggregate(pipeline))
+    else:
+        docs = list(
+            coll.find(mongo_q, {"_id": 0})
+            .sort([("fetched_at", -1), ("source_id", 1), ("external_id", 1)])
+            .skip(skip)
+            .limit(page_size)
+        )
+    return {
+        "items": [SupplyOffer.model_validate(d) for d in docs],
+        "total": total,
+        "page": safe_page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+    }
+
+
+def _compute_faka_dock_stats(supply_store: Any) -> list[dict[str, Any]]:
+    """统计库内可直接进发卡平台一键铺货/共享对接的平台现货数。"""
+    coll = getattr(supply_store, "_offers", None)
+    if coll is not None:
+        out: list[dict[str, Any]] = []
+        for suffixes, label in FAKA_DOCK_HOST_PLATFORMS:
+            rx = r"^https?://(?:[^/]+\.)?(?:" + "|".join(re.escape(s) for s in suffixes) + r")(?:[:/]|$)"
+            cnt = int(coll.count_documents({"active": True, "url": {"$regex": rx, "$options": "i"}}))
+            out.append({"platform": label, "hint": " / ".join(suffixes), "count": cnt, "filter_url": "/?automation=faka_dock"})
+        for sid, label in FAKA_DOCK_SOURCE_PLATFORMS.items():
+            cnt = int(coll.count_documents({"active": True, "source_id": sid}))
+            out.append({"platform": f"{label} ({sid})", "hint": "共享店铺 / API 对接", "count": cnt, "filter_url": f"/?automation=faka_dock&source_id={sid}"})
+        return out
+
+    counts: dict[str, int] = {}
+    try:
+        items = (supply_store.query_offers(page=1, page_size=60) or {}).get("items") or []
+        for off in items:
+            code, badge = classify_offer_automation(
+                source_id=off.source_id,
+                url=off.url,
+                delivery_mode=off.delivery_mode,
+                monetization_mode=off.monetization_mode,
+            )
+            if code == "faka_dock":
+                counts[badge] = counts.get(badge, 0) + 1
+    except Exception:
+        pass
+    return [
+        {"platform": k.replace("发卡一键对接 · ", ""), "hint": "测试样本", "count": v, "filter_url": "/?automation=faka_dock"}
+        for k, v in counts.items()
+    ]
+
+
+def _safe_settings_snapshot(settings_module: Any) -> dict[str, Any]:
+    raw_listings = getattr(settings_module, "SHOP_LISTINGS", [])
     listings = [x for x in raw_listings if isinstance(x, Mapping)] if isinstance(raw_listings, (list, tuple)) else []
 
-    cps_merged: dict[str, dict[str, str]] = {}
-    for attr in ("AFFILIATE_QUERY_PARAMS", "CPS_SOURCES"):
-        val = getattr(settings_obj, attr, None)
-        if isinstance(val, Mapping):
-            for k, p in val.items():
-                if isinstance(p, Mapping):
-                    clean_p = {str(pk): str(pv) for pk, pv in p.items() if str(pk).strip() and str(pv).strip()}
-                    if clean_p:
-                        cps_merged[str(k)] = clean_p
-
-    enabled_sources = [str(s) for s in getattr(settings_obj, "ENABLED_SOURCES", []) if str(s).strip()]
-    publish_mode = str(getattr(settings_obj, "PUBLISH_MODE", "preview_all") or "preview_all").strip()
-    raw_host = str(getattr(settings_obj, "HOST", "127.0.0.1") or "127.0.0.1").strip()
-    raw_port = int(getattr(settings_obj, "PORT", 8888) or 8888)
+    cps_merged = load_cps_sources(settings_module)
+    enabled_sources = [str(s) for s in getattr(settings_module, "ENABLED_SOURCES", []) if str(s).strip()]
+    publish_mode = str(getattr(settings_module, "PUBLISH_MODE", "preview_all") or "preview_all").strip()
+    raw_host = str(getattr(settings_module, "HOST", "127.0.0.1") or "127.0.0.1").strip()
+    raw_port = int(getattr(settings_module, "PORT", 8888) or 8888)
     public_host = "127.0.0.1" if raw_host in ("0.0.0.0", "::", "") else raw_host
     return {
-        "site_title": str(getattr(settings_obj, "SITE_TITLE", "Virtual Shop") or "Virtual Shop"),
+        "site_title": str(getattr(settings_module, "SITE_TITLE", "Virtual Shop") or "Virtual Shop"),
         "publish_mode": publish_mode,
         "storefront_base_url": f"http://{public_host}:{raw_port}",
         "shop_listings": listings,
@@ -202,6 +456,8 @@ def create_workbench_app(
     item_store: Optional[Any] = None,
     telemetry_store: Optional[TelemetryStoreProtocol] = None,
     refresh_fn: Optional[Callable[[], dict[str, Any]]] = None,
+    sync_catalog_fn: Optional[Callable[[], dict[str, Any]]] = None,
+    http_client_factory: Optional[Callable[[], Any]] = None,
     settings_module: Any = None,
 ) -> FastAPI:
     """创建本地内部选品与监控工作台（严禁对外网开放）。"""
@@ -222,6 +478,9 @@ def create_workbench_app(
     if active_telemetry is None and supply_store is None:
         owned_telemetry = TelemetryStore()
         active_telemetry = owned_telemetry
+
+    active_sync_catalog = sync_catalog_fn if sync_catalog_fn is not None else (sync_supply_to_catalog if supply_store is None else None)
+    active_http_factory = http_client_factory or (lambda: SupplyHttpClient(timeout=20.0))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -266,22 +525,28 @@ def create_workbench_app(
         q: str = "",
         source_id: str = "",
         category: str = "",
+        automation: str = "",
         in_stock: str = "",
         sort: str = "newest",
         page: int = 1,
     ) -> HTMLResponse:
         ctx = _ctx_base("offers")
         only_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
+        norm_auto = automation.strip().lower()
+        if norm_auto not in AUTOMATION_FILTER_LABELS:
+            norm_auto = ""
         error_msg = ""
         res = {"items": [], "total": 0, "page": 1, "page_size": 30, "total_pages": 1}
         source_options: list[str] = list(ctx["cfg"]["enabled_sources"])
 
         try:
-            res = active_supply.query_offers(
-                q=q.strip() or None,
-                source_id=source_id.strip() or None,
-                category=category.strip() or None,
+            res = _query_offers_filtered(
+                active_supply,
+                q=q.strip(),
+                source_id=source_id.strip(),
+                category=category.strip(),
                 in_stock_only=only_stock,
+                automation=norm_auto,
                 sort=sort.strip() or "newest",
                 page=page,
                 page_size=30,
@@ -293,19 +558,28 @@ def create_workbench_app(
         except (SupplyStoreError, Exception) as exc:
             error_msg = str(exc)
 
-        rows = [
-            {
+        rows = []
+        for offer in res["items"]:
+            auto_code, auto_label = classify_offer_automation(
+                source_id=offer.source_id,
+                url=offer.url,
+                delivery_mode=offer.delivery_mode,
+                monetization_mode=offer.monetization_mode,
+            )
+            rows.append({
                 "offer": offer,
                 "cat_label": CATEGORY_LABELS.get(offer.category, offer.category),
+                "auto_code": auto_code,
+                "auto_label": auto_label,
                 "prefill": _build_offer_prefill(offer),
-            }
-            for offer in res["items"]
-        ]
+            })
         ctx.update({
             "page_title": "上游原始报价",
             "q": q.strip(),
             "source_id": source_id.strip(),
             "category": category.strip(),
+            "automation": norm_auto,
+            "automation_labels": AUTOMATION_FILTER_LABELS,
             "in_stock_only": only_stock,
             "sort": sort.strip() or "newest",
             "rows": rows,
@@ -590,6 +864,276 @@ def create_workbench_app(
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
         return JSONResponse({"ok": True, "deactivated": count, "message": f"已下线 {count} 条旧预览商品，前台仅展示你的自建与精选商品"})
+
+    @app.get("/automation", response_class=HTMLResponse)
+    async def automation_page(request: Request) -> HTMLResponse:
+        ctx = _ctx_base("automation")
+        cps_map = ctx["cfg"]["cps_sources"]
+        cfg_dict = load_config_dict()
+        supply_sources_cfg = ((cfg_dict.get("supply") or {}).get("sources") or {}) if isinstance(cfg_dict.get("supply"), dict) else {}
+
+        offer_counts: dict[str, int] = {}
+        error_msg = ""
+        try:
+            stats = active_supply.get_offer_stats()
+            for row in stats.get("by_source") or []:
+                sid = str(row.get("source_id") or "").strip()
+                if sid:
+                    offer_counts[sid] = int(row.get("count") or 0)
+        except Exception as exc:
+            error_msg = str(exc)
+
+        def _sample_url_for(sid: str) -> str:
+            try:
+                qres = active_supply.query_offers(source_id=sid, page=1, page_size=1)
+                items = qres.get("items") or []
+                return str(items[0].url or "") if items else ""
+            except Exception:
+                return ""
+
+        cps_rows: list[dict[str, Any]] = []
+        cps_configured_count = 0
+        for g in CPS_CHANNEL_GUIDES:
+            sid = g["source_id"]
+            params = dict(cps_map.get(sid) or {})
+            configured = bool(params)
+            if configured:
+                cps_configured_count += 1
+            if params:
+                pk, pv = next(iter(params.items()))
+            else:
+                pk, pv = g["default_param"], ""
+            sample_u = _sample_url_for(sid)
+            cps_rows.append({
+                **g,
+                "active_offers": offer_counts.get(sid, 0),
+                "configured": configured,
+                "param_key": pk,
+                "param_value": pv,
+                "sample_url": sample_u,
+                "preview_url": _preview_cps_url(sample_u, params) if configured and sample_u else "",
+            })
+
+        api_rows: list[dict[str, Any]] = []
+        api_configured_count = 0
+        for g in API_CHANNEL_GUIDES:
+            sid = g["source_id"]
+            raw_entry = supply_sources_cfg.get(sid) if isinstance(supply_sources_cfg.get(sid), Mapping) else {}
+            masked: dict[str, str] = {}
+            for fn in g["auth_fields"]:
+                ms = mask_secret(raw_entry.get(fn))
+                if ms:
+                    masked[fn] = ms
+            configured = all(fn in masked for fn in g["auth_fields"])
+            if configured:
+                api_configured_count += 1
+            api_rows.append({
+                **g,
+                "active_offers": offer_counts.get(sid, 0),
+                "configured": configured,
+                "masked_fields": masked,
+            })
+
+        storefront_enabled_count = 0
+        if active_items is not None:
+            try:
+                b = active_items.count_source_buckets()
+                storefront_enabled_count = int(b.get("manual_enabled", 0)) + int(b.get("self_enabled", 0)) + int(b.get("raw_enabled", 0))
+            except Exception:
+                storefront_enabled_count = 0
+
+        faka_dock_stats = _compute_faka_dock_stats(active_supply)
+        faka_dock_total = sum(int(x.get("count") or 0) for x in faka_dock_stats)
+
+        ctx.update({
+            "page_title": "自动化对接控制中心",
+            "cps_rows": cps_rows,
+            "api_rows": api_rows,
+            "cps_configured_count": cps_configured_count,
+            "api_configured_count": api_configured_count,
+            "storefront_enabled_count": storefront_enabled_count,
+            "faka_dock_stats": faka_dock_stats,
+            "faka_dock_total": faka_dock_total,
+            "total_enabled_sources": len(ctx["cfg"]["enabled_sources"]),
+            "error_msg": error_msg,
+        })
+        return templates.TemplateResponse(request=request, name="automation.html", context=ctx)
+
+    @app.post("/api/automation/save-cps")
+    async def save_automation_cps(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "请求体必须是合法 JSON"}, status_code=400)
+        if not isinstance(payload, Mapping):
+            return JSONResponse({"ok": False, "error": "请求参数格式错误"}, status_code=400)
+
+        sid = str(payload.get("source_id") or "").strip()
+        if sid not in _CPS_GUIDES_BY_ID:
+            return JSONResponse({"ok": False, "error": f"未知或未启用的 CPS 渠道: {sid}"}, status_code=400)
+
+        clear = bool(payload.get("clear", False))
+        pk = str(payload.get("param_key") or _CPS_GUIDES_BY_ID[sid]["default_param"]).strip()
+        pv = str(payload.get("param_value") or "").strip()
+        if not clear and pv and not _PARAM_KEY_RE.match(pk):
+            return JSONResponse({"ok": False, "error": "参数键名仅支持字母、数字及 _.-"}, status_code=400)
+
+        params = {} if (clear or not pv) else {pk: pv}
+        save_cps_source(sid, params)
+
+        sync_summary: Optional[dict[str, Any]] = None
+        if active_sync_catalog is not None:
+            try:
+                sync_summary = active_sync_catalog()
+            except Exception as exc:
+                return JSONResponse({"ok": False, "error": f"参数已保存，但同步前台库失败: {exc}"}, status_code=500)
+
+        sample_preview_url = ""
+        if params:
+            try:
+                qres = active_supply.query_offers(source_id=sid, page=1, page_size=1)
+                items = qres.get("items") or []
+                if items and items[0].url:
+                    sample_preview_url = _preview_cps_url(items[0].url, params)
+            except Exception:
+                sample_preview_url = ""
+
+        msg = (
+            f"已清空 {sid} 推广码并刷新下架"
+            if not params
+            else f"已保存 {sid} ({pk}=***)" + (f" · 前台活跃商品={sync_summary.get('canonical_items', 0)} 件" if sync_summary else "")
+        )
+        return JSONResponse({
+            "ok": True,
+            "source_id": sid,
+            "configured": bool(params),
+            "params": params,
+            "sync_summary": sync_summary,
+            "sample_preview_url": sample_preview_url,
+            "message": msg,
+        })
+
+    @app.post("/api/automation/save-api-key")
+    async def save_automation_api_key(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "请求体必须是合法 JSON"}, status_code=400)
+        if not isinstance(payload, Mapping):
+            return JSONResponse({"ok": False, "error": "请求参数格式错误"}, status_code=400)
+
+        sid = str(payload.get("source_id") or "").strip()
+        if sid not in _API_GUIDES_BY_ID:
+            return JSONResponse({"ok": False, "error": f"未知或未启用的 API 渠道: {sid}"}, status_code=400)
+
+        guide = _API_GUIDES_BY_ID[sid]
+        allowed_fields = tuple(guide["auth_fields"])
+        raw_fields = payload.get("fields")
+        if not isinstance(raw_fields, Mapping):
+            return JSONResponse({"ok": False, "error": "缺少 fields 参数"}, status_code=400)
+
+        clear = bool(payload.get("clear", False))
+        filtered = {fn: str(raw_fields.get(fn) or "").strip() for fn in allowed_fields}
+        if not clear and not any(filtered.values()):
+            return JSONResponse({"ok": False, "error": "请至少填写一个非空凭证字段"}, status_code=400)
+
+        save_supply_source_credentials(sid, filtered, clear=clear)
+        cfg_dict = load_config_dict()
+        sources_cfg = ((cfg_dict.get("supply") or {}).get("sources") or {}) if isinstance(cfg_dict.get("supply"), dict) else {}
+        saved_entry = sources_cfg.get(sid) if isinstance(sources_cfg.get(sid), Mapping) else {}
+        masked = {fn: mask_secret(saved_entry.get(fn)) for fn in allowed_fields if mask_secret(saved_entry.get(fn))}
+        configured = all(fn in masked for fn in allowed_fields)
+        return JSONResponse({
+            "ok": True,
+            "source_id": sid,
+            "configured": configured,
+            "masked_fields": masked,
+            "message": f"已清除 {sid} 本地密钥" if clear else f"已安全保存 {sid} 密钥到 config.local.json",
+        })
+
+    @app.post("/api/automation/probe-api")
+    async def probe_automation_api(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "请求体必须是合法 JSON"}, status_code=400)
+        if not isinstance(payload, Mapping):
+            return JSONResponse({"ok": False, "error": "请求参数格式错误"}, status_code=400)
+
+        sid = str(payload.get("source_id") or "").strip()
+        guide = _API_GUIDES_BY_ID.get(sid)
+        provider = get_auto_provider(sid) if guide else None
+        if not guide or provider is None:
+            return JSONResponse({"ok": False, "error": f"不支持的 API 渠道: {sid}"}, status_code=400)
+
+        query = str(payload.get("query") or guide["default_query"]).strip()
+        cfg_dict = load_config_dict()
+        sources_cfg = ((cfg_dict.get("supply") or {}).get("sources") or {}) if isinstance(cfg_dict.get("supply"), dict) else {}
+        src_cfg = dict(sources_cfg.get(sid) or {}) if isinstance(sources_cfg.get(sid), Mapping) else {}
+
+        client = active_http_factory()
+        try:
+            quote = provider.probe_quote(client, query=query)
+            bal = provider.check_balance(client, src_cfg)
+        finally:
+            if hasattr(client, "close"):
+                client.close()
+
+        return JSONResponse({
+            "ok": quote.ok,
+            "source_id": sid,
+            "quote_ok": quote.ok,
+            "quote_summary": quote.summary,
+            "quote_items": quote.items[:3],
+            "configured": bal.configured,
+            "auth_ok": bal.ok,
+            "balance_text": bal.balance_text,
+            "requirement": bal.requirement,
+            "error": quote.error or bal.error,
+        })
+
+    @app.post("/api/automation/dry-run")
+    async def dry_run_automation_api(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "请求体必须是合法 JSON"}, status_code=400)
+        if not isinstance(payload, Mapping):
+            return JSONResponse({"ok": False, "error": "请求参数格式错误"}, status_code=400)
+
+        sid = str(payload.get("source_id") or "").strip()
+        guide = _API_GUIDES_BY_ID.get(sid)
+        provider = get_auto_provider(sid) if guide else None
+        if not guide or provider is None:
+            return JSONResponse({"ok": False, "error": f"不支持的 API 渠道: {sid}"}, status_code=400)
+
+        target = str(payload.get("target") or guide["default_target"]).strip()
+        cfg_dict = load_config_dict()
+        sources_cfg = ((cfg_dict.get("supply") or {}).get("sources") or {}) if isinstance(cfg_dict.get("supply"), dict) else {}
+        src_cfg = dict(sources_cfg.get(sid) or {}) if isinstance(sources_cfg.get(sid), Mapping) else {}
+
+        client = active_http_factory()
+        try:
+            delivery = ApiRealtimeDeliveryProvider(
+                provider=provider,
+                target=target,
+                config=src_cfg,
+                client=client,
+            )
+            # 强制 dry_run=True 防任何页面调用真实扣费
+            res = delivery.deliver(DeliveryRequest(slug=sid, order_id="dry-run-preview", quantity=1), dry_run=True)
+        finally:
+            if hasattr(client, "close"):
+                client.close()
+
+        return JSONResponse({
+            "ok": res.ok,
+            "dry_run": True,
+            "mode": res.mode,
+            "source_used": res.source_used,
+            "delivered_items": res.delivered_items,
+            "error": res.error,
+        })
 
     @app.post("/api/refresh")
     async def trigger_refresh() -> JSONResponse:

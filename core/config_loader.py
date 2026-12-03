@@ -6,9 +6,10 @@ import json
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from core.paths import PROJECT_ROOT
+from core.runtime_io import atomic_write_json
 
 _CACHE_LOCK = threading.Lock()
 _CONFIG_CACHE: Dict[str, Any] = {"key": None, "data": {}}
@@ -142,3 +143,145 @@ def get_proxy_url(default: Optional[str] = "http://127.0.0.1:7890") -> Optional[
         return str(raw).strip()
 
     return default
+
+
+def invalidate_config_cache() -> None:
+    """清空配置内存缓存，确保新写入的密钥与推广参数立即可读。"""
+    with _CACHE_LOCK:
+        _CONFIG_CACHE["key"] = None
+        _CONFIG_CACHE["data"] = {}
+
+
+def _read_raw_local_config(path: Path) -> Dict[str, Any]:
+    """仅读取磁盘上的本地 JSON 文件本身，绝不混入 settings.py 字段写回磁盘。"""
+    if not path.exists():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+        return dict(loaded) if isinstance(loaded, dict) else {}
+    except Exception:
+        return {}
+
+
+def mask_secret(value: Any) -> str:
+    """对密钥/Cookie 做脱敏掩码显示，严禁向界面或日志回传明文。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) < 6:
+        return "****"
+    return f"****{text[-4:]}"
+
+
+def _clean_param_map(raw: Mapping[str, Any]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for pk, pv in raw.items():
+        k = str(pk).strip()
+        v = str(pv).strip()
+        if k and v:
+            out[k] = v
+    return out
+
+
+def load_cps_sources(settings_obj: Any = None) -> Dict[str, Dict[str, str]]:
+    """
+    统一读取 CPS 推广参数（SSOT）：
+    1. 常规模式或显式传入 settings_obj 时先读取 settings.AFFILIATE_QUERY_PARAMS / CPS_SOURCES；
+    2. 再叠加本地 JSON（config.local.json / VIRTUAL_SHOP_CONFIG_FILE）中的 cps_sources（本地配置优先）。
+    """
+    merged: Dict[str, Dict[str, str]] = {}
+    explicit = _explicit_env_config_path()
+
+    src_settings = settings_obj
+    if src_settings is None and explicit is None:
+        try:
+            import settings as app_settings  # type: ignore[import-not-found]
+            src_settings = app_settings
+        except Exception:
+            src_settings = None
+
+    if src_settings is not None:
+        for attr in ("AFFILIATE_QUERY_PARAMS", "CPS_SOURCES"):
+            val = getattr(src_settings, attr, None)
+            if isinstance(val, Mapping):
+                for k, p in val.items():
+                    if isinstance(p, Mapping):
+                        cleaned = _clean_param_map(p)
+                        if cleaned:
+                            merged[str(k).strip()] = cleaned
+
+    raw_local_cps = load_config_dict().get("cps_sources")
+    if isinstance(raw_local_cps, Mapping):
+        for k, p in raw_local_cps.items():
+            if isinstance(p, Mapping):
+                cleaned = _clean_param_map(p)
+                key = str(k).strip()
+                if key and cleaned:
+                    merged[key] = cleaned
+
+    return merged
+
+
+def save_cps_source(source_id: str, params: Mapping[str, Any]) -> str:
+    """原子保存或清空单个数据源的 CPS 推广参数到本地 JSON（不污染其他配置）。"""
+    sid = str(source_id or "").strip()
+    if not sid:
+        raise ValueError("source_id 不能为空")
+
+    cfg_path = resolve_config_path()
+    data = _read_raw_local_config(cfg_path)
+    cps_block = dict(data.get("cps_sources")) if isinstance(data.get("cps_sources"), dict) else {}
+    cleaned = _clean_param_map(params)
+    if cleaned:
+        cps_block[sid] = cleaned
+    else:
+        cps_block.pop(sid, None)
+
+    if cps_block:
+        data["cps_sources"] = cps_block
+    else:
+        data.pop("cps_sources", None)
+
+    atomic_write_json(cfg_path, data)
+    invalidate_config_cache()
+    return str(cfg_path)
+
+
+def save_supply_source_credentials(
+    source_id: str,
+    fields: Mapping[str, Any],
+    *,
+    clear: bool = False,
+) -> str:
+    """原子保存或清空单个数据源的 API 密钥字段；非空字段覆盖、留空不误删既有密钥。"""
+    sid = str(source_id or "").strip()
+    if not sid:
+        raise ValueError("source_id 不能为空")
+
+    cfg_path = resolve_config_path()
+    data = _read_raw_local_config(cfg_path)
+    supply_block = dict(data.get("supply")) if isinstance(data.get("supply"), dict) else {}
+    sources_block = dict(supply_block.get("sources")) if isinstance(supply_block.get("sources"), dict) else {}
+    entry = dict(sources_block.get(sid)) if isinstance(sources_block.get(sid), dict) else {}
+
+    if clear:
+        for raw_k in fields.keys():
+            entry.pop(str(raw_k).strip(), None)
+        if not entry:
+            sources_block.pop(sid, None)
+        else:
+            sources_block[sid] = entry
+    else:
+        for raw_k, raw_v in fields.items():
+            k = str(raw_k).strip()
+            v = str(raw_v or "").strip()
+            if k and v:
+                entry[k] = v
+        if entry:
+            sources_block[sid] = entry
+
+    supply_block["sources"] = sources_block
+    data["supply"] = supply_block
+    atomic_write_json(cfg_path, data)
+    invalidate_config_cache()
+    return str(cfg_path)

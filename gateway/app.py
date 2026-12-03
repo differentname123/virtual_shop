@@ -32,6 +32,7 @@ from catalog.store import (
     ItemStoreProtocol,
     StoreError,
 )
+from core.config_loader import load_cps_sources
 from telemetry.store import TelemetryStore, TelemetryStoreProtocol
 
 logger = logging.getLogger(__name__)
@@ -124,22 +125,16 @@ def build_page_numbers(current: int, total_pages: int) -> list[Optional[int]]:
 
 
 def _load_gateway_settings() -> tuple[str, dict[str, str], dict[str, dict[str, str]]]:
-    """从根目录 settings.py 读取站点标题与外跳覆写/CPS 返佣配置。"""
+    """从根目录 settings.py 与本地 config.local.json 读取站点标题与外跳覆写/CPS 返佣配置。"""
     if os.environ.get("VIRTUAL_SHOP_CONFIG_FILE"):
-        return ("Virtual Shop", {}, {})
+        return ("Virtual Shop", {}, load_cps_sources())
     try:
         import settings as app_settings  # type: ignore[import-not-found]
     except Exception:
-        return ("Virtual Shop", {}, {})
+        return ("Virtual Shop", {}, load_cps_sources())
     title = str(getattr(app_settings, "SITE_TITLE", "Virtual Shop") or "Virtual Shop").strip() or "Virtual Shop"
     custom = getattr(app_settings, "CUSTOM_OUTBOUND_URLS", {})
-    aff_merged: dict[str, dict[str, str]] = {}
-    for attr in ("AFFILIATE_QUERY_PARAMS", "CPS_SOURCES"):
-        val = getattr(app_settings, attr, None)
-        if isinstance(val, Mapping):
-            for k, p in val.items():
-                if isinstance(p, Mapping):
-                    aff_merged[str(k)] = {str(pk): str(pv) for pk, pv in p.items()}
+    aff_merged = load_cps_sources(app_settings)
     return (
         title,
         dict(custom) if isinstance(custom, Mapping) else {},
@@ -443,6 +438,7 @@ def create_app(
     @app.get("/go/{slug}")
     async def outbound_redirect(request: Request, slug: str) -> Response:
         item = active_store.get_by_slug(slug)
+        live_aff_params = active_affiliate_params if affiliate_query_params is not None else load_cps_sources()
         target_url, route_type = (
             resolve_outbound_route(
                 slug=item.slug,
@@ -450,7 +446,7 @@ def create_app(
                 raw_url=item.url,
                 item_route_type=item.route_type,
                 custom_outbound_urls=active_custom_urls,
-                affiliate_query_params=active_affiliate_params,
+                affiliate_query_params=live_aff_params,
             )
             if item is not None
             else ("", "")

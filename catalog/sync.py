@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from catalog.schema import Item
 from catalog.store import ItemStore, mask_mongo_uri
+from core.config_loader import load_cps_sources
 from supply.schema import SupplyOffer
 from supply.store import SupplyStore
 
@@ -677,26 +678,19 @@ def build_catalog_items(
     return final_items
 
 
-def _load_publish_settings() -> tuple[str, list[Mapping[str, Any]], dict[str, Mapping[str, str]]]:
-    """从根目录 settings.py 读取发布模式、加价清单与 CPS 参数（测试隔离模式下退化为空）。"""
+def _load_publish_settings() -> tuple[str, list[Mapping[str, Any]], dict[str, dict[str, str]]]:
+    """从根目录 settings.py 与本地 config.local.json 读取发布模式、加价清单与 CPS 参数。"""
     if os.environ.get("VIRTUAL_SHOP_CONFIG_FILE"):
-        return ("preview_all", [], {})
+        return ("preview_all", [], load_cps_sources())
     try:
         import settings as app_settings  # type: ignore[import-not-found]
     except Exception:
-        return ("preview_all", [], {})
+        return ("preview_all", [], load_cps_sources())
 
     mode = str(getattr(app_settings, "PUBLISH_MODE", "preview_all") or "preview_all").strip().lower()
     raw_listings = getattr(app_settings, "SHOP_LISTINGS", [])
     listings = [x for x in raw_listings if isinstance(x, Mapping)] if isinstance(raw_listings, (list, tuple)) else []
-
-    cps_merged: dict[str, Mapping[str, str]] = {}
-    for attr in ("AFFILIATE_QUERY_PARAMS", "CPS_SOURCES"):
-        val = getattr(app_settings, attr, None)
-        if isinstance(val, Mapping):
-            for k, p in val.items():
-                if isinstance(p, Mapping):
-                    cps_merged[str(k)] = p
+    cps_merged = load_cps_sources(app_settings)
     return (mode, listings, cps_merged)
 
 

@@ -354,3 +354,152 @@ def test_workbench_clean_selection_and_storefront_crud() -> None:
 
     r_del = client.post("/api/storefront/delete", json={"slug": "gpt-plus-manual"})
     assert r_del.status_code == 200 and item_store.get_any_by_slug("gpt-plus-manual") is None
+
+
+def test_workbench_automation_panel_and_endpoints(tmp_path: Any, monkeypatch: Any) -> None:
+    import json
+    from core.config_loader import invalidate_config_cache
+    from supply.http_client import HttpResponse
+
+    cfg_path = tmp_path / "local_cfg.json"
+    cfg_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("VIRTUAL_SHOP_CONFIG_FILE", str(cfg_path))
+    invalidate_config_cache()
+
+    now = "2026-12-04T00:00:00+00:00"
+    offers = [
+        SupplyOffer(
+            source_id="nf_video",
+            external_id="nf-1",
+            title="银河 Netflix 月车",
+            category="streaming_shared",
+            price=29.0,
+            currency="CNY",
+            in_stock=True,
+            delivery_mode="cps_redirect",
+            url="https://nf.video/product/netflix/",
+            fetched_at=now,
+        ),
+        SupplyOffer(
+            source_id="fivesim",
+            external_id="5s-1",
+            title="5sim OpenAI Georgia",
+            category="sms_verify",
+            price=0.25,
+            currency="USD",
+            in_stock=True,
+            delivery_mode="auto_api",
+            url="https://5sim.net/free",
+            fetched_at=now,
+        ),
+        SupplyOffer(
+            source_id="openprice",
+            external_id="op-wzyp-1",
+            title="链动店铺 GPT Plus",
+            category="ai_subscription",
+            price=88.0,
+            currency="CNY",
+            in_stock=True,
+            delivery_mode="auto_card",
+            url="https://s1.wzyp.cn/item/99",
+            fetched_at=now,
+        ),
+        SupplyOffer(
+            source_id="funpay",
+            external_id="fp-1",
+            title="FunPay 手工聊天代办",
+            category="account_goods",
+            price=5.0,
+            currency="USD",
+            in_stock=True,
+            delivery_mode="manual",
+            url="https://funpay.com/en/lots/offer?id=1",
+            fetched_at=now,
+        ),
+    ]
+    supply_store = _FakeSupplyStore(offers=offers, events=[], statuses=[])
+    item_store = _FakeItemStore()
+    fake_settings = types.SimpleNamespace(
+        SITE_TITLE="AutoDemo",
+        PUBLISH_MODE="monetized_only",
+        ENABLED_SOURCES=["nf_video", "fivesim"],
+        SHOP_LISTINGS=[],
+        CPS_SOURCES={},
+        AFFILIATE_QUERY_PARAMS={},
+    )
+
+    sync_calls = {"n": 0}
+
+    def _fake_sync() -> dict[str, Any]:
+        sync_calls["n"] += 1
+        return {"canonical_items": 1, "upserted": 1, "deactivated": 0}
+
+    class _StubAutoHttp:
+        def get(self, url: str, **kwargs: Any) -> HttpResponse:
+            if "guest/prices" in url:
+                return HttpResponse(url=url, status_code=200, text=json.dumps({"georgia": {"openai": {"any": {"count": 100, "cost": 0.25}}}}))
+            if "user/profile" in url:
+                return HttpResponse(url=url, status_code=200, text=json.dumps({"balance": 15.8}))
+            return HttpResponse(url=url, status_code=404, text="")
+
+        def close(self) -> None:
+            pass
+
+    app = create_workbench_app(
+        supply_store=supply_store,
+        item_store=item_store,
+        telemetry_store=_FakeTelemetryStore(),
+        sync_catalog_fn=_fake_sync,
+        http_client_factory=_StubAutoHttp,
+        settings_module=fake_settings,
+    )
+    client = TestClient(app)
+
+    # 1. /automation 正常渲染 18 个 CPS + 6 个 Auto-API + 路线 C 发卡对接统计
+    r_auto = client.get("/automation")
+    assert r_auto.status_code == 200
+    assert "银河录像局" in r_auto.text and "WMCentre" in r_auto.text and "5sim 接码 API" in r_auto.text
+    assert "路线 C · 发卡生态一键货源对接" in r_auto.text and "链动小铺" in r_auto.text
+
+    # 1b. 报价池 / 下游按自动化/对接类型筛选与标签展现
+    r_faka = client.get("/?automation=faka_dock")
+    assert r_faka.status_code == 200
+    assert "链动店铺 GPT Plus" in r_faka.text and "发卡一键对接 · 链动小铺" in r_faka.text
+    assert "FunPay 手工聊天代办" not in r_faka.text
+
+    r_auto_all = client.get("/?automation=auto_all")
+    assert r_auto_all.status_code == 200
+    assert "链动店铺 GPT Plus" in r_auto_all.text and "银河 Netflix 月车" in r_auto_all.text and "5sim OpenAI Georgia" in r_auto_all.text
+    assert "FunPay 手工聊天代办" not in r_auto_all.text
+
+    # 2. 非法 source_id / 参数名拒绝；合法保存触发同步并生成预览链
+    assert client.post("/api/automation/save-cps", json={"source_id": "unknown", "param_key": "aff", "param_value": "1"}).status_code == 400
+    assert client.post("/api/automation/save-cps", json={"source_id": "nf_video", "param_key": "bad key!", "param_value": "1"}).status_code == 400
+
+    ok_cps = client.post("/api/automation/save-cps", json={"source_id": "nf_video", "param_key": "aff", "param_value": "vip77"})
+    assert ok_cps.status_code == 200 and ok_cps.json()["configured"] is True
+    assert sync_calls["n"] == 1
+    assert "aff=vip77" in ok_cps.json()["sample_preview_url"]
+
+    # 清空下架
+    clr_cps = client.post("/api/automation/save-cps", json={"source_id": "nf_video", "param_key": "aff", "param_value": "", "clear": True})
+    assert clr_cps.status_code == 200 and clr_cps.json()["configured"] is False and sync_calls["n"] == 2
+
+    # 3. 保存密钥只返回脱敏掩码，绝不在接口或 HTML 回传明文
+    secret = "sk-topsecret-56789"
+    r_key = client.post("/api/automation/save-api-key", json={"source_id": "fivesim", "fields": {"api_key": secret}})
+    assert r_key.status_code == 200 and r_key.json()["configured"] is True
+    assert r_key.json()["masked_fields"]["api_key"] == "****6789"
+    assert secret not in r_key.text
+    r_auto2 = client.get("/automation")
+    assert "****6789" in r_auto2.text and secret not in r_auto2.text
+
+    # 4. 实时询价与余额探测
+    r_probe = client.post("/api/automation/probe-api", json={"source_id": "fivesim", "query": "openai"})
+    assert r_probe.status_code == 200 and r_probe.json()["quote_ok"] is True and "15.8" in r_probe.json()["balance_text"]
+
+    # 5. 安全模拟下单强制 dry_run=True（即使请求体传 dry_run=False）
+    r_dry = client.post("/api/automation/dry-run", json={"source_id": "fivesim", "target": "openai:georgia", "dry_run": False})
+    assert r_dry.status_code == 200 and r_dry.json()["ok"] is True and r_dry.json()["dry_run"] is True
+    assert "[DRY-RUN]" in r_dry.json()["delivered_items"][0]
+

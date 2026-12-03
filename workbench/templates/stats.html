@@ -25,7 +25,7 @@
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <a class="btn {% if status_filter == 'all' or not status_filter %}btn-primary{% endif %}" href="/stats?days={{ days }}&status_filter=all">全部 ({{ total_sources if total_sources is defined else source_statuses|length }})</a>
       <a class="btn {% if status_filter == 'failed' %}btn-primary{% endif %}" href="/stats?days={{ days }}&status_filter=failed">仅看未成功 / 异常 ({{ failed_count if failed_count is defined else 0 }})</a>
-      <a class="btn {% if status_filter == 'ok' %}btn-primary{% endif %}" href="/stats?days={{ days }}&status_filter=ok">仅看正常成功 ({{ ok_count if ok_count is defined else 0 }})</a>
+      <a class="btn {% if status_filter == 'ok' %}btn-primary{% endif %}" href="/stats?days={{ days }}&status_filter=ok">正常出货 ok+partial ({{ ok_count if ok_count is defined else 0 }})</a>
     </div>
   </div>
   <p class="muted" style="margin-top:0;">复盘文本日志：<code>logs/supply_sync.log</code> ｜ 结构化历史：<code>logs/supply_runs.jsonl</code> ｜ 横向对比文档：<code>supply/SOURCE_INGESTION_REPORT.md</code>（第三节含全部失败源链接总表）</p>

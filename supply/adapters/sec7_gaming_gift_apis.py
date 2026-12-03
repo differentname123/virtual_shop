@@ -218,10 +218,10 @@ class PlatiMarketAdapter(BaseSourceAdapter):
         section=_SECTION,
         section_name=_SECTION_NAME,
         homepage="https://plati.market",
-        monetization_mode="resale_manual",
+        monetization_mode="cps_affiliate",
         compliance_zone="isolated_grey",
         requires_proxy=True,
-        notes="主站网页有 DDoS-Guard 盾，但官方 Digiseller search.ashx JSON 接口稳定可用；注意防黑卡找回。",
+        notes="主站网页有 DDoS-Guard 盾，但官方 Digiseller search.ashx JSON 接口稳定可用；注意防黑卡找回（原生支持 Digiseller 全站 ?ai=<partner_id> 一次配置 CPS 返佣）。",
     )
 
     def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:

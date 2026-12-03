@@ -1540,6 +1540,7 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
         "openprice", "cardnav", "aiapiprice", "gpuprice", "esims_io",
         "fivesim", "accsmarket", "plati_market", "stacksocial", "resellready",
         "goingbus", "plr_me", "royalcdkeys", "appsumo", "g2g", "zhanghaoya",
+        "kelie_faka", "qifeng_ai", "wmcentre", "ggsel",
     ):
         assert kept_id in app_settings.ENABLED_SOURCES
     for cut_id in (
@@ -2105,4 +2106,133 @@ def test_recovered_adapters_parsers() -> None:
 
     tg_empty_html = '<h1 class="product_title">100 - 2000 TL Range</h1><div class="summary-price-box"></div>'
     assert tg.parse_product_page(tg_empty_html, "https://www.turgame.com/100-2000-tl/", tg, now) is None
+
+
+def test_new_auto_api_providers_and_channel_guides() -> None:
+    """Offline tests for 6 Auto-API providers, 18 CPS guides, and 6-mode automation/docking classifier."""
+    import settings as app_settings
+    from supply.fulfillment import (
+        ACTIVE_AUTO_API_IDS,
+        API_CHANNEL_GUIDES,
+        CPS_CHANNEL_GUIDES,
+        classify_offer_automation,
+        get_auto_provider,
+    )
+
+    assert len(CPS_CHANNEL_GUIDES) == 18
+    assert len(API_CHANNEL_GUIDES) == 6
+    assert len(ACTIVE_AUTO_API_IDS) == 6
+    guide_ids = {g["source_id"] for g in CPS_CHANNEL_GUIDES} | {g["source_id"] for g in API_CHANNEL_GUIDES}
+    assert guide_ids.issubset(set(app_settings.ENABLED_SOURCES))
+
+    # 6 类自动化/可货源对接分类器精确验证
+    assert classify_offer_automation(source_id="openprice", url="https://shop.wzyp.cn/a") == ("faka_dock", "发卡一键对接 · 链动小铺")
+    assert classify_offer_automation(source_id="aiapiprice", url="https://pay.ldxp.cn/x") == ("faka_dock", "发卡一键对接 · 链动小铺")
+    assert classify_offer_automation(source_id="cardnav", url="https://s.16688.store/i/1") == ("faka_dock", "发卡一键对接 · 16688卡网")
+    assert classify_offer_automation(source_id="cardnav", url="https://www.catfk.com/links/X") == ("faka_dock", "发卡一键对接 · 云猫寄售")
+    assert classify_offer_automation(source_id="kelie_faka", url="https://123456787kelie.top") == ("faka_dock", "发卡一键对接 · ACG-Faka")
+    assert classify_offer_automation(source_id="qifeng_ai", url="https://shop.qifeng-ai.com") == ("faka_dock", "发卡一键对接 · Dujiao-Next")
+    assert classify_offer_automation(source_id="fivesim", url="https://5sim.net/free") == ("api_auto", "全自动采购API")
+    assert classify_offer_automation(source_id="nf_video", url="https://nf.video/product/1") == ("cps_redirect", "一次配码CPS")
+    assert classify_offer_automation(source_id="wmcentre", url="https://wmcentre.net/en/") == ("cps_redirect", "一次配码CPS")
+    assert classify_offer_automation(source_id="mobimatter", url="https://mobimatter.com/travel-esim/x") == ("cps_redirect", "一次配码CPS · 兼API")
+    assert classify_offer_automation(source_id="resellready", url="https://resellready.co/p/1") == ("buyout_plr", "买断自动发卡")
+    assert classify_offer_automation(source_id="aiapiprice", url="https://aiapiprice.com/data/x") == ("radar_ref", "纯比价参照")
+    assert classify_offer_automation(source_id="geopriced", url="https://geopriced.com/cheapest/gpt") == ("radar_ref", "纯比价参照")
+    assert classify_offer_automation(source_id="funpay", url="https://funpay.com/en/lots/offer?id=1") == ("manual_only", "需人工下单")
+
+    # Verify ZhangHaoYaAutoProvider import re fix
+    zhy = get_auto_provider("zhanghaoya")
+    assert zhy is not None
+    zhy_stub = _StubHttpClient({
+        "https://www.zhanghaoya.com/": HttpResponse(
+            url="https://www.zhanghaoya.com/",
+            status_code=200,
+            text='<a class="goods-link" href="/goods/1142.html"><span class="goods-title">Outlook New</span><span class="goods-price">¥0.2</span><span class="goods-count">500</span></a>',
+        ),
+    })
+    zhy_q = zhy.probe_quote(zhy_stub, query="outlook")  # type: ignore[arg-type]
+    assert zhy_q.ok is True and zhy_q.items[0]["goods_id"] == "1142"
+
+    # 1. OnlineSim
+    osim = get_auto_provider("onlinesim")
+    assert osim is not None
+    osim_stub = _StubHttpClient({
+        "https://onlinesim.io/api/getTariffs.php": HttpResponse(
+            url="https://onlinesim.io/api/getTariffs.php",
+            status_code=200,
+            text=json.dumps({
+                "response": 1,
+                "services": {
+                    "_google": {"id": 3, "count": 9999, "price": "2.47", "service": "Google (Youtube, Gmail)", "slug": "google"},
+                },
+            }),
+        ),
+        "https://onlinesim.io/api/getBalance.php": HttpResponse(
+            url="https://onlinesim.io/api/getBalance.php",
+            status_code=200,
+            text=json.dumps({"response": "1", "balance": "18.50"}),
+        ),
+        "https://onlinesim.io/api/getNum.php": HttpResponse(
+            url="https://onlinesim.io/api/getNum.php",
+            status_code=200,
+            text=json.dumps({"response": 1, "tzid": 99001, "number": "+15550001"}),
+        ),
+    })
+    osim_q = osim.probe_quote(osim_stub, query="google")  # type: ignore[arg-type]
+    assert osim_q.ok is True and osim_q.items[0]["cost_usd"] == 2.47
+    osim_b = osim.check_balance(osim_stub, {"api_key": "k-osim"})  # type: ignore[arg-type]
+    assert osim_b.ok is True and "18.50" in osim_b.balance_text
+    assert osim.execute(osim_stub, {}, target="google:1", dry_run=False).ok is False  # type: ignore[arg-type]
+    osim_exec = osim.execute(osim_stub, {"api_key": "k-osim"}, target="google:1", dry_run=False)  # type: ignore[arg-type]
+    assert osim_exec.ok is True and osim_exec.payload["tzid"] == 99001
+
+    # 2. SMSPVA
+    pva = get_auto_provider("smspva")
+    assert pva is not None
+    pva_stub = _StubHttpClient({
+        "https://smspva.com/country/united-kingdom": HttpResponse(
+            url="https://smspva.com/country/united-kingdom",
+            status_code=200,
+            text="<div>Service OpenAI $0.12</div>",
+        ),
+        "https://smspva.com/priemnik.php": HttpResponse(
+            url="https://smspva.com/priemnik.php",
+            status_code=200,
+            text=json.dumps({"response": "1", "balance": "12.34", "id": "5566", "number": "447700900"}),
+        ),
+    })
+    assert pva.probe_quote(pva_stub, query="openai").ok is True  # type: ignore[arg-type]
+    assert "12.34" in pva.check_balance(pva_stub, {"apikey": "k-pva"}).balance_text  # type: ignore[arg-type]
+    assert pva.execute(pva_stub, {"apikey": "k-pva"}, target="opt29:UK", dry_run=False).ok is True  # type: ignore[arg-type]
+
+    # 3. GoGetSSL (2-step form auth + Fail-Closed CSR guard)
+    ssl_p = get_auto_provider("gogetssl")
+    assert ssl_p is not None
+    ssl_stub = _StubHttpClient({
+        "https://www.gogetssl.com/dv-ssl/": HttpResponse(url="https://www.gogetssl.com/dv-ssl/", status_code=200, text="GoGetSSL DV $5.80"),
+        "https://my.gogetssl.com/api/auth": HttpResponse(url="https://my.gogetssl.com/api/auth", status_code=200, text=json.dumps({"key": "sess-99"})),
+        "https://my.gogetssl.com/api/account/details": HttpResponse(url="https://my.gogetssl.com/api/account/details", status_code=200, text=json.dumps({"balance": "42.00", "currency": "USD"})),
+    })
+    assert ssl_p.probe_quote(ssl_stub, query="dv").ok is True  # type: ignore[arg-type]
+    ssl_bal = ssl_p.check_balance(ssl_stub, {"user": "u@e.com", "pass": "sec"})  # type: ignore[arg-type]
+    assert ssl_bal.ok is True and "42.00" in ssl_bal.balance_text
+    assert ssl_p.execute(ssl_stub, {"user": "u@e.com", "pass": "sec"}, target="45", dry_run=False).ok is False  # type: ignore[arg-type]
+
+    # 4. Proxy-Seller (Fail-Closed missing countryId/periodId guard)
+    px = get_auto_provider("proxy_seller")
+    assert px is not None
+    px_stub = _StubHttpClient({
+        "https://proxy-seller.com/ipv4/": HttpResponse(url="https://proxy-seller.com/ipv4/", status_code=200, text="<span>$0.75</span>"),
+        "https://proxy-seller.com/personal/api/v1/ps-key/balance/get": HttpResponse(
+            url="https://proxy-seller.com/personal/api/v1/ps-key/balance/get",
+            status_code=200,
+            text=json.dumps({"status": "success", "data": {"summ": 25.5}, "errors": []}),
+        ),
+    })
+    assert px.probe_quote(px_stub, query="ipv4").ok is True  # type: ignore[arg-type]
+    px_bal = px.check_balance(px_stub, {"api_key": "ps-key"})  # type: ignore[arg-type]
+    assert px_bal.ok is True and "25.5" in px_bal.balance_text
+    assert px.execute(px_stub, {"api_key": "ps-key"}, target="ipv4", dry_run=False).ok is False  # type: ignore[arg-type]
+
 

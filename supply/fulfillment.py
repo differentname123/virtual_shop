@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Optional
+from urllib.parse import urlencode, urlsplit
 
 from supply.base import clean_text, parse_html_soup
 from supply.http_client import SupplyHttpClient
@@ -55,6 +57,156 @@ def classify_workflow(
     if mode == "cps_affiliate" or dm == "cps_redirect":
         return "cps_redirect"
     return "manual_relist"
+
+
+AUTOMATION_FILTER_LABELS: dict[str, str] = {
+    "auto_all": "全部可自动化/可对接（含发卡对接+API+CPS+买断）",
+    "faka_dock": "发卡一键货源对接（链动小铺 / 16688 / 云猫 / 异次元 / 独角）",
+    "api_auto": "全自动采购 API（接码 / 代理 / SSL / 批发账号）",
+    "cps_redirect": "一次配码 CPS 直跳（配置推广码免人工下单）",
+    "buyout_plr": "一次买断自动发卡（PLR/MRR 素材包）",
+    "manual_only": "需人工去上游下单 / 独立小店",
+    "radar_ref": "纯价格参照雷达（只比价不直接成交）",
+}
+
+# 发卡生态“一键货源对接 / 共享店铺”识别规则（SSOT：Python 分类与 MongoDB 查询共用）
+FAKA_DOCK_HOST_PLATFORMS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("wzyp.cn", "ldxp.cn"), "链动小铺"),
+    (("16688.store", "16688.com.cn"), "16688卡网"),
+    (("catfk.com",), "云猫寄售"),
+    (("1pvf.com",), "轻舟寄售"),
+)
+FAKA_DOCK_HOST_REGEX: str = r"^https?://(?:[^/]+\.)?(?:wzyp\.cn|ldxp\.cn|16688\.store|16688\.com\.cn|catfk\.com|1pvf\.com)(?:[:/]|$)"
+FAKA_DOCK_SOURCE_PLATFORMS: dict[str, str] = {
+    "kelie_faka": "ACG-Faka",
+    "qifeng_ai": "Dujiao-Next",
+}
+FAKA_DOCK_SOURCE_IDS: frozenset[str] = frozenset(FAKA_DOCK_SOURCE_PLATFORMS.keys())
+
+API_AUTO_SOURCE_IDS: frozenset[str] = frozenset({
+    "fivesim",
+    "grizzlysms",
+    "onlinesim",
+    "smspva",
+    "gogetssl",
+    "proxy_seller",
+    "firstmail",
+    "darkstore",
+    "textverified",
+    "juicysms",
+    "zhanghaoya",
+    "herosms",
+    "sms_man",
+    "turgame",
+    "porkbun",
+})
+
+CPS_SOURCE_IDS: frozenset[str] = frozenset({
+    "nf_video",
+    "goingbus",
+    "bandwagonhost",
+    "stacksocial",
+    "dealmirror",
+    "codecanyon",
+    "themeforest",
+    "decodo",
+    "webshare",
+    "eneba",
+    "plati_market",
+    "wmcentre",
+    "ggsel",
+    "mobimatter",
+    "driffle",
+    "k4g",
+    "g2g",
+    "accsmarket",
+    "appsumo",
+    "gamsgo",
+    "racknerd",
+    "dmit",
+    "contabo",
+    "iproyal",
+    "saily",
+    "gamivo",
+    "kinguin",
+    "g2a",
+    "namecheap",
+    "namesilo",
+    "partnershare",
+    "offgamers",
+    "whop",
+})
+
+BUYOUT_PLR_SOURCE_IDS: frozenset[str] = frozenset({
+    "resellready",
+    "systemdigitalstudio",
+    "idplr",
+    "plr_me",
+})
+
+RADAR_ONLY_SOURCE_IDS: frozenset[str] = frozenset({
+    "apppricelens",
+    "geopriced",
+    "esimdb",
+    "esims_io",
+    "gpuprice",
+    "aiguangchang",
+})
+
+AGGREGATOR_DOCK_SOURCE_IDS: frozenset[str] = frozenset({
+    "openprice",
+    "cardnav",
+    "aiapiprice",
+    "quanqusou",
+})
+
+AGGREGATOR_SELF_HOSTS: frozenset[str] = frozenset({
+    "openprice.club",
+    "cardnav.xyz",
+    "aiapiprice.com",
+    "quanqusou.com",
+    "aiguangchang.cn",
+})
+
+
+def _host_matches_suffix(host: str, suffix: str) -> bool:
+    return host == suffix or host.endswith(f".{suffix}")
+
+
+def classify_offer_automation(
+    *,
+    source_id: str,
+    url: str = "",
+    delivery_mode: str = "",
+    monetization_mode: str = "",
+) -> tuple[str, str]:
+    """判定单条上游报价属于哪类可自动化/可对接模式 -> (code, concise_badge_label)。"""
+    sid = (source_id or "").strip().lower()
+    host = (urlsplit((url or "").strip()).hostname or "").lower().removeprefix("www.")
+    if host:
+        for suffixes, label in FAKA_DOCK_HOST_PLATFORMS:
+            if any(_host_matches_suffix(host, sfx) for sfx in suffixes):
+                return ("faka_dock", f"发卡一键对接 · {label}")
+
+    if sid in FAKA_DOCK_SOURCE_PLATFORMS:
+        return ("faka_dock", f"发卡一键对接 · {FAKA_DOCK_SOURCE_PLATFORMS[sid]}")
+
+    if sid in API_AUTO_SOURCE_IDS:
+        return ("api_auto", "全自动采购API")
+
+    mode = (monetization_mode or "").strip().lower()
+    dm = (delivery_mode or "").strip().lower()
+    if sid in CPS_SOURCE_IDS or mode == "cps_affiliate" or dm == "cps_redirect":
+        suffix = " · 兼API" if sid == "mobimatter" else ""
+        return ("cps_redirect", f"一次配码CPS{suffix}")
+
+    if sid in BUYOUT_PLR_SOURCE_IDS or mode == "buyout_plr":
+        return ("buyout_plr", "买断自动发卡")
+
+    if sid in RADAR_ONLY_SOURCE_IDS or (sid in AGGREGATOR_DOCK_SOURCE_IDS and host in AGGREGATOR_SELF_HOSTS):
+        return ("radar_ref", "纯比价参照")
+
+    return ("manual_only", "需人工下单")
 
 
 @dataclass(frozen=True)
@@ -507,7 +659,7 @@ class OpenAiCompatAutoProvider(AutoApiProvider):
             use_proxy=self.requires_proxy,
             auto_proxy_fallback=True,
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            json={"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 32},
+            json_body={"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 32},
         )
         if not resp.ok:
             return ApiExecutionResult(self.source_id, False, False, "chat_completions", f"HTTP {resp.status_code}", error=resp.error or resp.text[:240])
@@ -519,9 +671,822 @@ class OpenAiCompatAutoProvider(AutoApiProvider):
             return ApiExecutionResult(self.source_id, False, False, "chat_completions", "JSON 解析失败", error=str(exc))
 
 
+class OnlineSimAutoProvider(AutoApiProvider):
+    """OnlineSim 全自动接码 API 驱动：getTariffs -> getBalance -> getNum。"""
+
+    source_id = "onlinesim"
+    display_name = "OnlineSim 接码 API"
+    auth_fields = ("api_key",)
+    requires_proxy = True
+
+    def probe_quote(self, client: SupplyHttpClient, *, query: str = "") -> ApiQuoteResult:
+        kw = (query or "google").strip().lower()
+        resp = client.get(
+            "https://onlinesim.io/api/getTariffs.php",
+            params={"lang": "en", "country": "1"},
+            use_proxy=True,
+            timeout=20.0,
+        )
+        if not resp.ok:
+            return ApiQuoteResult(self.source_id, False, f"HTTP {resp.status_code}", error=resp.error or str(resp.status_code))
+        try:
+            data = json.loads(resp.text)
+        except Exception as exc:
+            return ApiQuoteResult(self.source_id, False, "JSON 解析失败", error=str(exc))
+
+        services = data.get("services") or {}
+        if not isinstance(services, dict):
+            return ApiQuoteResult(self.source_id, False, "返回缺少 services 字段", error="invalid_schema")
+
+        matches: list[dict[str, Any]] = []
+        for row in services.values():
+            if not isinstance(row, dict):
+                continue
+            slug = str(row.get("slug") or "").strip().lower()
+            name = str(row.get("service") or slug).strip()
+            cnt = int(row.get("count") or 0)
+            try:
+                price_f = float(row.get("price"))
+            except (TypeError, ValueError):
+                continue
+            if cnt <= 0 or price_f <= 0:
+                continue
+            if kw and kw not in slug and kw not in name.lower():
+                continue
+            matches.append({"slug": slug, "service": name, "cost_usd": price_f, "stock": cnt})
+        matches.sort(key=lambda x: (x["cost_usd"], -x["stock"]))
+        top = matches[:5]
+        summary = (
+            f"业务 [{kw}] 匹配 {len(matches)} 条有货通道，最低 ${top[0]['cost_usd']:g} USD ({top[0]['service']} · 库存 {top[0]['stock']})"
+            if top
+            else f"业务 [{kw}] 暂无在库通道"
+        )
+        return ApiQuoteResult(self.source_id, bool(top), summary, items=top)
+
+    def check_balance(self, client: SupplyHttpClient, config: dict[str, Any]) -> ApiBalanceResult:
+        if not self.has_credentials(config):
+            return ApiBalanceResult(self.source_id, False, False, requirement=self.missing_credential_hint())
+        key = str(config["api_key"]).strip()
+        resp = client.get(
+            "https://onlinesim.io/api/getBalance.php",
+            params={"apikey": key},
+            use_proxy=True,
+        )
+        if not resp.ok:
+            return ApiBalanceResult(self.source_id, True, False, error=resp.error or f"HTTP {resp.status_code}")
+        try:
+            data = json.loads(resp.text)
+        except Exception as exc:
+            return ApiBalanceResult(self.source_id, True, False, error=str(exc))
+        ok = str(data.get("response")) == "1" or data.get("balance") is not None
+        bal = data.get("balance")
+        return ApiBalanceResult(
+            self.source_id,
+            True,
+            ok,
+            balance_text=f"${bal} USD" if bal is not None else "",
+            raw=data if isinstance(data, dict) else {},
+            error="" if ok else str(data.get("response") or "balance_failed"),
+        )
+
+    def execute(
+        self,
+        client: SupplyHttpClient,
+        config: dict[str, Any],
+        *,
+        target: str,
+        quantity: int = 1,
+        extra: Optional[dict[str, Any]] = None,
+        dry_run: bool = True,
+    ) -> ApiExecutionResult:
+        parts = [p.strip().lower() for p in (target or "google:1").split(":") if p.strip()]
+        service = parts[0] if parts else "google"
+        country = parts[1] if len(parts) > 1 else "1"
+        if dry_run:
+            quote = self.probe_quote(client, query=service)
+            return ApiExecutionResult(
+                source_id=self.source_id,
+                dry_run=True,
+                ok=quote.ok,
+                action="getNum_preview",
+                summary=f"[DRY-RUN] 拟调用 GET https://onlinesim.io/api/getNum.php?service={service}&country={country}&number=1 | {quote.summary}",
+                payload={"service": service, "country": country, "has_credentials": self.has_credentials(config), "quote": quote.items[:3]},
+                error=quote.error,
+            )
+        if not self.has_credentials(config):
+            return ApiExecutionResult(self.source_id, False, False, "getNum", "缺少 API Key", error=self.missing_credential_hint())
+        resp = client.get(
+            "https://onlinesim.io/api/getNum.php",
+            params={"apikey": str(config["api_key"]).strip(), "service": service, "country": country, "number": "1"},
+            use_proxy=True,
+        )
+        if not resp.ok:
+            return ApiExecutionResult(self.source_id, False, False, "getNum", f"HTTP {resp.status_code}", error=resp.error or resp.text[:200])
+        try:
+            body = json.loads(resp.text)
+        except Exception as exc:
+            return ApiExecutionResult(self.source_id, False, False, "getNum", "返回非 JSON", error=str(exc))
+        ok = str(body.get("response")) == "1" and bool(body.get("tzid"))
+        return ApiExecutionResult(
+            source_id=self.source_id,
+            dry_run=False,
+            ok=ok,
+            action="getNum",
+            summary=f"已下单 tzid={body.get('tzid')} number={body.get('number')}" if ok else str(body)[:160],
+            payload=body if isinstance(body, dict) else {},
+            error="" if ok else str(body.get("response") or "order_failed"),
+        )
+
+
+class SmsPvaAutoProvider(AutoApiProvider):
+    """SMSPVA 全自动接码 API 驱动：priemnik.php (get_balance / get_number / get_sms)。"""
+
+    source_id = "smspva"
+    display_name = "SMSPVA 接码 API"
+    auth_fields = ("apikey",)
+    requires_proxy = True
+
+    def probe_quote(self, client: SupplyHttpClient, *, query: str = "") -> ApiQuoteResult:
+        kw = (query or "openai").strip().lower()
+        resp = client.get("https://smspva.com/country/united-kingdom", use_proxy=True, timeout=20.0)
+        if not resp.ok:
+            return ApiQuoteResult(self.source_id, False, f"HTTP {resp.status_code}", error=resp.error or str(resp.status_code))
+        prices = re.findall(r"\$\s*([0-9]+(?:\.[0-9]{1,3})?)", resp.text or "")
+        sample_items = [{"country": "UK", "sample_price_usd": float(p)} for p in prices[:3]]
+        summary = (
+            f"SMSPVA 公开页可达 (HTTP 200)，抽样费率起价 ${prices[0]} USD；查询实时余量与购号需在上方配置 apikey（查询关键词：{kw}）"
+            if prices
+            else f"SMSPVA 公开页可达 (HTTP 200)；实时余额与接码通道查询需配置 apikey（关键词：{kw}）"
+        )
+        return ApiQuoteResult(self.source_id, True, summary, items=sample_items)
+
+    def check_balance(self, client: SupplyHttpClient, config: dict[str, Any]) -> ApiBalanceResult:
+        if not self.has_credentials(config):
+            return ApiBalanceResult(self.source_id, False, False, requirement=self.missing_credential_hint())
+        resp = client.get(
+            "https://smspva.com/priemnik.php",
+            params={"metod": "get_balance", "apikey": str(config["apikey"]).strip()},
+            use_proxy=True,
+        )
+        if not resp.ok:
+            return ApiBalanceResult(self.source_id, True, False, error=resp.error or f"HTTP {resp.status_code}")
+        try:
+            data = json.loads(resp.text)
+        except Exception as exc:
+            return ApiBalanceResult(self.source_id, True, False, error=str(exc))
+        ok = str(data.get("response")) == "1"
+        bal = data.get("balance")
+        return ApiBalanceResult(
+            self.source_id,
+            True,
+            ok,
+            balance_text=f"${bal} USD" if bal is not None else "",
+            raw=data if isinstance(data, dict) else {},
+            error="" if ok else str(data.get("error") or data.get("response") or "balance_failed"),
+        )
+
+    def execute(
+        self,
+        client: SupplyHttpClient,
+        config: dict[str, Any],
+        *,
+        target: str,
+        quantity: int = 1,
+        extra: Optional[dict[str, Any]] = None,
+        dry_run: bool = True,
+    ) -> ApiExecutionResult:
+        parts = [p.strip() for p in (target or "opt29:US").split(":") if p.strip()]
+        service = parts[0] if parts else "opt29"
+        country = (parts[1] if len(parts) > 1 else "US").upper()
+        if dry_run:
+            quote = self.probe_quote(client, query=service)
+            return ApiExecutionResult(
+                source_id=self.source_id,
+                dry_run=True,
+                ok=quote.ok,
+                action="get_number_preview",
+                summary=f"[DRY-RUN] 拟调用 GET https://smspva.com/priemnik.php?metod=get_number&country={country}&service={service} | {quote.summary}",
+                payload={"service": service, "country": country, "has_credentials": self.has_credentials(config)},
+                error=quote.error,
+            )
+        if not self.has_credentials(config):
+            return ApiExecutionResult(self.source_id, False, False, "get_number", "缺少 apikey", error=self.missing_credential_hint())
+        resp = client.get(
+            "https://smspva.com/priemnik.php",
+            params={"metod": "get_number", "country": country, "service": service, "apikey": str(config["apikey"]).strip()},
+            use_proxy=True,
+        )
+        if not resp.ok:
+            return ApiExecutionResult(self.source_id, False, False, "get_number", f"HTTP {resp.status_code}", error=resp.error or resp.text[:200])
+        try:
+            body = json.loads(resp.text)
+        except Exception as exc:
+            return ApiExecutionResult(self.source_id, False, False, "get_number", "返回非 JSON", error=str(exc))
+        ok = str(body.get("response")) == "1" and bool(body.get("id"))
+        return ApiExecutionResult(
+            source_id=self.source_id,
+            dry_run=False,
+            ok=ok,
+            action="get_number",
+            summary=f"已购号 id={body.get('id')} number={body.get('number')}" if ok else str(body)[:160],
+            payload=body if isinstance(body, dict) else {},
+            error="" if ok else str(body.get("error") or body.get("response") or "order_failed"),
+        )
+
+
+class GoGetSslAutoProvider(AutoApiProvider):
+    """GoGetSSL 证书批发 RESTful API 驱动：/api/auth -> /api/account/details -> /api/orders/add_ssl_order。"""
+
+    source_id = "gogetssl"
+    display_name = "GoGetSSL 证书批发 API"
+    auth_fields = ("user", "pass")
+    requires_proxy = True
+
+    def probe_quote(self, client: SupplyHttpClient, *, query: str = "") -> ApiQuoteResult:
+        resp = client.get("https://www.gogetssl.com/dv-ssl/", use_proxy=True, timeout=20.0)
+        if not resp.ok:
+            return ApiQuoteResult(self.source_id, False, f"HTTP {resp.status_code}", error=resp.error or str(resp.status_code))
+        prices = sorted({float(p) for p in re.findall(r"\$\s*([0-9]+(?:\.[0-9]{1,2})?)", resp.text or "") if float(p) > 0})
+        items = [{"category": "dv-ssl", "price_usd": p} for p in prices[:5]]
+        summary = (
+            f"DV SSL 公开目录可达 (HTTP 200)，抽样价格 {', '.join(f'${p:g}' for p in prices[:4])}"
+            if prices
+            else "GoGetSSL 证书接口页可达 (HTTP 200)"
+        )
+        return ApiQuoteResult(self.source_id, True, summary, items=items)
+
+    def _authenticate(self, client: SupplyHttpClient, config: dict[str, Any]) -> tuple[str, str]:
+        resp = client.post(
+            "https://my.gogetssl.com/api/auth",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data=urlencode({"user": str(config["user"]).strip(), "pass": str(config["pass"]).strip()}),
+            use_proxy=True,
+        )
+        if not resp.ok:
+            return ("", resp.error or f"HTTP {resp.status_code}")
+        try:
+            body = json.loads(resp.text)
+        except Exception as exc:
+            return ("", str(exc))
+        key = str(body.get("key") or "").strip()
+        if not key:
+            return ("", str(body.get("description") or body.get("message") or "auth_failed"))
+        return (key, "")
+
+    def check_balance(self, client: SupplyHttpClient, config: dict[str, Any]) -> ApiBalanceResult:
+        if not self.has_credentials(config):
+            return ApiBalanceResult(self.source_id, False, False, requirement=self.missing_credential_hint())
+        auth_key, err = self._authenticate(client, config)
+        if not auth_key:
+            return ApiBalanceResult(self.source_id, True, False, error=err)
+        resp = client.post(
+            "https://my.gogetssl.com/api/account/details",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data=urlencode({"auth_key": auth_key}),
+            use_proxy=True,
+        )
+        if not resp.ok:
+            return ApiBalanceResult(self.source_id, True, False, error=resp.error or f"HTTP {resp.status_code}")
+        try:
+            data = json.loads(resp.text)
+        except Exception as exc:
+            return ApiBalanceResult(self.source_id, True, False, error=str(exc))
+        bal = data.get("balance")
+        cur = str(data.get("currency") or "USD").upper()
+        bal_txt = f"{bal} {cur}" if bal is not None else "Auth 成功（已获取 auth_key）"
+        return ApiBalanceResult(self.source_id, True, True, balance_text=bal_txt, raw=data if isinstance(data, dict) else {})
+
+    def execute(
+        self,
+        client: SupplyHttpClient,
+        config: dict[str, Any],
+        *,
+        target: str,
+        quantity: int = 1,
+        extra: Optional[dict[str, Any]] = None,
+        dry_run: bool = True,
+    ) -> ApiExecutionResult:
+        product_id = (target or "45").strip()
+        if dry_run:
+            quote = self.probe_quote(client)
+            return ApiExecutionResult(
+                source_id=self.source_id,
+                dry_run=True,
+                ok=quote.ok,
+                action="add_ssl_order_preview",
+                summary=f"[DRY-RUN] 拟调用 POST https://my.gogetssl.com/api/orders/add_ssl_order (product_id={product_id}，实单需传 csr/dcv_method/approver_email) | {quote.summary}",
+                payload={
+                    "product_id": product_id,
+                    "required_fields": ["csr", "dcv_method", "approver_email", "period"],
+                    "has_credentials": self.has_credentials(config),
+                },
+                error=quote.error,
+            )
+        if not self.has_credentials(config):
+            return ApiExecutionResult(self.source_id, False, False, "add_ssl_order", "缺少 API 账号密码", error=self.missing_credential_hint())
+        ext = extra or {}
+        if not all(str(ext.get(f) or "").strip() for f in ("csr", "dcv_method", "approver_email")):
+            return ApiExecutionResult(
+                self.source_id,
+                False,
+                False,
+                "add_ssl_order",
+                "缺少签名参数",
+                error="SSL 真实签发必须提供 csr / dcv_method / approver_email，已安全拦截防误扣费",
+            )
+        auth_key, err = self._authenticate(client, config)
+        if not auth_key:
+            return ApiExecutionResult(self.source_id, False, False, "add_ssl_order", "认证失败", error=err)
+        form = {
+            "auth_key": auth_key,
+            "product_id": product_id,
+            "period": str(ext.get("period") or "12"),
+            "csr": str(ext["csr"]).strip(),
+            "dcv_method": str(ext["dcv_method"]).strip(),
+            "approver_email": str(ext["approver_email"]).strip(),
+        }
+        resp = client.post(
+            "https://my.gogetssl.com/api/orders/add_ssl_order",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data=urlencode(form),
+            use_proxy=True,
+        )
+        if not resp.ok:
+            return ApiExecutionResult(self.source_id, False, False, "add_ssl_order", f"HTTP {resp.status_code}", error=resp.error or resp.text[:200])
+        try:
+            body = json.loads(resp.text)
+        except Exception as exc:
+            return ApiExecutionResult(self.source_id, False, False, "add_ssl_order", "返回非 JSON", error=str(exc))
+        ok = bool(body.get("order_id") or body.get("success"))
+        return ApiExecutionResult(
+            source_id=self.source_id,
+            dry_run=False,
+            ok=ok,
+            action="add_ssl_order",
+            summary=f"SSL 订单号={body.get('order_id')}" if ok else str(body)[:160],
+            payload=body if isinstance(body, dict) else {},
+            error="" if ok else str(body.get("description") or body.get("message") or "order_failed"),
+        )
+
+
+class ProxySellerAutoProvider(AutoApiProvider):
+    """Proxy-Seller 代理 IP 自动采购 API 驱动：balance/get -> order/calc -> order/make。"""
+
+    source_id = "proxy_seller"
+    display_name = "Proxy-Seller 代理 IP API"
+    auth_fields = ("api_key",)
+    requires_proxy = True
+
+    def probe_quote(self, client: SupplyHttpClient, *, query: str = "") -> ApiQuoteResult:
+        resp = client.get("https://proxy-seller.com/ipv4/", use_proxy=True, timeout=20.0)
+        if not resp.ok:
+            return ApiQuoteResult(self.source_id, False, f"HTTP {resp.status_code}", error=resp.error or str(resp.status_code))
+        prices = sorted({float(p) for p in re.findall(r"\$\s*([0-9]+(?:\.[0-9]{1,2})?)", resp.text or "") if 0 < float(p) < 500})
+        items = [{"type": "ipv4", "price_usd": p} for p in prices[:4]]
+        summary = (
+            f"Proxy-Seller IPv4 公开页可达 (HTTP 200)，抽样起价 ${prices[0]:g} USD；详细算价调用 POST /order/calc"
+            if prices
+            else "Proxy-Seller API 站点可达 (HTTP 200)"
+        )
+        return ApiQuoteResult(self.source_id, True, summary, items=items)
+
+    def check_balance(self, client: SupplyHttpClient, config: dict[str, Any]) -> ApiBalanceResult:
+        if not self.has_credentials(config):
+            return ApiBalanceResult(self.source_id, False, False, requirement=self.missing_credential_hint())
+        key = str(config["api_key"]).strip()
+        resp = client.get(f"https://proxy-seller.com/personal/api/v1/{key}/balance/get", use_proxy=True)
+        if not resp.ok:
+            return ApiBalanceResult(self.source_id, True, False, error=resp.error or f"HTTP {resp.status_code}")
+        try:
+            data = json.loads(resp.text)
+        except Exception as exc:
+            return ApiBalanceResult(self.source_id, True, False, error=str(exc))
+        ok = data.get("status") == "success"
+        summ = (data.get("data") or {}).get("summ") if isinstance(data.get("data"), dict) else None
+        errs = data.get("errors") or []
+        return ApiBalanceResult(
+            self.source_id,
+            True,
+            ok,
+            balance_text=f"${summ} USD" if summ is not None else "",
+            raw=data if isinstance(data, dict) else {},
+            error="" if ok else str(errs[:1] or data.get("status") or "balance_failed"),
+        )
+
+    def execute(
+        self,
+        client: SupplyHttpClient,
+        config: dict[str, Any],
+        *,
+        target: str,
+        quantity: int = 1,
+        extra: Optional[dict[str, Any]] = None,
+        dry_run: bool = True,
+    ) -> ApiExecutionResult:
+        proxy_type = (target or "ipv4").strip()
+        qty = max(1, int(quantity))
+        if dry_run:
+            quote = self.probe_quote(client, query=proxy_type)
+            return ApiExecutionResult(
+                source_id=self.source_id,
+                dry_run=True,
+                ok=quote.ok,
+                action="order_make_preview",
+                summary=f"[DRY-RUN] 拟调用 POST https://proxy-seller.com/personal/api/v1/<api_key>/order/make (type={proxy_type}, qty={qty}，实单需传 countryId/periodId) | {quote.summary}",
+                payload={
+                    "proxy_type": proxy_type,
+                    "quantity": qty,
+                    "required_fields": ["countryId", "periodId"],
+                    "has_credentials": self.has_credentials(config),
+                },
+                error=quote.error,
+            )
+        if not self.has_credentials(config):
+            return ApiExecutionResult(self.source_id, False, False, "order_make", "缺少 API Key", error=self.missing_credential_hint())
+        ext = extra or {}
+        if not ext.get("countryId") or not ext.get("periodId"):
+            return ApiExecutionResult(
+                self.source_id,
+                False,
+                False,
+                "order_make",
+                "缺少下单国家或时长编号",
+                error="真实下单必须提供 countryId 与 periodId，已安全拦截防误扣费",
+            )
+        key = str(config["api_key"]).strip()
+        resp = client.post(
+            f"https://proxy-seller.com/personal/api/v1/{key}/order/make",
+            use_proxy=True,
+            headers={"Content-Type": "application/json"},
+            json_body={"countryId": ext["countryId"], "periodId": ext["periodId"], "quantity": qty, "paymentId": ext.get("paymentId", 1)},
+        )
+        if not resp.ok:
+            return ApiExecutionResult(self.source_id, False, False, "order_make", f"HTTP {resp.status_code}", error=resp.error or resp.text[:200])
+        try:
+            body = json.loads(resp.text)
+        except Exception as exc:
+            return ApiExecutionResult(self.source_id, False, False, "order_make", "返回非 JSON", error=str(exc))
+        ok = body.get("status") == "success"
+        return ApiExecutionResult(
+            source_id=self.source_id,
+            dry_run=False,
+            ok=ok,
+            action="order_make",
+            summary=f"代理下单成功: {(body.get('data') or {})}" if ok else str(body)[:160],
+            payload=body if isinstance(body, dict) else {},
+            error="" if ok else str(body.get("errors") or body.get("status") or "order_failed"),
+        )
+
+
+ACTIVE_AUTO_API_IDS: tuple[str, ...] = (
+    "fivesim",
+    "grizzlysms",
+    "onlinesim",
+    "smspva",
+    "gogetssl",
+    "proxy_seller",
+)
+
+# 10 个“一次配置全站推广码、零人工下单”CPS 直跳渠道操作手册（按冷启动最快出单排序）
+CPS_CHANNEL_GUIDES: list[dict[str, Any]] = [
+    {
+        "source_id": "nf_video",
+        "display_name": "银河录像局 (nf.video)",
+        "category_hint": "AI 合租 / 海外流媒体拼车",
+        "compliance_zone": "isolated_grey",
+        "commission": "5% ~ 20%",
+        "payout": "支付宝 / 微信提现",
+        "threshold": "0 门槛，手机号/微信注册秒出码",
+        "default_param": "aff",
+        "sample_value_hint": "例如 12345",
+        "signup_url": "https://nf.video",
+        "setup_tip": "登录后进入「推广返佣/分销中心」复制链接里的 aff= 或 code= 参数填入即可。",
+        "recommended": True,
+    },
+    {
+        "source_id": "goingbus",
+        "display_name": "环球巴士 (goingbus.com)",
+        "category_hint": "海外流媒体 / ChatGPT / Midjourney 合租",
+        "compliance_zone": "isolated_grey",
+        "commission": "5% ~ 20%",
+        "payout": "支付宝 / 微信提现",
+        "threshold": "0 门槛，个人注册秒开",
+        "default_param": "aff",
+        "sample_value_hint": "例如 gb888",
+        "signup_url": "https://cn.goingbus.com",
+        "setup_tip": "在官网底部或个人中心打开「推广大使」查看专属 URL 查询参数并填入。",
+        "recommended": True,
+    },
+    {
+        "source_id": "bandwagonhost",
+        "display_name": "搬瓦工 BandwagonHost",
+        "category_hint": "高稳定性海外 CN2 VPS 服务器",
+        "compliance_zone": "compliant",
+        "commission": "22% 循环续费分润",
+        "payout": "PayPal（$0.01 起提）",
+        "threshold": "0 门槛，免网站免审核直开",
+        "default_param": "aff",
+        "sample_value_hint": "例如 71234",
+        "signup_url": "https://bwh81.net/affiliates.php",
+        "setup_tip": "注册登录客户区点 Affiliates 一键激活，链接中 aff= 后的数字即为推广码。",
+        "recommended": True,
+    },
+    {
+        "source_id": "stacksocial",
+        "display_name": "StackSocial (stacksocial.com)",
+        "category_hint": "正版软件 / VPN / 终身买断包",
+        "compliance_zone": "compliant",
+        "commission": "10% ~ 20%",
+        "payout": "PayPal / 银行卡（走 Impact）",
+        "threshold": "需个人社媒/导航站进 Impact 审核",
+        "default_param": "aid",
+        "sample_value_hint": "Impact / Partner 追踪参数",
+        "signup_url": "https://www.stacksocial.com/affiliates",
+        "setup_tip": "通过 Impact 申请 StackSocial 项目，取得全站链接附加查询参数并填入。",
+        "recommended": False,
+    },
+    {
+        "source_id": "dealmirror",
+        "display_name": "DealMirror (dealmirror.com)",
+        "category_hint": "海外 AI & SaaS 终身买断特惠",
+        "compliance_zone": "compliant",
+        "commission": "20% ~ 35%",
+        "payout": "PayPal / Stripe",
+        "threshold": "官网直接注册 Affiliates 账号",
+        "default_param": "ref",
+        "sample_value_hint": "例如 yourname",
+        "signup_url": "https://dealmirror.com/affiliate-area/",
+        "setup_tip": "在官网 Affiliate Area 生成 ref= 参数（也可按需换为实际生成参数名）。",
+        "recommended": False,
+    },
+    {
+        "source_id": "codecanyon",
+        "display_name": "CodeCanyon (Envato)",
+        "category_hint": "商业 PHP/JS 源码与 SaaS 脚本",
+        "compliance_zone": "compliant",
+        "commission": "30% 首单高客单佣金",
+        "payout": "PayPal / Payoneer（走 Impact）",
+        "threshold": "通过 Impact 申请 Envato Market 联盟",
+        "default_param": "irgwc",
+        "sample_value_hint": "Envato Impact 追踪值",
+        "signup_url": "https://www.envato.com/affiliates/",
+        "setup_tip": "Envato Market 统一在 Impact 发链；如用自建跳转中间页也可在此配对应参数。",
+        "recommended": False,
+    },
+    {
+        "source_id": "themeforest",
+        "display_name": "ThemeForest (Envato)",
+        "category_hint": "WordPress 主题与商业建站模板",
+        "compliance_zone": "compliant",
+        "commission": "30% 首单高客单佣金",
+        "payout": "PayPal / Payoneer（走 Impact）",
+        "threshold": "与 CodeCanyon 同属 Envato 账号",
+        "default_param": "irgwc",
+        "sample_value_hint": "Envato Impact 追踪值",
+        "signup_url": "https://www.envato.com/affiliates/",
+        "setup_tip": "共用 Envato Affiliates 资格，与 CodeCanyon 一次申请同步使用。",
+        "recommended": False,
+    },
+    {
+        "source_id": "decodo",
+        "display_name": "Decodo (原 Smartproxy)",
+        "category_hint": "高质量住宅/静态代理 IP",
+        "compliance_zone": "compliant",
+        "commission": "最高 50% 循环分润",
+        "payout": "PayPal / Wire（走 Impact/PartnerStack）",
+        "threshold": "官网 Affiliates 页直接申请",
+        "default_param": "ref",
+        "sample_value_hint": "你的推广 ID",
+        "signup_url": "https://decodo.com/affiliate-program",
+        "setup_tip": "获批后把专属推广参数键名与值填入此处，所有报价详情外跳自动归因。",
+        "recommended": False,
+    },
+    {
+        "source_id": "eneba",
+        "display_name": "Eneba (eneba.com)",
+        "category_hint": "全球礼品卡与游戏/订阅 Key",
+        "compliance_zone": "compliant",
+        "commission": "最高 5% ~ 10%",
+        "payout": "PayPal / Wise / 银行转账",
+        "threshold": "个人站长可直接在官网注册 Affiliate",
+        "default_param": "af_id",
+        "sample_value_hint": "例如 myshop",
+        "signup_url": "https://www.eneba.com/affiliate",
+        "setup_tip": "登录 Eneba Affiliate 后台获取 ?af_id= 参数，即可全站所有礼品卡外跳自动返佣。",
+        "recommended": False,
+    },
+    {
+        "source_id": "plati_market",
+        "display_name": "Plati.market (Digiseller)",
+        "category_hint": "俄区超低价软件 Key / AI 订阅",
+        "compliance_zone": "isolated_grey",
+        "commission": "卖家自设 5% ~ 50% 分成",
+        "payout": "WebMoney / USDT / 卡钱包",
+        "threshold": "个人注册 Digiseller Partner 秒得 ai 参数",
+        "default_param": "ai",
+        "sample_value_hint": "例如 1122334",
+        "signup_url": "https://plati.market/asp/affiliate.asp",
+        "setup_tip": "注册 Digiseller 推广号获得数字 Partner ID，填入 ai=<ID> 后自动拼入全站 /itm/ 链接。",
+        "recommended": False,
+    },
+    {
+        "source_id": "wmcentre",
+        "display_name": "WMCentre (Digiseller)",
+        "category_hint": "东欧/俄区软件 Key、AI 与数字商品",
+        "compliance_zone": "isolated_grey",
+        "commission": "卖家自设 5% ~ 50% 分成",
+        "payout": "WebMoney / USDT / 卡钱包",
+        "threshold": "与 Plati 共用 Digiseller Partner ID",
+        "default_param": "ai",
+        "sample_value_hint": "例如 1122334",
+        "signup_url": "https://wmcentre.net/en/",
+        "setup_tip": "隶属同一 Digiseller 体系，填入与 Plati 相同的 ai 参数即可自动分润。",
+        "recommended": False,
+    },
+    {
+        "source_id": "ggsel",
+        "display_name": "GGsel (Digiseller)",
+        "category_hint": "俄区/全球游戏与 AI 自动发卡大市",
+        "compliance_zone": "isolated_grey",
+        "commission": "10% ~ 12%+ 推广分润",
+        "payout": "USDT / 卡钱包",
+        "threshold": "个人站长免审开 GGsel / Digiseller 推广号",
+        "default_param": "ai",
+        "sample_value_hint": "例如 1122334",
+        "signup_url": "https://ggsel.net/en/",
+        "setup_tip": "支持 Digiseller 全站 ?ai= 或 ?partner-id= 追踪参数，也可调 Digiseller 分销 API。",
+        "recommended": False,
+    },
+    {
+        "source_id": "mobimatter",
+        "display_name": "MobiMatter eSIM",
+        "category_hint": "全球超低价旅游 eSIM（兼 Partner API）",
+        "compliance_zone": "compliant",
+        "commission": "约 10% CPS（另有 Reseller API）",
+        "payout": "PayPal / 银行结算",
+        "threshold": "官网注册 Affiliate（或充值 $250 开 API）",
+        "default_param": "ref",
+        "sample_value_hint": "你的 Affiliate 推荐码",
+        "signup_url": "https://mobimatter.com/affiliates",
+        "setup_tip": "轻量推荐先走官网 Affiliate 参数；单量起量后可申官方 REST Partner API。",
+        "recommended": False,
+    },
+    {
+        "source_id": "driffle",
+        "display_name": "Driffle (driffle.com)",
+        "category_hint": "全球礼品卡 / 游戏与订阅激活码",
+        "compliance_zone": "compliant",
+        "commission": "1% ~ 5%",
+        "payout": "CJ Affiliate / MyLead 结算",
+        "threshold": "通过 CJ / MyLead 申请推广",
+        "default_param": "ref",
+        "sample_value_hint": "联盟追踪参数",
+        "signup_url": "https://driffle.com",
+        "setup_tip": "经由 CJ / MyLead 获批后填入全站跳转参数即可。",
+        "recommended": False,
+    },
+    {
+        "source_id": "k4g",
+        "display_name": "K4G (k4g.com)",
+        "category_hint": "低价正版软件 Key 与游戏激活码",
+        "compliance_zone": "compliant",
+        "commission": "1.5% ~ 6% 分级佣金",
+        "payout": "PayPal / Wise（站内 Affiliate）",
+        "threshold": "官网直接开通 Affiliate Partner",
+        "default_param": "r",
+        "sample_value_hint": "你的 K4G 推广码",
+        "signup_url": "https://k4g.com/affiliates",
+        "setup_tip": "登录 K4G 联盟后台取得推广参数（r= 或官方当前参数名）填入即可。",
+        "recommended": False,
+    },
+    {
+        "source_id": "g2g",
+        "display_name": "G2G (g2g.com)",
+        "category_hint": "全球大型 AI 账号 / 订阅 / 礼品卡集市",
+        "compliance_zone": "isolated_grey",
+        "commission": "约 20% 平台手续费分成",
+        "payout": "平台可提现余额（需 eKYC）",
+        "threshold": "个人完成 eKYC 后后台一键生成 reflink",
+        "default_param": "reflink",
+        "sample_value_hint": "你的 G2G reflink 参数",
+        "signup_url": "https://www.g2g.com/affiliate",
+        "setup_tip": "完成 eKYC 后进 Affiliate Dashboard 取回你的推广参数键名与值填入。",
+        "recommended": False,
+    },
+    {
+        "source_id": "accsmarket",
+        "display_name": "AccsMarket (accsmarket.com)",
+        "category_hint": "海外社媒 / 邮箱 / AI 批量账号市场",
+        "compliance_zone": "isolated_grey",
+        "commission": "官网推荐返佣计划",
+        "payout": "平台账户 / Crypto",
+        "threshold": "注册账户即领专属 Referral 参数",
+        "default_param": "partner",
+        "sample_value_hint": "你的 partner ID",
+        "signup_url": "https://accsmarket.com",
+        "setup_tip": "个人中心获取推广链接中的推荐参数填入，即支持全站跳转归因。",
+        "recommended": False,
+    },
+    {
+        "source_id": "webshare",
+        "display_name": "Webshare Proxy",
+        "category_hint": "低价稳定海外静态/共享代理 IP",
+        "compliance_zone": "compliant",
+        "commission": "首月 50% + 10% 循环周结",
+        "payout": "PayPal / 银行卡（提现需 ID KYC）",
+        "threshold": "官网注册即可开通",
+        "default_param": "referral_code",
+        "sample_value_hint": "你的 referral_code",
+        "signup_url": "https://www.webshare.io/affiliate",
+        "setup_tip": "个人中心 Referral 页复制推广链接里的参数键值对填入即可。",
+        "recommended": False,
+    },
+]
+
+# 6 个个人可编程全自动 API 源配置向导
+API_CHANNEL_GUIDES: list[dict[str, Any]] = [
+    {
+        "source_id": "fivesim",
+        "display_name": "5sim 接码 API",
+        "category_hint": "全球短信接码（2,500+ 国家业务）",
+        "compliance_zone": "isolated_grey",
+        "auth_fields": ["api_key"],
+        "field_labels": {"api_key": "Protocol Bearer API Key"},
+        "default_query": "openai",
+        "default_target": "openai:georgia",
+        "signup_url": "https://5sim.net",
+        "setup_tip": "登录 5sim -> Settings / Profile 生成 API protocol key。",
+    },
+    {
+        "source_id": "grizzlysms",
+        "display_name": "GrizzlySMS 接码 API",
+        "category_hint": "全球高性价比接码（2,000+ 通道）",
+        "compliance_zone": "isolated_grey",
+        "auth_fields": ["api_key"],
+        "field_labels": {"api_key": "API Key"},
+        "default_query": "oi",
+        "default_target": "oi:16",
+        "signup_url": "https://grizzlysms.com",
+        "setup_tip": "个人中心右上角点 Profile / API 复制 api_key。",
+    },
+    {
+        "source_id": "onlinesim",
+        "display_name": "OnlineSim 接码 API",
+        "category_hint": "老牌接码与长租号码（120+ 业务）",
+        "compliance_zone": "isolated_grey",
+        "auth_fields": ["api_key"],
+        "field_labels": {"api_key": "OnlineSim API Key"},
+        "default_query": "google",
+        "default_target": "google:1",
+        "signup_url": "https://onlinesim.io",
+        "setup_tip": "注册后在 Profile 复制 API key（调用 getBalance.php / getNum.php）。",
+    },
+    {
+        "source_id": "smspva",
+        "display_name": "SMSPVA 接码 API",
+        "category_hint": "多国实卡/虚拟接码（69+ 通道）",
+        "compliance_zone": "isolated_grey",
+        "auth_fields": ["apikey"],
+        "field_labels": {"apikey": "SMSPVA APIKey"},
+        "default_query": "openai",
+        "default_target": "opt29:US",
+        "signup_url": "https://smspva.com",
+        "setup_tip": "登录后在 Profile -> API Key 复制（支持 priemnik.php 查余与购号）。",
+    },
+    {
+        "source_id": "gogetssl",
+        "display_name": "GoGetSSL 证书批发 API",
+        "category_hint": "全自动 SSL 证书批量签发（56 款）",
+        "compliance_zone": "compliant",
+        "auth_fields": ["user", "pass"],
+        "field_labels": {"user": "登录邮箱 (user)", "pass": "API 专用密码 (pass)"},
+        "default_query": "dv",
+        "default_target": "45",
+        "signup_url": "https://www.gogetssl.com",
+        "setup_tip": "客户区 Reseller Modules -> API settings 生成独立 API 密码填入。",
+    },
+    {
+        "source_id": "proxy_seller",
+        "display_name": "Proxy-Seller 代理 IP API",
+        "category_hint": "IPv4 / IPv6 / ISP / 移动代理自动下单",
+        "compliance_zone": "compliant",
+        "auth_fields": ["api_key"],
+        "field_labels": {"api_key": "Personal API Key"},
+        "default_query": "ipv4",
+        "default_target": "ipv4",
+        "signup_url": "https://proxy-seller.com",
+        "setup_tip": "个人控制台 API 设置生成密钥，即支持余额查询、算价与自动开单。",
+    },
+]
+
+
 AUTO_PROVIDER_FACTORIES: dict[str, Any] = {
     "fivesim": FiveSimAutoProvider,
     "grizzlysms": GrizzlySmsAutoProvider,
+    "onlinesim": OnlineSimAutoProvider,
+    "smspva": SmsPvaAutoProvider,
+    "gogetssl": GoGetSslAutoProvider,
+    "proxy_seller": ProxySellerAutoProvider,
     "zhanghaoya": ZhangHaoYaAutoProvider,
     "openrouter": lambda: OpenAiCompatAutoProvider(
         source_id="openrouter",
@@ -551,11 +1516,20 @@ def check_all_auto_providers(
     client: SupplyHttpClient,
     *,
     queries: Optional[dict[str, str]] = None,
+    source_ids: Optional[tuple[str, ...]] = None,
 ) -> list[dict[str, Any]]:
-    """逐一检查全部 Batch-1 API 全自动通道的实时询价与凭证就绪状态。"""
-    q_map = queries or {"fivesim": "openai", "grizzlysms": "oi", "zhanghaoya": "outlook", "openrouter": "claude", "happyapi": "claude"}
+    """逐一检查启用中的全自动 API 通道实时询价与凭证就绪状态。"""
+    q_map = queries or {
+        "fivesim": "openai",
+        "grizzlysms": "oi",
+        "onlinesim": "google",
+        "smspva": "openai",
+        "gogetssl": "dv",
+        "proxy_seller": "ipv4",
+    }
+    target_ids = source_ids or ACTIVE_AUTO_API_IDS
     rows: list[dict[str, Any]] = []
-    for sid in ("fivesim", "grizzlysms", "zhanghaoya", "openrouter", "happyapi"):
+    for sid in target_ids:
         provider = get_auto_provider(sid)
         adapter = registry.get(sid)
         assert provider is not None

@@ -15,6 +15,12 @@
       <option value="{{ ck }}" {% if category == ck %}selected{% endif %}>{{ cl }}</option>
       {% endfor %}
     </select>
+    <select name="automation">
+      <option value="">全部自动化/对接类型</option>
+      {% for ak, al in automation_labels.items() %}
+      <option value="{{ ak }}" {% if automation == ak %}selected{% endif %}>{{ al }}</option>
+      {% endfor %}
+    </select>
     <select name="sort">
       <option value="newest" {% if sort == 'newest' %}selected{% endif %}>按最新抓取时间</option>
       <option value="price_asc" {% if sort == 'price_asc' %}selected{% endif %}>按进货底价升序</option>
@@ -60,7 +66,10 @@
           <strong>{% if o.price is not none %}{{ o.currency }} {{ o.price }}{% if o.price_max and o.price_max > o.price %} ~ {{ o.price_max }}{% endif %}{% else %}{{ o.price_text or '-' }}{% endif %}</strong>
         </td>
         <td>
-          <div>{{ o.delivery_mode or '-' }}</div>
+          <div>
+            <span class="badge {% if row.auto_code in ('faka_dock','api_auto','cps_redirect') %}badge-ok{% elif row.auto_code == 'buyout_plr' %}badge-info{% else %}badge-warn{% endif %}">{{ row.auto_label }}</span>
+          </div>
+          <div class="muted" style="margin-top:3px;">{{ o.delivery_mode or '-' }}</div>
           {% if o.warranty %}<div class="muted">质保: {{ o.warranty[:30] }}</div>{% endif %}
         </td>
         <td>
@@ -88,11 +97,11 @@
   {% if result.total_pages > 1 %}
   <div class="pager">
     {% if result.page > 1 %}
-    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
+    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&automation={{ automation | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
     {% endif %}
     <span class="muted">第 {{ result.page }} / {{ result.total_pages }} 页</span>
     {% if result.page < result.total_pages %}
-    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
+    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&automation={{ automation | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
     {% endif %}
   </div>
   {% endif %}

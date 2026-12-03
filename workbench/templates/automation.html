@@ -1,0 +1,348 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid-4">
+  <div class="stat-box">
+    <div class="muted">上游全量拉取 / 发卡可对接货源</div>
+    <div class="stat-num">{{ total_enabled_sources }} 源 · {{ faka_dock_total }} 条发卡对接</div>
+    <div class="muted"><a href="/?automation=auto_all">去报价池筛选全部可自动化商品 →</a></div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">已配置 CPS 返佣源</div>
+    <div class="stat-num">{{ cps_configured_count }} / {{ cps_rows | length }}</div>
+    <div class="muted">填好即自动生效且即时同步上架</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">已配密钥全自动 API</div>
+    <div class="stat-num">{{ api_configured_count }} / {{ api_rows | length }}</div>
+    <div class="muted">先查价查余，确认后再配私密 Key</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">公开前台当前在售</div>
+    <div class="stat-num">{{ storefront_enabled_count }} 件</div>
+    <div class="muted"><a href="{{ cfg.storefront_base_url }}" target="_blank" rel="noopener">打开前台店铺 ↗</a></div>
+  </div>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+    <h3 style="margin:0;">路线 C · 发卡生态一键货源对接 / 共享店铺（共 {{ faka_dock_total }} 条现货）</h3>
+    <a class="btn btn-primary btn-sm" href="/?automation=faka_dock">一键筛选全部可对接发卡货源 →</a>
+  </div>
+  <p class="muted" style="margin-top:0;">上游全量拉取 73 源不过滤；这里直接标出了落点在链动小铺、16688 卡网、云猫寄售、ACG-Faka 异次元及 Dujiao-Next 独角系统上的现货，在你的发卡站配好一次对接即可自动扣款秒发。</p>
+  <table>
+    <thead><tr><th>发卡对接底座</th><th>识别域名 / 协议</th><th>在库现货数</th><th>直达筛选</th></tr></thead>
+    <tbody>
+      {% for fk in faka_dock_stats %}
+      <tr>
+        <td><strong>{{ fk.platform }}</strong></td>
+        <td class="mono muted">{{ fk.hint }}</td>
+        <td class="mono"><strong>{{ fk.count }}</strong> 条</td>
+        <td><a class="btn btn-sm" href="{{ fk.filter_url }}">在报价池查看 →</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="background:#f0fdf4;border-color:#bbf7d0;">
+  <div style="font-weight:700;color:#166534;margin-bottom:4px;">3 分钟冷启动：先配 1~3 个零门槛通道立刻跑通全流程</div>
+  <div class="muted" style="color:#166534;">
+    1）先在下方标记「推荐 · 0门槛」的 <strong>银河录像局 (nf_video)</strong>、<strong>环球巴士 (goingbus)</strong> 或 <strong>搬瓦工 (bandwagonhost)</strong> 注册领取你的推广码；
+    2）粘贴参数值点击「保存并同步上架」写入 <code>config.local.json</code>；
+    3）点击上方「打开前台店铺 ↗」即可看到真实上架商品，且所有外跳自动带返佣参数并计入统计。
+  </div>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
+  <h3 style="margin-top:0;">路线 A · 一次配置全站推广码，零人工下单 CPS 直跳（{{ cps_rows | length }} 个）</h3>
+  <p class="muted" style="margin-top:-6px;">买家点击「前往查看」直接跳转上游成交，无需你手工下单、垫资或处理交付客服；未配推广码前自动保持隐藏（Fail-Closed）。</p>
+  <table>
+    <thead>
+      <tr>
+        <th>渠道 / 合规域</th>
+        <th>类目 &amp; 返佣结算</th>
+        <th>在库现货</th>
+        <th>推广参数键名 + 推广码</th>
+        <th>实时拼链预览</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in cps_rows %}
+      <tr id="cps-row-{{ r.source_id }}">
+        <td>
+          <div>
+            <strong>{{ r.display_name }}</strong>
+            {% if r.recommended %}<span class="badge badge-ok">推荐 · 0门槛</span>{% endif %}
+          </div>
+          <div style="margin-top:4px;">
+            {% if r.compliance_zone == 'isolated_grey' %}
+            <span class="badge badge-warn">独立隔离域</span>
+            {% else %}
+            <span class="badge badge-info">合规主站</span>
+            {% endif %}
+            <a class="muted" href="{{ r.signup_url }}" target="_blank" rel="noopener" style="margin-left:4px;">去注册/取码 ↗</a>
+          </div>
+          <div class="muted" style="margin-top:4px;max-width:250px;">{{ r.setup_tip }}</div>
+        </td>
+        <td>
+          <div>{{ r.category_hint }}</div>
+          <div class="muted" style="margin-top:3px;">佣金：<strong>{{ r.commission }}</strong></div>
+          <div class="muted">提现：{{ r.payout }}</div>
+        </td>
+        <td class="mono">
+          <strong>{{ r.active_offers }}</strong> 条
+          {% if r.configured %}
+          <div><span class="badge badge-ok">已开启对接</span></div>
+          {% else %}
+          <div><span class="badge">未配码</span></div>
+          {% endif %}
+        </td>
+        <td style="min-width:220px;">
+          <div style="display:flex;gap:6px;margin-bottom:4px;">
+            <input id="cps-key-{{ r.source_id }}" value="{{ r.param_key }}" placeholder="参数名如 aff" class="mono" style="width:92px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;">
+            <input id="cps-val-{{ r.source_id }}" value="{{ r.param_value }}" placeholder="{{ r.sample_value_hint }}" class="mono" style="flex:1;padding:5px 8px;border:1px solid var(--border);border-radius:6px;">
+          </div>
+          <div id="cps-msg-{{ r.source_id }}" class="muted"></div>
+        </td>
+        <td class="mono" style="max-width:240px;word-break:break-all;">
+          <div id="cps-prev-{{ r.source_id }}" class="muted">{{ r.preview_url or r.sample_url or '待抓样本' }}</div>
+        </td>
+        <td style="white-space:nowrap;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="saveCps('{{ r.source_id }}')">保存并同步上架</button>
+          <button type="button" class="btn btn-sm btn-danger" onclick="clearCps('{{ r.source_id }}')">清空下架</button>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
+  <h3 style="margin-top:0;">路线 B · 个人可用全自动 API 实时询价与履约通道（{{ api_rows | length }} 个）</h3>
+  <p class="muted" style="margin-top:-6px;">密钥只保存在本机 <code>config.local.json</code> 并在界面脱敏掩码展示，绝不回传明文、绝不进仓库；「安全模拟下单」固定 <code>dry_run=True</code> 不会真实扣费。</p>
+  <table>
+    <thead>
+      <tr>
+        <th>API 通道 / 域归属</th>
+        <th>品类 &amp; 在库报价</th>
+        <th>凭证状态（脱敏）</th>
+        <th>填入 API 凭证</th>
+        <th>在线连通与模拟下单</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in api_rows %}
+      <tr id="api-row-{{ r.source_id }}">
+        <td>
+          <div><strong>{{ r.display_name }}</strong></div>
+          <div style="margin-top:4px;">
+            {% if r.compliance_zone == 'isolated_grey' %}
+            <span class="badge badge-warn">独立隔离域</span>
+            {% else %}
+            <span class="badge badge-info">合规主站</span>
+            {% endif %}
+            <a class="muted" href="{{ r.signup_url }}" target="_blank" rel="noopener" style="margin-left:4px;">API 控制台 ↗</a>
+          </div>
+          <div class="muted" style="margin-top:4px;max-width:250px;">{{ r.setup_tip }}</div>
+        </td>
+        <td>
+          <div>{{ r.category_hint }}</div>
+          <div class="mono muted" style="margin-top:3px;">在库报价：<strong>{{ r.active_offers }}</strong> 条</div>
+        </td>
+        <td id="api-status-{{ r.source_id }}">
+          {% if r.configured %}
+          <span class="badge badge-ok">已配置</span>
+          <div class="mono muted" style="margin-top:4px;">
+            {% for fk, mv in r.masked_fields.items() %}{{ fk }}={{ mv }} {% endfor %}
+          </div>
+          {% else %}
+          <span class="badge">未配置</span>
+          {% endif %}
+        </td>
+        <td style="min-width:230px;">
+          {% for fn in r.auth_fields %}
+          <div style="margin-bottom:4px;">
+            <input id="api-in-{{ r.source_id }}-{{ fn }}" type="password" autocomplete="new-password"
+                   placeholder="{{ r.field_labels.get(fn, fn) }}{% if r.masked_fields.get(fn) %}（已设 {{ r.masked_fields.get(fn) }}，留空不改）{% endif %}"
+                   style="width:100%;padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;">
+          </div>
+          {% endfor %}
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="saveApiKey('{{ r.source_id }}', {{ r.auth_fields | tojson | forceescape }})">保存密钥</button>
+            <button type="button" class="btn btn-sm btn-danger" onclick="clearApiKey('{{ r.source_id }}', {{ r.auth_fields | tojson | forceescape }})">清除</button>
+          </div>
+        </td>
+        <td style="min-width:260px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+            <button type="button" class="btn btn-sm" onclick="probeApi('{{ r.source_id }}', '{{ r.default_query }}')">实时询价 / 查余额</button>
+            <button type="button" class="btn btn-sm" onclick="dryRunApi('{{ r.source_id }}', '{{ r.default_target }}')">安全模拟下单 (dry_run)</button>
+          </div>
+          <div id="api-out-{{ r.source_id }}" class="mono muted" style="white-space:pre-wrap;word-break:break-word;max-width:360px;"></div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<script>
+  function setMsg(id, txt, isErr) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = txt || '';
+    el.style.color = isErr ? 'var(--danger)' : 'var(--ok)';
+  }
+
+  async function saveCps(sid) {
+    const pk = (document.getElementById('cps-key-' + sid).value || '').trim();
+    const pv = (document.getElementById('cps-val-' + sid).value || '').trim();
+    if (!pk || !pv) {
+      setMsg('cps-msg-' + sid, '请先填写参数名和推广码', true);
+      return;
+    }
+    setMsg('cps-msg-' + sid, '保存并同步中...', false);
+    try {
+      const resp = await fetch('/api/automation/save-cps', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source_id: sid, param_key: pk, param_value: pv }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        setMsg('cps-msg-' + sid, data.error || '保存失败', true);
+        return;
+      }
+      setMsg('cps-msg-' + sid, data.message || '已保存并同步', false);
+      if (data.sample_preview_url) {
+        const prev = document.getElementById('cps-prev-' + sid);
+        if (prev) prev.textContent = data.sample_preview_url;
+      }
+    } catch (e) {
+      setMsg('cps-msg-' + sid, '请求异常: ' + e, true);
+    }
+  }
+
+  async function clearCps(sid) {
+    const pk = (document.getElementById('cps-key-' + sid).value || '').trim() || 'aff';
+    try {
+      const resp = await fetch('/api/automation/save-cps', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source_id: sid, param_key: pk, param_value: '', clear: true }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        setMsg('cps-msg-' + sid, data.error || '清空失败', true);
+        return;
+      }
+      document.getElementById('cps-val-' + sid).value = '';
+      setMsg('cps-msg-' + sid, data.message || '已清空并下架', false);
+    } catch (e) {
+      setMsg('cps-msg-' + sid, '请求异常: ' + e, true);
+    }
+  }
+
+  async function saveApiKey(sid, fields) {
+    const payload = { source_id: sid, fields: {} };
+    let anyVal = false;
+    for (const fn of fields) {
+      const el = document.getElementById('api-in-' + sid + '-' + fn);
+      const val = el ? (el.value || '').trim() : '';
+      if (val) {
+        payload.fields[fn] = val;
+        anyVal = true;
+      }
+    }
+    if (!anyVal) {
+      setMsg('api-out-' + sid, '请先输入至少一个非空密钥字段', true);
+      return;
+    }
+    try {
+      const resp = await fetch('/api/automation/save-api-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        setMsg('api-out-' + sid, data.error || '保存失败', true);
+        return;
+      }
+      for (const fn of fields) {
+        const el = document.getElementById('api-in-' + sid + '-' + fn);
+        if (el) el.value = '';
+      }
+      setMsg('api-out-' + sid, data.message || '密钥已保存', false);
+      const stEl = document.getElementById('api-status-' + sid);
+      if (stEl) {
+        const pairs = Object.entries(data.masked_fields || {}).map(([k, v]) => k + '=' + v).join(' ');
+        stEl.textContent = '已配置: ' + pairs;
+      }
+    } catch (e) {
+      setMsg('api-out-' + sid, '请求异常: ' + e, true);
+    }
+  }
+
+  async function clearApiKey(sid, fields) {
+    const payload = { source_id: sid, clear: true, fields: {} };
+    for (const fn of fields) payload.fields[fn] = '';
+    try {
+      const resp = await fetch('/api/automation/save-api-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      setMsg('api-out-' + sid, data.message || '已清除密钥', !data.ok);
+      const stEl = document.getElementById('api-status-' + sid);
+      if (stEl && data.ok) stEl.textContent = '未配置';
+    } catch (e) {
+      setMsg('api-out-' + sid, '请求异常: ' + e, true);
+    }
+  }
+
+  async function probeApi(sid, query) {
+    setMsg('api-out-' + sid, '正在探测报价与余额...', false);
+    try {
+      const resp = await fetch('/api/automation/probe-api', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source_id: sid, query }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setMsg('api-out-' + sid, data.error || '探测失败', true);
+        return;
+      }
+      const lines = [
+        '询价: ' + (data.quote_ok ? 'OK' : 'FAIL') + ' | ' + (data.quote_summary || ''),
+        '余额: ' + (data.configured ? (data.auth_ok ? data.balance_text : ('鉴权失败: ' + data.error)) : ('未配置密钥 (' + (data.requirement || '') + ')')),
+      ];
+      setMsg('api-out-' + sid, lines.join('\n'), !data.quote_ok);
+    } catch (e) {
+      setMsg('api-out-' + sid, '请求异常: ' + e, true);
+    }
+  }
+
+  async function dryRunApi(sid, target) {
+    setMsg('api-out-' + sid, '正在执行安全模拟下单 (dry_run=True)...', false);
+    try {
+      const resp = await fetch('/api/automation/dry-run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source_id: sid, target, quantity: 1 }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setMsg('api-out-' + sid, data.error || '模拟失败', true);
+        return;
+      }
+      const items = (data.delivered_items || []).join(' | ');
+      setMsg('api-out-' + sid, '模拟结果 (' + (data.ok ? 'OK' : 'FAIL') + '): ' + (items || data.error || ''), !data.ok);
+    } catch (e) {
+      setMsg('api-out-' + sid, '请求异常: ' + e, true);
+    }
+  }
+</script>
+{% endblock %}
