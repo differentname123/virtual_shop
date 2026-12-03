@@ -312,3 +312,15 @@
      - **死站 / 已关停返佣 / 仅不可提现 Credits / 查重工具（4 个）**：`burstpro`（DNS 失效）、`hetzner`（推荐返佣已停）、`digitalocean`（仅返站内 Credits）、`paperyy`；
      - **海外纯企业 KYB / 欧盟 VAT 硬锁死平台（条款明文拒绝个人，3 个）**：`reloadly`、`codeswholesale`、`ezpin`；
      - **开发者 PaaS / 开源免费模型社区 / 建站工具 / CDN / 无现金返佣推理文档（13 个）**：`coze`、`liblib`、`tensorart`、`runninghub`、`dify`、`vercel`、`shopify`、`bunny_net`、`fal_ai`、`groq`、`fireworks_ai`、`replicate`、`deepseek_api`。
+
+5. **2026-12-04 聚合优先策略扩展与协议实证（`260 -> 266` 总注册源，`221 -> 227` 启用）**：
+   - **`openprice` 协议深度升级（`156 -> 11,303` 条）**：此前仅抓取 `/md/index.md`（62 品类）与 `/md/subscriptions/*.md` 顶部速览；现改为直接遍历 `sitemap-subscriptions.xml` 全量 61 个 SSR 网页表格（支持主行与隐藏子行 `tr.cx-sub` 店铺继承），直接抽取出带原卡网外链、库存、质保与店铺销量的逐店明细 + `/md/official.md` 地区底价对照。
+   - **`aiguangchang` 扩展**：`/price-check/query` 从 5 词 × `limit=30` 扩充至 13 组关键词 × `limit=200`（`128 -> 255` 条）。
+   - **新增 6 个经实盘核验的公开聚合雷达（[`aggregators_extra.py`](adapters/aggregators_extra.py)）**：
+     - `cardnav`（`https://cardnav.xyz`，91 品类 `5,808` 条，注意序号列为 `<th scope="row">` 且带 `utm_source=cardnav` 需剥离）；
+     - `quanqusou`（`https://quanqusou.com`，54 频道 `2,157` 条 `<tr id="raw_...">` 现货与直链）；
+     - `aibijia`（`https://aibijia.org`，首页 `205` 条 `<a class="offer">` 实时卡片）；
+     - `tokenprice`（`https://tokenprice.cc`，12 个 `/md/relay/*.md` 与 `/md/llm-gateway/models.md` 多表格共 `1,459` 条，注意单文件含多个不同表头的 Markdown 表格需分块解析）；
+     - `gpuprice`（`https://gpuprice.cn`，`/prices.json` + 105 个 GPU 详情页 `<details class="offer">` 共 `1,613` 条，注意非最低价行价格跨在无 `cost` 类名的 `<span class>` 内）；
+     - `esims_io`（`https://esims.io`，31 个热门目的地/大洲 Next.js `__NEXT_DATA__` `initialFilteredProducts.products` 聚合 `464` 条跨供应商 eSIM 报价）。
+   - **HTML 解析踩坑记录**：运行环境无 `lxml`，全页传给 stdlib `html.parser` 会被部分无值属性标签（如 `<span class>`）提前截断 `<tr>` 解析；针对 SSR 大表必须先按正则分段提取 `<tr...>...</tr>` / `<details...>... </details>` 再逐块交给 `parse_html_soup`。
