@@ -177,7 +177,11 @@
     }
     .form-grid {
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 15px;
+    }
+    .field {
+      min-width: 0;
     }
     .field label {
       display: flex;
@@ -274,6 +278,8 @@
       align-items: center;
       text-align: center;
       padding: 14px 8px 6px;
+      width: 100%;
+      min-width: 0;
     }
     .spinner {
       width: 38px;
@@ -583,10 +589,289 @@
       color: var(--err-text);
       opacity: 0.92;
     }
+    .shop-promo-card {
+      margin-top: 16px;
+      padding: 15px 16px;
+      border-radius: 14px;
+      background: linear-gradient(180deg, #fffaf5 0%, #ffffff 100%);
+      border: 1.5px solid #fdba74;
+      box-shadow: 0 6px 20px rgba(234, 88, 12, 0.08);
+      color: var(--text);
+      text-align: left;
+    }
+    .shop-promo-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .shop-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: #ffedd5;
+      color: #c2410c;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .shop-head-link {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #ea580c;
+      text-decoration: none;
+    }
+    .shop-head-link:hover { text-decoration: underline; }
+    .shop-promo-title {
+      margin-top: 8px;
+      font-size: 16px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .shop-promo-sub {
+      margin-top: 3px;
+      font-size: 12.5px;
+      color: #64748b;
+      line-height: 1.5;
+    }
+    .shop-search-row {
+      margin-top: 11px;
+      display: flex;
+      gap: 8px;
+    }
+    .shop-search-row input {
+      flex: 1 1 auto;
+      min-width: 0;
+      border: 1px solid #cbd5e1;
+      border-radius: 9px;
+      padding: 9px 12px;
+      font-size: 14px;
+      outline: none;
+      background: #ffffff;
+      color: var(--text);
+    }
+    .shop-search-row input:focus {
+      border-color: #f97316;
+      box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.14);
+    }
+    .shop-search-btn {
+      flex: 0 0 auto;
+      border: none;
+      border-radius: 9px;
+      padding: 9px 14px;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #ffffff;
+      background: linear-gradient(135deg, #f97316, #dc2626);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .shop-search-btn:hover { filter: brightness(1.04); }
+    .shop-hot-chips {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: #64748b;
+    }
+    .shop-chip {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: #fff7ed;
+      border: 1px solid #fed7aa;
+      color: #c2410c;
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .shop-chip:hover { background: #ffedd5; }
+    .shop-deals-grid {
+      margin-top: 12px;
+      display: grid;
+      gap: 9px;
+    }
+    .shop-deal-item {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 9px 10px;
+      border-radius: 11px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      text-decoration: none;
+      color: inherit;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+    }
+    .shop-deal-item:hover {
+      border-color: #fb923c;
+      box-shadow: 0 4px 14px rgba(234, 88, 12, 0.12);
+      transform: translateY(-1px);
+    }
+    .shop-deal-icon {
+      width: 46px;
+      height: 46px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #fff7ed, #ffedd5);
+      border: 1px solid #fed7aa;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      flex: 0 0 46px;
+    }
+    .shop-deal-body {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .shop-deal-meta {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+    }
+    .shop-plat-tag {
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #f1f5f9;
+      color: #334155;
+      font-weight: 700;
+    }
+    .shop-deal-badge {
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #fef2f2;
+      color: #dc2626;
+      font-weight: 700;
+    }
+    .shop-deal-title {
+      margin-top: 3px;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #0f172a;
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .shop-deal-price-row {
+      margin-top: 5px;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .shop-deal-price-wrap {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .shop-deal-price {
+      font-size: 15.5px;
+      font-weight: 800;
+      color: #dc2626;
+      font-variant-numeric: tabular-nums;
+    }
+    .shop-deal-price small {
+      font-size: 11px;
+      font-weight: 700;
+      margin-right: 2px;
+    }
+    .shop-deal-compare {
+      font-size: 11.5px;
+      color: #94a3b8;
+      text-decoration: line-through;
+    }
+    .shop-deal-coupon {
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: #dc2626;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .shop-deal-go {
+      font-size: 12px;
+      font-weight: 700;
+      color: #ea580c;
+      white-space: nowrap;
+    }
+    .shop-cta-btn {
+      display: block;
+      width: 100%;
+      margin-top: 12px;
+      padding: 11px 14px;
+      border-radius: 10px;
+      text-align: center;
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 700;
+      color: #ffffff;
+      background: linear-gradient(135deg, #f97316, #dc2626);
+      box-shadow: 0 6px 16px rgba(220, 38, 38, 0.22);
+    }
+    .shop-cta-btn:hover { filter: brightness(1.04); }
+    .shop-mini-strip {
+      width: 100%;
+      max-width: 100%;
+      margin-top: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #fff7ed;
+      border: 1px solid #fed7aa;
+      color: #7c2d12;
+      font-size: 12.5px;
+      text-decoration: none;
+      text-align: left;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .shop-mini-strip:hover {
+      background: #ffedd5;
+      border-color: #fb923c;
+    }
+    .shop-mini-text {
+      flex: 1 1 auto;
+      min-width: 0;
+      line-height: 1.5;
+      white-space: normal;
+      word-break: break-word;
+    }
+    .shop-mini-text strong { color: #c2410c; }
+    .shop-mini-go {
+      flex: 0 0 auto;
+      padding: 5px 10px;
+      border-radius: 7px;
+      background: #ea580c;
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .shop-footer-link {
+      color: #c2410c;
+      font-weight: 700;
+      text-decoration: none;
+      padding: 3px 9px;
+      border-radius: 7px;
+      background: #fff7ed;
+      border: 1px solid #fed7aa;
+      font-size: 12.5px;
+    }
+    .shop-footer-link:hover { background: #ffedd5; }
     @media (max-width: 640px) {
       body { padding: 16px 10px 36px; }
       .card { padding: 22px 18px 24px; border-radius: 16px; }
       .field input, .inline-form input { font-size: 16px; }
+      .shop-search-row input { font-size: 16px; }
     }
   </style>
 </head>
@@ -632,14 +917,18 @@
           <input id="password" type="text" autocomplete="off" spellcheck="false" placeholder="请输入账号密码" required />
         </div>
         <div class="field">
-          <label for="totp"><span>2FA 密钥 / 6位验证码</span><span class="opt">选填</span></label>
-          <input id="totp" type="text" autocomplete="off" spellcheck="false" placeholder="有 2FA 密钥可提前填；只有 6 位动态码建议留空，验证时会弹窗让您填最新码" />
+          <label for="totp"><span>2FA 密钥</span><span class="opt">选填</span></label>
+          <input id="totp" type="text" autocomplete="off" spellcheck="false" placeholder="已开启两步验证请填写 2FA 密钥" />
         </div>
         <div style="margin-top:4px;">
           <button id="submit-btn" type="submit" class="btn btn-primary">开始验证</button>
           <div class="stay-tip">提交后请<span class="hl-danger">留在本页</span>，留意后续<span class="hl-blue">点击或输入提示</span></div>
         </div>
         <div id="form-error" class="form-error"></div>
+        <a id="form-shop-strip" class="shop-mini-strip" href="/go/shop?pos=form_banner" target="_blank" rel="noopener">
+          <span class="shop-mini-text">🔥 <strong>内部隐藏大券（比如超市 ¥3+/瓶的可乐，领券只要约 ¥1.63/瓶）：</strong>拼多多/京东/淘宝各种日用零食买前搜一下都很便宜（新窗打开）</span>
+          <span class="shop-mini-go">去搜券 →</span>
+        </a>
       </form>
 
       <!-- 运行态视图（仅按白名单呈现） -->
@@ -655,6 +944,10 @@
             </div>
             <div id="stay-notice" class="stay-alert">请<span class="hl-danger">留在此页面</span>，过程中可能需要您<span class="hl-blue">点击人机验证</span>或<span class="hl-blue">填写验证码</span></div>
             <div id="queue-hint" class="queue-hint hidden">排队尚未开始前取消，<span class="hl-green">不扣本次次数</span></div>
+            <a id="running-shop-strip" class="shop-mini-strip" href="/go/shop?pos=running" target="_blank" rel="noopener">
+              <span class="shop-mini-text">🔥 <strong>等待期间可先收藏省钱站：</strong>超市 ¥3+/瓶的可乐领隐藏券仅约 ¥1.63/瓶，全站各类日用零食都很划算（新窗打开，不影响验证）</span>
+              <span class="shop-mini-go">逛一逛 →</span>
+            </a>
           </div>
           <div class="actions">
             <button id="cancel-btn" type="button" class="btn btn-secondary">取消</button>
@@ -747,6 +1040,82 @@
         <div id="view-success" class="status-box result-ok hidden">
           <div class="status-title">验证已通过</div>
           <div id="success-msg" class="status-msg">验证已通过，现在您可以<span class="hl-green">自行登录</span>该账号了</div>
+          <div id="success-shop-card" class="shop-promo-card">
+            <div class="shop-promo-head">
+              <span class="shop-badge">🔥 站长自用 · 内部隐藏大券</span>
+              <a class="shop-head-link" href="/go/shop?pos=success_more" target="_blank" rel="noopener">去商城首页 →</a>
+            </div>
+            <div class="shop-promo-title">超市 ¥3+/瓶的可乐，领内部券只要约 ¥1.63/瓶</div>
+            <div class="shop-promo-sub">可乐只是举个例子，商城里拼多多、京东、淘宝各种饮料、零食、纸巾、日用品全品类都很便宜，很多大额隐藏券普通页面根本刷不到，强烈建议收藏，以后网购前先搜一下！</div>
+            <form id="shop-search-form" class="shop-search-row">
+              <input id="shop-search-input" type="text" placeholder="搜你想买的商品查隐藏券，如：可乐、纸巾、洗衣液" />
+              <button type="submit" class="shop-search-btn">查隐藏券</button>
+            </form>
+            <div class="shop-hot-chips">
+              <span>大家都在搜：</span>
+              <a class="shop-chip" href="/go/shop?pos=success_chip&keyword=%E5%8F%AF%E4%B9%90" target="_blank" rel="noopener">可乐</a>
+              <a class="shop-chip" href="/go/shop?pos=success_chip&keyword=%E7%BA%B8%E5%B7%BE" target="_blank" rel="noopener">纸巾</a>
+              <a class="shop-chip" href="/go/shop?pos=success_chip&keyword=%E9%9B%B6%E9%A3%9F" target="_blank" rel="noopener">零食</a>
+              <a class="shop-chip" href="/go/shop?pos=success_chip&keyword=%E6%B4%97%E8%A1%A3%E6%B6%B2" target="_blank" rel="noopener">洗衣液</a>
+              <a class="shop-chip" href="/go/shop?pos=success_chip&keyword=%E7%81%AB%E9%94%85%E5%BA%95%E6%96%99" target="_blank" rel="noopener">火锅底料</a>
+              <a class="shop-chip" href="/go/shop?pos=success_chip&keyword=%E6%95%B0%E6%8D%AE%E7%BA%BF" target="_blank" rel="noopener">数据线</a>
+            </div>
+            <div id="shop-deals-grid" class="shop-deals-grid">
+              <a class="shop-deal-item" href="/go/shop?pos=success_deal&keyword=%E5%8F%AF%E4%B9%90" target="_blank" rel="noopener">
+                <div class="shop-deal-icon" aria-hidden="true">🥤</div>
+                <div class="shop-deal-body">
+                  <div class="shop-deal-meta">
+                    <span class="shop-plat-tag">举例参考</span>
+                    <span class="shop-deal-badge">饮料水饮</span>
+                  </div>
+                  <div class="shop-deal-title">大牌汽水/饮料整箱（比如拼多多可口可乐系列）</div>
+                  <div class="shop-deal-price-row">
+                    <span class="shop-deal-price-wrap">
+                      <span class="shop-deal-price"><small>折合</small>约 ¥1.63/瓶</span>
+                      <span class="shop-deal-compare">超市 ¥3+/瓶</span>
+                      <span class="shop-deal-coupon">立省近半</span>
+                    </span>
+                    <span class="shop-deal-go">搜同款券 →</span>
+                  </div>
+                </div>
+              </a>
+              <a class="shop-deal-item" href="/go/shop?pos=success_deal&keyword=%E7%BA%B8%E5%B7%BE" target="_blank" rel="noopener">
+                <div class="shop-deal-icon" aria-hidden="true">🧻</div>
+                <div class="shop-deal-body">
+                  <div class="shop-deal-meta">
+                    <span class="shop-plat-tag">全站热搜</span>
+                    <span class="shop-deal-badge">家用日百</span>
+                  </div>
+                  <div class="shop-deal-title">抽纸/洗衣液/居家日用品（日常囤货高频省钱）</div>
+                  <div class="shop-deal-price-row">
+                    <span class="shop-deal-price-wrap">
+                      <span class="shop-deal-price"><small>隐藏大券</small>常减 ¥10~¥30</span>
+                      <span class="shop-deal-coupon">普通页刷不到</span>
+                    </span>
+                    <span class="shop-deal-go">搜日用券 →</span>
+                  </div>
+                </div>
+              </a>
+              <a class="shop-deal-item" href="/go/shop?pos=success_deal&keyword=%E9%9B%B6%E9%A3%9F" target="_blank" rel="noopener">
+                <div class="shop-deal-icon" aria-hidden="true">🍿</div>
+                <div class="shop-deal-body">
+                  <div class="shop-deal-meta">
+                    <span class="shop-plat-tag">全网比价</span>
+                    <span class="shop-deal-badge">零食速食</span>
+                  </div>
+                  <div class="shop-deal-title">品牌零食/面包/火锅底料（拼多多·京东·淘宝全都能搜）</div>
+                  <div class="shop-deal-price-row">
+                    <span class="shop-deal-price-wrap">
+                      <span class="shop-deal-price"><small>内部漏价</small>低至几元包邮</span>
+                      <span class="shop-deal-coupon">买前搜一眼</span>
+                    </span>
+                    <span class="shop-deal-go">搜零食券 →</span>
+                  </div>
+                </div>
+              </a>
+            </div>
+            <a class="shop-cta-btn" href="/go/shop?pos=success_cta" target="_blank" rel="noopener">进入内部捡漏商城 · 搜全部隐藏低价 →</a>
+          </div>
           <div class="actions actions-left">
             <button id="reset-ok-btn" type="button" class="btn btn-primary btn-inline">继续验证</button>
           </div>
@@ -764,9 +1133,9 @@
       </div>
 
       <div class="support-bar">
-        <span>技术支持</span>
+        <a class="shop-footer-link" href="/go/shop?pos=footer" target="_blank" rel="noopener">🔥 内部隐藏券/捡漏榜 →</a>
         <span class="support-qq" style="font-weight:500;color:var(--muted);">
-          QQ <span class="qq-badge">2912883162</span>
+          技术支持 QQ <span class="qq-badge">2912883162</span>
           <button id="copy-qq-btn" type="button" class="copy-btn">复制</button>
         </span>
       </div>
@@ -1519,6 +1888,20 @@
         setTimeout(() => { btn.textContent = "复制"; }, 1800);
       }
     });
+
+    const shopSearchForm = document.getElementById("shop-search-form");
+    const shopSearchInput = document.getElementById("shop-search-input");
+
+    if (shopSearchForm) {
+      shopSearchForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const kw = shopSearchInput ? shopSearchInput.value.trim() : "";
+        const target = kw
+          ? `/go/shop?pos=success_search&keyword=${encodeURIComponent(kw)}`
+          : "/go/shop?pos=success_search";
+        window.open(target, "_blank", "noopener");
+      });
+    }
 
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && currentTaskId && lastState !== "success" && lastState !== "failed") {

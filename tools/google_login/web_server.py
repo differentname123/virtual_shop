@@ -16,6 +16,7 @@ import inspect
 import ipaddress
 import json
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
@@ -23,6 +24,7 @@ import sys
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from urllib.parse import quote
 import uuid
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -31,12 +33,12 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel
 import uvicorn
 
 from core.config_loader import get_proxy_url
-from tools.google_login.key_store import KeyRejectedError, KeyStore
+from tools.google_login.key_store import KeyRejectedError, KeyStore, audit_logger
 from tools.google_login.proxy_manager import (
     DEFAULT_CLASH_EXE,
     DEFAULT_PROXY_PORT,
@@ -105,6 +107,9 @@ DEDICATED_PROXY_FALLBACK_NODES = [
 DEDICATED_PROXY_INTERFACE = "auto"  # "auto"=自动走物理网卡绕开本机 Clash TUN；可手填如 "以太网"
 
 STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
+
+SHOP_BASE_URL = "https://www.shop.easyeverything.cn"
+_SHOP_POS_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 
 
 class CreateTaskRequest(BaseModel):
@@ -590,6 +595,19 @@ def _resolve_client_ip(request: Any) -> str:
     return peer
 
 
+def build_shop_redirect_url(pos: str = "", keyword: str = "") -> Tuple[str, str]:
+    """构造严格锁定自有商城域名的安全导流地址，杜绝开放重定向并统一归因埋点。"""
+    clean_pos = str(pos or "").strip().lower()
+    if not _SHOP_POS_RE.fullmatch(clean_pos):
+        clean_pos = "unknown"
+
+    from_tag = quote(f"verify_{clean_pos}", safe="")
+    clean_kw = re.sub(r"[\r\n\t]+", " ", str(keyword or "")).strip()[:60]
+    if clean_kw:
+        return f"{SHOP_BASE_URL}/?keyword={quote(clean_kw, safe='')}&from={from_tag}", clean_pos
+    return f"{SHOP_BASE_URL}/?from={from_tag}", clean_pos
+
+
 def create_app(task_manager: Optional[LoginTaskManager] = None) -> FastAPI:
     holder: Dict[str, Optional[LoginTaskManager]] = {"mgr": task_manager}
     mgr_lock = threading.Lock()
@@ -624,6 +642,20 @@ def create_app(task_manager: Optional[LoginTaskManager] = None) -> FastAPI:
         if not STATIC_INDEX_PATH.is_file():
             raise HTTPException(status_code=500, detail="前端页面文件缺失")
         return HTMLResponse(content=STATIC_INDEX_PATH.read_text(encoding="utf-8"))
+
+    @fastapi_app.get("/go/shop")
+    def go_shop(
+        request: Request,
+        pos: str = "unknown",
+        keyword: str = "",
+    ) -> RedirectResponse:
+        target_url, clean_pos = build_shop_redirect_url(pos=pos, keyword=keyword)
+        client_ip = _resolve_client_ip(request)
+        safe_kw = re.sub(r"[\r\n\t|]+", " ", str(keyword or "")).strip()[:60] or "-"
+        audit_logger.info(
+            f"[Audit/商城导流] pos={clean_pos} | kw={safe_kw} | ip={client_ip or '-'}"
+        )
+        return RedirectResponse(url=target_url, status_code=302)
 
     @fastapi_app.post("/api/tasks")
     def create_task(req: CreateTaskRequest, request: Request) -> Dict[str, Any]:

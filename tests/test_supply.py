@@ -1523,17 +1523,31 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
     assert parse_price_and_currency("$2,999.50")[0] == 2999.5
     assert isinstance(_BROWSER_SEMAPHORE, threading.Semaphore) and _BROWSER_SEMAPHORE._value == 2
 
-    # 2. settings.ENABLED_SOURCES has 255 unique valid source_ids (all resellable virtual goods; only 5 infra/free excluded)
+    # 2. settings.ENABLED_SOURCES has 221 unique valid source_ids (39 confirmed-useless/infra/free/KYB-only excluded)
     reg = build_default_registry()
+    all_reg_ids = {a.meta.source_id for a in reg.all_adapters()}
     assert len(reg.all_adapters()) == 260
-    assert len(app_settings.ENABLED_SOURCES) == 255
-    assert len(set(app_settings.ENABLED_SOURCES)) == 255
+    assert len(app_settings.ENABLED_SOURCES) == 221
+    assert len(set(app_settings.ENABLED_SOURCES)) == 221
+    assert len(app_settings.EXCLUDED_SOURCES) == 39
+    assert set(app_settings.ENABLED_SOURCES).isdisjoint(set(app_settings.EXCLUDED_SOURCES))
+    assert (set(app_settings.ENABLED_SOURCES) | set(app_settings.EXCLUDED_SOURCES)) == all_reg_ids
     for sid in app_settings.ENABLED_SOURCES:
         assert reg.get(sid) is not None, f"missing source_id: {sid}"
-    for excluded_id in ("freemius", "paddle", "wise", "payoneer", "civitai"):
+    for excluded_id in (
+        "freemius", "paddle", "wise", "payoneer", "civitai",
+        "anderro", "affiliate_watch", "burstpro", "naifei",
+        "catfk", "kuaifaka", "jisuapi", "juhe", "reloadly",
+        "codeswholesale", "ezpin", "hetzner", "digitalocean",
+        "shopify", "dify", "coze", "liblib",
+    ):
         assert excluded_id not in app_settings.ENABLED_SOURCES
-    for restored_id in ("reloadly", "ezpin", "codeswholesale", "catfk", "onepvf", "kaquanjishi", "kaquanwang", "paperyy", "themeforest", "cheapshark", "gog", "steam_specials", "linode"):
-        assert restored_id in app_settings.ENABLED_SOURCES
+    for kept_id in (
+        "aiapiprice", "kelie_faka", "royalcdkeys", "plati_market",
+        "fivesim", "kaquanjishi", "kaquanwang", "themeforest",
+        "cheapshark", "gog", "steam_specials", "linode", "onepvf",
+    ):
+        assert kept_id in app_settings.ENABLED_SOURCES
 
     # 2b. TLS context strictness, no page.route in render_benign_spa, and PARTIAL anomaly precision
     import inspect

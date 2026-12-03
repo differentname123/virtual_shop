@@ -3506,6 +3506,57 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
                 gate.set()
                 manager._executor.shutdown(wait=True)
 
+    def test_frontend_totp_hides_6digit_hint_while_backend_and_shop_promo_work(self):
+        import re as _re
+        from urllib.parse import unquote
+        from tools.google_login.web_server import SHOP_BASE_URL, build_shop_redirect_url
+
+        # 1. URL redirect builder sanity & open-redirect prevention
+        url_kw, p1 = build_shop_redirect_url(pos="success_search", keyword="可乐")
+        self.assertEqual(p1, "success_search")
+        self.assertTrue(url_kw.startswith(f"{SHOP_BASE_URL}/?keyword="))
+        self.assertIn("可乐", unquote(url_kw))
+        self.assertTrue(url_kw.endswith("&from=verify_success_search"))
+
+        url_default, p2 = build_shop_redirect_url(pos="footer")
+        self.assertEqual(p2, "footer")
+        self.assertEqual(url_default, f"{SHOP_BASE_URL}/?from=verify_footer")
+
+        url_evil, p_evil = build_shop_redirect_url(pos="../../etc", keyword="纸巾\nX-Injected: 1")
+        self.assertEqual(p_evil, "unknown")
+        self.assertTrue(url_evil.startswith(f"{SHOP_BASE_URL}/?keyword="))
+        self.assertTrue(url_evil.endswith("&from=verify_unknown"))
+
+        # 2. Routes + HTML verification (static high-converting cards, zero remote deal API coupling)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = KeyStore(Path(tmp) / "audit.db")
+            manager = LoginTaskManager(key_store=store, profile_base_dir=tmp)
+            client = TestClient(create_app(manager))
+            try:
+                home = client.get("/")
+                self.assertEqual(home.status_code, 200)
+                form_block = _re.search(r'<form id="verify-form"[\s\S]*?</form>', home.text).group(0)
+                self.assertIn("2FA 密钥", form_block)
+                self.assertNotIn("6位", form_block)
+                self.assertNotIn("6 位", form_block)
+
+                # Static shop promo blocks & price anchor copy exist cleanly
+                self.assertIn("1.63", home.text)
+                self.assertIn("success-shop-card", home.text)
+                self.assertIn("shop-search-form", home.text)
+                self.assertIn("shop-deals-grid", home.text)
+                self.assertIn("form-shop-strip", home.text)
+                self.assertIn("running-shop-strip", home.text)
+                self.assertIn("/go/shop?pos=footer", home.text)
+                self.assertNotIn("/api/shop/deals", home.text)
+
+                redir = client.get("/go/shop?pos=success_deal&keyword=%E5%8F%AF%E4%B9%90", follow_redirects=False)
+                self.assertEqual(redir.status_code, 302)
+                self.assertIn(SHOP_BASE_URL, redir.headers["location"])
+                self.assertIn("from=verify_success_deal", redir.headers["location"])
+            finally:
+                manager._executor.shutdown(wait=True)
+
 
 if __name__ == "__main__":
     unittest.main()

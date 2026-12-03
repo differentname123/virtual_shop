@@ -304,3 +304,11 @@
      - 移除 `render_benign_spa` 中导致绿线程关闭抛出 `asyncio.exceptions.CancelledError` 的 `page.route` 拦截，改用 Chromium 原生 `--blink-settings=imagesEnabled=false` 参数并在 `finally` 严格按 `page -> context -> browser` 关闭；
      - `SupplyHttpClient._get_opener` 显式注入融合 `certifi` 的严格 `ssl.SSLContext`，修复 Windows 偶发缺中间根证书引发的 `gogetssl` 等 `ssl_error`；
      - 健康 `PARTIAL`（已抓到公开报价且无报错 `blocker_type`）不再误报 `[WARNING]` 异常；所有失败/拦截源头在 `logs/supply_sync.log`、`logs/supply_runs.jsonl`、`SOURCE_INGESTION_REPORT.md` 第三节排查总表及工作台 `/stats?status_filter=failed` 页面**强制附带可点击原站网址、失败原因与排查建议**。
+4. **2026-12-03 确证无用源头减负清理（`255 -> 221` 启用，`5 -> 39` 屏蔽）**：
+   - 在已注册 **260** 个适配器中，将实测确证无可用货源的 **34** 个新源与原 **5** 个基础设施/免费社区源（共 **39** 个）统一收口至 [`settings.py`](../settings.py) `EXCLUDED_SOURCES` 并在 MongoDB 下线对应历史无效条目（保留可逆），减少人工逐站排查工作量：
+     - **原已排除（5 个）**：`freemius`、`paddle`、`wise`、`payoneer`、`civitai`；
+     - **非虚拟商品卖场（工具/评测目录/博客/外包/网盘/开发者数据 API，10 个）**：`anderro`、`affiliate_watch`、`naifei`、`fiverr`、`ctfile`、`jisuapi`、`juhe`、`tianapi`、`rapidapi`、`aliyun_market`；
+     - **纯卖家发卡收银 SaaS 工具壳（4 个）**：`catfk`、`kuaifaka`、`faka5188`、`qxwjs`；
+     - **死站 / 已关停返佣 / 仅不可提现 Credits / 查重工具（4 个）**：`burstpro`（DNS 失效）、`hetzner`（推荐返佣已停）、`digitalocean`（仅返站内 Credits）、`paperyy`；
+     - **海外纯企业 KYB / 欧盟 VAT 硬锁死平台（条款明文拒绝个人，3 个）**：`reloadly`、`codeswholesale`、`ezpin`；
+     - **开发者 PaaS / 开源免费模型社区 / 建站工具 / CDN / 无现金返佣推理文档（13 个）**：`coze`、`liblib`、`tensorart`、`runninghub`、`dify`、`vercel`、`shopify`、`bunny_net`、`fal_ai`、`groq`、`fireworks_ai`、`replicate`、`deepseek_api`。
