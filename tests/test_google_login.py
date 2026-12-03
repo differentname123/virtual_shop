@@ -2953,5 +2953,559 @@ class TestProxyManager(unittest.TestCase):
                 self.assertEqual(len(opened_calls), call_cnt_before_fail)
 
 
+class TestStabilityAndInteractionFixes(unittest.TestCase):
+    def _auth_cookies(self):
+        return [
+            {"name": "SID", "value": "sid"},
+            {"name": "SAPISID", "value": "sapisid"},
+            {"name": "__Secure-1PSID", "value": "1psid"},
+        ]
+
+    def _fake_chrome_cm(self, ctx, page):
+        @contextmanager
+        def _cm(_profile_dir, _proxy, *, headless=True, **_kwargs):
+            yield ctx, page
+        return _cm
+
+    def test_gmail_dot_normalization_logged_in_and_rejects_other_account(self):
+        ctx = _FakeContext()
+        ctx.cookie_list = self._auth_cookies()
+        page = _FakePage(ctx)
+        page.url = GOOGLE_VERIFY_URL
+        page.body_text = "Personal info Email m67447656@gmail.com"
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx, page)
+        ), patch("tools.google_login.login._human_pause", return_value=None):
+            res_dot = login_google_account("m6744.7656@gmail.com", "pw", profile_base_dir=tmp)
+            self.assertTrue(res_dot.success)
+            self.assertEqual(_login_mod._canonical_email("User.Name+tag@googlemail.com"), "username@gmail.com")
+            self.assertFalse(_login_mod._is_logged_in(page, ctx, "other6744.7656@gmail.com"))
+
+    def test_selfie_interstitial_dismissed_zh_and_en_after_sms(self):
+        for target_url, dismiss_label, continue_label, body in (
+            (
+                "https://accounts.google.com/v3/signin/speedbump/selfie",
+                "以后再说",
+                "继续",
+                "添加人脸视频以用于登录账号 给自己拍摄一个面部短视频",
+            ),
+            (
+                "https://accounts.google.com/signin/v2/challenge/onboarding",
+                "Not now",
+                "Continue",
+                "Add a selfie, just in case Take a short video of your face",
+            ),
+        ):
+            ctx = _FakeContext()
+            clicked_targets = []
+
+            def make_handler(u, d_lbl, c_lbl, b_txt):
+                def handler(p: _FakePage, event: str, target: str):
+                    if event == "goto":
+                        p.url = "https://accounts.google.com/v3/signin/challenge/iap/verify"
+                        p.visible_selectors = {"input#idvPin", "#idvPreregisteredPhoneNext button"}
+                    elif event == "click" and "#idvPreregisteredPhoneNext" in target:
+                        ctx.cookie_list = self._auth_cookies()
+                        p.url = u
+                        p.visible_selectors = set()
+                        p.visible_buttons = {d_lbl: True, c_lbl: True}
+                        p.body_text = b_txt
+                    elif event == "click":
+                        clicked_targets.append(target)
+                        if d_lbl.lower() in target.lower():
+                            p.url = GOOGLE_VERIFY_URL
+                            p.visible_buttons = {}
+                            p.body_text = "coan1120@gmail.com"
+                return handler
+
+            page = _FakePage(ctx, step_handler=make_handler(target_url, dismiss_label, continue_label, body))
+            ctrl = LoginInteractionController("coan1120@gmail.com")
+
+            def user_sim():
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    if ctrl.snapshot()["state"] == "need_sms_code":
+                        ctrl.push_input("need_sms_code", "sms_code", "654321")
+                        return
+                    time.sleep(0.01)
+
+            t = threading.Thread(target=user_sim, daemon=True)
+            t.start()
+            with tempfile.TemporaryDirectory() as tmp, patch(
+                "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx, page)
+            ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+                res = login_google_account("coan1120@gmail.com", "pw", profile_base_dir=tmp, controller=ctrl)
+            t.join(timeout=2.0)
+
+            self.assertTrue(res.success)
+            self.assertTrue(any(dismiss_label.lower() in t.lower() for t in clicked_targets))
+            self.assertFalse(any(continue_label.lower() in t.lower() for t in clicked_targets))
+
+    def test_second_need_captcha_over_same_websocket_delivers_monotonic_frames(self):
+        import json
+        import struct
+
+        gate_cap1 = threading.Event()
+        gate_cap2 = threading.Event()
+        gate_done = threading.Event()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = KeyStore(Path(tmp) / "audit.db")
+            store.create_keys(count=0, max_attempts=2, custom_keys=["GV-CAP2-WS"])
+
+            def ws_runner(
+                *, email, password, totp_secret, profile_base_dir, proxy, controller, headless=False, interaction_timeout_sec=300.0, max_task_duration_sec=300.0
+            ):
+                gate_cap1.wait(timeout=3.0)
+                controller.set_state("need_captcha", "第1次人机验证")
+                controller.update_frame(b"\xff\xd8\xff\xe0CAP1_A", fmt="jpeg")
+                controller.update_frame(b"\xff\xd8\xff\xe0CAP1_B", fmt="jpeg")
+                _ = controller.click_queue.get(timeout=3.0)
+                controller.set_state("need_phone", "请输入手机号")
+                controller.set_state("need_sms_code", "请输入短信")
+                gate_cap2.wait(timeout=3.0)
+                controller.set_state("need_captcha", "第2次人机验证")
+                controller.update_frame(b"\xff\xd8\xff\xe0CAP2_FIRST", fmt="jpeg")
+                gate_done.wait(timeout=3.0)
+                controller.set_state("success", "通过")
+                return GoogleLoginResult(True, "通过", str(profile_base_dir))
+
+            manager = LoginTaskManager(key_store=store, profile_base_dir=tmp, task_runner=ws_runner)
+            client = TestClient(create_app(manager))
+            try:
+                resp = client.post(
+                    "/api/tasks",
+                    json={"access_key": "GV-CAP2-WS", "email": "cap2@gmail.com", "password": "pw"},
+                )
+                self.assertEqual(resp.status_code, 200)
+                tid = resp.json()["task_id"]
+
+                with client.websocket_connect(f"/ws/tasks/{tid}") as ws:
+                    gate_cap1.set()
+                    got_cap1 = None
+                    saw_sms = False
+                    for _ in range(20):
+                        raw = ws.receive()
+                        if raw.get("bytes") and got_cap1 is None:
+                            seq1, _ = struct.unpack(">IB", raw["bytes"][:5])
+                            got_cap1 = raw["bytes"][5:]
+                            ws.send_text(json.dumps({"type": "ack", "seq": seq1}))
+                            ws.send_text(json.dumps({"type": "click", "nx": 0.5, "ny": 0.5}))
+                        elif raw.get("text"):
+                            msg = json.loads(raw["text"])
+                            if msg.get("state") == "need_sms_code":
+                                saw_sms = True
+                                break
+                    self.assertIsNotNone(got_cap1)
+                    self.assertTrue(saw_sms)
+
+                    gate_cap2.set()
+                    got_cap2 = None
+                    for _ in range(15):
+                        raw = ws.receive()
+                        if raw.get("bytes"):
+                            seq2, _ = struct.unpack(">IB", raw["bytes"][:5])
+                            got_cap2 = (seq2, raw["bytes"][5:])
+                            break
+                    self.assertIsNotNone(got_cap2)
+                    self.assertGreater(got_cap2[0], seq1)
+                    self.assertEqual(got_cap2[1], b"\xff\xd8\xff\xe0CAP2_FIRST")
+                    gate_done.set()
+            finally:
+                gate_cap1.set()
+                gate_cap2.set()
+                gate_done.set()
+                manager._executor.shutdown(wait=True)
+
+    def test_account_chooser_waits_slow_navigation_without_email_timeout_and_matches_dot_gmail(self):
+        ctx = _FakeContext()
+        state = {"chooser_clicks": 0, "classify_after_click": 0}
+
+        class _SlowChooserPage(_FakePage):
+            def inner_text(self, selector: str, timeout: int = 0) -> str:
+                if state["chooser_clicks"] == 1 and selector == "body":
+                    state["classify_after_click"] += 1
+                    if state["classify_after_click"] >= 4:
+                        ctx.cookie_list = self_outer._auth_cookies()
+                        self.url = GOOGLE_VERIFY_URL
+                        self._attributes.clear()
+                        self.body_text = "cqvlcoqzevf@gmail.com"
+                return self.body_text
+
+        self_outer = self
+
+        def handler(p: _FakePage, event: str, target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/accountchooser"
+                p._attributes["[data-identifier]"] = [{"data-identifier": "cqvl.coqzevf@gmail.com"}]
+            elif event == "click" and "[data-identifier]" in target:
+                state["chooser_clicks"] += 1
+                p.body_text = ""
+
+        page = _SlowChooserPage(ctx, step_handler=handler)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx, page)
+        ), patch("tools.google_login.login._human_pause", return_value=None):
+            res = login_google_account("cqvlcoqzevf@gmail.com", "pw", profile_base_dir=tmp)
+
+        self.assertTrue(res.success)
+        self.assertEqual(state["chooser_clicks"], 1)
+
+    def test_totp_selection_click_timeout_recovers_gracefully_without_exception(self):
+        ctx = _FakeContext()
+
+        def handler(p: _FakePage, event: str, target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/selection"
+                p.visible_selectors = {'[data-challengetype="6"]'}
+            elif event == "click" and "challengetype" in target:
+                p.url = "https://accounts.google.com/v3/signin/challenge/totp"
+                p.visible_selectors = {"input#totpPin", "#totpNext button"}
+                raise TimeoutError("Locator.click: Timeout 10000ms exceeded")
+            elif event == "click" and "#totpNext" in target:
+                ctx.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "jakeckadabra@gmail.com"
+
+        page = _FakePage(ctx, step_handler=handler)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx, page)
+        ), patch("tools.google_login.login._human_pause", return_value=None):
+            res = login_google_account("jakeckadabra@gmail.com", "pw", "123456", profile_base_dir=tmp)
+
+        self.assertTrue(res.success)
+
+    def test_phone_unrecognized_country_retries_and_changed_password_classifies_wrong_password(self):
+        ctx = _FakeContext()
+
+        def phone_handler(p: _FakePage, event: str, target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/iap"
+                p.visible_selectors = {"input#phoneNumberId", "#idvanyphonecollectNext button"}
+            elif event == "click" and "#idvanyphonecollectNext" in target:
+                val = p._input_values.get("input#phoneNumberId", "")
+                if val == "+85196315249":
+                    p.visible_selectors = {"input#phoneNumberId", "#idvanyphonecollectNext button", ".Ekjuhf"}
+                    p._texts[".Ekjuhf"] = "抱歉，Google 未能识别出与此电话号码关联的国家/地区。请从列表中选择相应的国家/地区。"
+                else:
+                    p.url = "https://accounts.google.com/v3/signin/challenge/iap/verify"
+                    p.visible_selectors = {"input#idvPin", "#idvanyphoneverifyNext button"}
+                    p._texts.clear()
+            elif event == "click" and "#idvanyphoneverifyNext" in target:
+                ctx.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "jake@gmail.com"
+
+        page = _FakePage(ctx, step_handler=phone_handler)
+        ctrl = LoginInteractionController("jake@gmail.com")
+        states = []
+
+        def user_sim():
+            step = 0
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                snap = ctrl.snapshot()
+                st = snap["state"]
+                if st == "need_phone" and step == 0:
+                    states.append(snap["message"])
+                    if ctrl.push_input("need_phone", "phone", "+85196315249"):
+                        step = 1
+                elif st == "need_phone" and step == 1:
+                    states.append(snap["message"])
+                    if ctrl.push_input("need_phone", "phone", "+85296315249"):
+                        step = 2
+                elif st == "need_sms_code" and step == 2:
+                    if ctrl.push_input("need_sms_code", "sms_code", "654321"):
+                        return
+                time.sleep(0.01)
+
+        t = threading.Thread(target=user_sim, daemon=True)
+        t.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx, page)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            res = login_google_account("jake@gmail.com", "pw", profile_base_dir=tmp, controller=ctrl)
+        t.join(timeout=2.0)
+
+        self.assertTrue(res.success)
+        self.assertEqual(len(states), 2)
+        self.assertIn("国家/地区", states[1])
+
+        # Changed password -> wrong_password keeping original hint
+        ctx_pw = _FakeContext()
+
+        def pw_handler(p: _FakePage, event: str, target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/pwd"
+                p.visible_selectors = {'input[name="Passwd"]', "#passwordNext button"}
+            elif event == "click" and "#passwordNext" in target:
+                p.visible_selectors = {'input[name="Passwd"]', "#passwordNext button", ".Ekjuhf"}
+                p._texts[".Ekjuhf"] = "您的密码在 9 个月前发生了更改"
+                p.body_text = "您的密码在 9 个月前发生了更改"
+
+        page_pw = _FakePage(ctx_pw, step_handler=pw_handler)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx_pw, page_pw)
+        ), patch("tools.google_login.login._human_pause", return_value=None), patch(
+            "tools.google_login.login.SCREENSHOT_DIR", Path(tmp) / "shots"
+        ):
+            res_pw = login_google_account("oldpw@gmail.com", "old", profile_base_dir=tmp)
+        self.assertFalse(res_pw.success)
+        self.assertEqual(res_pw.error_tag, "wrong_password")
+        self.assertIn("9 个月前", res_pw.message)
+
+    def test_interactive_need_totp_empty_and_expired_fallback_with_stale_error_guard(self):
+        # 1. Empty 2FA on totp_selection -> click authenticator tile -> prompt need_totp -> succeed
+        ctx1 = _FakeContext()
+
+        def h1(p: _FakePage, event: str, target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/selection"
+                p.visible_selectors = {'[data-challengetype="6"]'}
+            elif event == "click" and "challengetype" in target:
+                p.url = "https://accounts.google.com/v3/signin/challenge/totp"
+                p.visible_selectors = {"input#totpPin", "#totpNext button"}
+            elif event == "click" and "#totpNext" in target:
+                ctx1.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "salvatorsugar@gmail.com"
+
+        p1 = _FakePage(ctx1, step_handler=h1)
+        ctrl1 = LoginInteractionController("salvatorsugar@gmail.com")
+
+        def sim1():
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if ctrl1.snapshot()["state"] == "need_totp":
+                    ctrl1.push_input("need_totp", "totp_code", "112233")
+                    return
+                time.sleep(0.01)
+
+        t1 = threading.Thread(target=sim1, daemon=True)
+        t1.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx1, p1)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            r1 = login_google_account("salvatorsugar@gmail.com", "pw", "", profile_base_dir=tmp, controller=ctrl1)
+        t1.join(timeout=2.0)
+        self.assertTrue(r1.success)
+        self.assertEqual(p1._input_values.get("input#totpPin"), "112233")
+
+        # 2. Pre-filled expired 6-digit code -> stale error lingers briefly on valid retry, must still succeed!
+        ctx2 = _FakeContext()
+        submits = []
+        delayed_checks = {"count": 0}
+
+        class _DelayedNavPage(_FakePage):
+            def inner_text(self, selector: str, timeout: int = 0) -> str:
+                if submits and submits[-1] == "654321" and selector == "body":
+                    delayed_checks["count"] += 1
+                    if delayed_checks["count"] >= 3:
+                        ctx2.cookie_list = self._auth_cookies_ref
+                        self.url = GOOGLE_VERIFY_URL
+                        self.visible_selectors = set()
+                        self._texts.clear()
+                        self.body_text = "h01026783505@gmail.com"
+                return self.body_text
+
+        p2 = _DelayedNavPage(ctx2)
+        p2._auth_cookies_ref = self._auth_cookies()
+
+        def h2(p: _FakePage, event: str, target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/totp"
+                p.visible_selectors = {"input#totpPin", "#totpNext button"}
+            elif event == "click" and "#totpNext" in target:
+                code = p._input_values.get("input#totpPin", "")
+                submits.append(code)
+                if code == "000111":
+                    p.visible_selectors = {"input#totpPin", "#totpNext button", ".Ekjuhf"}
+                    p._texts[".Ekjuhf"] = "验证码有误。请重试。"
+                    p.body_text = "验证码有误。请重试。"
+
+        p2._step_handler = h2
+        ctrl2 = LoginInteractionController("h01026783505@gmail.com")
+
+        def sim2():
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if ctrl2.snapshot()["state"] == "need_totp":
+                    ctrl2.push_input("need_totp", "totp_code", "654321")
+                    return
+                time.sleep(0.01)
+
+        t2 = threading.Thread(target=sim2, daemon=True)
+        t2.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx2, p2)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.01)):
+            r2 = login_google_account("h01026783505@gmail.com", "pw", "000111", profile_base_dir=tmp, controller=ctrl2)
+        t2.join(timeout=3.0)
+        self.assertTrue(r2.success)
+        self.assertEqual(submits, ["000111", "654321"])
+
+    def test_interactive_device_prompt_wait_and_alt_method_switch(self):
+        # 1. Prompt with device name + number -> user taps phone -> login succeeds
+        ctx1 = _FakeContext()
+        tapped_event = threading.Event()
+
+        class _TapPhonePage(_FakePage):
+            def inner_text(self, selector: str, timeout: int = 0) -> str:
+                if selector == "body" and tapped_event.is_set():
+                    ctx1.cookie_list = self._auth_cookies_ref
+                    self.url = GOOGLE_VERIFY_URL
+                    self.body_text = "mubai271828@gmail.com"
+                return self.body_text
+
+        p1 = _TapPhonePage(ctx1)
+        p1._auth_cookies_ref = self._auth_cookies()
+        p1._step_handler = lambda p, ev, _t: (
+            setattr(p, "url", "https://accounts.google.com/v3/signin/challenge/dp"),
+            setattr(p, "body_text", "15\n查看您的 Nubia 红魔10 Air\n在通知中点按是，然后点按 15"),
+        ) if ev == "goto" else None
+        ctrl1 = LoginInteractionController("mubai271828@gmail.com")
+        seen_msgs = []
+
+        def on_state(_kind):
+            snap = ctrl1.snapshot()
+            if snap["state"] == "need_device_prompt":
+                seen_msgs.append(snap["message"])
+                tapped_event.set()
+
+        ctrl1.add_listener(on_state)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx1, p1)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.01)):
+            r1 = login_google_account("mubai271828@gmail.com", "pw", profile_base_dir=tmp, controller=ctrl1)
+        self.assertTrue(r1.success)
+        self.assertTrue(any("【15】" in m and "Nubia 红魔10 Air" in m for m in seen_msgs))
+
+        # 2. Model number without prompt number must not extract model digits as prompt number
+        dev, num = _login_mod._extract_device_prompt_info("查看您的 V2454A\nGoogle 已向您的 V2454A 发送通知。点按通知中的是")
+        self.assertEqual(dev, "V2454A")
+        self.assertEqual(num, "")
+
+        # 3. User clicks "收不到通知，换其他方式" -> clicks "试试其他方式" -> switches to totp and succeeds
+        ctx2 = _FakeContext()
+
+        def h2(p: _FakePage, event: str, target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/dp"
+                p.body_text = "查看您的 V2454A\n点按通知中的是"
+                p.visible_buttons = {"试试其他方式": True}
+            elif event == "click" and "尝试其他方式" in target or ("试试其他方式" in target):
+                p.url = "https://accounts.google.com/v3/signin/challenge/totp"
+                p.visible_buttons = {}
+                p.visible_selectors = {"input#totpPin", "#totpNext button"}
+                p.body_text = "输入验证码"
+            elif event == "click" and "#totpNext" in target:
+                ctx2.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "zyyg825@gmail.com"
+
+        p2 = _FakePage(ctx2, step_handler=h2)
+        ctrl2 = LoginInteractionController("zyyg825@gmail.com")
+
+        def sim2():
+            switched = False
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                snap = ctrl2.snapshot()
+                if snap["state"] == "need_device_prompt" and not switched:
+                    switched = ctrl2.push_input("need_device_prompt", "device_prompt_action", "try_another_way")
+                elif snap["state"] == "need_totp":
+                    ctrl2.push_input("need_totp", "totp_code", "778899")
+                    return
+                time.sleep(0.01)
+
+        t2 = threading.Thread(target=sim2, daemon=True)
+        t2.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx2, p2)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            r2 = login_google_account("zyyg825@gmail.com", "pw", profile_base_dir=tmp, controller=ctrl2)
+        t2.join(timeout=2.0)
+        self.assertTrue(r2.success)
+
+    def test_web_endpoints_heartbeat_keystore_recovery_and_frontend_contract(self):
+        from tools.google_login.ops_stats import _ACTIVE_STATES
+
+        self.assertIn("need_totp", _ACTIVE_STATES)
+        self.assertIn("need_device_prompt", _ACTIVE_STATES)
+
+        ctrl = LoginInteractionController("ext@gmail.com", heartbeat_timeout_sec=45.0)
+        with ctrl._lock:
+            ctrl.last_poll_mono = time.monotonic() - 60.0
+        ctrl.state = "need_totp"
+        self.assertFalse(ctrl.is_heartbeat_stale())
+        ctrl.state = "need_device_prompt"
+        self.assertFalse(ctrl.is_heartbeat_stale())
+
+        gate = threading.Event()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "audit.db"
+            store = KeyStore(db_path)
+            store.create_keys(count=0, max_attempts=3, custom_keys=["GV-RECOV-1", "GV-API-NEW"])
+            store.acquire_for_task("GV-RECOV-1", "stale@gmail.com", "tid-stale")
+            store.append_event("tid-stale", "need_device_prompt", "等待手机确认")
+            self.assertEqual(store.recover_stale_tasks(), 1)
+            kinfo = store.inspect_key("GV-RECOV-1")
+            self.assertEqual(kinfo["status"], "unused")
+            self.assertEqual(kinfo["logs"][0]["status"], "failed")
+
+            def interactive_runner(
+                *, email, password, totp_secret, profile_base_dir, proxy, controller, headless=False, interaction_timeout_sec=300.0, max_task_duration_sec=300.0
+            ):
+                controller.set_state("need_totp", "请输入两步验证码")
+                kind1, val1 = controller.input_queue.get(timeout=3.0)
+                self.assertEqual((kind1, val1), ("totp_code", "246810"))
+                controller.set_state("need_device_prompt", "请点按数字【88】")
+                kind2, val2 = controller.input_queue.get(timeout=3.0)
+                self.assertEqual((kind2, val2), ("device_prompt_action", "try_another_way"))
+                gate.wait(timeout=3.0)
+                controller.set_state("success", "ok")
+                return GoogleLoginResult(True, "ok", str(profile_base_dir))
+
+            manager = LoginTaskManager(key_store=store, profile_base_dir=tmp, task_runner=interactive_runner)
+            client = TestClient(create_app(manager))
+            try:
+                home = client.get("/")
+                self.assertEqual(home.status_code, 200)
+                self.assertIn("view-device-prompt", home.text)
+                self.assertIn("/totp_code", home.text)
+                self.assertIn("/alt_method", home.text)
+
+                created = client.post(
+                    "/api/tasks",
+                    json={"access_key": "GV-API-NEW", "email": "newapi@gmail.com", "password": "pw"},
+                )
+                self.assertEqual(created.status_code, 200)
+                tid = created.json()["task_id"]
+
+                for _ in range(40):
+                    if client.get(f"/api/tasks/{tid}").json()["state"] == "need_totp":
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(client.post(f"/api/tasks/{tid}/totp_code", json={"code": ""}).status_code, 400)
+                self.assertEqual(client.post(f"/api/tasks/{tid}/alt_method").status_code, 409)
+                self.assertEqual(client.post(f"/api/tasks/{tid}/totp_code", json={"code": "246810"}).status_code, 200)
+
+                for _ in range(40):
+                    if client.get(f"/api/tasks/{tid}").json()["state"] == "need_device_prompt":
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(client.post(f"/api/tasks/{tid}/totp_code", json={"code": "111222"}).status_code, 409)
+                self.assertEqual(client.post(f"/api/tasks/{tid}/alt_method").status_code, 200)
+                gate.set()
+            finally:
+                gate.set()
+                manager._executor.shutdown(wait=True)
+
+
 if __name__ == "__main__":
     unittest.main()

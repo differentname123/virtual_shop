@@ -90,9 +90,7 @@ _SMS_CODE_SELECTORS = (
     'input[id*="idvPin" i]',
 )
 _DISMISS_INTERSTITIAL_HINTS = ("passkeyenrollment", "/interstitials", "gds.google.com/web/")
-_DISMISS_BODY_HINTS = (
-    "passkey",
-    "通行密钥",
+_SELFIE_BODY_HINTS = (
     "添加人脸视频",
     "面部短视频",
     "人脸视频",
@@ -100,6 +98,7 @@ _DISMISS_BODY_HINTS = (
     "selfie video",
     "short video of your face",
 )
+_DISMISS_BODY_HINTS = ("passkey", "通行密钥", *_SELFIE_BODY_HINTS)
 _SPEEDBUMP_URL_HINT = "speedbump"
 _INTERSTITIAL_HINTS = (*_DISMISS_INTERSTITIAL_HINTS, _SPEEDBUMP_URL_HINT)
 _CN_OPTION_RE = re.compile(r"(\+86|中国|China)", re.IGNORECASE)
@@ -1213,10 +1212,18 @@ def _classify_page(
         return "qr_verify", "当前账号触发手机扫码验证，系统暂不支持自动处理，请联系售后协助"
 
     # 3. 登录后引导/资料补全页（必须在邮箱/密码/手机选择器之前判定，防止 GDS 辅助邮箱框撞登录框）
-    if any(h in low_url for h in _DISMISS_INTERSTITIAL_HINTS) or (
-        host in ("accounts.google.com", "gds.google.com")
-        and "/challenge/" not in low_url
-        and any(h in low_body for h in _DISMISS_BODY_HINTS)
+    if (
+        any(h in low_url for h in _DISMISS_INTERSTITIAL_HINTS)
+        or (
+            host in ("accounts.google.com", "gds.google.com")
+            and "/challenge/" not in low_url
+            and any(h in low_body for h in _DISMISS_BODY_HINTS)
+        )
+        or (
+            host in ("accounts.google.com", "gds.google.com")
+            and "/challenge/selection" not in low_url
+            and any(h in low_body for h in _SELFIE_BODY_HINTS)
+        )
     ):
         return "interstitial_dismiss", None
 
@@ -2374,6 +2381,7 @@ def login_google_account(
             email_submits = 0
             pwd_submits = 0
             totp_submits = 0
+            used_initial_totp = False
             chooser_clicks = 0
             totp_selection_clicks = 0
             try_another_way_clicks = 0
@@ -2397,6 +2405,27 @@ def login_google_account(
                     _notify_controller(controller, "success", "验证已通过，现在您可以自行登录该账号了")
                     logger.info(f"[GoogleLogin] {local_msg} | email={clean_email} | dir={profile_dir}")
                     return GoogleLoginResult(True, local_msg, profile_dir)
+
+                if kind == "invalid_totp" and controller is not None:
+                    if _first_visible(page, ("input#totpPin", 'input[name="totpPin"]'), timeout_ms=400) is not None:
+                        resolved = _interact_totp_input(
+                            page,
+                            context,
+                            clean_email,
+                            controller,
+                            initial_prompt="两步验证码有误或已过期，请输入验证器当前最新的 6 位验证码",
+                            had_prior_error=True,
+                            timeout_sec=interaction_timeout_sec,
+                            task_deadline=task_deadline,
+                            timeout_msg=timeout_msg,
+                        )
+                        if resolved is None:
+                            pending_kind = ""
+                            continue
+                        r_tag, r_msg = resolved
+                        if r_tag == "task_timeout":
+                            return _finish_timeout()
+                        return _fail_with_shot(r_tag, r_msg)
 
                 if kind in ("account_disabled", "browser_rejected", "account_not_found", "wrong_password", "invalid_totp", "qr_verify"):
                     return _fail_with_shot(kind, str(payload), wait_render=(kind in ("account_disabled", "browser_rejected")))
@@ -2428,11 +2457,16 @@ def login_google_account(
                     btn = _visible_button(page, _DISMISS_RE)
                     if btn is None and "gds.google.com/web/" in cur_url:
                         btn = _visible_button(page, _GDS_CONFIRM_FALLBACK_RE)
-                    if btn is not None:
-                        _human_click(page, btn)
+                    if btn is not None and _safe_click(page, btn, desc="interstitial_dismiss"):
                         interstitial_clicks += 1
                         interstitial_url_clicks[url_key] = interstitial_url_clicks.get(url_key, 0) + 1
-                        _human_pause(650, 950, page=page)
+                        prev_raw_url = str(getattr(page, "url", "") or "")
+                        for _w in range(10):
+                            if str(getattr(page, "url", "") or "") != prev_raw_url:
+                                break
+                            if _classify_page(page, context, clean_email)[0] != "interstitial_dismiss":
+                                break
+                            _human_pause(220, 320, page=page)
                         continue
                     if pending_since is not None and (time.monotonic() - pending_since) >= 15.0:
                         logger.warning(f"[GoogleLogin] confirm_timeout | url={page.url}")
@@ -2448,11 +2482,16 @@ def login_google_account(
                         return _fail_with_shot("confirm_timeout", "验证结果确认超时，请重试")
                     _notify_controller(controller, "running", "正在确认验证结果...")
                     btn = _visible_button(page, _SPEEDBUMP_RE) or _visible_button(page, _DISMISS_RE)
-                    if btn is not None:
-                        _human_click(page, btn)
+                    if btn is not None and _safe_click(page, btn, desc="interstitial_speedbump"):
                         interstitial_clicks += 1
                         interstitial_url_clicks[url_key] = interstitial_url_clicks.get(url_key, 0) + 1
-                        _human_pause(650, 950, page=page)
+                        prev_raw_url = str(getattr(page, "url", "") or "")
+                        for _w in range(10):
+                            if str(getattr(page, "url", "") or "") != prev_raw_url:
+                                break
+                            if _classify_page(page, context, clean_email)[0] != "interstitial_speedbump":
+                                break
+                            _human_pause(220, 320, page=page)
                         continue
                     if pending_since is not None and (time.monotonic() - pending_since) >= 15.0:
                         logger.warning(f"[GoogleLogin] confirm_timeout | url={page.url}")
@@ -2467,7 +2506,7 @@ def login_google_account(
                     _notify_controller(controller, "running", "正在打开登录页面...")
                     signin_link = _first_visible(page, ('a[href*="accounts.google.com/ServiceLogin"]',), timeout_ms=800)
                     if signin_link is not None:
-                        _human_click(page, signin_link)
+                        _safe_click(page, signin_link, desc="intro_signin")
                     else:
                         nav_ms = int(max(1.0, _remaining_budget(task_deadline, 60.0)) * 1000)
                         page.goto(GOOGLE_LOGIN_URL, wait_until="domcontentloaded", timeout=nav_ms)
@@ -2482,21 +2521,38 @@ def login_google_account(
                     _notify_controller(controller, "running", "正在提交账号...")
                     items = page.locator("[data-identifier]")
                     clicked = False
+                    target_canon = _canonical_email(clean_email)
                     for idx in range(min(items.count(), 10)):
                         item = items.nth(idx)
                         ident = str(item.get_attribute("data-identifier") or "").strip()
-                        if ident.lower() == clean_email.lower() and item.is_visible(timeout=300):
-                            _human_click(page, item)
-                            clicked = True
-                            break
+                        if _canonical_email(ident) == target_canon and item.is_visible(timeout=300):
+                            clicked = _safe_click(page, item, desc="account_chooser_item")
+                            if clicked:
+                                break
                     if not clicked:
                         other = _visible_button(
                             page, re.compile(r"(使用其他账号|使用另一个账号|use another account)", re.IGNORECASE)
                         )
                         if other is not None:
-                            _human_click(page, other)
+                            clicked = _safe_click(page, other, desc="use_another_account")
                     chooser_clicks += 1
-                    _human_pause(450, 750, page=page)
+                    if clicked:
+                        new_kind, _np, _err = _wait_state_change(
+                            page,
+                            context,
+                            clean_email,
+                            "account_chooser",
+                            timeout_sec=12.0,
+                            controller=controller,
+                            task_deadline=task_deadline,
+                        )
+                        if new_kind == "task_timeout":
+                            return _finish_timeout()
+                        if new_kind == "cancelled":
+                            return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
+                        pending_kind = ""
+                    else:
+                        _human_pause(350, 600, page=page)
                     continue
 
                 if kind == "email_input":
@@ -2564,27 +2620,82 @@ def login_google_account(
                     if new_kind == "wrong_password":
                         return _fail_with_shot("wrong_password", str(new_payload))
                     if new_kind == "password_input" and err_txt:
-                        if any(h in _normalize_text(err_txt) for h in ("wrong password", "incorrect password", "密码错误", "密码有误")):
+                        norm_err = _normalize_text(err_txt)
+                        if any(h in norm_err for h in _WRONG_PASSWORD_HINTS):
+                            if "发生了更改" in norm_err or "was changed" in norm_err:
+                                return _fail_with_shot("wrong_password", err_txt)
                             return _fail_with_shot("wrong_password", "账号密码错误，请核对后重试")
                         return _fail_with_shot("password_timeout", err_txt)
                     pending_kind = ""
                     continue
 
                 if kind == "totp_selection":
-                    if not str(totp_secret or "").strip():
+                    if not str(totp_secret or "").strip() and controller is None:
                         return _fail_with_shot("missing_totp", "该账号需要两步验证，请填写 2FA 密钥或 6 位验证码后重试")
                     if totp_selection_clicks >= 3:
                         return _fail_with_shot("confirm_timeout", "验证结果确认超时，请重试")
-                    _notify_controller(controller, "running", "正在校验两步验证码...")
-                    _human_click(page, payload)
+                    _notify_controller(controller, "running", "正在进入两步验证...")
+                    clicked_tile = _safe_click(page, payload, desc="totp_selection")
                     totp_selection_clicks += 1
-                    _human_pause(450, 750, page=page)
+                    if clicked_tile:
+                        new_kind, _np, _err = _wait_state_change(
+                            page,
+                            context,
+                            clean_email,
+                            "totp_selection",
+                            timeout_sec=10.0,
+                            controller=controller,
+                            task_deadline=task_deadline,
+                        )
+                        if new_kind == "task_timeout":
+                            return _finish_timeout()
+                        if new_kind == "cancelled":
+                            return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
+                    else:
+                        _human_pause(350, 600, page=page)
                     pending_kind = ""
                     continue
 
                 if kind == "totp_input":
                     if not str(totp_secret or "").strip():
-                        return _fail_with_shot("missing_totp", "该账号需要两步验证，请填写 2FA 密钥或 6 位验证码后重试")
+                        if controller is None:
+                            return _fail_with_shot("missing_totp", "该账号需要两步验证，请填写 2FA 密钥或 6 位验证码后重试")
+                        resolved = _interact_totp_input(
+                            page,
+                            context,
+                            clean_email,
+                            controller,
+                            timeout_sec=interaction_timeout_sec,
+                            task_deadline=task_deadline,
+                            timeout_msg=timeout_msg,
+                        )
+                        if resolved is None:
+                            pending_kind = ""
+                            continue
+                        r_tag, r_msg = resolved
+                        if r_tag == "task_timeout":
+                            return _finish_timeout()
+                        return _fail_with_shot(r_tag, r_msg)
+
+                    if controller is not None and used_initial_totp:
+                        resolved = _interact_totp_input(
+                            page,
+                            context,
+                            clean_email,
+                            controller,
+                            had_prior_error=True,
+                            timeout_sec=interaction_timeout_sec,
+                            task_deadline=task_deadline,
+                            timeout_msg=timeout_msg,
+                        )
+                        if resolved is None:
+                            pending_kind = ""
+                            continue
+                        r_tag, r_msg = resolved
+                        if r_tag == "task_timeout":
+                            return _finish_timeout()
+                        return _fail_with_shot(r_tag, r_msg)
+
                     is_direct_totp = bool(extract_direct_totp_code(totp_secret))
                     if totp_submits >= (1 if is_direct_totp else 2):
                         err_hint = (
@@ -2596,6 +2707,25 @@ def login_google_account(
                     try:
                         code, is_direct_totp = resolve_totp_code(totp_secret)
                     except ValueError as exc:
+                        if controller is not None:
+                            used_initial_totp = True
+                            resolved = _interact_totp_input(
+                                page,
+                                context,
+                                clean_email,
+                                controller,
+                                initial_prompt="填写的 2FA 密钥格式有误，请直接输入验证器当前 6 位数字（或正确密钥）",
+                                timeout_sec=interaction_timeout_sec,
+                                task_deadline=task_deadline,
+                                timeout_msg=timeout_msg,
+                            )
+                            if resolved is None:
+                                pending_kind = ""
+                                continue
+                            r_tag, r_msg = resolved
+                            if r_tag == "task_timeout":
+                                return _finish_timeout()
+                            return _fail_with_shot(r_tag, r_msg)
                         return _fail_with_shot("invalid_totp_secret", str(exc))
                     _notify_controller(controller, "running", "正在校验两步验证码...")
                     if is_direct_totp:
@@ -2607,6 +2737,7 @@ def login_google_account(
                     _human_pause(200, 380, page=page)
                     _submit_with_next(page, ("#totpNext button", "#totpNext"), payload)
                     totp_submits += 1
+                    used_initial_totp = True
                     new_kind, new_payload, err_txt = _wait_state_change(
                         page,
                         context,
@@ -2621,14 +2752,33 @@ def login_google_account(
                         return _finish_timeout()
                     if new_kind == "cancelled":
                         return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
-                    if new_kind == "invalid_totp":
-                        return _fail_with_shot(
-                            "invalid_totp",
-                            "6 位两步验证码有误或已过期，请获取最新 6 位验证码后重试"
-                            if is_direct_totp
-                            else str(new_payload),
-                        )
-                    if new_kind == "totp_input" and err_txt:
+                    if new_kind == "invalid_totp" or (new_kind == "totp_input" and err_txt):
+                        if controller is not None:
+                            resolved = _interact_totp_input(
+                                page,
+                                context,
+                                clean_email,
+                                controller,
+                                initial_prompt="之前填写的两步验证码已过期或有误，请输入验证器当前最新的 6 位验证码",
+                                had_prior_error=True,
+                                timeout_sec=interaction_timeout_sec,
+                                task_deadline=task_deadline,
+                                timeout_msg=timeout_msg,
+                            )
+                            if resolved is None:
+                                pending_kind = ""
+                                continue
+                            r_tag, r_msg = resolved
+                            if r_tag == "task_timeout":
+                                return _finish_timeout()
+                            return _fail_with_shot(r_tag, r_msg)
+                        if new_kind == "invalid_totp":
+                            return _fail_with_shot(
+                                "invalid_totp",
+                                "6 位两步验证码有误或已过期，请获取最新 6 位验证码后重试"
+                                if is_direct_totp
+                                else str(new_payload),
+                            )
                         return _fail_with_shot(
                             "invalid_totp",
                             "6 位两步验证码有误或已过期，请获取最新 6 位验证码后重试"
@@ -2750,13 +2900,88 @@ def login_google_account(
                         return _finish_timeout()
                     return _fail_with_shot(r_tag, r_msg)
 
+                if kind == "device_prompt":
+                    if str(totp_secret or "").strip() and try_another_way_clicks < 1:
+                        try_another_way_clicks += 1
+                        new_kind, _np, _err = _click_try_another_way(
+                            page,
+                            context,
+                            clean_email,
+                            "device_prompt",
+                            controller=controller,
+                            task_deadline=task_deadline,
+                        )
+                        if new_kind == "task_timeout":
+                            return _finish_timeout()
+                        if new_kind == "cancelled":
+                            return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
+                        if new_kind not in ("device_prompt", "not_found", "click_failed", "loading", "phone_unknown"):
+                            pending_kind = ""
+                            continue
+                    if controller is None:
+                        if keep_open_on_captcha:
+                            shot = _save_screenshot(page, clean_email, "device_prompt")
+                            done_event.set()
+                            notice = "已保留截图，浏览器窗口保持打开供你查看/处理；关闭浏览器窗口后程序自动结束。"
+                            logger.info(f"[GoogleLogin] {notice}")
+                            print(notice)
+                            if _wait_until_browser_closed(context, page, clean_email):
+                                return GoogleLoginResult(True, "人工处理后已登录成功，会话已保存到指定目录", profile_dir)
+                            return GoogleLoginResult(False, "需要在手机端确认登录", profile_dir, shot, error_tag="device_prompt")
+                        if pending_since is not None and (time.monotonic() - pending_since) >= 4.0:
+                            return _fail_with_shot("unsupported_challenge", "当前账号触发暂不支持的验证方式，请查看下方截图或联系售后协助")
+                        _human_pause(220, 350, page=page)
+                        continue
+                    resolved = _interact_device_prompt(
+                        page,
+                        context,
+                        clean_email,
+                        controller,
+                        timeout_sec=min(float(interaction_timeout_sec or 120.0), 120.0),
+                        task_deadline=task_deadline,
+                        timeout_msg=timeout_msg,
+                    )
+                    if resolved is None:
+                        pending_kind = ""
+                        continue
+                    r_tag, r_msg = resolved
+                    if r_tag == "task_timeout":
+                        return _finish_timeout()
+                    if r_tag == "switch_method":
+                        new_kind, _np, _err = _click_try_another_way(
+                            page,
+                            context,
+                            clean_email,
+                            "device_prompt",
+                            controller=controller,
+                            task_deadline=task_deadline,
+                        )
+                        if new_kind == "task_timeout":
+                            return _finish_timeout()
+                        if new_kind == "cancelled":
+                            return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
+                        if new_kind not in ("device_prompt", "not_found", "click_failed", "loading", "phone_unknown"):
+                            pending_kind = ""
+                            continue
+                        return _fail_with_shot("unsupported_challenge", "当前账号未提供可用的其他验证方式，请查看下方截图或联系售后协助")
+                    return _fail_with_shot(r_tag, r_msg)
+
                 if kind == "other_challenge":
                     if str(totp_secret or "").strip() and try_another_way_clicks < 1:
-                        try_btn = _visible_button(page, _TRY_ANOTHER_WAY_RE)
-                        if try_btn is not None:
-                            _human_click(page, try_btn)
-                            try_another_way_clicks += 1
-                            _human_pause(450, 750, page=page)
+                        try_another_way_clicks += 1
+                        new_kind, _np, _err = _click_try_another_way(
+                            page,
+                            context,
+                            clean_email,
+                            "other_challenge",
+                            controller=controller,
+                            task_deadline=task_deadline,
+                        )
+                        if new_kind == "task_timeout":
+                            return _finish_timeout()
+                        if new_kind == "cancelled":
+                            return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
+                        if new_kind not in ("other_challenge", "not_found", "click_failed", "loading", "phone_unknown"):
                             pending_kind = ""
                             continue
                     if pending_since is not None and (time.monotonic() - pending_since) >= 4.0:

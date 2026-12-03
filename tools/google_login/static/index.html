@@ -352,6 +352,28 @@
       background: #fee2e2;
       color: #b91c1c;
     }
+    .prompt-number-box {
+      margin-top: 12px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: #ffffff;
+      border: 1px solid #bfdbfe;
+      text-align: center;
+    }
+    .prompt-number-label {
+      font-size: 12.5px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .prompt-number-val {
+      margin-top: 4px;
+      font-size: 38px;
+      line-height: 1.1;
+      font-weight: 800;
+      color: var(--primary);
+      letter-spacing: 0.04em;
+      font-variant-numeric: tabular-nums;
+    }
     .captcha-action-bar {
       margin-top: 10px;
       padding: 9px 13px;
@@ -611,7 +633,7 @@
         </div>
         <div class="field">
           <label for="totp"><span>2FA 密钥 / 6位验证码</span><span class="opt">选填</span></label>
-          <input id="totp" type="text" autocomplete="off" spellcheck="false" placeholder="已开启两步验证可填 2FA 密钥，或直接填 6 位数字" />
+          <input id="totp" type="text" autocomplete="off" spellcheck="false" placeholder="有 2FA 密钥可提前填；只有 6 位动态码建议留空，验证时会弹窗让您填最新码" />
         </div>
         <div style="margin-top:4px;">
           <button id="submit-btn" type="submit" class="btn btn-primary">开始验证</button>
@@ -684,7 +706,7 @@
           </div>
         </div>
 
-        <!-- 白名单 3：短信验证码（不展示后台画面） -->
+        <!-- 白名单 3：短信验证码 / 2FA 实时验证码（不展示后台画面） -->
         <div id="view-sms" class="status-box status-box-action hidden">
           <div class="action-head">
             <span class="action-badge"><span class="pulse-dot"></span>需要验证码</span>
@@ -699,6 +721,25 @@
           <div id="sms-error" class="form-error"></div>
           <div class="actions actions-left">
             <button id="cancel-sms-btn" type="button" class="btn btn-secondary">取消</button>
+          </div>
+        </div>
+
+        <!-- 白名单 4：手机端点击 Google 通知确认（不展示后台画面） -->
+        <div id="view-device-prompt" class="status-box status-box-action hidden">
+          <div class="action-head">
+            <span class="action-badge"><span class="pulse-dot"></span>需要手机确认</span>
+            <span id="device-prompt-countdown" class="countdown-badge hidden"></span>
+          </div>
+          <div class="status-title">请在手机上确认登录</div>
+          <div id="device-prompt-number" class="prompt-number-box hidden">
+            <div class="prompt-number-label">请在通知中点击匹配数字</div>
+            <div id="device-prompt-number-val" class="prompt-number-val"></div>
+          </div>
+          <div id="device-prompt-msg" class="action-prompt">请打开已登录手机收到的 Google 通知并点按「是」</div>
+          <div id="device-prompt-error" class="form-error"></div>
+          <div class="actions actions-left">
+            <button id="alt-method-btn" type="button" class="btn btn-primary btn-inline">收不到通知，换其他方式</button>
+            <button id="cancel-prompt-btn" type="button" class="btn btn-secondary">取消</button>
           </div>
         </div>
 
@@ -744,6 +785,7 @@
       captcha: document.getElementById("view-captcha"),
       phone: document.getElementById("view-phone"),
       sms: document.getElementById("view-sms"),
+      devicePrompt: document.getElementById("view-device-prompt"),
       success: document.getElementById("view-success"),
       failed: document.getElementById("view-failed"),
     };
@@ -759,6 +801,10 @@
     const smsInput = document.getElementById("sms-input");
     const smsError = document.getElementById("sms-error");
     const smsSubmitBtn = document.getElementById("sms-submit-btn");
+    const devicePromptNumberBox = document.getElementById("device-prompt-number");
+    const devicePromptNumberVal = document.getElementById("device-prompt-number-val");
+    const devicePromptError = document.getElementById("device-prompt-error");
+    const altMethodBtn = document.getElementById("alt-method-btn");
     const failedShot = document.getElementById("failed-shot");
     const defaultTitle = "Google 账号验证";
     const DEFAULT_CAPTCHA_TIP = "提示：点击上方对应位置即可，如出现新图片请继续点击。";
@@ -809,7 +855,7 @@
     }
 
     function syncCountdown(elId, prefix, remainingSec) {
-      ["running-countdown", "captcha-countdown", "phone-countdown", "sms-countdown"].forEach((id) => {
+      ["running-countdown", "captcha-countdown", "phone-countdown", "sms-countdown", "device-prompt-countdown"].forEach((id) => {
         if (id !== elId) {
           const other = document.getElementById(id);
           if (other) other.classList.add("hidden");
@@ -870,7 +916,8 @@
     function nextPollDelay(state) {
       const inBurst = Date.now() < burstUntilMs;
       if (state === "need_captcha") return inBurst ? 250 : 700;
-      if (state === "need_phone" || state === "need_sms_code") return 2000;
+      if (state === "need_phone" || state === "need_sms_code" || state === "need_totp") return 2000;
+      if (state === "need_device_prompt") return 1200;
       if (state === "queued") return 1200;
       return inBurst ? 350 : 800;
     }
@@ -970,8 +1017,12 @@
       smsInput.value = "";
       phoneSubmitBtn.disabled = false;
       smsSubmitBtn.disabled = false;
+      altMethodBtn.disabled = false;
       phoneError.style.display = "none";
       smsError.style.display = "none";
+      devicePromptError.style.display = "none";
+      devicePromptNumberBox.classList.add("hidden");
+      devicePromptNumberVal.textContent = "";
       taskPanel.classList.add("hidden");
       verifyForm.classList.remove("hidden");
       submitBtn.disabled = false;
@@ -1012,7 +1063,7 @@
       const enteredNewState = st !== lastState;
       lastState = st;
 
-      if (st === "need_captcha" || st === "need_phone" || st === "need_sms_code") {
+      if (st === "need_captcha" || st === "need_phone" || st === "need_sms_code" || st === "need_totp" || st === "need_device_prompt") {
         document.title = `【请操作】${defaultTitle}`;
       } else {
         document.title = defaultTitle;
@@ -1076,6 +1127,36 @@
         syncCountdown("sms-countdown", "请在", data.remaining_sec);
         showOnlyView("sms");
         if (enteredNewState) smsInput.focus();
+      } else if (st === "need_totp") {
+        stopFramePolling();
+        const tMsg = data.message || "请输入验证器当前显示的 6 位验证码（或 2FA 密钥）";
+        const smsTitleEl = document.getElementById("sms-title");
+        if (smsTitleEl) smsTitleEl.textContent = "请输入两步验证码 (2FA)";
+        smsInput.placeholder = "请输入验证器当前 6 位数字（或 2FA 密钥）";
+        const smsMsgEl = document.getElementById("sms-msg");
+        smsMsgEl.textContent = tMsg;
+        const isTotpWarn = /过期|错误|有误|不正确|格式|失败|重新输入/.test(tMsg);
+        smsMsgEl.className = isTotpWarn ? "action-prompt status-msg-warn" : "action-prompt";
+        smsError.style.display = "none";
+        syncCountdown("sms-countdown", "请在", data.remaining_sec);
+        showOnlyView("sms");
+        if (enteredNewState) smsInput.focus();
+      } else if (st === "need_device_prompt") {
+        stopFramePolling();
+        const pMsg = data.message || "请打开已登录手机收到的 Google 通知并点按「是」";
+        document.getElementById("device-prompt-msg").textContent = pMsg;
+        const numMatch = pMsg.match(/【(\d{1,3})】/);
+        if (numMatch && numMatch[1]) {
+          devicePromptNumberVal.textContent = numMatch[1];
+          devicePromptNumberBox.classList.remove("hidden");
+        } else {
+          devicePromptNumberVal.textContent = "";
+          devicePromptNumberBox.classList.add("hidden");
+        }
+        devicePromptError.style.display = "none";
+        altMethodBtn.disabled = false;
+        syncCountdown("device-prompt-countdown", "请在", data.remaining_sec);
+        showOnlyView("devicePrompt");
       } else if (st === "success") {
         clearTimers();
         closeWebSocket();
@@ -1341,9 +1422,13 @@
       if (!currentTaskId || smsSubmitBtn.disabled) return;
       smsError.style.display = "none";
       const code = smsInput.value.trim();
+      const isTotpStage = (lastState === "need_totp");
+      const endpoint = isTotpStage
+        ? `/api/tasks/${currentTaskId}/totp_code`
+        : `/api/tasks/${currentTaskId}/sms_code`;
       smsSubmitBtn.disabled = true;
       try {
-        const resp = await fetch(`/api/tasks/${currentTaskId}/sms_code`, {
+        const resp = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ code }),
@@ -1356,13 +1441,38 @@
         }
         smsInput.value = "";
         burstUntilMs = Date.now() + 4000;
-        showImmediateRunning("正在验证 · 请勿离开", "已提交短信验证码，正在校验...");
+        showImmediateRunning("正在验证 · 请勿离开", isTotpStage ? "已提交两步验证码，正在校验..." : "已提交短信验证码，正在校验...");
         if (!wsOpen) scheduleNextPoll(200);
       } catch (_err) {
         smsError.textContent = "网络提交异常，请重试";
         smsError.style.display = "block";
       } finally {
         smsSubmitBtn.disabled = false;
+      }
+    });
+
+    altMethodBtn.addEventListener("click", async () => {
+      if (!currentTaskId || altMethodBtn.disabled) return;
+      devicePromptError.style.display = "none";
+      altMethodBtn.disabled = true;
+      try {
+        const resp = await fetch(`/api/tasks/${currentTaskId}/alt_method`, {
+          method: "POST",
+        });
+        if (!resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          devicePromptError.textContent = data.detail || "切换验证方式失败";
+          devicePromptError.style.display = "block";
+          return;
+        }
+        burstUntilMs = Date.now() + 4000;
+        showImmediateRunning("正在验证 · 请勿离开", "正在尝试切换其他验证方式...");
+        if (!wsOpen) scheduleNextPoll(200);
+      } catch (_err) {
+        devicePromptError.textContent = "网络请求异常，请重试";
+        devicePromptError.style.display = "block";
+      } finally {
+        altMethodBtn.disabled = false;
       }
     });
 
@@ -1380,6 +1490,7 @@
     document.getElementById("cancel-captcha-btn").addEventListener("click", cancelCurrentTask);
     document.getElementById("cancel-phone-btn").addEventListener("click", cancelCurrentTask);
     document.getElementById("cancel-sms-btn").addEventListener("click", cancelCurrentTask);
+    document.getElementById("cancel-prompt-btn").addEventListener("click", cancelCurrentTask);
     document.getElementById("reset-ok-btn").addEventListener("click", resetToForm);
     document.getElementById("reset-err-btn").addEventListener("click", resetToForm);
 

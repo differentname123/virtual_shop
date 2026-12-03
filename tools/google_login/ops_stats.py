@@ -23,12 +23,12 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from core.paths import DEFAULT_LOG_DIR
 from tools.google_login.key_store import DEFAULT_KEY_DB_PATH, TZ_CN
-from tools.google_login.login import SCREENSHOT_DIR
+from tools.google_login.login import ACTIVE_TASK_STATES as _ACTIVE_STATES, SCREENSHOT_DIR
 
 DEFAULT_AUDIT_LOG_PATH = DEFAULT_LOG_DIR / "google_login_audit.log"
 
 _FAILURE_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
-    ("账号密码错误", ("密码错误", "wrong_password", "wrong password")),
+    ("账号密码错误", ("密码错误", "wrong_password", "wrong password", "发生了更改")),
     ("账号自身停用/封禁", ("停用", "封禁", "disabled", "suspended")),
     ("超过 5 分钟总时限", ("总时限", "超过 5 分钟", "task_timeout")),
     ("用户主动取消/页面断开", ("取消", "页面已关闭", "失联")),
@@ -40,7 +40,6 @@ _FAILURE_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("账号风控或无法登录", ("无法验证", "风控", "受阻", "不支持")),
 )
 
-_ACTIVE_STATES = frozenset({"queued", "running", "need_captcha", "need_phone", "need_sms_code"})
 _KEY_STATUS_LABELS: Tuple[Tuple[str, str], ...] = (
     ("unused", "未使用"),
     ("in_progress", "验证中"),

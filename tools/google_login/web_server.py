@@ -127,6 +127,10 @@ class SmsCodeRequest(BaseModel):
     code: str
 
 
+class TotpCodeRequest(BaseModel):
+    code: str
+
+
 class LoginTaskManager:
     """管理核验任务队列、并发槽位、心跳回收与密钥全链路留痕。"""
 
@@ -676,6 +680,23 @@ def create_app(task_manager: Optional[LoginTaskManager] = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="当前阶段不需要提交短信验证码")
         return {"ok": True}
 
+    @fastapi_app.post("/api/tasks/{task_id}/totp_code")
+    def post_task_totp_code(task_id: str, req: TotpCodeRequest) -> Dict[str, bool]:
+        ctrl = _get_manager().get_controller(task_id)
+        code = str(req.code or "").strip()
+        if not code:
+            raise HTTPException(status_code=400, detail="两步验证码不能为空")
+        if not ctrl.push_input("need_totp", "totp_code", code):
+            raise HTTPException(status_code=409, detail="当前阶段不需要提交两步验证码")
+        return {"ok": True}
+
+    @fastapi_app.post("/api/tasks/{task_id}/alt_method")
+    def post_task_alt_method(task_id: str) -> Dict[str, bool]:
+        ctrl = _get_manager().get_controller(task_id)
+        if not ctrl.push_input("need_device_prompt", "device_prompt_action", "try_another_way"):
+            raise HTTPException(status_code=409, detail="当前阶段不支持切换其他方式")
+        return {"ok": True}
+
     @fastapi_app.post("/api/tasks/{task_id}/cancel")
     def post_task_cancel(task_id: str) -> Dict[str, bool]:
         ctrl = _get_manager().get_controller(task_id)
@@ -777,6 +798,11 @@ def create_app(task_manager: Optional[LoginTaskManager] = None) -> FastAPI:
                     wait_timeout = WS_STATE_SYNC_INTERVAL_SEC
                     if snap.get("state") == "need_captcha":
                         frame_bytes, frame_seq, frame_fmt = ctrl.get_live_frame_with_meta()
+                        if frame_bytes and frame_seq < flow["last_sent_seq"]:
+                            flow["last_sent_seq"] = 0
+                            flow["acked_seq"] = 0
+                            flow["in_flight_seq"] = 0
+                            flow["in_flight_since"] = 0.0
                         if frame_bytes and frame_seq > flow["last_sent_seq"]:
                             ack_elapsed = now - flow["in_flight_since"]
                             ack_ready = (
@@ -804,6 +830,9 @@ def create_app(task_manager: Optional[LoginTaskManager] = None) -> FastAPI:
                                 if not ack_ready:
                                     pending_wait = min(pending_wait, max(0.02, WS_FRAME_ACK_TIMEOUT_SEC - ack_elapsed))
                                 wait_timeout = pending_wait
+                    else:
+                        flow["in_flight_seq"] = 0
+                        flow["in_flight_since"] = 0.0
 
                     if snap.get("state") in ("success", "failed"):
                         try:

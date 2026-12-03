@@ -159,7 +159,7 @@ class KeyStore:
                         recovered += 1
 
                     stale_logs = conn.execute(
-                        "SELECT task_id, events_json FROM verify_logs WHERE status IN ('queued', 'running', 'need_captcha', 'need_phone', 'need_sms_code')"
+                        "SELECT task_id, events_json FROM verify_logs WHERE status IN ('queued', 'running', 'need_captcha', 'need_phone', 'need_sms_code', 'need_totp', 'need_device_prompt')"
                     ).fetchall()
                     for row in stale_logs:
                         events = self._load_events(row["events_json"])
