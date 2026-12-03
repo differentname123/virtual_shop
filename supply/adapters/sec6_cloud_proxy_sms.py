@@ -1259,13 +1259,15 @@ def register_section6(registry: AdapterRegistry) -> None:
         )
 
     # 美国物理 SIM 非 VoIP 及欧洲/全球低价接码平台（已接公开报价/API 解析）
+    from supply.adapters.recovered_sources import EsimDbAdapter, MobiMatterAdapter
+
     registry.register(OnlineSimAdapter())
     registry.register(LinodeAdapter())
+    registry.register(MobiMatterAdapter())
+    registry.register(EsimDbAdapter())
     for sid, name, url, cur, cat, mode, notes in [
         ("digitalocean", "DigitalOcean (digitalocean.com)", "https://www.digitalocean.com/pricing/droplets", "USD", "vps_cloud", "cps_affiliate", "全球开发者主流 VPS 云（$200/$25 CPS 与官方定价参考）。"),
         ("hetzner", "Hetzner Cloud (hetzner.com)", "https://www.hetzner.com/cloud", "EUR", "vps_cloud", "cps_affiliate", "欧洲极高性价比 VPS 与独立服务器官方价格目录。"),
-        ("mobimatter", "MobiMatter eSIM (mobimatter.com)", "https://mobimatter.com", "USD", "esim_travel", "resale_manual", "全球超低价 eSIM 卡聚合成交市场（含香港/美日欧大流量卡）。"),
-        ("esimdb", "eSIMDB (esimdb.com)", "https://esimdb.com", "USD", "esim_travel", "radar_reference", "全球上千家 eSIM 套餐实时比价聚合雷达。"),
     ]:
         registry.register(
             PricingPageAdapter(

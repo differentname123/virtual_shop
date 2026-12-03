@@ -324,3 +324,22 @@
      - `gpuprice`（`https://gpuprice.cn`，`/prices.json` + 105 个 GPU 详情页 `<details class="offer">` 共 `1,613` 条，注意非最低价行价格跨在无 `cost` 类名的 `<span class>` 内）；
      - `esims_io`（`https://esims.io`，31 个热门目的地/大洲 Next.js `__NEXT_DATA__` `initialFilteredProducts.products` 聚合 `464` 条跨供应商 eSIM 报价）。
    - **HTML 解析踩坑记录**：运行环境无 `lxml`，全页传给 stdlib `html.parser` 会被部分无值属性标签（如 `<span class>`）提前截断 `<tr>` 解析；针对 SSR 大表必须先按正则分段提取 `<tr...>...</tr>` / `<details...>... </details>` 再逐块交给 `parse_html_soup`。
+6. **2026-12-04 全量实跑终审收口（`266 -> 73` 启用 / `193` 屏蔽）**：
+   - 基于全开 `266` 源实跑快照与“**三层模糊语义等价查重 + 100% 确定才过滤 + 剔除无竞争力单一品牌官网原价页 + 排除 AI API 中转站/Token 推理赛道**”准则，将 [`settings.py`](../settings.py) 最终收口为 **`73` 个启用源**，并彻底清空 `supply_offers`/`supply_sources`/`supply_runs`/`supply_events` 历史快照与 `logs/supply_sync.log`/`logs/supply_runs.jsonl` 准备全新重跑：
+     - **非商品 / 假价格噪音 / 开发者按次接口 / 博客 / 残片（`31` 个）**：`affiliate_watch`、`digistore24`、`epidemic`、`mbd`、`qianxiquan`、`juhe`/`jisuapi`、`naifei` 等；
+     - **国内餐饮红海 / 淘客外卖拉新 / 知识课程 / 云手机远控 / 需登传统数卡池（`38` 个）**：`kaquanjishi`、`kaquanwang`、`alimama`/`jd_union`/`pdd_jinbao`/`jutuike`/`yzcps`、`bfsup`/`lcsup`/`wanmahui` 等；
+     - **纯欧美区游戏店与游戏打赏（`12` 个）**：`allkeyshop`、`cheapshark`、`eshop_prices`、`gog`、`steam_specials`、`instant_gaming`、`humble`、`gmg`、`fanatical`、`isthereanydeal`、`eldorado`、`z2u`；
+     - **纯企业 KYB/VAT 硬墙 + 证书损坏/5xx 死站 + 无公开目录联盟后台（`23` 个）**：`codeswholesale`/`ezpin`/`reloadly`/`fulu`、`feedov`/`ofcard`/`laohugua`、`awin`/`cj`/`clickbank`/`impact` 等；
+     - **实测 85%~100% 几乎完全是别人已有站的重复（`23` 个）**：`aibijia`（92.2% 重合）、`shadeform`（95.1% GPU 被 `gpuprice` 覆盖）、`tehuio`/`ai_iq6`/`ai302`/`aixuvo`/`aisou_pro`/`catcard`/`salad`/`runpod`/`vast_ai`/`dalooai`/`onlyai`/`zhanghao66`/`xxxyan`/`airalo`/`cccrad`/`aliyun_bailian`，及聚合池已收录其报价的 `ldxp`/`ccdawang`/`burstpro`/`closeai`/`tencent_cloud`；
+     - **无竞争力单一品牌官网透明原价页 & 国内透明正版零售（`57` 个）**：`webflow`/`envato`/`suno`/`runwayml`/`elevenlabs`/`vultr`/`linode`/`digitalocean`/`hetzner`/`aliyun`/`baidu_cloud`/`lizhi`/`mairuan`/`adobe`/`canva`/`apsgo` 等；
+     - **用户明确排除的 AI API 中转站与按 Token 计价模型推理接口（`9` 个）**：`tokenprice`、`openrouter`、`happyapi`、`aihubmix`、`api2d`、`dmxapi`、`deepinfra`、`together_ai`、`siliconflow`（注：`aiapiprice` 主体为 AI 订阅与卡网比价故保留，其附带 `ai_api` 条目在工作台按分类筛除即可）。
+7. **2026-12-04 免盾零出数核心源专用协议恢复（[`recovered_sources.py`](adapters/recovered_sources.py)，`73` 启用源有效出数 `43 -> 51`，总在库 `+839` 至 `37,655` 条）**：
+   - 在严守合法合规、绝不绕过任何 Cloudflare 403 / WAF / 人机验证（保留 `16` 个遇盾源等待官方 API Key）的前提下，针对 HTTP 200 可达的高价值零出数源编写了 `8` 个专用适配器（批次 `d07441f04af7` 全部实盘入库）：
+     - `geopriced`（`ok`，**`208`** 条）：抓取 `/cheapest/<slug>` 页面反转义 Next.js RSC JSON 节点（`countryCode` / `localPrice` / `priceUsd` / `savingsPercentVsUs`），按低价区取前 8 个国家比价基准；
+     - `funpay`（`partial`，**`212`** 条）：从 `/en/` 发现 AI/SaaS/流媒体/礼品卡高价值类目页并分块解析 `<a class="tc-item">` + `tc-price[data-s]` 实时挂单；
+     - `mobimatter`（`ok`，**`171`** 条）：抓取 `12` 个热门国家/地区 SSR `/travel-esim/<slug>` 卡片并限定卡片尾窗 1400 字符找价，防止 CTA 锚点跨卡片吞并；
+     - `g2g`（`partial`，**`105`** 条）：实证确认直连免密公开接口 `GET https://sls.g2g.com/offer/search?seo_term=...&country=US&currency=USD`（覆 AI 账号/Cursor/Adobe/Windows/苹果卡等 `23` 个高频词）；
+     - `esimdb`（`partial`，**`86`** 条）：解析 `22` 个热门目的地 `__NUXT_DATA__`；**关键踩坑**：Nuxt 3 扁平数组严格使用单层解引用 `hop1()`，严禁对原始数值递归二次索引（如 `period: 7` 若误做二次解引用会变成 `nx[7] == '🇯🇵'` 导致天数错乱），同时建立 24 位 ObjectId `provider_map` 还原 310+ 供应商名称；
+     - `turgame`（`ok`，**`24`** 条）：跨区礼品卡源经 Varnish/代理出口可能交替返回 `1,97 USD` 与 `100,00 TL`/`₺` 两种币别页面，`TurgameAdapter` 对非区间组合单品页补充了本地 `TRY`/`TL`/`₺` 欧洲小数逗号解析兜底；
+     - `seagm`（`ok`，**`24`** 条）& `eneba`（`ok`，**`9`** 条）：钻取详情页 `Product` JSON-LD `AggregateOffer` 读取最低卖家挂单价（随代理出口可能呈 `CNY` / `KRW` 本地结算币种）；
+   - **未恢复源实证收口**：`coinsbee`、`offgamers`、`whop` 为纯前端 CSR SPA 暂无免登 SSR/公开接口（保持 `no_public_catalog`）；`partnershare`、`apsdai` 待用户填入后台 Cookie/Token；`16` 个 `challenge_blocked` 与 `g2a`（超时）保持真实状态落盘监控。

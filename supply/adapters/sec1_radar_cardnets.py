@@ -1772,26 +1772,9 @@ def register_section1(registry: AdapterRegistry) -> None:
         )
 
     # 海外跨区定价套利雷达与批量账号/批发邮箱频道（已补齐 HTML/SPA/API 统一适配器）
-    registry.register(
-        PricingPageAdapter(
-            SourceMeta(
-                source_id="geopriced",
-                display_name="GeoPriced (geopriced.com)",
-                section=_SECTION,
-                section_name=_SECTION_NAME,
-                homepage="https://geopriced.com",
-                monetization_mode="radar_reference",
-                compliance_zone="compliant",
-                requires_proxy=True,
-                notes="全球订阅制服务（AI/流媒体/SaaS）跨国定价套利对比雷达。",
-            ),
-            target_urls=["https://geopriced.com"],
-            category="ai_subscription",
-            default_currency="USD",
-            allow_spa_render=True,
-            custom_parser=_parse_geopriced,
-        )
-    )
+    from supply.adapters.recovered_sources import GeoPricedAdapter
+
+    registry.register(GeoPricedAdapter())
     registry.register(
         PricingPageAdapter(
             SourceMeta(

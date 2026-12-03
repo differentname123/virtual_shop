@@ -1399,12 +1399,23 @@ def register_section7(registry: AdapterRegistry) -> None:
             )
         )
 
+    from supply.adapters.recovered_sources import (
+        EnebaAdapter,
+        FunPayAdapter,
+        G2GAdapter,
+        SeagmAdapter,
+        TurgameAdapter,
+    )
+
+    registry.register(SeagmAdapter())
+    registry.register(TurgameAdapter())
+    registry.register(EnebaAdapter())
+    registry.register(FunPayAdapter())
+    registry.register(G2GAdapter())
+
     other_pricing = [
-        ("seagm", "SEAGM (seagm.com)", "https://www.seagm.com/card?code=gift-card", True, "USD", "game_giftcard", "resale_manual", True, "官网分类列表可见具体卡品链接，实时面额价格在二级商品页动态加载。"),
-        ("turgame", "Turgame (turgame.com)", "https://www.turgame.com", True, "USD", "game_giftcard", "resale_manual", True, "官网公开浏览目录，JSON API 须通过 Reseller 独立站审核。"),
         ("codashop", "Codashop (codashop.com)", "https://www.codashop.com", True, "USD", "game_giftcard", "cps_affiliate", True, "官方直充渠道。"),
         ("gmg", "Green Man Gaming (greenmangaming.com)", "https://www.greenmangaming.com", True, "USD", "game_giftcard", "cps_affiliate", True, "正版 PC 游戏 Key，商业联盟提供 Catalog API。"),
-        ("eneba", "Eneba (eneba.com)", "https://www.eneba.com", True, "EUR", "game_giftcard", "cps_affiliate", True, "个人可做 Affiliate 或手动下单，API 采购需企业 KYB/AML。"),
         ("g2a", "G2A (g2a.com)", "https://www.g2a.com", True, "EUR", "game_giftcard", "cps_affiliate", False, "个人可做 Affiliate 或手动下单，API 采购需企业 KYB/AML。"),
         ("kinguin", "Kinguin (kinguin.net)", "https://www.kinguin.net", True, "EUR", "game_giftcard", "cps_affiliate", False, "个人可做 Affiliate，API 采购需企业 KYB/AML。"),
         ("offgamers", "OffGamers (offgamers.com)", "https://www.offgamers.com", True, "USD", "game_giftcard", "cps_affiliate", True, "API 采购需企业 KYB/AML。"),
@@ -1518,10 +1529,6 @@ def register_section7(registry: AdapterRegistry) -> None:
          "土耳其/中东及全球折扣礼品卡直采源，抓热门礼品卡二级定价页并保留良性 SPA 回退。"),
         ("coinsbee", "Coinsbee (coinsbee.com)", ["https://www.coinsbee.com/en/shop", "https://www.coinsbee.com/en/"], "resale_manual", "compliant", "EUR", True, None,
          "全球加密货币直购各国 Apple/Google/流媒体礼品卡平台（良性 SPA 提取）。"),
-        ("funpay", "FunPay (funpay.com)", ["https://funpay.com/en/"], "resale_manual", "isolated_grey", "USD", True, None,
-         "俄罗斯最大 C2C 游戏/AI/订阅交易集市（良性 SPA 提取）。"),
-        ("g2g", "G2G (g2g.com)", ["https://www.g2g.com"], "resale_manual", "isolated_grey", "USD", True, None,
-         "全球最大英文游戏/AI 账号/订阅/礼品卡托管交易市场（良性 SPA 提取）。"),
         ("isthereanydeal", "IsThereAnyDeal (isthereanydeal.com)", ["https://isthereanydeal.com/deals/", "https://isthereanydeal.com"], "radar_reference", "compliant", "USD", True, None,
          "全球正版数字商店历史最低价与全网打折雷达（良性 SPA 提取）。"),
     ]

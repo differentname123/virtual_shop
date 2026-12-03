@@ -1523,25 +1523,32 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
     assert parse_price_and_currency("$2,999.50")[0] == 2999.5
     assert isinstance(_BROWSER_SEMAPHORE, threading.Semaphore) and _BROWSER_SEMAPHORE._value == 2
 
-    # 2. settings.ENABLED_SOURCES currently unlocks all 266 registered source_ids for full overnight evaluation
+    # 2. settings.ENABLED_SOURCES (73 kept) + EXCLUDED_SOURCES (193 filtered) strictly partition all 266 adapters
     reg = build_default_registry()
     all_reg_ids = {a.meta.source_id for a in reg.all_adapters()}
     assert len(reg.all_adapters()) == 266
-    assert len(app_settings.ENABLED_SOURCES) == 266
-    assert len(set(app_settings.ENABLED_SOURCES)) == 266
-    assert len(app_settings.EXCLUDED_SOURCES) == 0
+    assert len(app_settings.ENABLED_SOURCES) == 73
+    assert len(set(app_settings.ENABLED_SOURCES)) == 73
+    assert len(app_settings.EXCLUDED_SOURCES) == 193
     assert set(app_settings.ENABLED_SOURCES).isdisjoint(set(app_settings.EXCLUDED_SOURCES))
     assert (set(app_settings.ENABLED_SOURCES) | set(app_settings.EXCLUDED_SOURCES)) == all_reg_ids
     for sid in app_settings.ENABLED_SOURCES:
         assert reg.get(sid) is not None, f"missing source_id: {sid}"
-    for unlocked_or_new_id in (
-        "aiapiprice", "kelie_faka", "royalcdkeys", "plati_market",
-        "fivesim", "kaquanjishi", "kaquanwang", "themeforest",
-        "cheapshark", "gog", "steam_specials", "linode", "onepvf",
-        "cardnav", "quanqusou", "aibijia", "tokenprice", "gpuprice", "esims_io",
-        "freemius", "civitai", "reloadly", "dify", "jisuapi",
+    for sid, reason in app_settings.EXCLUDED_SOURCES.items():
+        assert isinstance(reason, str) and reason.strip(), f"empty exclusion reason for {sid}"
+    for kept_id in (
+        "openprice", "cardnav", "aiapiprice", "gpuprice", "esims_io",
+        "fivesim", "accsmarket", "plati_market", "stacksocial", "resellready",
+        "goingbus", "plr_me", "royalcdkeys", "appsumo", "g2g", "zhanghaoya",
     ):
-        assert unlocked_or_new_id in app_settings.ENABLED_SOURCES
+        assert kept_id in app_settings.ENABLED_SOURCES
+    for cut_id in (
+        "aibijia", "shadeform", "tehuio", "ai_iq6", "runpod", "airalo",
+        "kaquanjishi", "kaquanwang", "affiliate_watch", "digistore24",
+        "gog", "webflow", "lizhi", "reloadly", "ldxp",
+        "tokenprice", "openrouter", "happyapi", "deepinfra", "siliconflow", "aihubmix",
+    ):
+        assert cut_id in app_settings.EXCLUDED_SOURCES
 
     # 2b. TLS context strictness, no page.route in render_benign_spa, and PARTIAL anomaly precision
     import inspect
@@ -1952,3 +1959,150 @@ def test_new_and_upgraded_aggregators() -> None:
     )
     assert es_res.status == FetchStatus.PARTIAL and len(es_res.offers) == 1
     assert es_res.offers[0].price == 4.5 and es_res.offers[0].shop_name == "Airalo" and es_res.offers[0].billing_cycle == "7d"
+
+
+def test_recovered_adapters_parsers() -> None:
+    """Offline unit coverage for the 8 recovered adapters without hitting external sites."""
+    from supply.adapters.recovered_sources import (
+        EnebaAdapter,
+        EsimDbAdapter,
+        FunPayAdapter,
+        G2GAdapter,
+        GeoPricedAdapter,
+        MobiMatterAdapter,
+        SeagmAdapter,
+        TurgameAdapter,
+    )
+    from supply.base import utc_now_iso
+
+    now = utc_now_iso()
+
+    # 1. GeoPriced escaped RSC JSON + title stripping + cheapest sorting
+    gp_html = (
+        "<title>Countries for ChatGPT Plus in 2026 | geopriced.com</title>"
+        r'<script>self.__next_f.push([1,"{\"countryCode\":\"US\",\"countryName\":\"United States\",\"localPrice\":20,\"localCurrency\":\"USD\",\"priceUsd\":20.0,\"savingsPercentVsUs\":0},{\"countryCode\":\"AR\",\"countryName\":\"Argentina\",\"localPrice\":7500,\"localCurrency\":\"ARS\",\"priceUsd\":5.34,\"savingsPercentVsUs\":73.3}"])</script>'
+    )
+    gp = GeoPricedAdapter()
+    gp_offers = gp.parse_service_page(gp_html, "chatgpt-plus", gp, now)
+    assert len(gp_offers) == 2
+    assert gp_offers[0].title == "ChatGPT Plus (Argentina AR 低价区)"
+    assert gp_offers[0].price == 5.34 and gp_offers[0].specs["savings_pct_vs_us"] == 73.3
+
+    # 2. EsimDb __NUXT_DATA__ 1-hop decode (nx[7] holds flag '🇯🇵', duration_days must stay 7)
+    nx_payload = [
+        None,                                          # 0
+        "65abc1234567890abcdef123",                    # 1 provider _id (24 chars)
+        "Ubigi",                                       # 2 provider name
+        "ubigi",                                       # 3 provider slug
+        {"_id": 1, "name": 2, "slug": 3},              # 4 provider node
+        "plan_jp_10gb",                                # 5 plan _id
+        "Ubigi Japan 10GB",                            # 6 plan name
+        "🇯🇵",                                         # 7 trap value if double-dereferenced!
+        {"USD": 9, "EUR": 10},                         # 8 prices dict
+        14.0,                                          # 9 USD price
+        12.5,                                          # 10 EUR price
+        10240,                                         # 11 capacity MB
+        7,                                             # 12 period days literal int = 7
+        {"_id": 5, "name": 6, "capacity": 11, "period": 12, "prices": 8, "provider": 1},  # 13 plan node
+    ]
+    es_html = f'<script id="__NUXT_DATA__" type="application/json">{json.dumps(nx_payload)}</script>'
+    es = EsimDbAdapter()
+    es_offers = es.parse_nuxt_plans(es_html, "japan", es, now)
+    assert len(es_offers) == 1
+    assert es_offers[0].shop_name == "Ubigi"
+    assert es_offers[0].price == 14.0 and es_offers[0].currency == "USD"
+    assert es_offers[0].specs["duration_days"] == 7
+
+    # 3. MobiMatter SSR cards (both $ and €, skips 查看套餐 anchor)
+    mm_html = (
+        '<div><a href="/zh/travel-esim/ubigi-jp-10gb">Japan 10GB 30 Days</a><span>$12.99</span>'
+        '<a href="/zh/travel-esim/ubigi-jp-10gb">查看套餐</a></div>'
+        '<div><a href="/en/travel-esim/esimgo-eu-5gb">Europe 5GB</a><span>€8.50</span></div>'
+    )
+    mm = MobiMatterAdapter()
+    mm_offers = mm.parse_ssr_cards(mm_html, "japan", mm, now)
+    assert len(mm_offers) == 2
+    assert mm_offers[0].price == 12.99 and mm_offers[0].currency == "USD"
+    assert mm_offers[1].price == 8.50 and mm_offers[1].currency == "EUR"
+
+    # 4. FunPay home lot discovery + tc-item parsing sorted by price
+    fp_home = (
+        '<div class="promo-game-item"><div class="promo-game-info">'
+        '<div class="game-title"><a href="https://funpay.com/en/games/1/">ChatGPT</a></div>'
+        '<ul><li><a href="https://funpay.com/en/lots/2001/">Accounts</a></li></ul></div></div>'
+        '<div class="promo-game-item"><div class="promo-game-info">'
+        '<div class="game-title"><a href="https://funpay.com/en/games/2/">RandomIndieGame</a></div>'
+        '<ul><li><a href="https://funpay.com/en/lots/2999/">Gold</a></li></ul></div></div>'
+    )
+    lots = FunPayAdapter.discover_lot_urls(fp_home)
+    assert lots == [("ChatGPT - Accounts", "https://funpay.com/en/lots/2001/")]
+
+    fp_lot_html = (
+        '<a class="tc-item" href="https://funpay.com/en/lots/offer?id=101">'
+        '<div class="tc-desc-text">ChatGPT Plus 1 Month</div><div class="media-user-name">alpha</div>'
+        '<div class="tc-price" data-s="9.50">9.50 <span class="unit">$</span></div></a>'
+        '<a href="https://funpay.com/en/lots/offer?id=102" class="tc-item hot">'
+        '<div class="tc-desc-text">ChatGPT Shared</div><div class="media-user-name">beta</div>'
+        '<div class="tc-price" data-s="3.25">3,25 <span class="unit">€</span></div></a>'
+    )
+    fp = FunPayAdapter()
+    fp_offers = fp.parse_lot_page(fp_lot_html, "ChatGPT - Accounts", fp, now)
+    assert len(fp_offers) == 2
+    assert fp_offers[0].external_id == "102" and fp_offers[0].price == 3.25 and fp_offers[0].currency == "EUR"
+    assert fp_offers[1].external_id == "101" and fp_offers[1].shop_name == "alpha"
+
+    # 5. G2G search JSON payload
+    g2g_json = json.dumps({
+        "payload": {
+            "results": [{
+                "offer_id": "G2G-999",
+                "title": "Claude Pro Shared 1M",
+                "converted_unit_price": 7.99,
+                "display_currency": "USD",
+                "username": "seller1",
+                "available_qty": 15,
+                "delivery_mode": "instant",
+            }]
+        }
+    })
+    g2g = G2GAdapter()
+    g2g_offers = g2g.parse_search_payload(g2g_json, "claude-accounts", g2g, now)
+    assert len(g2g_offers) == 1
+    assert g2g_offers[0].price == 7.99 and g2g_offers[0].stock_count == 15 and g2g_offers[0].delivery_mode == "auto_api"
+
+    # 6 & 7. SEAGM + Eneba JSON-LD AggregateOffer
+    seagm_html = '<script type="application/ld+json">' + json.dumps({
+        "@type": "Product",
+        "name": "Apple Gift Card US",
+        "offers": {"@type": "AggregateOffer", "lowPrice": "9.41", "highPrice": "94.1", "priceCurrency": "CNY"},
+    }) + "</script>"
+    sg = SeagmAdapter()
+    sg_off = sg.parse_detail_jsonld(seagm_html, "https://www.seagm.com/en-us/apple-gift-card-us", sg, now)
+    assert sg_off is not None and sg_off.price == 9.41 and sg_off.price_max == 94.1 and sg_off.currency == "CNY"
+
+    eneba_html = '<script type="application/ld+json">' + json.dumps({
+        "@type": "Product",
+        "name": "Binance Gift Card 10 USDT",
+        "offers": {"@type": "AggregateOffer", "lowPrice": "10.25", "priceCurrency": "EUR", "offerCount": 12},
+    }) + "</script>"
+    en = EnebaAdapter()
+    en_off = en.parse_product_jsonld(eneba_html, "https://www.eneba.com/binance-gift-card-10-usdt", en, now)
+    assert en_off is not None and en_off.price == 10.25 and en_off.currency == "EUR" and "12" in en_off.summary
+
+    # 8. Turgame WooCommerce USD & TRY/TL fallback + empty range box
+    tg = TurgameAdapter()
+    tg_usd_html = '<h1 class="product_title entry-title">Apple 100 TL</h1><div class="summary-price-box"><bdi>1,97&nbsp;<span class="woocommerce-Price-currencySymbol">USD</span></bdi></div>'
+    tg_usd = tg.parse_product_page(tg_usd_html, "https://www.turgame.com/apple-100-tl/", tg, now)
+    assert tg_usd is not None and tg_usd.price == 1.97 and tg_usd.currency == "USD"
+
+    tg_tl_html = '<h1 class="product_title">Apple 100 TL</h1><bdi>100,00&nbsp;<span>TL</span></bdi>'
+    tg_tl = tg.parse_product_page(tg_tl_html, "https://www.turgame.com/apple-100-tl/", tg, now)
+    assert tg_tl is not None and tg_tl.price == 100.0 and tg_tl.currency == "TRY"
+
+    tg_try_html = '<h1 class="product_title">Apple 1000 TL</h1><bdi>1.250,50&nbsp;<span>₺</span></bdi>'
+    tg_try = tg.parse_product_page(tg_try_html, "https://www.turgame.com/apple-1000-tl/", tg, now)
+    assert tg_try is not None and tg_try.price == 1250.5 and tg_try.currency == "TRY"
+
+    tg_empty_html = '<h1 class="product_title">100 - 2000 TL Range</h1><div class="summary-price-box"></div>'
+    assert tg.parse_product_page(tg_empty_html, "https://www.turgame.com/100-2000-tl/", tg, now) is None
+

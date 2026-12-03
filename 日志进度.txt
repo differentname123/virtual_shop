@@ -19,12 +19,14 @@
 
 2026-12-04:
     已完成:
-        1.升级并补齐 17 个聚合比价站（openprice 扩至 11,303 条，新增 cardnav/quanqusou/aibijia/tokenprice/gpuprice/esims_io，聚合在库 31,825 条）
-        2.全量放开全部 266 个已注册数据源（113 项测试通过），供今晚统一全量实跑留存对比数据
+        1.升级并补齐聚合比价站并完成全量 266 源实跑与三层模糊语义查重
+        2.按“100% 确定才过滤 + 剔除无竞争力官网原价页 + 排除 AI API 中转站/Token 推理”收口为 73 个启用源 / 193 个屏蔽源
+        3.清空历史旧库与同步日志后，完成 73 源基线重跑（d99d66d1ee38，43 源有效出数、36,816 条有效商品）并输出 34 个非正常源逐站诊断与恢复优先级路线图
+        4.免盾零出数核心源专用协议恢复（geopriced 208 / funpay 212 / mobimatter 171 / g2g 105 / esimdb 86 / turgame 24 / seagm 24 / eneba 9，共新增 839 条；d07441f04af7 增量入库后 73 源中 51 个有效出数、总有效商品达 37,655 条），补充单元测试并更新 UPSTREAM_SOURCES.md 与 SOURCE_INGESTION_REPORT.md
 
     待完成:
-        1.基于昨晚全量实跑数据，按聚合覆盖度与独有新增商品率（>50%）核算每个单站去留，收口最终精简抓取白名单
-        2.修复保留核心源中的少量解析 Bug 与 429 限流频率分层
-        3.推进主站最小卖货通路与工具站上线导流
+        1.重启正在运行的 `python run_sync.py` 后台守护进程，使后续定时周期自动加载新恢复的 8 个专用适配器
+        2.基于新拉取的 37,655 条干净货源库挑选爆品，对接自动发货/CPS 外跳链路并推进主站最小卖货通路
+        3.为已支持 API Key 的遇盾/受限源按需填入凭据（herosms/sms_man/zhanghaoya/bitrefill/kinguin/partnershare，及补全 smspva/textverified/juicysms），并在后台按需评估其余高防站或冗余域名（如 namecheap/namesilo/saily）
 
 
