@@ -17,7 +17,7 @@ from supply.base import (
     stable_id,
     utc_now_iso,
 )
-from supply.http_client import HttpResponse, SupplyHttpClient, is_benign_spa_shell
+from supply.http_client import HttpResponse, SupplyHttpClient
 from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
 
 _NEXT_DATA_RE = re.compile(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S | re.I)
@@ -274,6 +274,116 @@ _NOISE_HEADING_MARKERS = (
 )
 
 
+_TOK_NUM_PAT = r"(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:[.,][0-9]+)?)"
+_PRICE_TOKEN_RE = re.compile(
+    rf"(?:(?:US\$|\$|¥|￥|€|£|₽)\s*{_TOK_NUM_PAT}|{_TOK_NUM_PAT}\s*(?:€|£|₽|\$|元/月|元/年|元))",
+    re.I,
+)
+_TABLE_PRICING_HEADER_RE = re.compile(
+    r"(?:price|cost|usd|cny|eur|hr|hour|month|token|gpu|vram|plan|model|套餐|价格|单价|费用|月|年|元|\$|¥|€|£|₽)",
+    re.I,
+)
+
+
+def extract_pricing_table_rows(
+    adapter: BaseSourceAdapter,
+    html: str,
+    *,
+    page_url: str,
+    category: str,
+    default_currency: str = "USD",
+    fetched_at: Optional[str] = None,
+) -> list[SupplyOffer]:
+    """从 HTML 定价表格 (`<table><tr>`) 中提取带明确币种价格的模型/GPU/套餐行。"""
+    now = fetched_at or utc_now_iso()
+    soup = parse_html_soup(html)
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+
+    for table in soup.select("table"):
+        rows = table.select("tr")
+        if len(rows) < 2:
+            continue
+        header_cells = [clean_text(c.get_text(" "), max_len=60) for c in rows[0].select("th, td")]
+        if not header_cells:
+            continue
+        header_joined = " ".join(header_cells)
+        if not _TABLE_PRICING_HEADER_RE.search(header_joined) and not any(
+            _PRICE_TOKEN_RE.search(clean_text(r.get_text(" "))) for r in rows[1:4]
+        ):
+            continue
+
+        for tr in rows[1:]:
+            cells = [clean_text(td.get_text(" "), max_len=160) for td in tr.select("td, th")]
+            if len(cells) < 2:
+                continue
+            title = clean_text(cells[0], max_len=90)
+            if not title or len(title) < 2:
+                continue
+            if title.lower() in ("total", "summary", "model", "plan", "gpu", "name", "名称", "套餐", "合计", "总计"):
+                continue
+            if title.lower() in seen:
+                continue
+
+            row_prices: list[tuple[float, str, str]] = []
+            for cell_txt in cells[1:]:
+                for m in _PRICE_TOKEN_RE.finditer(cell_txt):
+                    pv, pm, cur, pt = parse_price_and_currency(m.group(0), default_currency=default_currency)
+                    if pv is not None and pv > 0:
+                        row_prices.append((pv, cur or default_currency, pt))
+                    if pm is not None and pm > 0:
+                        row_prices.append((pm, cur or default_currency, pt))
+            if not row_prices:
+                continue
+
+            row_prices.sort(key=lambda x: x[0])
+            low_p, cur, low_pt = row_prices[0]
+            hi_p = row_prices[-1][0]
+            p_max = hi_p if hi_p > low_p else None
+
+            billing = ""
+            joined_row = f"{header_joined} {' '.join(cells)}".lower()
+            if any(k in joined_row for k in ("/hr", "per hour", "hourly", "/时", "小时")):
+                billing = "hourly"
+            elif any(k in joined_row for k in ("/mo", "per month", "monthly", "/月", "每月")):
+                billing = "monthly"
+            elif any(k in joined_row for k in ("/yr", "per year", "yearly", "/年")):
+                billing = "yearly"
+
+            link = tr.find("a", href=True)
+            item_url = urljoin(page_url, str(link.get("href") or "")) if link else page_url
+            specs = {
+                (header_cells[idx] or f"col_{idx}"): val
+                for idx, val in enumerate(cells)
+                if idx < len(header_cells) and val
+            }
+            kv = format_kv_markdown("表格报价明细", list(specs.items()))
+            seen.add(title.lower())
+            offers.append(
+                adapter.make_offer(
+                    external_id=stable_id(adapter.meta.source_id, "table", title),
+                    title=f"{adapter.meta.display_name} - {title}",
+                    fetched_at=now,
+                    summary=clean_text(" | ".join(c for c in cells if c), max_len=260),
+                    raw_category=adapter.meta.section_name,
+                    category=category,
+                    price=low_p,
+                    price_max=p_max,
+                    price_text=low_pt or f"{cur} {low_p:g}",
+                    currency=cur,
+                    billing_cycle=billing,
+                    in_stock=True,
+                    url=item_url,
+                    detail_markdown=kv,
+                    specs=specs,
+                )
+            )
+            if len(offers) >= 250:
+                return offers
+
+    return offers
+
+
 def extract_generic_pricing_cards(
     adapter: BaseSourceAdapter,
     html: str,
@@ -284,49 +394,44 @@ def extract_generic_pricing_cards(
     fetched_at: Optional[str] = None,
 ) -> list[SupplyOffer]:
     """
-    通用定价卡片提取器：定位同时包含“套餐标题(h2-h4/strong)”与“明确数值币种价格($/¥/€/£)”的区块，
-    严禁把 FAQ、营销标题或“免费试用/Frequently”误判为 ¥0/$0 套餐。
+    通用定价卡片提取器：
+    1) Pass 1 扫描标准定价语义区块；
+    2) Pass 2 当 Pass 1 命中不足 2 条时，补充扫描 Tailwind/utility 类最内层卡片容器，
+       均严禁把 FAQ、营销标题或“免费试用/Frequently”误判为 ¥0/$0 套餐。
     """
     now = fetched_at or utc_now_iso()
     soup = parse_html_soup(html)
-    candidates = soup.select(
-        "[class*='price'], [class*='pricing'], [class*='plan'], [class*='tier'], "
-        "[class*='package'], [class*='card'], section, article"
-    )
     offers: list[SupplyOffer] = []
     seen_titles: set[str] = set()
-    # 仅匹配明确货币符号+数字（避免把 "Free trial" / "Frequently" 误当成 0 元）
-    price_token_re = re.compile(r"(?:US\$|\$|¥|￥|€|£)\s*[0-9]+(?:\.[0-9]+)?", re.I)
 
-    for node in candidates:
+    def _extract_from_node(node: Any, *, max_text_len: int) -> Optional[SupplyOffer]:
         text = clean_text(node.get_text(" "))
         # 过滤过短或整页级容器（防止把整页混成一条记录）
-        if len(text) < 12 or len(text) > 900:
-            continue
-        m_price = price_token_re.search(text)
+        if len(text) < 12 or len(text) > max_text_len:
+            return None
+        m_price = _PRICE_TOKEN_RE.search(text)
         if not m_price:
-            continue
+            return None
 
         heading = node.find(["h2", "h3", "h4", "strong"])
         if not heading:
-            continue
+            return None
         title = clean_text(heading.get_text(" "), max_len=90)
         if not title or len(title) < 2 or len(title) > 45:
-            continue
-        # 排除明显不是套餐名的纯数字、导航词或 FAQ 营销标题
+            return None
         if re.fullmatch(r"[\d\W]+", title):
-            continue
+            return None
         lower_t = title.lower()
         if lower_t in ("pricing", "plans", "faq", "features", "compare", "价格", "套餐", "权益"):
-            continue
+            return None
         if any(marker in lower_t for marker in _NOISE_HEADING_MARKERS):
-            continue
+            return None
         if lower_t in seen_titles:
-            continue
+            return None
 
         p_val, p_max, cur, p_text = parse_price_and_currency(m_price.group(0), default_currency=default_currency)
         if p_val is None or p_val <= 0:
-            continue
+            return None
 
         billing = ""
         lower_full = text.lower()
@@ -340,26 +445,50 @@ def extract_generic_pricing_cards(
             billing = "one_time"
 
         seen_titles.add(lower_t)
-        offers.append(
-            adapter.make_offer(
-                external_id=stable_id(adapter.meta.source_id, title, billing),
-                title=f"{adapter.meta.display_name} - {title}",
-                fetched_at=now,
-                summary=clean_text(text, max_len=280),
-                raw_category=adapter.meta.section_name,
-                category=category,
-                price=p_val,
-                price_max=p_max,
-                price_text=p_text,
-                currency=cur,
-                billing_cycle=billing,
-                url=page_url,
-                detail_markdown=html_to_markdown(str(node), base_url=page_url, max_len=4000),
-                specs={"plan_name": title},
-            )
+        return adapter.make_offer(
+            external_id=stable_id(adapter.meta.source_id, title, billing),
+            title=f"{adapter.meta.display_name} - {title}",
+            fetched_at=now,
+            summary=clean_text(text, max_len=280),
+            raw_category=adapter.meta.section_name,
+            category=category,
+            price=p_val,
+            price_max=p_max,
+            price_text=p_text,
+            currency=cur,
+            billing_cycle=billing,
+            url=page_url,
+            detail_markdown=html_to_markdown(str(node), base_url=page_url, max_len=4000),
+            specs={"plan_name": title},
         )
-        if len(offers) >= 24:
-            break
+
+    candidates = soup.select(
+        "[class*='price'], [class*='pricing'], [class*='plan'], [class*='tier'], "
+        "[class*='package'], [class*='card'], section, article"
+    )
+    for node in candidates:
+        off = _extract_from_node(node, max_text_len=1400)
+        if off is not None:
+            offers.append(off)
+            if len(offers) >= 24:
+                return offers
+
+    if len(offers) < 2:
+        utility_nodes: list[Any] = []
+        for node in soup.select("div, li"):
+            txt = clean_text(node.get_text(" "))
+            if 15 <= len(txt) <= 1200 and _PRICE_TOKEN_RE.search(txt) and node.find(["h2", "h3", "h4", "strong"]):
+                utility_nodes.append(node)
+        utility_set = {id(n) for n in utility_nodes}
+        for node in utility_nodes:
+            # 跳过内部还包裹了其它带价卡片的父容器，确保抽取最内层单品/套餐卡
+            if any(id(desc) in utility_set for desc in node.find_all(["div", "li"])):
+                continue
+            off = _extract_from_node(node, max_text_len=1200)
+            if off is not None:
+                offers.append(off)
+                if len(offers) >= 24:
+                    break
 
     return offers
 
@@ -384,12 +513,46 @@ class PricingPageAdapter(BaseSourceAdapter):
         self.allow_spa_render = allow_spa_render
         self.custom_parser = custom_parser
 
+    def _run_parsers(self, resp: HttpResponse, url: str, now: str) -> list[SupplyOffer]:
+        parsed: list[SupplyOffer] = []
+        if self.custom_parser is not None:
+            parsed = self.custom_parser(self, resp, now)
+        if not parsed:
+            parsed = extract_json_ld_products(
+                self,
+                resp.text,
+                base_url=resp.final_url or url,
+                category=self.category,
+                default_currency=self.default_currency,
+                fetched_at=now,
+            )
+        if not parsed:
+            parsed = extract_generic_pricing_cards(
+                self,
+                resp.text,
+                page_url=resp.final_url or url,
+                category=self.category,
+                default_currency=self.default_currency,
+                fetched_at=now,
+            )
+        if not parsed:
+            parsed = extract_pricing_table_rows(
+                self,
+                resp.text,
+                page_url=resp.final_url or url,
+                category=self.category,
+                default_currency=self.default_currency,
+                fetched_at=now,
+            )
+        return parsed
+
     def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
         now = utc_now_iso()
         all_offers: list[SupplyOffer] = []
         seen_ids: set[str] = set()
         last_resp: Optional[HttpResponse] = None
         used_method = "html_parse"
+        spa_attempted = False
 
         for url in self.target_urls:
             resp = client.get(url, use_proxy=self.meta.requires_proxy, auto_proxy_fallback=True)
@@ -399,36 +562,16 @@ class PricingPageAdapter(BaseSourceAdapter):
                     return self.result_from_http_failure(resp, method="html_parse")
                 continue
 
-            if self.allow_spa_render and is_benign_spa_shell(resp):
-                spa_resp, _ = client.render_benign_spa(url, use_proxy=resp.used_proxy)
+            parsed = self._run_parsers(resp, url, now)
+            if not parsed and not all_offers and self.allow_spa_render and not spa_attempted:
+                spa_attempted = True
+                spa_resp, _ = client.render_benign_spa(url, use_proxy=resp.used_proxy, timeout_ms=12000)
+                if (spa_resp.challenge and spa_resp.challenge.blocked) or spa_resp.error_type == "auth_redirect":
+                    return self.result_from_http_failure(spa_resp, method="browser_render")
                 if spa_resp.ok:
-                    resp = spa_resp
                     last_resp = spa_resp
                     used_method = "browser_render"
-                elif spa_resp.challenge and spa_resp.challenge.blocked:
-                    return self.result_from_http_failure(spa_resp, method="browser_render")
-
-            parsed: list[SupplyOffer] = []
-            if self.custom_parser is not None:
-                parsed = self.custom_parser(self, resp, now)
-            if not parsed:
-                parsed = extract_json_ld_products(
-                    self,
-                    resp.text,
-                    base_url=resp.final_url or url,
-                    category=self.category,
-                    default_currency=self.default_currency,
-                    fetched_at=now,
-                )
-            if not parsed:
-                parsed = extract_generic_pricing_cards(
-                    self,
-                    resp.text,
-                    page_url=resp.final_url or url,
-                    category=self.category,
-                    default_currency=self.default_currency,
-                    fetched_at=now,
-                )
+                    parsed = self._run_parsers(spa_resp, spa_resp.final_url or url, now)
 
             for o in parsed:
                 if o.external_id not in seen_ids:

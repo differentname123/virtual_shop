@@ -91,9 +91,14 @@ def _detect_source_anomalies(
     """按客观事实比对本轮结果与上一轮基线，生成逐源异常感知告警。"""
     anomalies: list[str] = []
     fetched = len(res.offers)
-    if res.status != FetchStatus.OK:
+    is_healthy_partial = (
+        res.status == FetchStatus.PARTIAL
+        and fetched > 0
+        and not (res.blocker_type or "").strip()
+    )
+    if res.status != FetchStatus.OK and not is_healthy_partial:
         http_part = f"HTTP={res.http_status}" if res.http_status else "无HTTP状态"
-        detail = res.blocker_detail or res.blocker_type or "未返回成功状态"
+        detail = res.blocker_detail or res.data_quality_notes or res.blocker_type or "未返回成功状态"
         anomalies.append(f"状态异常={res.status.value} ({http_part}): {detail[:120]}")
     if prev_rec is not None:
         if prev_rec.fetched_count >= 5 and fetched == 0 and res.status == FetchStatus.OK:
@@ -104,7 +109,7 @@ def _detect_source_anomalies(
 
 
 def _write_retrospective_logs(summary: RunSummary, records: list[SourceStatusRecord]) -> None:
-    """把每轮各源拉取实况与异常预警写入滚动日志（供复盘定位，受无盘测试开关约束）。"""
+    """把每轮各源拉取实况与异常预警写入滚动日志（含原站 URL 与处理参考，受无盘测试开关约束）。"""
     if summary.dry_run or is_file_logging_disabled():
         return
 
@@ -129,13 +134,18 @@ def _write_retrospective_logs(summary: RunSummary, records: list[SourceStatusRec
         delta_str = f"{r.delta_count:+d}" if r.delta_count is not None else "首次"
         base = (
             f"  {r.source_id:<16} | {r.status.value:<17} | 抓={r.fetched_count:<5} (较上轮 {delta_str:>6}) | "
-            f"在库={r.active_db_count:<5} | HTTP={str(r.http_status or '-'):<4} | {r.duration_ms:>5}ms | {r.method or '-'}"
+            f"在库={r.active_db_count:<5} | HTTP={str(r.http_status or '-'):<4} | {r.duration_ms:>5}ms | "
+            f"{r.method or '-'} | 网址={r.homepage}"
         )
         fail_suffix = f" | 连续失败={r.consecutive_failures}" if r.consecutive_failures > 0 else ""
         if r.anomalies:
-            sync_logger.warning("%s%s | 异常: %s", base, fail_suffix, " ; ".join(r.anomalies))
+            unblock_hint = f" | 排查参考: {r.requirements_to_unblock}" if r.requirements_to_unblock else ""
+            sync_logger.warning("%s%s | 原因: %s%s", base, fail_suffix, " ; ".join(r.anomalies), unblock_hint)
         elif fail_suffix:
-            sync_logger.warning("%s%s", base, fail_suffix)
+            unblock_hint = f" | 排查参考: {r.requirements_to_unblock}" if r.requirements_to_unblock else ""
+            sync_logger.warning("%s%s%s", base, fail_suffix, unblock_hint)
+        elif r.status == FetchStatus.PARTIAL and r.fetched_count > 0 and r.data_quality_notes:
+            sync_logger.info("%s | 提示: %s", base, r.data_quality_notes[:120])
         else:
             sync_logger.info(base)
 
@@ -317,15 +327,22 @@ def run_ingestion(
         if anomalies:
             run_anomalies.append({
                 "source_id": sid,
+                "display_name": meta.display_name,
+                "homepage": meta.homepage,
                 "status": res.status.value,
                 "http_status": res.http_status,
                 "fetched_count": len(res.offers),
                 "prev_fetched_count": prev_fetched,
+                "blocker_type": res.blocker_type,
+                "blocker_detail": res.blocker_detail,
+                "requirements_to_unblock": res.requirements_to_unblock,
                 "messages": anomalies,
             })
 
         source_snapshots.append({
             "source_id": sid,
+            "display_name": meta.display_name,
+            "homepage": meta.homepage,
             "status": res.status.value,
             "http_status": res.http_status,
             "fetched_count": len(res.offers),
@@ -336,6 +353,8 @@ def run_ingestion(
             "method": res.method,
             "used_proxy": res.used_proxy,
             "blocker_type": res.blocker_type,
+            "blocker_detail": res.blocker_detail,
+            "requirements_to_unblock": res.requirements_to_unblock,
             "consecutive_failures": consec_failures,
         })
 
@@ -499,13 +518,13 @@ def generate_markdown_report(
         if rec is None and adapter is not None:
             m = adapter.meta
             lines.append(
-                f"| `{m.source_id}` | {m.display_name} | 分区{m.section} · `{m.monetization_mode}` | - | "
+                f"| `{m.source_id}` | [{m.display_name}]({m.homepage}) | 分区{m.section} · `{m.monetization_mode}` | - | "
                 f"{'是' if m.requires_proxy else '否'} | `not_run` | - | 0 | - | - | 尚未拉取 |"
             )
             continue
         if rec is None:
             continue
-        if rec.anomalies:
+        if rec.anomalies or rec.fetched_count == 0:
             anomaly_records.append(rec)
         delta_txt = f" ({rec.delta_count:+d})" if rec.delta_count is not None else ""
         note_cell = ("; ".join(rec.anomalies) if rec.anomalies else rec.price_range_summary or rec.data_quality_notes or "-")
@@ -517,7 +536,7 @@ def generate_markdown_report(
             price_cell = price_cell[:45] + "..."
         mark = "★ " if sid in enabled_set else ""
         lines.append(
-            f"| {mark}`{rec.source_id}` | {rec.display_name} | 分区{rec.section} · `{rec.monetization_mode}` | "
+            f"| {mark}`{rec.source_id}` | [{rec.display_name}]({rec.homepage}) | 分区{rec.section} · `{rec.monetization_mode}` | "
             f"`{rec.method or '-'}` | {'是' if rec.used_proxy else '否'} | `{rec.status.value}` | "
             f"{rec.fetched_count}{delta_txt} | {rec.active_db_count} | {rec.duration_ms}ms | {price_cell} | {note_cell} |"
         )
@@ -526,12 +545,22 @@ def generate_markdown_report(
     if anomaly_records:
         lines.append("---")
         lines.append("")
-        lines.append("## 三、异常监测与拦截告警详情")
+        lines.append("## 三、未成功拉取 / 异常拦截源头排查清单")
         lines.append("")
+        lines.append("| `source_id` | 平台与原站链接 | 原始网址 | 最新状态 | 失败 / 拦截原因 | 手动排查与解锁参考 |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
         for rec in anomaly_records:
-            lines.append(f"- **`{rec.source_id}`**（{rec.display_name}）：{' | '.join(rec.anomalies)}")
-            if rec.requirements_to_unblock:
-                lines.append(f"  - 处理参考：{rec.requirements_to_unblock}")
+            reason_raw = " ; ".join(rec.anomalies) if rec.anomalies else (rec.blocker_detail or rec.blocker_type or "未抓取到商品")
+            reason_cell = reason_raw.replace("|", "\\|").replace("\n", " ")
+            if len(reason_cell) > 120:
+                reason_cell = reason_cell[:117] + "..."
+            req_cell = (rec.requirements_to_unblock or "人工打开原站核实商品页面与接口状态").replace("|", "\\|").replace("\n", " ")
+            if len(req_cell) > 120:
+                req_cell = req_cell[:117] + "..."
+            lines.append(
+                f"| `{rec.source_id}` | [{rec.display_name}]({rec.homepage}) | `{rec.homepage}` | "
+                f"`{rec.status.value}` | {reason_cell} | {req_cell} |"
+            )
         lines.append("")
 
     lines.append("---")

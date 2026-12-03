@@ -276,3 +276,31 @@
    - **`deepinfra.com`（DeepInfra）**：`GET https://api.deepinfra.com/models/list` 免登返回 **413** 个模型完整 JSON 与多模态计费字段（`tokens` / `input_tokens` / `image_units` / `output_length` / `input_character_length` / `input_length` / `time`），已升级为正式 `DeepInfraAdapter` 适配器。
    - **`zhanghaoya.com`（账号鸭）**：2026-12-03 实测直连与代理访问 `www.zhanghaoya.com` / `zhanghaoya.com` 均返回 `HTTP 403 (cf-mitigated=challenge)`；遵循不绕过反爬验证且不自动停用/跳过原定数据源原则，保留在 `ENABLED_SOURCES` 中按轮正常请求，失败状态与连续失败次数原样写入 `logs/supply_sync.log` 与 `supply/SOURCE_INGESTION_REPORT.md` 供人工排查。
    - **`openprice.club` & `dujiao_next` & `5sim`/`grizzlysms`**：修复 `openprice` 详情页 FAQ 重复正则导致的 74 条主键覆盖碰撞与 `[:40]` 截断；`dujiao_next` 补齐 `pagination` 全量翻页；`5sim`/`grizzlysms` 补齐确定性排序与全量快照下线，消除非全量源僵尸条目堆积。
+   - **`.venv` HTTP 传输栈实证（2026-12-03 交叉验证）**：实测守护进程运行的 `.venv`（Python 3.12 + OpenSSL 3.0.16）下：`httpx 0.28.1` 会被 Cloudflare 拦截 `gamsgo` 与 `bitrefill`（HTTP 403）；`requests 2.33.1`/`urllib3` 会被 Shopify 限流 `resellready` 与 `systemdigitalstudio`（HTTP 429）；而标准库 `urllib.request`（`ProxyHandler` + `HTTPCookieProcessor` + `gzip/deflate`）在 `.venv` 与 Conda 环境下对上述站点全部稳定返回 HTTP 200（`zhanghaoya` 仍真实返回 `403 cf-mitigated=challenge`）。已将 [`SupplyHttpClient`](file:///w:/project/python_project/virtual_shop/supply/http_client.py) 统一收口为纯标准库 `urllib.request` 实现。
+2. **全量有价值货源并表接入实证（`37 -> 180` 启用来源）**：
+   - **唯一保留在调度池外的 61 个来源（仅排除确实无用/硬性无法接入的源）**：
+     - **54 个 `commodity_excluded`**：日常外卖餐饮优惠券/生活返利、三网话费油卡/淘宝京东拼多多常规返利、`civitai`（无价格免费权重）、`freemius`/`paddle`（纯软件 MoR 收银工具）、`fiverr`（散单众包）、`wise`/`payoneer`（金融工具）、常规原价大厂云与天气/星座查询接口。
+     - **3 个企业 KYB 硬锁死平台**：`reloadly`、`ezpin`、`codeswholesale`（官方条款明确拒绝个人账号及免费邮箱）。
+     - **4 个纯收银/寄售工具空壳**：`catfk`、`faka5188`、`kuaifaka`、`qxwjs`（无免登公开供货目录；保留内嵌分销库的 `onepvf`）。
+   - **双引擎并发与良性 SPA 护栏**：所有 180 个有用来源统一收敛在「直接/代理 HTTP」与「良性 HTTP-200 页面只读无头渲染（`render_benign_spa`，全局 `_BROWSER_SEMAPHORE(2)` 并发保护，遇 WAF/验证码/登录跳转立即中止，绝不绕过）」两大底层抓取方式下。
+   - **新实测打通的公开协议与页面结构（2026-12-03 实测验证）**：
+     - `aisou.pro`、`123456787kelie.top`、`tehuio.com` 均原生开放 ACG-Faka `/user/api/index/data`；
+     - `aixuvo.top`、`xxxyan.cc` 均原生开放 Dujiao-Next `/api/v1/public/products`；
+     - `royalcdkeys.com` 原生开放 Shopify `/products.json`；
+     - `api.shadeform.ai/v1/instances/types` 公开多云 GPU 实例，`hourly_price` **以美分/小时计价（需 `/100` 折算 USD）**；
+     - `onlinesim.io/api/getTariffs.php?lang=en&country=1` 免密钥公开返回各国接码价格与可用库存；
+     - `k4g.com` 从 `__NEXT_DATA__` (`featured_offer.price.USD.price`) 直接解析美元/欧元报价；
+     - `ggsel.net` 根域返回 HTTP 401，而 **`https://ggsel.net/en/` 稳定返回 HTTP 200** 商品卡片；
+     - `accsmarket.com`（`data-cost="0,139"` 欧洲小数逗号）、`dark.shopping`（`7,25 ₽`）、`tuzifaka.net`、`dealmirror.com`、`idplr.com`、`together.ai/pricing`、`salad.com/pricing`（小时列剥离 `$/mo`）、`aihubmix.com/models`、`hero-sms.com`、`smspva.com`、`textverified.com`、`instant-gaming.com`、`eshop-prices.com`、`wmcentre.net/en/`、`allkeyshop.com/blog/` 均已补齐对应静态 HTML/表格解析；
+     - 对其余被 Cloudflare/PoW 拦截或需要登录/暂时断连的有用来源（如 `zhanghaoya`、`ccdawang`、`burstpro`、`ldxp`、`apsgo`、`appsumo`、`partnershare`、`contabo`、`dmit`、`racknerd`、`gamivo` 等），全部保留在 `ENABLED_SOURCES` 中持续监控并原样落盘异常日志。
+3. **2026-12-03 全品类可倒卖虚拟商品全覆盖扩展（`180 -> 255` 启用来源，总注册 `260`）**：
+   - **判断准绳重构**：凡具备合法变现或倒卖价值的虚拟商品/接口/模板/会员/云算力/游戏 Key/数字权益平台（包括此前因“国内大众权益/CPS/数据 API”或“需审核资质”未启用的 56 个渠道，如 `kaquanjishi`、`kaquanwang`、分区 2 权益池、分区 3 网盘知识与查重、分区 7 数据工具 API 与企业直充入口等）全部纳入 `ENABLED_SOURCES`；**仅保留 5 个非独立可倒卖基础工具/免费权重源在池外**：`freemius`/`paddle`（MoR 开发者收银基础设施）、`wise`/`payoneer`（跨境汇款收款工具）、`civitai`（公开 API 无售价免费权重）。
+   - **新增 19 个跨品类高价值虚拟商品来源**：
+     - 网站模板源码 & 隐私/VPN 软件：`themeforest`、`codecanyon`（`data-item-id`/`data-price` 直采）、`proton`、`adguard`、`bitwarden`、`surfshark`；
+     - 一手 AI 推理 & 算力 API 基准：`groq`、`fireworks_ai`、`replicate`、`fal_ai`、`deepseek_api`；
+     - 开发者云 VPS & 全球 eSIM：`linode`（`/v4/linode/types` 官方 JSON 全量）、`digitalocean`、`hetzner`、`mobimatter`、`esimdb`；
+     - 正版 PC 游戏多店史低与官方特惠 JSON：`cheapshark`（`/api/1.0/deals`）、`gog`（`/v1/catalog`）、`steam_specials`（`/api/featuredcategories` 美分折美元）。
+   - **稳定性修复与失败源头网址透明透出**：
+     - 移除 `render_benign_spa` 中导致绿线程关闭抛出 `asyncio.exceptions.CancelledError` 的 `page.route` 拦截，改用 Chromium 原生 `--blink-settings=imagesEnabled=false` 参数并在 `finally` 严格按 `page -> context -> browser` 关闭；
+     - `SupplyHttpClient._get_opener` 显式注入融合 `certifi` 的严格 `ssl.SSLContext`，修复 Windows 偶发缺中间根证书引发的 `gogetssl` 等 `ssl_error`；
+     - 健康 `PARTIAL`（已抓到公开报价且无报错 `blocker_type`）不再误报 `[WARNING]` 异常；所有失败/拦截源头在 `logs/supply_sync.log`、`logs/supply_runs.jsonl`、`SOURCE_INGESTION_REPORT.md` 第三节排查总表及工作台 `/stats?status_filter=failed` 页面**强制附带可点击原站网址、失败原因与排查建议**。

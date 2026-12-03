@@ -1088,7 +1088,7 @@ def test_ingestion_monitoring_anomalies_logs_and_comparison_report(tmp_path: Pat
     assert len(s2.anomalies) == 2
 
     log_txt = (tmp_path / "supply_sync.log").read_text(encoding="utf-8")
-    assert "dyn_src" in log_txt and "数量骤降" in log_txt and "blk_src" in log_txt
+    assert "dyn_src" in log_txt and "数量骤降" in log_txt and "blk_src" in log_txt and "https://blk.example" in log_txt
     jsonl_lines = (tmp_path / "supply_runs.jsonl").read_text(encoding="utf-8").strip().splitlines()
     assert len(jsonl_lines) == 2
 
@@ -1096,9 +1096,10 @@ def test_ingestion_monitoring_anomalies_logs_and_comparison_report(tmp_path: Pat
     generate_markdown_report(store, reg, report_path, enabled_sources=["dyn_src", "blk_src"])  # type: ignore[arg-type]
     md = report_path.read_text(encoding="utf-8")
     assert "## 二、数据源横向对比总表" in md
-    assert "★ `dyn_src`" in md
+    assert "[动态波动源](https://dyn.example)" in md
     assert "数量骤降" in md
-    assert "## 三、异常监测与拦截告警详情" in md
+    assert "## 三、未成功拉取 / 异常拦截源头排查清单" in md
+    assert "[拦截源](https://blk.example)" in md and "`https://blk.example`" in md
 
 
 def test_html_parser_fallback_and_web_port_probe(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1372,3 +1373,386 @@ def test_layer1_adapter_completeness_and_deepinfra_offline() -> None:
     assert by_di["tts/C1"].price == 10.0
     assert by_di["asr/W1"].price == 0.00045
     assert by_di["clip/T1"].price == 0.0005
+
+
+def test_partial_blocker_details_stdlib_http_client_and_safe_log_rollover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import gzip
+    import io
+    import logging
+    import socket
+    import ssl
+    import urllib.error
+    import urllib.request
+    from email.message import Message
+    from core.logging_utils import WindowsSafeRotatingFileHandler
+    from supply.http_client import SupplyHttpClient, _build_request_url
+    from supply.runner import _detect_source_anomalies
+
+    # 1. PARTIAL results populate concrete blocker_type & blocker_detail into anomalies
+    acg = AcgFakaAdapter(
+        SourceMeta(source_id="acg_part", display_name="ACG", section=1, section_name="S1", homepage="https://acg.example"),
+        base_url="https://acg.example",
+    )
+    acg_res = acg.fetch(
+        _StubHttpClient({
+            "https://acg.example/user/api/index/data": HttpResponse(
+                url="https://acg.example/user/api/index/data",
+                status_code=200,
+                text=json.dumps({"code": 200, "data": [{"id": 1, "name": "GPT"}, {"id": 2, "name": "Claude"}]}),
+            ),
+            "https://acg.example/user/api/index/commodity?category_id=1": HttpResponse(
+                url="https://acg.example/user/api/index/commodity?category_id=1",
+                status_code=200,
+                text=json.dumps({"code": 200, "data": [{"id": 10, "name": "GPT Plus", "price": 50}]}),
+            ),
+            "https://acg.example/user/api/index/commodity?category_id=2": HttpResponse(
+                url="https://acg.example/user/api/index/commodity?category_id=2",
+                status_code=502,
+                text="Bad Gateway",
+            ),
+            "https://acg.example/user/api/index/commodityDetail?commodityId=10": HttpResponse(
+                url="https://acg.example/user/api/index/commodityDetail?commodityId=10",
+                status_code=200,
+                text=json.dumps({"code": 200, "data": {"id": 10, "price": 50}}),
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert acg_res.status == FetchStatus.PARTIAL
+    assert acg_res.blocker_type == "partial_category_fetch"
+    assert "Claude(HTTP 502)" in acg_res.blocker_detail
+    acg_anom = _detect_source_anomalies(acg_res, None)
+    assert len(acg_anom) == 1 and "Claude(HTTP 502)" in acg_anom[0] and "未返回成功状态" not in acg_anom[0]
+
+    dj = DujiaoNextAdapter(
+        SourceMeta(source_id="dj_part", display_name="DJ", section=1, section_name="S1", homepage="https://dj.example"),
+        base_url="https://dj.example",
+    )
+    dj_res = dj.fetch(
+        _StubHttpClient({
+            "https://dj.example/api/v1/public/config": HttpResponse(url="https://dj.example/api/v1/public/config", status_code=200, text='{"data":{"currency":"CNY"}}'),
+            "https://dj.example/api/v1/public/products?page=1&page_size=50": HttpResponse(
+                url="https://dj.example/api/v1/public/products?page=1&page_size=50",
+                status_code=200,
+                text=json.dumps({"data": [{"id": 1, "title": {"zh-CN": "P1"}, "price_amount": "10"}], "pagination": {"page": 1, "total_page": 2}}),
+            ),
+            "https://dj.example/api/v1/public/products?page=2&page_size=50": HttpResponse(
+                url="https://dj.example/api/v1/public/products?page=2&page_size=50",
+                status_code=503,
+                text="unavailable",
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert dj_res.status == FetchStatus.PARTIAL and "第 2 页" in dj_res.blocker_detail and "HTTP 503" in dj_res.blocker_detail
+
+    # 2. SupplyHttpClient (stdlib urllib.request backend): proxy isolation, URL params, SSL/DNS fail-closed, HTTPError+gzip
+    c = SupplyHttpClient(timeout=5.0, max_retries=2, proxy_url="http://127.0.0.1:7890")
+    op_direct = c._get_opener(False)
+    op_proxy = c._get_opener(True)
+    assert op_direct is not op_proxy
+    assert not any(isinstance(h, urllib.request.ProxyHandler) for h in op_direct.handlers)
+    ph_proxy = next(h for h in op_proxy.handlers if isinstance(h, urllib.request.ProxyHandler))
+    assert ph_proxy.proxies == {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}
+    assert _build_request_url("https://example.com/p?x=1", {"q": "a b", "skip": None}) == "https://example.com/p?x=1&q=a+b"
+
+    ssl_calls = {"n": 0}
+    def _raise_ssl(*args: Any, **kwargs: Any) -> Any:
+        ssl_calls["n"] += 1
+        raise urllib.error.URLError(ssl.SSLError("certificate verify failed"))
+    monkeypatch.setattr(op_direct, "open", _raise_ssl)
+    ssl_resp = c.get("https://bad-cert.example/", use_proxy=False)
+    assert ssl_resp.ok is False and ssl_resp.error_type == "ssl_error" and ssl_calls["n"] == 1
+
+    dns_calls = {"n": 0}
+    def _raise_dns(*args: Any, **kwargs: Any) -> Any:
+        dns_calls["n"] += 1
+        raise urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
+    monkeypatch.setattr(op_direct, "open", _raise_dns)
+    dns_resp = c.get("https://no.such.host/", use_proxy=False)
+    assert dns_resp.ok is False and dns_resp.error_type == "dns_error" and dns_calls["n"] == 1
+
+    def _raise_cf_403(*args: Any, **kwargs: Any) -> Any:
+        hdrs = Message()
+        hdrs["cf-mitigated"] = "challenge"
+        hdrs["Content-Encoding"] = "gzip"
+        body = gzip.compress(b"<html>cf challenge</html>")
+        raise urllib.error.HTTPError("https://cf.example/", 403, "Forbidden", hdrs, io.BytesIO(body))
+    monkeypatch.setattr(op_direct, "open", _raise_cf_403)
+    cf_resp = c.get("https://cf.example/", use_proxy=False)
+    assert cf_resp.status_code == 403 and cf_resp.challenge is not None and cf_resp.challenge.blocked is True
+    assert "cf challenge" in cf_resp.text
+    c.close()
+
+    # 3. WindowsSafeRotatingFileHandler swallows PermissionError on rollover cleanly
+    log_file = tmp_path / "safe.log"
+    handler = WindowsSafeRotatingFileHandler(log_file, maxBytes=10, backupCount=1, encoding="utf-8")
+    try:
+        handler.emit(logging.LogRecord("test", logging.INFO, "", 0, "hello world payload", (), None))
+        monkeypatch.setattr(logging.handlers.RotatingFileHandler, "doRollover", lambda self: (_ for _ in ()).throw(PermissionError("locked")))
+        handler.doRollover()  # must not raise
+    finally:
+        handler.close()
+
+
+def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
+    import threading
+    import settings as app_settings
+    from supply.adapters import build_default_registry
+    from supply.http_client import ChallengeInfo, _BROWSER_SEMAPHORE
+    from supply.protocols.diagnostic import CredentialOrProbeAdapter
+    from supply.protocols.html_catalog import PricingPageAdapter, extract_generic_pricing_cards, extract_pricing_table_rows
+    from supply.adapters.sec1_radar_cardnets import _parse_accsmarket, _parse_darkstore, _parse_tuzifaka
+    from supply.adapters.sec4_software_saas_plr import _parse_dealmirror
+    from supply.adapters.sec5_ai_compute_stream import ShadeformAdapter, _parse_aihubmix_models, _parse_salad, _parse_together_ai
+    from supply.adapters.sec6_cloud_proxy_sms import OnlineSimAdapter, _parse_herosms, _parse_smspva, _parse_textverified
+    from supply.adapters.sec7_gaming_gift_apis import (
+        _parse_allkeyshop,
+        _parse_eshop_prices,
+        _parse_ggsel,
+        _parse_instant_gaming,
+        _parse_k4g_next_data,
+        _parse_wmcentre,
+    )
+    from supply.base import parse_price_and_currency
+
+    # 1. European comma decimals vs US thousands separator & browser concurrency guard
+    assert parse_price_and_currency("$0,139")[0] == 0.139
+    assert parse_price_and_currency("7,25 ₽")[0] == 7.25
+    assert parse_price_and_currency("$1,200.00")[0] == 1200.0
+    assert parse_price_and_currency("$2,999.50")[0] == 2999.5
+    assert isinstance(_BROWSER_SEMAPHORE, threading.Semaphore) and _BROWSER_SEMAPHORE._value == 2
+
+    # 2. settings.ENABLED_SOURCES has 255 unique valid source_ids (all resellable virtual goods; only 5 infra/free excluded)
+    reg = build_default_registry()
+    assert len(reg.all_adapters()) == 260
+    assert len(app_settings.ENABLED_SOURCES) == 255
+    assert len(set(app_settings.ENABLED_SOURCES)) == 255
+    for sid in app_settings.ENABLED_SOURCES:
+        assert reg.get(sid) is not None, f"missing source_id: {sid}"
+    for excluded_id in ("freemius", "paddle", "wise", "payoneer", "civitai"):
+        assert excluded_id not in app_settings.ENABLED_SOURCES
+    for restored_id in ("reloadly", "ezpin", "codeswholesale", "catfk", "onepvf", "kaquanjishi", "kaquanwang", "paperyy", "themeforest", "cheapshark", "gog", "steam_specials", "linode"):
+        assert restored_id in app_settings.ENABLED_SOURCES
+
+    # 2b. TLS context strictness, no page.route in render_benign_spa, and PARTIAL anomaly precision
+    import inspect
+    import ssl
+    from supply.http_client import SupplyHttpClient, _build_ssl_context
+    from supply.runner import _detect_source_anomalies
+
+    ctx = _build_ssl_context()
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True
+    assert "page.route(" not in inspect.getsource(SupplyHttpClient.render_benign_spa)
+
+    class _DummyPartial(BaseSourceAdapter):
+        meta = SourceMeta(source_id="part_d", display_name="P", section=6, section_name="S6", homepage="https://p.example")
+        def fetch(self, client: Any, config: dict[str, Any]) -> SourceFetchResult:
+            raise NotImplementedError
+
+    dp = _DummyPartial()
+    healthy_partial = dp.make_result(
+        status=FetchStatus.PARTIAL,
+        offers=[dp.make_offer(external_id="1", title="Item", price=1.0, currency="USD")],
+        requirements_to_unblock="API Key",
+    )
+    assert _detect_source_anomalies(healthy_partial, None) == []
+    errored_partial = dp.make_result(
+        status=FetchStatus.PARTIAL,
+        offers=[dp.make_offer(external_id="1", title="Item", price=1.0, currency="USD")],
+        blocker_type="partial_category_fetch",
+        blocker_detail="1 category HTTP 502",
+    )
+    assert len(_detect_source_anomalies(errored_partial, None)) == 1
+
+    # 3. Tailwind innermost card & table extractor + PricingPageAdapter / CredentialOrProbeAdapter SPA fallback + CF abort
+    class _SpaDummy(BaseSourceAdapter):
+        meta = SourceMeta(source_id="spa_d", display_name="SPA", section=5, section_name="S5", homepage="https://spa.example")
+        def fetch(self, client: Any, config: dict[str, Any]) -> SourceFetchResult:
+            raise NotImplementedError
+
+    tw_html = (
+        '<div class="grid"><div class="p-4 border"><h3>Pro Plan</h3><p>Full access $19/mo</p></div>'
+        '<div class="p-4 border"><h3>Team Plan</h3><p>Team workspace $49/mo</p></div></div>'
+    )
+    tw_offers = extract_generic_pricing_cards(_SpaDummy(), tw_html, page_url="https://spa.example/pricing", category="ai_subscription")
+    assert len(tw_offers) == 2 and {o.price for o in tw_offers} == {19.0, 49.0}
+
+    tbl_html = "<table><tr><th>Model</th><th>Input</th><th>Output</th></tr><tr><td>GLM-5</td><td>$0.50</td><td>$1.50</td></tr></table>"
+    tbl_offers = extract_pricing_table_rows(_SpaDummy(), tbl_html, page_url="https://spa.example", category="ai_api")
+    assert len(tbl_offers) == 1 and tbl_offers[0].price == 0.5 and tbl_offers[0].price_max == 1.5
+
+    class _SpaStubClient:
+        def __init__(self, get_resp: HttpResponse, spa_resp: HttpResponse) -> None:
+            self.get_resp = get_resp
+            self.spa_resp = spa_resp
+            self.spa_calls = 0
+
+        def get(self, url: str, **kwargs: Any) -> HttpResponse:
+            return self.get_resp
+
+        def render_benign_spa(self, url: str, **kwargs: Any) -> tuple[HttpResponse, list[dict[str, Any]]]:
+            self.spa_calls += 1
+            return (self.spa_resp, [])
+
+    p_adp = PricingPageAdapter(
+        SourceMeta(source_id="p_spa", display_name="PSPA", section=5, section_name="S5", homepage="https://pspa.example"),
+        target_urls=["https://pspa.example"],
+        category="software",
+        allow_spa_render=True,
+    )
+    # Never launches headless Chrome when HTTP returned 403/CF challenge
+    stub_403 = _SpaStubClient(
+        HttpResponse(url="https://pspa.example", status_code=403, challenge=ChallengeInfo(True, "cloudflare_challenge", "CF")),
+        HttpResponse(url="https://pspa.example", status_code=200, text=tw_html),
+    )
+    res_403 = p_adp.fetch(stub_403, {})  # type: ignore[arg-type]
+    assert res_403.status == FetchStatus.CHALLENGE_BLOCKED and stub_403.spa_calls == 0
+
+    # Clean HTTP 200 without static prices triggers benign SPA render and parses rendered HTML
+    stub_200_spa = _SpaStubClient(
+        HttpResponse(url="https://pspa.example", status_code=200, text="<div id='root'></div>"),
+        HttpResponse(url="https://pspa.example", status_code=200, text=tw_html),
+    )
+    res_ok_spa = p_adp.fetch(stub_200_spa, {})  # type: ignore[arg-type]
+    assert res_ok_spa.status == FetchStatus.OK and res_ok_spa.method == "browser_render" and len(res_ok_spa.offers) == 2
+
+    # Auth redirect during benign SPA aborts Fail-Closed
+    c_adp = CredentialOrProbeAdapter(
+        SourceMeta(source_id="c_spa", display_name="CSPA", section=4, section_name="S4", homepage="https://cspa.example", requires_auth=True, auth_fields=["api_key"]),
+        requirements_to_unblock="API Key",
+        allow_spa_render=True,
+        use_generic_pricing_fallback=True,
+    )
+    stub_login_redirect = _SpaStubClient(
+        HttpResponse(url="https://cspa.example", status_code=200, text="<div id='app'></div>"),
+        HttpResponse(url="https://cspa.example", final_url="https://cspa.example/login", status_code=401, error="Redirected to login gate", error_type="auth_redirect"),
+    )
+    res_auth_redir = c_adp.fetch(stub_login_redirect, {})  # type: ignore[arg-type]
+    assert res_auth_redir.status == FetchStatus.AUTH_REQUIRED and stub_login_redirect.spa_calls == 1
+
+    # 4. Dedicated protocol & DOM parser contracts
+    sf_res = ShadeformAdapter().fetch(
+        _StubHttpClient({
+            "https://api.shadeform.ai/v1/instances/types": HttpResponse(
+                url="https://api.shadeform.ai/v1/instances/types",
+                status_code=200,
+                text=json.dumps({
+                    "instance_types": [{
+                        "cloud": "imwt",
+                        "shade_instance_type": "A6000",
+                        "cloud_instance_type": "gpu_1x_a6000",
+                        "num_gpus": 1,
+                        "gpu_type": "A6000",
+                        "memory_in_gb": 48,
+                        "vcpus": 8,
+                        "hourly_price": 53,
+                        "configuration": {"vram_per_gpu_in_gb": 48},
+                        "availability": [{"region": "us-1", "display_name": "US 1", "available": True}],
+                    }]
+                }),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert sf_res.status == FetchStatus.OK and sf_res.offers[0].price == 0.53 and sf_res.offers[0].currency == "USD"
+
+    os_res = OnlineSimAdapter().fetch(
+        _StubHttpClient({
+            "https://onlinesim.io/api/getTariffs.php": HttpResponse(
+                url="https://onlinesim.io/api/getTariffs.php",
+                status_code=200,
+                text=json.dumps({"services": {"_tg": {"id": 10, "count": 500, "price": "1.25", "service": "Telegram", "slug": "telegram"}}}),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert os_res.status == FetchStatus.OK and os_res.offers[0].price == 1.25 and os_res.offers[0].stock_count == 500
+
+    dummy = _SpaDummy()
+    now = "2026-12-03T12:00:00+00:00"
+    assert _parse_tuzifaka(dummy, HttpResponse(url="https://tuzifaka.net", status_code=200, text='<div class="goods"><div class="card"><span class="badge">自动发货</span><h6 class="card-title">Claude Pro</h6><div>¥46.64</div><a href="/buy/381">下单</a></div></div>'), now)[0].price == 46.64
+    assert _parse_accsmarket(dummy, HttpResponse(url="https://accsmarket.com", status_code=200, text='<div class="soc-body" data-id="99" data-cost="0,139" data-qty="50"><div class="soc-text"><a href="/en/item/gm-99">Gmail Mixed</a></div></div>'), now)[0].price == 0.139
+    assert _parse_darkstore(dummy, HttpResponse(url="https://dark.shopping", status_code=200, text='<div class="ProductItem_cardBase ProductItem_card"><a aria-label="Gmail Selfreg" href="/product/gm"></a><div>7,25 ₽ Купить</div></div>'), now)[0].currency == "RUB"
+    assert _parse_dealmirror(dummy, HttpResponse(url="https://dealmirror.com", status_code=200, text='<div class="pc-category-product"><a href="https://dealmirror.com/product/x/"><h4>Tool Lifetime</h4><span class="pc-product-regular-price">$180.00</span><span class="pc-product-sale-price">$18.00</span></a></div>'), now)[0].original_price == 180.0
+    assert _parse_together_ai(dummy, HttpResponse(url="https://www.together.ai/pricing", status_code=200, text='<table class="pricing_table"><tr fs-filter-value="Chat" fs-list-element="item"><td><a class="pricing_model-link" href="/m/ds"><p class="body-l">DeepSeek V4</p></a></td><td>$0.30</td><td>$0.90</td></tr></table>'), now)[0].price == 0.30
+    salad_o = _parse_salad(dummy, HttpResponse(url="https://salad.com/pricing", status_code=200, text='<table><tr><th>GPU</th><th>VRAM</th><th>High</th><th>Lowest</th><th>$/mo (Lowest)</th></tr><tr><td>RTX 5090</td><td>32 GB</td><td>$0.600</td><td>$0.250</td><td>$182.50</td></tr></table>'), now)[0]
+    assert salad_o.price == 0.25 and salad_o.price_max == 0.6  # monthly $182.50 excluded from hourly max
+    assert _parse_aihubmix_models(dummy, HttpResponse(url="https://aihubmix.com/models", status_code=200, text='<article class="mx-model-row"><h2><a href="/m/glm">GLM 5.4</a></h2><span>$1.1765 /M input $4.1176 /M output</span></article>'), now)[0].price == 1.1765
+    assert _parse_herosms(dummy, HttpResponse(url="https://hero-sms.com", status_code=200, text='<div class="service-card"><div class="service-card__title">Gmail</div>100 个 起 $0.006</div>'), now)[0].price == 0.006
+    assert _parse_smspva(dummy, HttpResponse(url="https://smspva.com", status_code=200, text='<a class="item-c__box" href="/country/uk"><h5>UK</h5><span class="item-c__price">from <b>$0.07</b></span></a>'), now)[0].price == 0.07
+    assert _parse_textverified(dummy, HttpResponse(url="https://www.textverified.com", status_code=200, text='<article class="plan"><h3>✓ Verifications</h3><div class="price">$0.10</div></article>'), now)[0].price == 0.1
+    assert _parse_k4g_next_data(dummy, HttpResponse(url="https://k4g.com", status_code=200, text=f'<script id="__NEXT_DATA__">{json.dumps({"props":{"pageProps":{"data":{"bestsellers":[{"id":"K1","title":"Office Key","slug":"office-key","featured_offer":{"price":{"USD":{"price":12.5}},"retail_price":{"USD":30},"owner":{"username":"TopKey"}}}]}}}})}</script>'), now)[0].price == 12.5
+    assert _parse_instant_gaming(dummy, HttpResponse(url="https://www.instant-gaming.com", status_code=200, text='<article class="item"><a class="cover" href="/en/1-gta"><img alt="GTA VI"/></a><div>64.99 €</div></article>'), now)[0].currency == "EUR"
+    es_o = _parse_eshop_prices(dummy, HttpResponse(url="https://eshop-prices.com", status_code=200, text='<a class="games-list-item" href="/games/1-zelda">Zelda ¥7,980</a>'), now)[0]
+    assert es_o.price == 7980.0 and es_o.currency == "JPY"
+    assert _parse_wmcentre(dummy, HttpResponse(url="https://wmcentre.net/en/", status_code=200, text='<div class="row"><a class="name_game" href="/en/item/1">Steam Offline</a><div class="price">4,90 $</div></div>'), now)[0].price == 4.9
+    gg_o = _parse_ggsel(dummy, HttpResponse(url="https://ggsel.net/en/", status_code=200, text='<div data-testid="card"><div class="x_priceWrap">29 $</div><a href="/en/catalog/product/1">ChatGPT Plus 1 Month</a></div>'), now)[0]
+    assert gg_o.price == 29.0 and gg_o.currency == "USD"
+    assert _parse_allkeyshop(dummy, HttpResponse(url="https://www.allkeyshop.com/blog/", status_code=200, text='<a href="https://www.allkeyshop.com/blog/buy-gta-6-compare-prices/" title="GTA 6 Price"><span>63.72€ Compare Prices</span></a>'), now)[0].price == 63.72
+
+    # 5. Newly added all-vertical virtual goods adapters (ThemeForest, Linode, CheapShark, GOG, Steam)
+    from supply.adapters.sec4_software_saas_plr import _parse_envato_market
+    from supply.adapters.sec6_cloud_proxy_sms import LinodeAdapter
+    from supply.adapters.sec7_gaming_gift_apis import CheapSharkAdapter, GogCatalogAdapter, SteamSpecialsAdapter
+
+    tf_adp = PricingPageAdapter(
+        SourceMeta(source_id="themeforest", display_name="ThemeForest", section=4, section_name="S4", homepage="https://themeforest.net"),
+        target_urls=["https://themeforest.net"],
+        category="software",
+    )
+    tf_offers = _parse_envato_market(
+        tf_adp,
+        HttpResponse(
+            url="https://themeforest.net",
+            status_code=200,
+            text='<div data-item-id="2833226" data-price="69.00"><a href="/item/avada-theme/2833226">Avada Theme</a></div>',
+        ),
+        now,
+    )
+    assert len(tf_offers) == 1 and tf_offers[0].price == 69.0 and "avada-theme" in tf_offers[0].url
+
+    ln_res = LinodeAdapter().fetch(
+        _StubHttpClient({
+            "https://api.linode.com/v4/linode/types": HttpResponse(
+                url="https://api.linode.com/v4/linode/types",
+                status_code=200,
+                text=json.dumps({"data": [{"id": "g6-nanode-1", "label": "Nanode 1GB", "price": {"monthly": 5.0, "hourly": 0.0075}, "memory": 1024, "disk": 25600, "transfer": 1000, "vcpus": 1, "gpus": 0, "class": "nanode"}]}),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert ln_res.status == FetchStatus.OK and ln_res.offers[0].price == 5.0 and ln_res.offers[0].currency == "USD"
+
+    cs_res = CheapSharkAdapter().fetch(
+        _StubHttpClient({
+            "https://www.cheapshark.com/api/1.0/stores": HttpResponse(url="https://www.cheapshark.com/api/1.0/stores", status_code=200, text=json.dumps([{"storeID": "30", "storeName": "IndieGala"}])),
+            "https://www.cheapshark.com/api/1.0/deals": HttpResponse(url="https://www.cheapshark.com/api/1.0/deals", status_code=200, text=json.dumps([{"dealID": "d1", "title": "Game X", "storeID": "30", "salePrice": "3.08", "normalPrice": "69.99", "savings": "95.6", "thumb": ""}])),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert cs_res.status == FetchStatus.OK and cs_res.offers[0].price == 3.08 and cs_res.offers[0].shop_name == "IndieGala"
+
+    gog_res = GogCatalogAdapter().fetch(
+        _StubHttpClient({
+            "https://catalog.gog.com/v1/catalog": HttpResponse(
+                url="https://catalog.gog.com/v1/catalog",
+                status_code=200,
+                text=json.dumps({"products": [{"id": "123", "title": "HOMM 3", "slug": "homm3", "price": {"final": "$4.99", "discount": "-50%", "finalMoney": {"amount": "4.99", "currency": "USD"}, "baseMoney": {"amount": "9.99", "currency": "USD"}}, "storeLink": "https://www.gog.com/en/game/homm3"}]}),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert gog_res.status == FetchStatus.OK and gog_res.offers[0].price == 4.99 and gog_res.offers[0].original_price == 9.99
+
+    st_res = SteamSpecialsAdapter().fetch(
+        _StubHttpClient({
+            "https://store.steampowered.com/api/featuredcategories/": HttpResponse(
+                url="https://store.steampowered.com/api/featuredcategories/",
+                status_code=200,
+                text=json.dumps({"specials": {"items": [{"id": 2272360, "name": "Dawn of War IV", "final_price": 5399, "original_price": 5999, "currency": "USD", "discount_percent": 10}]}, "top_sellers": {"items": []}}),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert st_res.status == FetchStatus.OK and st_res.offers[0].price == 53.99 and st_res.offers[0].original_price == 59.99

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+from urllib.parse import urljoin
 
 from supply.base import (
     BaseSourceAdapter,
@@ -1370,6 +1371,282 @@ class GamsGoAdapter(BaseSourceAdapter):
         )
 
 
+class ShadeformAdapter(BaseSourceAdapter):
+    """Shadeform（shadeform.ai）：通过官方 `/v1/instances/types` 公开 JSON 接口拉取全球多云 GPU 小时价。"""
+
+    meta = SourceMeta(
+        source_id="shadeform",
+        display_name="Shadeform (shadeform.ai)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://www.shadeform.ai",
+        monetization_mode="tool_backend",
+        compliance_zone="compliant",
+        requires_proxy=True,
+        notes="多云 GPU 算力聚合比价，hourly_price 原生以美分/小时计价（需 /100 折算美元）。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://api.shadeform.ai/v1/instances/types", use_proxy=True, timeout=20.0)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="json_api")
+        try:
+            items = json.loads(resp.text).get("instance_types") or []
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"Shadeform /v1/instances/types 解析失败: {exc}",
+            )
+
+        offers: list[SupplyOffer] = []
+        seen: set[str] = set()
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            cloud = clean_text(it.get("cloud") or "")
+            stype = clean_text(it.get("shade_instance_type") or "")
+            if not cloud or not stype:
+                continue
+            ext_id = f"{cloud}:{stype}"
+            if ext_id in seen:
+                continue
+            try:
+                cents = float(it.get("hourly_price") or 0)
+            except (TypeError, ValueError):
+                cents = 0.0
+            if cents <= 0:
+                continue
+            seen.add(ext_id)
+            price_usd = round(cents / 100.0, 4)
+
+            num_gpus = it.get("num_gpus") or 1
+            gpu_type = clean_text(it.get("gpu_type") or stype)
+            cfg = it.get("configuration") if isinstance(it.get("configuration"), dict) else {}
+            vram = cfg.get("vram_per_gpu_in_gb") or ""
+            mem_gb = it.get("memory_in_gb") or cfg.get("memory_in_gb")
+            vcpus = it.get("vcpus") or cfg.get("vcpus")
+            storage_gb = it.get("storage_in_gb") or cfg.get("storage_in_gb")
+            avail_list = it.get("availability") if isinstance(it.get("availability"), list) else []
+            avail_regions = [str(a.get("display_name") or a.get("region")) for a in avail_list if isinstance(a, dict) and a.get("available")]
+            in_stock = bool(avail_regions) if avail_list else None
+
+            vram_part = f" {vram}GB" if vram else ""
+            title = f"{num_gpus}x {gpu_type}{vram_part} - {cloud}"
+            kv = format_kv_markdown(
+                "Shadeform 多云 GPU 算力规格",
+                [
+                    ("云厂商", cloud),
+                    ("实例规格", f"`{stype}` ({it.get('cloud_instance_type') or '-'})"),
+                    ("GPU 数量与型号", f"{num_gpus}x {gpu_type}"),
+                    ("单卡显存", f"{vram} GB" if vram else ""),
+                    ("内存 / vCPU / 存储", f"{mem_gb or '-'} GB / {vcpus or '-'} vCPU / {storage_gb or '-'} GB"),
+                    ("互联方式", it.get("interconnect")),
+                    ("小时单价", f"${price_usd:g} USD/hr"),
+                    ("可用区数量", f"{len(avail_regions)}/{len(avail_list)}"),
+                ],
+            )
+            offers.append(
+                self.make_offer(
+                    external_id=ext_id,
+                    title=title,
+                    fetched_at=now,
+                    summary=f"${price_usd:g}/hr | {mem_gb or '-'}GB RAM | {vcpus or '-'} vCPU | {cloud}",
+                    raw_category="多云GPU算力",
+                    category="gpu_compute",
+                    price=price_usd,
+                    price_text=f"${price_usd:g}/hr",
+                    currency="USD",
+                    billing_cycle="hourly",
+                    in_stock=in_stock,
+                    delivery_mode="api_call",
+                    url="https://www.shadeform.ai",
+                    shop_name=cloud,
+                    detail_markdown=kv,
+                    tags=["shadeform", cloud, gpu_type],
+                    specs={
+                        "cloud": cloud,
+                        "shade_instance_type": stype,
+                        "cloud_instance_type": it.get("cloud_instance_type"),
+                        "gpu_type": gpu_type,
+                        "num_gpus": num_gpus,
+                        "vram_per_gpu_in_gb": vram,
+                        "memory_in_gb": mem_gb,
+                        "vcpus": vcpus,
+                        "storage_in_gb": storage_gb,
+                        "interconnect": it.get("interconnect"),
+                        "available_regions": avail_regions[:10],
+                    },
+                )
+            )
+
+        return self.make_result(
+            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="json_api",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"通过 Shadeform /v1/instances/types 拉取 {len(offers)} 款多云 GPU 实例小时价",
+            fetched_at=now,
+        )
+
+
+def _parse_together_ai(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 Together AI 定价页 (`table.pricing_table tr[fs-list-element='item']`) 全量模型每百万 Token 单价。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://www.together.ai"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for tr in soup.select("table.pricing_table tr[fs-list-element='item'], table tr[fs-list-element='item']"):
+        link = tr.select_one("a.pricing_model-link, a[href]")
+        name_el = tr.select_one("p.body-l, a.pricing_model-link p, td:first-child")
+        title = clean_text((name_el or link).get_text(" ") if (name_el or link) else "", max_len=120)
+        if not title or title.lower() in seen:
+            continue
+        txt = clean_text(tr.get_text(" "))
+        prices = [float(x.replace(",", "")) for x in re.findall(r"\$\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)", txt)]
+        prices = [p for p in prices if p > 0]
+        if not prices:
+            continue
+        seen.add(title.lower())
+        p_val = prices[0]
+        p_max = max(prices) if max(prices) > p_val else None
+        href = str(link.get("href") or "") if link else ""
+        raw_cat = clean_text(tr.get("fs-filter-value") or "LLM API")
+        offers.append(
+            adapter.make_offer(
+                external_id=stable_id("together_ai", title),
+                title=f"{title} (Together AI)",
+                fetched_at=now,
+                summary=clean_text(f"{raw_cat} | {txt}", max_len=240),
+                raw_category=raw_cat,
+                category="ai_api",
+                price=p_val,
+                price_max=p_max,
+                price_text=f"${p_val:g}/1M tokens",
+                currency="USD",
+                in_stock=True,
+                delivery_mode="api_call",
+                url=urljoin(base_url, href) if href else "https://www.together.ai/pricing",
+            )
+        )
+    return offers
+
+
+def _parse_salad(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 SaladCloud 定价表中的 GPU 小时档位价（兼容未闭合 <tr>/<td> HTML，并剥离末尾 `$/mo` 月估价列）。"""
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for table_html in re.findall(r"<table\b[^>]*>.*?</table>", resp.text or "", re.S | re.I):
+        raw_rows = re.split(r"<tr\b[^>]*>", table_html, flags=re.I)[1:]
+        if len(raw_rows) < 2:
+            continue
+
+        def _split_cells(row_raw: str) -> list[str]:
+            # 只切到下一个 </tr>/<tbody>/<table 前，按 <td/<th 切分，避免 html.parser 对省略闭合标签嵌套串行
+            row_cut = re.split(r"</tr|</tbody|</table", row_raw, maxsplit=1, flags=re.I)[0]
+            cell_chunks = re.split(r"<(?:td|th)\b[^>]*>", row_cut, flags=re.I)[1:]
+            cleaned: list[str] = []
+            for chunk in cell_chunks:
+                cell_cut = re.split(r"</(?:td|th)", chunk, maxsplit=1, flags=re.I)[0]
+                cleaned.append(clean_text(re.sub(r"<[^>]+>", " ", cell_cut)))
+            return cleaned
+
+        headers = _split_cells(raw_rows[0])
+        joined_h = " ".join(headers).lower()
+        if "gpu" not in joined_h and "$/hr" not in joined_h:
+            continue
+        hourly_idxs = [i for i, h in enumerate(headers) if "$/mo" not in h.lower() and "monthly" not in h.lower() and i > 0]
+        for row_raw in raw_rows[1:]:
+            cells = _split_cells(row_raw)
+            if len(cells) < 2:
+                continue
+            title = cells[0]
+            if "gpu" in joined_h and len(cells) >= 3 and "gb" in cells[1].lower():
+                title = f"{cells[0]} ({cells[1]})"
+            elif "ram" in joined_h and len(cells) >= 3:
+                title = f"CPU {cells[0]} RAM / {cells[1]} vCPU"
+            if not title or title.lower() in seen:
+                continue
+            hr_prices: list[float] = []
+            for idx in hourly_idxs:
+                if idx < len(cells):
+                    for m in re.findall(r"\$\s*([0-9]+(?:\.[0-9]+)?)", cells[idx]):
+                        v = float(m)
+                        if v > 0:
+                            hr_prices.append(v)
+            if not hr_prices:
+                continue
+            seen.add(title.lower())
+            low_hr = min(hr_prices)
+            hi_hr = max(hr_prices)
+            offers.append(
+                adapter.make_offer(
+                    external_id=stable_id("salad", title),
+                    title=f"SaladCloud - {title}",
+                    fetched_at=now,
+                    summary=" | ".join(cells),
+                    raw_category="分布式GPU算力",
+                    category="gpu_compute",
+                    price=low_hr,
+                    price_max=hi_hr if hi_hr > low_hr else None,
+                    price_text=f"${low_hr:g}/hr",
+                    currency="USD",
+                    billing_cycle="hourly",
+                    in_stock=True,
+                    delivery_mode="api_call",
+                    url="https://salad.com/pricing",
+                    specs=dict(zip(headers, cells)),
+                )
+            )
+    return offers
+
+
+def _parse_aihubmix_models(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 AIHubMix 公开模型页 (`article.mx-model-row`) 中的输入/输出美元单价。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://aihubmix.com"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for card in soup.select("article.mx-model-row"):
+        hlink = card.select_one("h2 a, h3 a, a[href]")
+        title = clean_text(hlink.get_text(" ") if hlink else "", max_len=120)
+        if not title or title.lower() in seen:
+            continue
+        txt = clean_text(card.get_text(" "))
+        prices = [float(x) for x in re.findall(r"\$\s*([0-9]+(?:\.[0-9]+)?)", txt)]
+        prices = [p for p in prices if p > 0]
+        if not prices:
+            continue
+        seen.add(title.lower())
+        p_in = prices[0]
+        p_out = prices[1] if len(prices) >= 2 and prices[1] > p_in else None
+        href = str(hlink.get("href") or "") if hlink else ""
+        offers.append(
+            adapter.make_offer(
+                external_id=stable_id("aihubmix", title),
+                title=f"{title} (AIHubMix)",
+                fetched_at=now,
+                summary=clean_text(txt, max_len=240),
+                raw_category="AI API 中转",
+                category="ai_api",
+                price=p_in,
+                price_max=p_out,
+                price_text=f"${p_in:g}/1M",
+                currency="USD",
+                in_stock=True,
+                delivery_mode="api_call",
+                url=urljoin(base_url, href) if href else "https://aihubmix.com/models",
+            )
+        )
+    return offers
+
+
 def register_section5(registry: AdapterRegistry) -> None:
     """注册分区 5 全部适配器（34 个来源）。"""
     registry.register(VastAiAdapter())
@@ -1416,18 +1693,18 @@ def register_section5(registry: AdapterRegistry) -> None:
     )
 
     relay_specs = [
-        ("ai302", "302.AI (302.ai)", "https://302.ai/pricing/", "https://api.302.ai/v1/models", True,
-         "302.AI 走 PartnerShare 支持现金提现；调用 /v1/models 需配置 api_key。"),
-        ("aihubmix", "AIHubMix (aihubmix.com)", "https://aihubmix.com/models", "https://aihubmix.com/v1/models", True,
-         "普通邀请仅抵扣站内额度；配置 api_key 可拉取全量 /v1/models（公开 /api/pricing 已 404）。"),
-        ("dmxapi", "DMXAPI (dmxapi.cn)", "https://www.dmxapi.cn", "https://www.dmxapi.cn/v1/models", False,
-         "实测 /api/pricing 返回 403 pricing is disabled；需配置 api_key 调用 /v1/models 或登录后台查看。"),
-        ("api2d", "API2D (api2d.com)", "https://api2d.com", "https://openai.api2d.net/v1/models", False,
-         "前端为 SPA 壳；需注册获取 ForwardKey（api_key）调用 /v1/models 或登录查看费率。"),
-        ("closeai", "CloseAI (closeai-asia.com)", "https://www.closeai-asia.com", "https://api.closeai-asia.com/v1/models", False,
-         "企业级 AI 中转；完整价目与模型列表需配置 api_key 或登录控制台查看。"),
+        ("ai302", "302.AI (302.ai)", "https://302.ai/pricing/", "https://api.302.ai/v1/models", True, "USD", None,
+         "302.AI 走 PartnerShare 支持现金提现；无 Key 时通过良性 SPA 读公开定价，配 Key 调 /v1/models。"),
+        ("aihubmix", "AIHubMix (aihubmix.com)", "https://aihubmix.com/models", "https://aihubmix.com/v1/models", True, "USD", _parse_aihubmix_models,
+         "公开 /models 页可解析主力模型 $/M 单价；配置 api_key 可拉取全量 /v1/models。"),
+        ("dmxapi", "DMXAPI (dmxapi.cn)", "https://www.dmxapi.cn", "https://www.dmxapi.cn/v1/models", False, "CNY", None,
+         "实测 /api/pricing 返回 403；需配置 api_key 调用 /v1/models 或通过官网 SPA 读取公开价。"),
+        ("api2d", "API2D (api2d.com)", "https://api2d.com", "https://openai.api2d.net/v1/models", False, "CNY", None,
+         "前端为 SPA 壳；支持良性 SPA 读取公开价格，或配 ForwardKey 调用 /v1/models。"),
+        ("closeai", "CloseAI (closeai-asia.com)", "https://www.closeai-asia.com", "https://api.closeai-asia.com/v1/models", False, "CNY", None,
+         "企业级 AI 中转；支持官网 SPA 读取公开报价，或配 api_key 调 /v1/models。"),
     ]
-    for sid, name, probe_u, mod_ep, px, req in relay_specs:
+    for sid, name, probe_u, mod_ep, px, cur, pub_parser, req in relay_specs:
         registry.register(
             CredentialOrProbeAdapter(
                 SourceMeta(
@@ -1445,28 +1722,33 @@ def register_section5(registry: AdapterRegistry) -> None:
                 ),
                 requirements_to_unblock=req,
                 credential_fetcher=lambda adp, cl, cfg, ep=mod_ep: _fetch_openai_compat_models(adp, cl, cfg, ep),
+                public_parser=pub_parser,
+                allow_spa_render=True,
+                use_generic_pricing_fallback=True,
+                default_category="ai_api",
+                default_currency=cur,
             )
         )
 
     cn_ai_platforms = [
-        ("runninghub", "RunningHub AI (runninghub.ai)", "https://www.runninghub.ai", False, "api_tool", None,
+        ("runninghub", "RunningHub AI (runninghub.ai)", "https://www.runninghub.ai", False, "api_tool", None, True,
          "ComfyUI 工作流按次运行，返佣主要为站内 RH 算力币；API 需开发者密钥。"),
-        ("liblib", "LiblibAI 哩布 (liblib.art)", "https://www.liblib.art", False, "api_tool", None,
+        ("liblib", "LiblibAI 哩布 (liblib.art)", "https://www.liblib.art", False, "api_tool", None, True,
          "国内头部 AI 绘画/工作流平台；模型/SDK 调用须申请 API Key。"),
-        ("tensorart", "Tensor.Art (tensor.art)", "https://tensor.art", True, "api_tool", None,
+        ("tensorart", "Tensor.Art (tensor.art)", "https://tensor.art", True, "api_tool", None, False,
          "海外模型与在线生图算力平台（受 Cloudflare 拦截）。"),
-        ("aliyun_bailian", "阿里云百炼 (bailian.console.aliyun.com)", "https://www.aliyun.com/product/bailian", False, "cps_promo", None,
+        ("aliyun_bailian", "阿里云百炼 (bailian.console.aliyun.com)", "https://www.aliyun.com/product/bailian", False, "cps_promo", None, True,
          "国内最稳合规 CPS（云大使最高 35%~45% 现金提现）；官网控制台动态渲染定价。"),
-        ("baidu_cloud", "百度智能云千帆 (cloud.baidu.com)", "https://cloud.baidu.com/product/wenxinworkshop", False, "cps_promo", None,
+        ("baidu_cloud", "百度智能云千帆 (cloud.baidu.com)", "https://cloud.baidu.com/product/wenxinworkshop", False, "cps_promo", None, False,
          "百度智能云 CPS 推广返佣 25%~35%；模型计量报价。"),
-        ("volcengine", "火山引擎方舟 (volcengine.com)", "https://www.volcengine.com/product/ark", False, "cps_promo", None,
+        ("volcengine", "火山引擎方舟 (volcengine.com)", "https://www.volcengine.com/product/ark", False, "cps_promo", None, True,
          "豆包大模型与即梦底座；可走 cakegrowth.cn 或官方 BD CPS。"),
-        ("coze", "扣子 Coze (coze.cn)", "https://www.coze.cn", False, "api_tool", None,
-         "支持封装智能体/插件收费；官网无公开商品采购目录。"),
-        ("dify", "Dify (dify.ai)", "https://dify.ai/pricing", True, "ai_api", _parse_dify_pricing,
+        ("coze", "扣子 Coze (coze.cn)", "https://www.coze.cn", False, "api_tool", None, True,
+         "支持封装智能体/插件收费；启用良性 SPA 读取官方公开计费方案。"),
+        ("dify", "Dify (dify.ai)", "https://dify.ai/pricing", True, "ai_api", _parse_dify_pricing, True,
          "开源 LLMOps 平台云版本公开 SaaS 套餐价。"),
     ]
-    for sid, name, url, px, cat, parser, notes in cn_ai_platforms:
+    for sid, name, url, px, cat, parser, spa, notes in cn_ai_platforms:
         registry.register(
             PricingPageAdapter(
                 SourceMeta(
@@ -1483,30 +1765,31 @@ def register_section5(registry: AdapterRegistry) -> None:
                 target_urls=[url],
                 category=cat,
                 default_currency="USD" if px else "CNY",
+                allow_spa_render=spa,
                 custom_parser=parser,
             )
         )
 
     overseas_ai_saas = [
-        ("framer", "Framer (framer.com)", "https://www.framer.com/pricing/", "最高 50% CPS", None),
-        ("webflow", "Webflow (webflow.com)", "https://webflow.com/pricing", "最高 50% CPS", None),
-        ("lovable", "Lovable (lovable.dev)", "https://lovable.dev/pricing", "$100/单 CPA", None),
-        ("elevenlabs", "ElevenLabs (elevenlabs.io)", "https://elevenlabs.io/pricing", "22% 循环 CPS", None),
-        ("heygen", "HeyGen (heygen.com)", "https://www.heygen.com/pricing", "需 5K+ 原创视频号审", _parse_heygen_pricing),
-        ("synthesia", "Synthesia (synthesia.io)", "https://www.synthesia.io/pricing", "海外数字人视频", None),
-        ("opus", "OpusClip (opus.pro)", "https://www.opus.pro/pricing", "短视频切片 AI", None),
-        ("runwayml", "Runway (runwayml.com)", "https://runwayml.com/pricing", "AI 视频生成", None),
-        ("invideo", "InVideo AI (invideo.io)", "https://invideo.io/pricing", "最高 50% CPS", None),
-        ("n8n", "n8n (n8n.io)", "https://n8n.io/pricing/", "30% 循环 CPS", None),
-        ("apify", "Apify (apify.com)", "https://apify.com/pricing", "20%~30% 终身 CPS", None),
-        ("descript", "Descript (descript.com)", "https://www.descript.com/pricing", "音视频剪辑 AI", None),
-        ("vercel", "Vercel (vercel.com)", "https://vercel.com/pricing", "前端部署云", None),
-        ("suno", "Suno AI (suno.com)", "https://suno.com/pricing", "AI 音乐订阅", None),
-        ("monica", "Monica AI (monica.im)", "https://monica.im/pricing", "境外访问 AI 助手", None),
-        ("gamma", "Gamma (gamma.app)", "https://gamma.app/pricing", "AI PPT 生成", None),
-        ("sider", "Sider AI (sider.ai)", "https://sider.ai/pricing", "浏览器侧边栏 AI", None),
+        ("framer", "Framer (framer.com)", "https://www.framer.com/pricing/", "最高 50% CPS", None, True),
+        ("webflow", "Webflow (webflow.com)", "https://webflow.com/pricing", "最高 50% CPS", None, False),
+        ("lovable", "Lovable (lovable.dev)", "https://lovable.dev/pricing", "$100/单 CPA", None, False),
+        ("elevenlabs", "ElevenLabs (elevenlabs.io)", "https://elevenlabs.io/pricing", "22% 循环 CPS", None, False),
+        ("heygen", "HeyGen (heygen.com)", "https://www.heygen.com/pricing", "需 5K+ 原创视频号审", _parse_heygen_pricing, False),
+        ("synthesia", "Synthesia (synthesia.io)", "https://www.synthesia.io/pricing", "海外数字人视频", None, True),
+        ("opus", "OpusClip (opus.pro)", "https://www.opus.pro/pricing", "短视频切片 AI", None, False),
+        ("runwayml", "Runway (runwayml.com)", "https://runwayml.com/pricing", "AI 视频生成", None, False),
+        ("invideo", "InVideo AI (invideo.io)", "https://invideo.io/pricing", "最高 50% CPS", None, False),
+        ("n8n", "n8n (n8n.io)", "https://n8n.io/pricing/", "30% 循环 CPS", None, True),
+        ("apify", "Apify (apify.com)", "https://apify.com/pricing", "20%~30% 终身 CPS", None, False),
+        ("descript", "Descript (descript.com)", "https://www.descript.com/pricing", "音视频剪辑 AI", None, True),
+        ("vercel", "Vercel (vercel.com)", "https://vercel.com/pricing", "前端部署云", None, True),
+        ("suno", "Suno AI (suno.com)", "https://suno.com/pricing", "AI 音乐订阅", None, False),
+        ("monica", "Monica AI (monica.im)", "https://monica.im/pricing", "境外访问 AI 助手", None, True),
+        ("gamma", "Gamma (gamma.app)", "https://gamma.app/pricing", "AI PPT 生成", None, False),
+        ("sider", "Sider AI (sider.ai)", "https://sider.ai/pricing", "浏览器侧边栏 AI", None, True),
     ]
-    for sid, name, url, note, parser in overseas_ai_saas:
+    for sid, name, url, note, parser, spa in overseas_ai_saas:
         registry.register(
             PricingPageAdapter(
                 SourceMeta(
@@ -1523,6 +1806,7 @@ def register_section5(registry: AdapterRegistry) -> None:
                 target_urls=[url],
                 category="ai_subscription",
                 default_currency="USD",
+                allow_spa_render=spa,
                 custom_parser=parser,
             )
         )
@@ -1531,35 +1815,91 @@ def register_section5(registry: AdapterRegistry) -> None:
     registry.register(HappyApiAdapter())
     registry.register(GamsGoAdapter())
     registry.register(DeepInfraAdapter())
+    registry.register(ShadeformAdapter())
 
-    # 全球算力聚合与开源模型 API（已保留为扩展候选，default_enabled=False 备查）
-    extra_ai_and_carpool = [
-        ("together_ai", "Together AI (together.ai)", "https://www.together.ai/pricing", "tool_backend", "compliant",
-         "海外主流开源模型推理与微调低价 API（实测 HTTP 200 653KB）。"),
-        ("shadeform", "Shadeform (shadeform.ai)", "https://www.shadeform.ai", "tool_backend", "compliant",
-         "全球多云 GPU 算力实时比价与一键调度聚合平台（实测 HTTP 200 766KB）。"),
-        ("salad", "SaladCloud (salad.com)", "https://salad.com/pricing", "tool_backend", "compliant",
-         "全球分布式消费级 GPU 算力云，低至 $0.015/小时（实测 HTTP 200 40KB）。"),
-        ("spliiit", "Spliiit (spliiit.com)", "https://www.spliiit.com/en", "cps_affiliate", "isolated_grey",
-         "欧洲大型订阅合租拼车平台（覆盖影音/软件/AI 家庭车位，实测 HTTP 200 139KB）。"),
-    ]
-    for sid, name, url, mode, zone, notes in extra_ai_and_carpool:
+    # 全球算力与开源模型 API / 订阅合租扩展源
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="together_ai",
+                display_name="Together AI (together.ai)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://www.together.ai/pricing",
+                monetization_mode="tool_backend",
+                compliance_zone="compliant",
+                requires_proxy=True,
+                notes="海外主流开源模型推理与微调低价 API，直采 160+ 模型每百万 Token 单价。",
+            ),
+            target_urls=["https://www.together.ai/pricing"],
+            category="ai_api",
+            default_currency="USD",
+            custom_parser=_parse_together_ai,
+        )
+    )
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="salad",
+                display_name="SaladCloud (salad.com)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://salad.com/pricing",
+                monetization_mode="tool_backend",
+                compliance_zone="compliant",
+                requires_proxy=True,
+                notes="全球分布式消费级 GPU 算力云，直采按档位小时单价。",
+            ),
+            target_urls=["https://salad.com/pricing"],
+            category="gpu_compute",
+            default_currency="USD",
+            custom_parser=_parse_salad,
+        )
+    )
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="spliiit",
+                display_name="Spliiit (spliiit.com)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://www.spliiit.com/en",
+                monetization_mode="cps_affiliate",
+                compliance_zone="isolated_grey",
+                requires_proxy=True,
+                notes="欧洲大型订阅合租拼车平台（覆盖影音/软件/AI 家庭车位），启用良性 SPA 读取公开价格。",
+            ),
+            target_urls=["https://www.spliiit.com/en"],
+            category="streaming_shared",
+            default_currency="EUR",
+            allow_spa_render=True,
+        )
+    )
+
+    # 新增：一手官方极速推理与多模态算力 API 报价源
+    for sid, name, url, px, notes in [
+        ("groq", "Groq Cloud (groq.com)", "https://groq.com/pricing/", True, "Groq LPU 超高速 LLM 推理官方每百万 Token 定价基准。"),
+        ("fireworks_ai", "Fireworks AI (fireworks.ai)", "https://fireworks.ai/pricing", True, "Fireworks AI 高性价比无服务器 LLM 与微调模型官方定价。"),
+        ("replicate", "Replicate (replicate.com)", "https://replicate.com/pricing", True, "开源生图/视频/音频模型按算力秒计费平台。"),
+        ("fal_ai", "fal.ai (fal.ai)", "https://fal.ai/pricing", True, "Flux / 视频生成多模态实时推理 API 平台。"),
+        ("deepseek_api", "DeepSeek 官方开放平台 (api-docs.deepseek.com)", "https://api-docs.deepseek.com/quick_start/pricing", False, "DeepSeek 官方 API 阶梯计价表（全网大模型底价标杆）。"),
+    ]:
         registry.register(
-            CredentialOrProbeAdapter(
+            PricingPageAdapter(
                 SourceMeta(
                     source_id=sid,
                     display_name=name,
                     section=_SECTION,
                     section_name=_SECTION_NAME,
                     homepage=url,
-                    monetization_mode=mode,
-                    compliance_zone=zone,
-                    default_enabled=False,
-                    requires_proxy=True,
-                    requires_auth=False,
+                    monetization_mode="tool_backend",
+                    compliance_zone="compliant",
+                    requires_proxy=px,
                     notes=notes,
                 ),
-                requirements_to_unblock="已通过并发探活建档备查；后续按需补齐 JSON/价格页解析器并启用即可。",
-                default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+                target_urls=[url],
+                category="ai_api",
+                default_currency="USD",
+                allow_spa_render=True,
             )
         )

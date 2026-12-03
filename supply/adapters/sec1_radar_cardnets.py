@@ -20,10 +20,11 @@ from supply.base import (
     stable_id,
     utc_now_iso,
 )
-from supply.http_client import SupplyHttpClient
+from supply.http_client import HttpResponse, SupplyHttpClient
 from supply.protocols.acg_faka import AcgFakaAdapter
 from supply.protocols.diagnostic import CredentialOrProbeAdapter
 from supply.protocols.dujiao_next import DujiaoNextAdapter
+from supply.protocols.html_catalog import PricingPageAdapter, extract_next_rsc_payloads
 from supply.registry import AdapterRegistry
 from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
 
@@ -276,8 +277,9 @@ class AiApiPriceAdapter(BaseSourceAdapter):
 
         offers: list[SupplyOffer] = []
         failed_skus = 0
+        failed_sku_reasons: list[str] = []
 
-        def _fetch_sku(item: tuple[str, dict[str, Any]]) -> tuple[bool, list[SupplyOffer]]:
+        def _fetch_sku(item: tuple[str, dict[str, Any]]) -> tuple[bool, list[SupplyOffer], str]:
             slug, info = item
             data_url = str(info.get("data_url") or f"https://aiapiprice.com/data/{slug}.json")
             sku_name = clean_text(info.get("name") or slug)
@@ -287,7 +289,8 @@ class AiApiPriceAdapter(BaseSourceAdapter):
             try:
                 r = active_client.get(data_url, use_proxy=idx_resp.used_proxy)
                 if not r.ok:
-                    return (False, out)
+                    reason = f"HTTP {r.status_code}" if r.status_code else (r.error_type or "err")
+                    return (False, out, f"{slug}({reason})")
                 payload = json.loads(r.text)
                 for q in payload.get("offers") or []:
                     if not isinstance(q, dict):
@@ -357,17 +360,19 @@ class AiApiPriceAdapter(BaseSourceAdapter):
                             source_updated_at=str(q.get("last_seen") or ""),
                         )
                     )
-                return (True, out)
-            except Exception:
-                return (False, out)
+                return (True, out, "")
+            except Exception as exc:
+                return (False, out, f"{slug}({type(exc).__name__})")
             finally:
                 if c is not None:
                     c.close()
 
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for ok, chunk in pool.map(_fetch_sku, list(sku_pages.items())):
+            for ok, chunk, reason in pool.map(_fetch_sku, list(sku_pages.items())):
                 if not ok:
                     failed_skus += 1
+                    if reason:
+                        failed_sku_reasons.append(reason)
                 offers.extend(chunk)
 
         # 同时拉取 568 家 API 中转站价格倍率榜单
@@ -466,6 +471,12 @@ class AiApiPriceAdapter(BaseSourceAdapter):
             method="json_api",
             used_proxy=idx_resp.used_proxy,
             http_status=idx_resp.status_code,
+            blocker_type="partial_sku_fetch" if failed_skus > 0 else "",
+            blocker_detail=(
+                f"{failed_skus}/{len(sku_pages)} 个 SKU 页抓取失败: " + ", ".join(failed_sku_reasons[:5])
+                if failed_skus > 0
+                else ""
+            ),
             data_quality_notes=(
                 f"抓取 {len(sku_pages)} 个干净品类 JSON + {relay_count} 家 API 中转站，"
                 f"共 {len(deduped_offers)} 条实时报价（失败 SKU: {failed_skus}）"
@@ -511,6 +522,7 @@ class _PriceCheckRadarAdapter(BaseSourceAdapter):
 
         seen: dict[str, SupplyOffer] = {}
         failed_kws = 0
+        failed_kw_reasons: list[str] = []
         for kw in self.keywords:
             q_resp = client.post(
                 f"{self.base_url}/price-check/query",
@@ -525,14 +537,18 @@ class _PriceCheckRadarAdapter(BaseSourceAdapter):
             )
             if not q_resp.ok:
                 failed_kws += 1
+                reason = f"HTTP {q_resp.status_code}" if q_resp.status_code else (q_resp.error_type or "err")
+                failed_kw_reasons.append(f"{kw}({reason})")
                 continue
             try:
                 payload = json.loads(q_resp.text)
             except Exception:
                 failed_kws += 1
+                failed_kw_reasons.append(f"{kw}(invalid_json)")
                 continue
             if payload.get("code") != 0:
                 failed_kws += 1
+                failed_kw_reasons.append(f"{kw}(code={payload.get('code')})")
                 continue
             rows = (payload.get("data") or {}).get("list") or []
             for row in rows:
@@ -610,6 +626,12 @@ class _PriceCheckRadarAdapter(BaseSourceAdapter):
             method="json_api",
             used_proxy=entry_resp.used_proxy,
             http_status=entry_resp.status_code,
+            blocker_type="partial_keyword_fetch" if failed_kws > 0 else "",
+            blocker_detail=(
+                f"{failed_kws}/{len(self.keywords)} 个关键词查询失败: " + ", ".join(failed_kw_reasons[:5])
+                if failed_kws > 0
+                else ""
+            ),
             data_quality_notes=(
                 f"通过 /price-check/query 实测 {len(self.keywords)} 组关键词 + /sites 站点目录，"
                 f"去重入库 {len(offers)} 条报价（注意包含 0.01 元教程/引流低价，下游选品须按规则过滤）"
@@ -1107,6 +1129,224 @@ class AppPriceLensAdapter(BaseSourceAdapter):
         )
 
 
+def _parse_tuzifaka(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析兔子发卡 (`div.goods .card`) 首页全量商品卡片（价格/库存/交付方式/详情页链接）。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://tuzifaka.net"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for card in soup.select("#group-all .card, div.goods .card"):
+        title_el = card.select_one("h6.card-title, .card-title")
+        title = clean_text(title_el.get_text(" ") if title_el else "")
+        if not title:
+            img = card.select_one("img[alt]")
+            title = clean_text(img.get("alt") if img else "")
+        if not title:
+            continue
+        link = card.select_one("a[href*='/buy/']") or card.find("a", href=True)
+        href = str(link.get("href") or "").strip() if link else ""
+        item_url = urljoin(base_url, href) if href else base_url
+        m_id = re.search(r"/buy/(\d+)", href)
+        ext_id = m_id.group(1) if m_id else stable_id("tuzifaka", href or title)
+        if ext_id in seen:
+            continue
+
+        txt = clean_text(card.get_text(" "))
+        pv, pm, cur, pt = parse_price_and_currency(txt, default_currency="CNY")
+        if pv is None or pv <= 0:
+            continue
+        seen.add(ext_id)
+
+        badge_el = card.select_one(".badge")
+        badge_txt = clean_text(badge_el.get_text(" ") if badge_el else "")
+        dm = normalize_delivery_mode(badge_txt)
+
+        in_stock: Optional[bool] = None
+        stock_cnt: Optional[int] = None
+        m_cnt = re.search(r"库存[：:]\s*(\d+)", txt)
+        if m_cnt:
+            stock_cnt = int(m_cnt.group(1))
+            in_stock = stock_cnt > 0
+        elif "现货" in txt or "充足" in txt:
+            in_stock = True
+        elif "缺货" in txt or "售罄" in txt:
+            in_stock = False
+            stock_cnt = 0
+
+        img = card.select_one("img.card-img-top, img")
+        cover = urljoin(base_url, str(img.get("src") or "")) if img and img.get("src") else ""
+        summary_el = card.select_one("p.card-text")
+        summary_txt = clean_text(summary_el.get_text(" ") if summary_el else txt, max_len=240)
+        offers.append(
+            adapter.make_offer(
+                external_id=ext_id,
+                title=title,
+                fetched_at=now,
+                summary=summary_txt,
+                raw_category="AI与实用账号发卡",
+                category=_infer_ai_or_digital_cat(title),
+                price=pv,
+                price_max=pm,
+                price_text=pt or f"¥{pv:g}",
+                currency=cur or "CNY",
+                in_stock=in_stock,
+                stock_count=stock_cnt,
+                delivery_mode=dm,
+                url=item_url,
+                cover=cover,
+                detail_markdown=html_to_markdown(str(card), base_url=base_url, max_len=3000),
+                tags=[badge_txt] if badge_txt else [],
+            )
+        )
+    return offers
+
+
+def _parse_accsmarket(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 AccsMarket (`div.soc-body[data-id]`) 公开批量账号市场目录。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://accsmarket.com"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for node in soup.select("div.soc-body[data-id]"):
+        ext_id = str(node.get("data-id") or "").strip()
+        if not ext_id or ext_id in seen:
+            continue
+        link = node.select_one(".soc-text a[href*='/item/'], .soc-text a[href]")
+        title = clean_text(link.get_text(" ") if link else "", max_len=160)
+        if not title:
+            continue
+        raw_cost = str(node.get("data-cost") or "").strip()
+        pv, _, _, pt = parse_price_and_currency(f"${raw_cost}", default_currency="USD")
+        if pv is None or pv <= 0:
+            continue
+        seen.add(ext_id)
+        qty_raw = str(node.get("data-qty") or "").strip()
+        stock_cnt = int(qty_raw) if qty_raw.isdigit() else None
+        in_stock = (stock_cnt > 0) if stock_cnt is not None else None
+        href = str(link.get("href") or "") if link else ""
+        img = node.select_one(".soc-img img")
+        cover = urljoin(base_url, str(img.get("src") or "")) if img and img.get("src") else ""
+        offers.append(
+            adapter.make_offer(
+                external_id=ext_id,
+                title=title,
+                fetched_at=now,
+                summary=f"单价 ${pv:g} USD | 库存 {stock_cnt if stock_cnt is not None else '-'}",
+                raw_category="海外批量账号",
+                category="account_goods",
+                price=pv,
+                price_text=pt or f"${pv:g}",
+                currency="USD",
+                in_stock=in_stock,
+                stock_count=stock_cnt,
+                delivery_mode="manual",
+                url=urljoin(base_url, href) if href else base_url,
+                cover=cover,
+                detail_markdown=html_to_markdown(str(node), base_url=base_url, max_len=2500),
+            )
+        )
+    return offers
+
+
+def _parse_darkstore(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 DarkStore (`dark.shopping`) 俄区批量账号商品卡片。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://dark.shopping"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for card in soup.select("div[class*='ProductItem'][class*='cardBase'], div[class*='ProductItem'][class*='card']"):
+        link = card.select_one("a[href*='/product/']") or card.find("a", href=True)
+        href = str(link.get("href") or "").strip() if link else ""
+        title = clean_text((link.get("aria-label") if link else "") or "", max_len=160)
+        if not title:
+            img = card.select_one("img[alt]")
+            title = clean_text(img.get("alt") if img else "", max_len=120)
+        txt = clean_text(card.get_text(" "))
+        if not title:
+            title = clean_text(txt.split("₽")[0], max_len=120)
+        if not title:
+            continue
+        ext_id = stable_id("darkstore", href or title)
+        if ext_id in seen:
+            continue
+        pv, pm, cur, pt = parse_price_and_currency(txt, default_currency="RUB")
+        if pv is None or pv <= 0:
+            continue
+        seen.add(ext_id)
+        img = card.select_one("img[src]")
+        cover = urljoin(base_url, str(img.get("src") or "")) if img and img.get("src") else ""
+        stock_cnt: Optional[int] = None
+        m_qty = re.search(r"(\d+)\s*(?:шт|pcs)", txt, re.I)
+        if m_qty:
+            stock_cnt = int(m_qty.group(1))
+        offers.append(
+            adapter.make_offer(
+                external_id=ext_id,
+                title=title,
+                fetched_at=now,
+                summary=clean_text(txt, max_len=220),
+                raw_category="俄区自动化发卡账号",
+                category="account_goods",
+                price=pv,
+                price_max=pm,
+                price_text=pt or f"{pv:g} RUB",
+                currency=cur or "RUB",
+                in_stock=(stock_cnt > 0) if stock_cnt is not None else True,
+                stock_count=stock_cnt,
+                delivery_mode="auto_card",
+                url=urljoin(base_url, href) if href else base_url,
+                cover=cover,
+            )
+        )
+    return offers
+
+
+def _parse_geopriced(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 GeoPriced Next.js RSC/DOM 中的跨国订阅套利对比条目。"""
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    base_url = resp.final_url or "https://geopriced.com"
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            title = clean_text(node.get("name") or node.get("serviceName") or node.get("title") or "")
+            raw_p = node.get("cheapestPriceUsd") or node.get("lowestPrice") or node.get("priceUsd") or node.get("minPrice")
+            if title and raw_p is not None and not isinstance(raw_p, bool):
+                try:
+                    pv = float(raw_p)
+                except (TypeError, ValueError):
+                    pv = 0.0
+                if pv > 0:
+                    slug = str(node.get("slug") or stable_id("geopriced", title))
+                    if slug not in seen:
+                        seen.add(slug)
+                        offers.append(
+                            adapter.make_offer(
+                                external_id=slug,
+                                title=f"{title}（跨区低价对照）",
+                                fetched_at=now,
+                                summary=f"最低参考价 ${pv:g} USD | {clean_text(node.get('cheapestCountry') or node.get('country') or '')}".strip(" |"),
+                                raw_category="全球跨区订阅雷达",
+                                category=_infer_ai_or_digital_cat(title),
+                                price=pv,
+                                price_text=f"${pv:g}",
+                                currency="USD",
+                                in_stock=True,
+                                delivery_mode="manual",
+                                url=urljoin(base_url, str(node.get("url") or f"/service/{slug}")),
+                            )
+                        )
+            for v in node.values():
+                _walk(v)
+        elif isinstance(node, list):
+            for it in node:
+                _walk(it)
+
+    for root in extract_next_rsc_payloads(resp.text):
+        _walk(root)
+    return offers
+
+
 def register_section1(registry: AdapterRegistry) -> None:
     """注册分区 1 全部适配器。"""
     registry.register(OpenPriceAdapter())
@@ -1259,26 +1499,80 @@ def register_section1(registry: AdapterRegistry) -> None:
             )
         )
 
-    # 其余独立建站 AI 源头厂（已建档备查，当前由 aiapiprice / openprice 间接比价盯盘，default_enabled=False）
-    cataloged_ai_factories = [
+    # 直连 ACG-Faka 一手源头卡网（已实测验证 /user/api/index/data 公开 JSON）
+    for sid, name, url, note in [
+        ("aisou_pro", "Aisou 智充 (aisou.pro)", "https://aisou.pro",
+         "ACG-Faka 免登 JSON 接口；Grok+X+Cursor 三合一 Plus 等 AI 成品与代理发卡。"),
+        ("kelie_faka", "可列卡网 (123456787kelie.top)", "https://123456787kelie.top",
+         "ACG-Faka 免登 JSON 接口；Grok Plus / 低价 Gmail 与普号源头站。"),
+        ("tehuio", "特惠 AI (tehuio.com)", "https://tehuio.com",
+         "ACG-Faka 免登 JSON 接口；虚拟卡 / Codex 号池 / Gemini Ultra 源头站。"),
+    ]:
+        registry.register(
+            AcgFakaAdapter(
+                SourceMeta(
+                    source_id=sid,
+                    display_name=name,
+                    section=_SECTION,
+                    section_name=_SECTION_NAME,
+                    homepage=url,
+                    monetization_mode="resale_manual",
+                    compliance_zone="isolated_grey",
+                    notes=note,
+                ),
+                base_url=url,
+            )
+        )
+
+    # 直连 Dujiao-Next 一手源头卡网（已实测验证 /api/v1/public/products 公开 JSON）
+    for sid, name, url, note in [
+        ("aixuvo", "云际小铺 (aixuvo.top)", "https://aixuvo.top",
+         "Dujiao-Next 公开接口直连；Grok Plus 与 AI 成品号源头站。"),
+        ("xxxyan", "乄杂货小店 (xxxyan.cc)", "https://xxxyan.cc",
+         "Dujiao-Next 公开接口直连；Midjourney 与 AI 代充杂货小店。"),
+    ]:
+        registry.register(
+            DujiaoNextAdapter(
+                SourceMeta(
+                    source_id=sid,
+                    display_name=name,
+                    section=_SECTION,
+                    section_name=_SECTION_NAME,
+                    homepage=url,
+                    monetization_mode="resale_manual",
+                    compliance_zone="isolated_grey",
+                    notes=note,
+                ),
+                base_url=url,
+            )
+        )
+
+    # 独立 HTML 发卡铺与有用拦截/断连来源（全部保持纳入监控；遇盾或断连如实记录日志，绝不静默跳过）
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="tuzifaka",
+                display_name="兔子发卡 (tuzifaka.net)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://tuzifaka.net",
+                monetization_mode="resale_manual",
+                compliance_zone="isolated_grey",
+                requires_proxy=False,
+                notes="首页直接输出 170+ AI/苹果ID/代充卡片与人民币报价及库存。",
+            ),
+            target_urls=["https://tuzifaka.net"],
+            category="ai_subscription",
+            default_currency="CNY",
+            custom_parser=_parse_tuzifaka,
+        )
+    )
+    for sid, name, url, mode, notes in [
         ("ccdawang", "大王 AI (ccdawang.win)", "https://ccdawang.win", "resale_manual",
-         "GPT Plus 菲区半价官充 ¥55 / 正价 ¥112 / Pro 5x 智利 ¥625（前端有 Cloudflare 盾，通过 aiapiprice 间接监控）。"),
-        ("tuzifaka", "兔子发卡 (tuzifaka.net)", "https://tuzifaka.net", "resale_manual",
-         "Claude Max 5X 官方充值月卡 ¥720；当前通过 openprice 间接监控。"),
+         "GPT Plus 菲区半价官充 ¥55 / Pro 5x 智利 ¥625（前端有 Cloudflare 盾，仍保留持续监控与失败日志）。"),
         ("burstpro", "BurstPro 智选商城 (burstpro.ai.online)", "https://burstpro.ai.online", "resale_manual",
-         "Claude Pro/Max 高库存自助直充 CDK ¥140；当前通过 openprice 间接监控。"),
-        ("xxxyan", "乄杂货小店 (xxxyan.cc)", "https://xxxyan.cc", "resale_manual",
-         "Midjourney 会员代充 ¥80；当前通过 openprice 间接监控。"),
-        ("kelie_faka", "可列卡网 (123456787kelie.top)", "https://123456787kelie.top", "resale_manual",
-         "Grok Plus 月卡 ¥30.73 / 超低价 Gmail 与普号；当前通过 aiapiprice 间接监控。"),
-        ("aisou_pro", "Aisou 智充 (aisou.pro)", "https://aisou.pro", "resale_manual",
-         "Grok+X+Cursor 三合一 Plus 月卡 ¥52；当前通过 aiapiprice 间接监控。"),
-        ("aixuvo", "云际小铺 (aixuvo.top)", "https://aixuvo.top", "resale_manual",
-         "Grok Plus 月卡 ¥38；当前通过 openprice 间接监控。"),
-        ("tehuio", "特惠 AI (tehuio.com)", "https://tehuio.com", "resale_manual",
-         "0 刀虚拟卡 BIN 451311 ¥6 / 100 刀 Codex 纯 Pro 号池 ¥100 / Gemini Ultra 20x ¥690；当前通过 aiapiprice 间接监控。"),
-    ]
-    for sid, name, url, mode, notes in cataloged_ai_factories:
+         "Claude Pro/Max 自助直充 CDK ¥140（域名偶发不可达，保持监控以便人工排查）。"),
+    ]:
         registry.register(
             CredentialOrProbeAdapter(
                 SourceMeta(
@@ -1289,43 +1583,89 @@ def register_section1(registry: AdapterRegistry) -> None:
                     homepage=url,
                     monetization_mode=mode,
                     compliance_zone="isolated_grey",
-                    default_enabled=False,
                     requires_auth=False,
                     notes=notes,
                 ),
-                requirements_to_unblock="已建档备查（当前价格已由 aiapiprice/openprice 间接聚合监控）；若需脱离聚合站独立直采，按该站前端商品接口补齐专用解析器并启用即可。",
+                requirements_to_unblock="遇 WAF/断连时按日志排查节点或人工访问原站确认。",
                 default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
             )
         )
 
-    # 海外跨区定价套利雷达与批量账号/批发邮箱频道（已建档备查，default_enabled=False）
-    overseas_radar_and_bulk = [
-        ("geopriced", "GeoPriced (geopriced.com)", "https://geopriced.com", "radar_reference", "compliant",
-         "全球订阅制服务（AI/流媒体/SaaS）跨国定价套利对比雷达（实测 HTTP 200 347KB）。"),
-        ("accsmarket", "AccsMarket (accsmarket.com)", "https://accsmarket.com", "resale_manual", "isolated_grey",
-         "全球老牌社媒/邮箱/AI 账号批量采购市场，公开价格目录（实测 HTTP 200 882KB），须物理隔离。"),
-        ("darkstore", "DarkStore (dark.shopping)", "https://dark.shopping", "resale_api", "isolated_grey",
-         "俄区自动化批量账号发卡大市，支持 API 对接（实测 HTTP 200 743KB），须物理隔离。"),
-        ("firstmail", "FirstMail (firstmail.ltd)", "https://firstmail.ltd", "resale_api", "isolated_grey",
-         "全球极低价 IMAP/OAuth 批发邮箱 API（$0.001~$0.01/个，实测 HTTP 200 42KB），须物理隔离。"),
-    ]
-    for sid, name, url, mode, zone, notes in overseas_radar_and_bulk:
-        registry.register(
-            CredentialOrProbeAdapter(
-                SourceMeta(
-                    source_id=sid,
-                    display_name=name,
-                    section=_SECTION,
-                    section_name=_SECTION_NAME,
-                    homepage=url,
-                    monetization_mode=mode,
-                    compliance_zone=zone,
-                    default_enabled=False,
-                    requires_proxy=True,
-                    requires_auth=False,
-                    notes=notes,
-                ),
-                requirements_to_unblock="已通过并发探活建档备查；后续按优先顺序补齐专用解析器并启用即可直采。",
-                default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
-            )
+    # 海外跨区定价套利雷达与批量账号/批发邮箱频道（已补齐 HTML/SPA/API 统一适配器）
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="geopriced",
+                display_name="GeoPriced (geopriced.com)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://geopriced.com",
+                monetization_mode="radar_reference",
+                compliance_zone="compliant",
+                requires_proxy=True,
+                notes="全球订阅制服务（AI/流媒体/SaaS）跨国定价套利对比雷达。",
+            ),
+            target_urls=["https://geopriced.com"],
+            category="ai_subscription",
+            default_currency="USD",
+            allow_spa_render=True,
+            custom_parser=_parse_geopriced,
         )
+    )
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="accsmarket",
+                display_name="AccsMarket (accsmarket.com)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://accsmarket.com",
+                monetization_mode="resale_manual",
+                compliance_zone="isolated_grey",
+                requires_proxy=True,
+                notes="全球老牌社媒/邮箱/AI 账号批量采购市场，公开价格与库存目录（260+ SKU）。",
+            ),
+            target_urls=["https://accsmarket.com"],
+            category="account_goods",
+            default_currency="USD",
+            custom_parser=_parse_accsmarket,
+        )
+    )
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="darkstore",
+                display_name="DarkStore (dark.shopping)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://dark.shopping",
+                monetization_mode="resale_api",
+                compliance_zone="isolated_grey",
+                requires_proxy=True,
+                notes="俄区自动化批量账号发卡大市，公开卢布报价与库存。",
+            ),
+            target_urls=["https://dark.shopping"],
+            category="account_goods",
+            default_currency="RUB",
+            custom_parser=_parse_darkstore,
+        )
+    )
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="firstmail",
+                display_name="FirstMail (firstmail.ltd)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://firstmail.ltd/shop/",
+                monetization_mode="resale_api",
+                compliance_zone="isolated_grey",
+                requires_proxy=True,
+                notes="全球极低价 IMAP/OAuth 批发邮箱 API，解析 /shop/ 与官网定价。",
+            ),
+            target_urls=["https://firstmail.ltd/shop/", "https://firstmail.ltd"],
+            category="account_goods",
+            default_currency="USD",
+            allow_spa_render=True,
+        )
+    )

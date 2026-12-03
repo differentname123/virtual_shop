@@ -42,6 +42,7 @@ class ShopifyProductsAdapter(BaseSourceAdapter):
         last_status: Optional[int] = None
         used_proxy = self.meta.requires_proxy
         partial = False
+        partial_reason = ""
         detected_currency = self.default_currency
 
         # 通过 /cart.js 探测店铺实际结算币种，避免将本地化货币数值误标为 USD
@@ -74,6 +75,8 @@ class ShopifyProductsAdapter(BaseSourceAdapter):
                 if page == 1:
                     return self.result_from_http_failure(resp, method="json_api")
                 partial = True
+                err_desc = f"HTTP {resp.status_code}" if resp.status_code else (resp.error_type or "err")
+                partial_reason = f"第 {page} 页 /products.json 请求失败 ({err_desc})"
                 break
 
             try:
@@ -89,6 +92,7 @@ class ShopifyProductsAdapter(BaseSourceAdapter):
                         blocker_detail=f"Shopify products.json 解析失败: {exc}",
                     )
                 partial = True
+                partial_reason = f"第 {page} 页 /products.json 解析失败: {exc}"
                 break
 
             products = data.get("products")
@@ -223,6 +227,8 @@ class ShopifyProductsAdapter(BaseSourceAdapter):
             method="json_api",
             used_proxy=used_proxy,
             http_status=last_status,
+            blocker_type="partial_page_fetch" if partial else "",
+            blocker_detail=partial_reason if partial else "",
             data_quality_notes=f"通过 Shopify /products.json 获取 {len(offers)} 件商品",
             fetched_at=now,
         )

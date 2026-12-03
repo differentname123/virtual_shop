@@ -13,6 +13,7 @@ from supply.base import (
     clean_text,
     format_kv_markdown,
     html_to_markdown,
+    infer_digital_category,
     parse_html_soup,
     parse_price_and_currency,
     stable_id,
@@ -21,6 +22,7 @@ from supply.base import (
 from supply.http_client import HttpResponse, SupplyHttpClient
 from supply.protocols.diagnostic import CredentialOrProbeAdapter
 from supply.protocols.html_catalog import PricingPageAdapter, extract_next_data
+from supply.protocols.shopify import ShopifyProductsAdapter
 from supply.registry import AdapterRegistry
 from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
 
@@ -727,6 +729,617 @@ def _parse_cn_api_market(adapter: BaseSourceAdapter, resp: HttpResponse, now: st
     return offers
 
 
+def _parse_k4g_next_data(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 K4G (`__NEXT_DATA__`) 热销/促销游戏与软件激活码报价。"""
+    nd = extract_next_data(resp.text)
+    if not nd:
+        return []
+    data = nd.get("props", {}).get("pageProps", {}).get("data", {})
+    if not isinstance(data, dict):
+        return []
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for bucket in ("bestsellers", "homepage_promo", "upcoming"):
+        items = data.get(bucket) or []
+        if not isinstance(items, list):
+            continue
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            eid = str(it.get("id") or it.get("slug") or "").strip()
+            title = clean_text(it.get("title") or "")
+            if not eid or not title or eid in seen:
+                continue
+            fo = it.get("featured_offer") if isinstance(it.get("featured_offer"), dict) else {}
+            pmap = fo.get("price") if isinstance(fo.get("price"), dict) else {}
+            usd_entry = pmap.get("USD") if isinstance(pmap.get("USD"), dict) else {}
+            eur_entry = pmap.get("EUR") if isinstance(pmap.get("EUR"), dict) else {}
+            cur = "USD" if usd_entry.get("price") else ("EUR" if eur_entry.get("price") else "")
+            raw_p = usd_entry.get("price") or eur_entry.get("price")
+            try:
+                pv = float(raw_p) if raw_p is not None else 0.0
+            except (TypeError, ValueError):
+                pv = 0.0
+            if pv <= 0 or not cur:
+                continue
+            seen.add(eid)
+
+            ret_map = fo.get("retail_price") if isinstance(fo.get("retail_price"), dict) else {}
+            raw_orig = ret_map.get(cur)
+            try:
+                orig_p = float(raw_orig) if raw_orig is not None and float(raw_orig) > pv else None
+            except (TypeError, ValueError):
+                orig_p = None
+
+            slug = str(it.get("slug") or "").strip()
+            owner = fo.get("owner") if isinstance(fo.get("owner"), dict) else {}
+            shop_name = clean_text(owner.get("username") or "")
+            cover = ""
+            cov_obj = it.get("cover")
+            if isinstance(cov_obj, str):
+                cover = cov_obj
+            elif isinstance(cov_obj, dict):
+                cover = str(cov_obj.get("url") or cov_obj.get("resource") or "")
+
+            offers.append(
+                adapter.make_offer(
+                    external_id=eid,
+                    title=title,
+                    fetched_at=now,
+                    summary=f"近期销量 {it.get('recent_sales', '-')} | 卖家 {shop_name or '-'} | {bucket}",
+                    raw_category="游戏与软件激活码",
+                    category=infer_digital_category(title, default="game_giftcard"),
+                    price=pv,
+                    price_text=f"{cur} {pv:g}",
+                    currency=cur,
+                    original_price=orig_p,
+                    in_stock=True,
+                    delivery_mode="auto_card",
+                    url=f"https://k4g.com/product/{slug}" if slug else "https://k4g.com",
+                    cover=cover,
+                    shop_name=shop_name,
+                    tags=["k4g", bucket],
+                )
+            )
+    return offers
+
+
+def _parse_instant_gaming(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 Instant Gaming (`article.item`) 折扣游戏与点卡列表。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://www.instant-gaming.com"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for card in soup.select("article.item"):
+        link = card.select_one("a.cover[href], a[href]")
+        href = str(link.get("href") or "").strip() if link else ""
+        img = card.select_one("img")
+        raw_title = (img.get("alt") if img else "") or (link.get("title") if link else "")
+        title = clean_text(raw_title or "", max_len=140)
+        if title.lower().startswith("buy "):
+            title = title[4:].strip()
+        if not title:
+            continue
+        ext_id = stable_id("instant_gaming", href or title)
+        if ext_id in seen:
+            continue
+        txt = clean_text(card.get_text(" "))
+        pv, pm, cur, pt = parse_price_and_currency(txt, default_currency="EUR")
+        if pv is None or pv <= 0:
+            continue
+        seen.add(ext_id)
+        cover = str((img.get("data-src") or img.get("src")) if img else "")
+        if cover.endswith("lazy.svg") and img and img.get("data-src"):
+            cover = str(img.get("data-src"))
+        offers.append(
+            adapter.make_offer(
+                external_id=ext_id,
+                title=title,
+                fetched_at=now,
+                summary=clean_text(txt, max_len=200),
+                raw_category="折扣正版游戏Key",
+                category="game_giftcard",
+                price=pv,
+                price_max=pm,
+                price_text=pt or f"{cur} {pv:g}",
+                currency=cur or "EUR",
+                in_stock=True,
+                delivery_mode="cps_redirect",
+                url=urljoin(base_url, href) if href else base_url,
+                cover=urljoin(base_url, cover) if cover else "",
+            )
+        )
+    return offers
+
+
+def _parse_eshop_prices(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 eShop-Prices (`a.games-list-item`) Switch 跨区最低价列表（保留真实页面币种）。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://eshop-prices.com"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for a in soup.select("a.games-list-item"):
+        href = str(a.get("href") or "").strip()
+        txt = clean_text(a.get_text(" "))
+        if not txt:
+            continue
+        pv, pm, cur, pt = parse_price_and_currency(txt, default_currency="USD")
+        if pv is None or pv <= 0:
+            continue
+        if cur == "CNY" and ("¥" in pt or "￥" in pt) and not any(k in pt.upper() for k in ("CNY", "RMB", "元")):
+            cur = "JPY"
+        title = clean_text(txt[: txt.find(pt)] if pt and pt in txt else txt, max_len=140)
+        if not title:
+            continue
+        ext_id = stable_id("eshop_prices", href or title)
+        if ext_id in seen:
+            continue
+        seen.add(ext_id)
+        offers.append(
+            adapter.make_offer(
+                external_id=ext_id,
+                title=title,
+                fetched_at=now,
+                summary=f"Switch 跨区比价参考 {pt}",
+                raw_category="Switch跨区低价雷达",
+                category="game_giftcard",
+                price=pv,
+                price_max=pm,
+                price_text=pt,
+                currency=cur or "USD",
+                in_stock=True,
+                delivery_mode="manual",
+                url=urljoin(base_url, href) if href else base_url,
+            )
+        )
+    return offers
+
+
+def _parse_wmcentre(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 WMCentre (`div.recommend_grup .row`) Digiseller 集市美元商品报价。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://wmcentre.net/en/"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for a in soup.select("a.name_game"):
+        href = str(a.get("href") or "").strip()
+        title = clean_text(a.get_text(" "), max_len=160)
+        if not title:
+            continue
+        row = a.find_parent("div", class_="row") or a.parent
+        p_el = row.select_one(".price") if row else None
+        raw_p = clean_text(p_el.get_text(" ") if p_el else (row.get_text(" ") if row else ""))
+        pv, pm, cur, pt = parse_price_and_currency(raw_p, default_currency="USD")
+        if pv is None or pv <= 0:
+            continue
+        ext_id = stable_id("wmcentre", href or title)
+        if ext_id in seen:
+            continue
+        seen.add(ext_id)
+        img = row.select_one("a.photo_game img, img") if row else None
+        cover = urljoin(base_url, str(img.get("src") or "")) if img and img.get("src") else ""
+        offers.append(
+            adapter.make_offer(
+                external_id=ext_id,
+                title=title,
+                fetched_at=now,
+                summary=f"WMCentre | {pt or f'${pv:g}'}",
+                raw_category="Digiseller数字集市",
+                category=infer_digital_category(title, default="game_giftcard"),
+                price=pv,
+                price_max=pm,
+                price_text=pt or f"{cur} {pv:g}",
+                currency=cur or "USD",
+                in_stock=True,
+                delivery_mode="auto_card",
+                url=urljoin(base_url, href) if href else base_url,
+                cover=cover,
+            )
+        )
+    return offers
+
+
+def _parse_ggsel(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 GGsel (`/en/`, `div[data-testid='card']`) 俄区/英文数字商品卡片。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://ggsel.net/en/"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for card in soup.select("div[data-testid='card']"):
+        p_wrap = card.select_one("[class*='priceWrap']")
+        p_raw = clean_text(p_wrap.get_text(" ") if p_wrap else "")
+        matches = list(re.finditer(r"([0-9]+(?:[.,][0-9]+)?)\s*(\$|₽|€|USD|RUB|EUR)|(\$)\s*([0-9]+(?:[.,][0-9]+)?)", p_raw, re.I))
+        parsed_vals: list[tuple[float, str, str]] = []
+        for m in matches:
+            tok = m.group(0)
+            pv_i, _, cur_i, pt_i = parse_price_and_currency(tok, default_currency="USD")
+            if pv_i is not None and pv_i > 0:
+                parsed_vals.append((pv_i, cur_i or "USD", pt_i or tok))
+        if not parsed_vals:
+            continue
+        parsed_vals.sort(key=lambda x: x[0])
+        pv, cur, pt = parsed_vals[0]
+        orig_p = parsed_vals[-1][0] if parsed_vals[-1][0] > pv else None
+
+        links = card.select("a[href]")
+        href = str(links[0].get("href") or "").strip() if links else ""
+        # 卡片内标题通常位于链接文本或去掉价格后的正文
+        title = ""
+        for a in links:
+            t_cand = clean_text(a.get_text(" "), max_len=140)
+            if t_cand and len(t_cand) > 6 and not re.fullmatch(r"[\d\W]+", t_cand):
+                title = t_cand
+                break
+        if not title:
+            full_t = clean_text(card.get_text(" "))
+            if p_raw and p_raw in full_t:
+                full_t = clean_text(full_t.split(p_raw, 1)[-1])
+            for noise in ("Purchase Subscription", "Buy", "1 000+ sales"):
+                full_t = full_t.replace(noise, "").strip()
+            title = clean_text(full_t, max_len=140)
+        if not title:
+            continue
+        ext_id = stable_id("ggsel", href or title)
+        if ext_id in seen:
+            continue
+        seen.add(ext_id)
+        offers.append(
+            adapter.make_offer(
+                external_id=ext_id,
+                title=title,
+                fetched_at=now,
+                summary=clean_text(card.get_text(" "), max_len=220),
+                raw_category="GGsel海外发卡集市",
+                category=infer_digital_category(title, default="game_giftcard"),
+                price=pv,
+                price_text=pt,
+                currency=cur,
+                original_price=orig_p,
+                in_stock=True,
+                delivery_mode="auto_card",
+                url=urljoin(base_url, href) if href else base_url,
+            )
+        )
+    return offers
+
+
+def _parse_allkeyshop(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 AllKeyShop (`a[href*='compare-prices']`) 全网游戏 Key 最低比价。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://www.allkeyshop.com/blog/"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for a in soup.select("a[href*='compare-prices']"):
+        href = str(a.get("href") or "").strip()
+        if not href or href in seen:
+            continue
+        txt = clean_text(a.get_text(" "))
+        pv, pm, cur, pt = parse_price_and_currency(txt, default_currency="EUR")
+        if pv is None or pv <= 0:
+            continue
+        img = a.select_one("img")
+        raw_t = str(a.get("title") or (img.get("alt") if img else "") or "")
+        title = clean_text(raw_t, max_len=140)
+        if title.lower().endswith(" price"):
+            title = title[:-6].strip()
+        if not title:
+            title = clean_text(txt.replace("Compare Prices", ""), max_len=120)
+        if not title:
+            continue
+        seen.add(href)
+        cover = str(img.get("src") or img.get("data-src") or "") if img else ""
+        offers.append(
+            adapter.make_offer(
+                external_id=stable_id("allkeyshop", href),
+                title=title,
+                fetched_at=now,
+                summary=clean_text(txt, max_len=200),
+                raw_category="全网Key比价雷达",
+                category="game_giftcard",
+                price=pv,
+                price_max=pm,
+                price_text=pt or f"{cur} {pv:g}",
+                currency=cur or "EUR",
+                in_stock=True,
+                delivery_mode="manual",
+                url=urljoin(base_url, href),
+                cover=cover,
+            )
+        )
+        if len(offers) >= 80:
+            break
+    return offers
+
+
+class CheapSharkAdapter(BaseSourceAdapter):
+    """CheapShark（cheapshark.com）：免登公开 JSON API 聚合全网 30+ 正版游戏商店史低折扣。"""
+
+    meta = SourceMeta(
+        source_id="cheapshark",
+        display_name="CheapShark (cheapshark.com)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://www.cheapshark.com/browse",
+        monetization_mode="radar_reference",
+        compliance_zone="compliant",
+        requires_proxy=True,
+        notes="免鉴权 /api/1.0/deals 实时聚合 Steam/GOG/GMG/Humble/Fanatical 等 30+ 商店游戏 Key 史低折扣。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        store_map: dict[str, str] = {}
+        st_resp = client.get("https://www.cheapshark.com/api/1.0/stores", use_proxy=True, timeout=15.0)
+        if st_resp.ok:
+            try:
+                for st in json.loads(st_resp.text):
+                    if isinstance(st, dict) and st.get("storeID"):
+                        store_map[str(st["storeID"])] = clean_text(st.get("storeName") or "")
+            except Exception:
+                pass
+
+        resp = client.get(
+            "https://www.cheapshark.com/api/1.0/deals",
+            params={"pageSize": 60, "onSale": 1, "sortBy": "Deal Rating"},
+            use_proxy=True,
+            timeout=15.0,
+        )
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="json_api")
+        try:
+            deals = json.loads(resp.text)
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"CheapShark /api/1.0/deals 解析失败: {exc}",
+            )
+
+        offers: list[SupplyOffer] = []
+        seen: set[str] = set()
+        for d in deals if isinstance(deals, list) else []:
+            if not isinstance(d, dict):
+                continue
+            did = str(d.get("dealID") or "").strip()
+            title = clean_text(d.get("title") or "")
+            if not did or not title or did in seen:
+                continue
+            try:
+                sale_p = float(d.get("salePrice") or 0)
+            except (TypeError, ValueError):
+                sale_p = 0.0
+            if sale_p <= 0:
+                continue
+            try:
+                norm_p = float(d.get("normalPrice") or 0)
+            except (TypeError, ValueError):
+                norm_p = 0.0
+            seen.add(did)
+            store_name = store_map.get(str(d.get("storeID") or ""), "")
+            sav = round(float(d.get("savings") or 0))
+            offers.append(
+                self.make_offer(
+                    external_id=did,
+                    title=title,
+                    fetched_at=now,
+                    summary=f"{store_name or '正版商店'} 现价 ${sale_p:g}" + (f" (省 {sav}%)" if sav else ""),
+                    raw_category="正版游戏折扣聚合",
+                    category="game_giftcard",
+                    price=sale_p,
+                    price_text=f"${sale_p:g}",
+                    currency="USD",
+                    original_price=norm_p if norm_p > sale_p else None,
+                    in_stock=True,
+                    delivery_mode="cps_redirect",
+                    url=f"https://www.cheapshark.com/redirect?dealID={did}",
+                    cover=str(d.get("thumb") or ""),
+                    shop_name=store_name,
+                    tags=["cheapshark", f"-{sav}%" if sav else "deal"],
+                )
+            )
+        return self.make_result(
+            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            offers=offers,
+            is_complete_snapshot=False,
+            method="json_api",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"通过 CheapShark /api/1.0/deals 拉取 {len(offers)} 款全网正版折扣游戏 Key",
+            fetched_at=now,
+        )
+
+
+class GogCatalogAdapter(BaseSourceAdapter):
+    """GOG.com：免登公开 `/v1/catalog` JSON API 直采 DRM-Free 正版 PC 游戏与折扣。"""
+
+    meta = SourceMeta(
+        source_id="gog",
+        display_name="GOG.com (gog.com)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://www.gog.com/en/games",
+        monetization_mode="cps_affiliate",
+        compliance_zone="compliant",
+        requires_proxy=True,
+        notes="CD Projekt 旗下 DRM-Free 正版 PC 游戏官方商城，catalog.gog.com/v1/catalog 免登返回美元报价。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get(
+            "https://catalog.gog.com/v1/catalog",
+            params={"limit": 48, "order": "desc:trending"},
+            use_proxy=True,
+            timeout=15.0,
+        )
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="json_api")
+        try:
+            products = json.loads(resp.text).get("products") or []
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"GOG /v1/catalog 解析失败: {exc}",
+            )
+
+        offers: list[SupplyOffer] = []
+        seen: set[str] = set()
+        for p in products:
+            if not isinstance(p, dict) or not p.get("id"):
+                continue
+            eid = str(p["id"]).strip()
+            title = clean_text(p.get("title") or "")
+            if not eid or not title or eid in seen:
+                continue
+            pr = p.get("price") if isinstance(p.get("price"), dict) else {}
+            fm = pr.get("finalMoney") if isinstance(pr.get("finalMoney"), dict) else {}
+            bm = pr.get("baseMoney") if isinstance(pr.get("baseMoney"), dict) else {}
+            try:
+                pv = float(fm.get("amount") or 0)
+            except (TypeError, ValueError):
+                pv = 0.0
+            if pv <= 0:
+                continue
+            try:
+                orig_p = float(bm.get("amount") or 0)
+            except (TypeError, ValueError):
+                orig_p = 0.0
+            cur = str(fm.get("currency") or "USD").upper()
+            seen.add(eid)
+            offers.append(
+                self.make_offer(
+                    external_id=eid,
+                    title=title,
+                    fetched_at=now,
+                    summary=f"GOG DRM-Free | {pr.get('final') or pv} {pr.get('discount') or ''}".strip(),
+                    raw_category="DRM-Free正版游戏",
+                    category="game_giftcard",
+                    price=pv,
+                    price_text=str(pr.get("final") or f"{cur} {pv:g}"),
+                    currency=cur,
+                    original_price=orig_p if orig_p > pv else None,
+                    in_stock=True,
+                    delivery_mode="cps_redirect",
+                    url=str(p.get("storeLink") or f"https://www.gog.com/en/game/{p.get('slug') or eid}"),
+                    cover=str(p.get("coverHorizontal") or ""),
+                    tags=["gog", "drm-free"],
+                )
+            )
+        return self.make_result(
+            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            offers=offers,
+            is_complete_snapshot=False,
+            method="json_api",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"通过 GOG /v1/catalog 拉取 {len(offers)} 款热门正版游戏报价",
+            fetched_at=now,
+        )
+
+
+class SteamSpecialsAdapter(BaseSourceAdapter):
+    """Steam Store：通过官方 `/api/featuredcategories` 直采美区特惠与热销基准价格（单位美分/100）。"""
+
+    meta = SourceMeta(
+        source_id="steam_specials",
+        display_name="Steam 官方特惠基准 (store.steampowered.com)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://store.steampowered.com/specials/",
+        monetization_mode="radar_reference",
+        compliance_zone="compliant",
+        requires_proxy=True,
+        notes="Steam 官方 /api/featuredcategories 美区美元价格基准（final_price 原生单位为美分，需 /100 折算）。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get(
+            "https://store.steampowered.com/api/featuredcategories/",
+            params={"cc": "us", "l": "en"},
+            use_proxy=True,
+            timeout=15.0,
+        )
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="json_api")
+        try:
+            payload = json.loads(resp.text)
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"Steam featuredcategories 解析失败: {exc}",
+            )
+
+        offers: list[SupplyOffer] = []
+        seen: set[str] = set()
+        for bucket in ("specials", "top_sellers"):
+            items = (payload.get(bucket) or {}).get("items") or []
+            if not isinstance(items, list):
+                continue
+            for it in items:
+                if not isinstance(it, dict) or not it.get("id"):
+                    continue
+                eid = str(it["id"]).strip()
+                title = clean_text(it.get("name") or "")
+                if not eid or not title or eid in seen:
+                    continue
+                try:
+                    final_cents = float(it.get("final_price") or 0)
+                except (TypeError, ValueError):
+                    final_cents = 0.0
+                if final_cents <= 0:
+                    continue
+                pv = round(final_cents / 100.0, 2)
+                try:
+                    orig_cents = float(it.get("original_price") or 0)
+                except (TypeError, ValueError):
+                    orig_cents = 0.0
+                orig_p = round(orig_cents / 100.0, 2) if orig_cents > final_cents else None
+                cur = str(it.get("currency") or "USD").upper()
+                disc = int(it.get("discount_percent") or 0)
+                seen.add(eid)
+                offers.append(
+                    self.make_offer(
+                        external_id=eid,
+                        title=title,
+                        fetched_at=now,
+                        summary=f"Steam 美区基准 ${pv:g}" + (f" (-{disc}%)" if disc else ""),
+                        raw_category="Steam官方特惠基准",
+                        category="game_giftcard",
+                        price=pv,
+                        price_text=f"${pv:g}",
+                        currency=cur,
+                        original_price=orig_p,
+                        in_stock=True,
+                        delivery_mode="manual",
+                        url=f"https://store.steampowered.com/app/{eid}/",
+                        cover=str(it.get("large_capsule_image") or it.get("small_capsule_image") or ""),
+                        tags=["steam", bucket],
+                    )
+                )
+        return self.make_result(
+            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            offers=offers,
+            is_complete_snapshot=False,
+            method="json_api",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"通过 Steam 官方 featuredcategories 拉取 {len(offers)} 款美区特惠/热销价格基准",
+            fetched_at=now,
+        )
+
+
 def register_section7(registry: AdapterRegistry) -> None:
     """注册分区 7 全部适配器（25 个来源）。"""
     registry.register(BitrefillAdapter())
@@ -787,19 +1400,19 @@ def register_section7(registry: AdapterRegistry) -> None:
         )
 
     other_pricing = [
-        ("seagm", "SEAGM (seagm.com)", "https://www.seagm.com/card?code=gift-card", True, "USD", "game_giftcard", "resale_manual", "官网分类列表可见具体卡品链接，实时面额价格在二级商品页动态加载。"),
-        ("turgame", "Turgame (turgame.com)", "https://www.turgame.com", True, "USD", "game_giftcard", "resale_manual", "官网公开浏览目录，JSON API 须通过 Reseller 独立站审核。"),
-        ("codashop", "Codashop (codashop.com)", "https://www.codashop.com", True, "USD", "game_giftcard", "cps_affiliate", "官方直充渠道。"),
-        ("gmg", "Green Man Gaming (greenmangaming.com)", "https://www.greenmangaming.com", True, "USD", "game_giftcard", "cps_affiliate", "正版 PC 游戏 Key，商业联盟提供 Catalog API。"),
-        ("eneba", "Eneba (eneba.com)", "https://www.eneba.com", True, "EUR", "game_giftcard", "cps_affiliate", "个人可做 Affiliate 或手动下单，API 采购需企业 KYB/AML。"),
-        ("g2a", "G2A (g2a.com)", "https://www.g2a.com", True, "EUR", "game_giftcard", "cps_affiliate", "个人可做 Affiliate 或手动下单，API 采购需企业 KYB/AML。"),
-        ("kinguin", "Kinguin (kinguin.net)", "https://www.kinguin.net", True, "EUR", "game_giftcard", "cps_affiliate", "个人可做 Affiliate，API 采购需企业 KYB/AML。"),
-        ("offgamers", "OffGamers (offgamers.com)", "https://www.offgamers.com", True, "USD", "game_giftcard", "cps_affiliate", "API 采购需企业 KYB/AML。"),
-        ("gamivo", "Gamivo (gamivo.com)", "https://www.gamivo.com", True, "EUR", "game_giftcard", "cps_affiliate", "实测受 Cloudflare 拦截。"),
-        ("fanatical", "Fanatical (fanatical.com)", "https://www.fanatical.com/api/algolia/trending", True, "USD", "game_giftcard", "cps_affiliate", "实测受 Cloudflare 403 拦截。"),
-        ("humble", "Humble Bundle (humblebundle.com)", "https://www.humblebundle.com/store", True, "USD", "game_giftcard", "cps_affiliate", "实测受 Cloudflare 403 拦截。"),
+        ("seagm", "SEAGM (seagm.com)", "https://www.seagm.com/card?code=gift-card", True, "USD", "game_giftcard", "resale_manual", True, "官网分类列表可见具体卡品链接，实时面额价格在二级商品页动态加载。"),
+        ("turgame", "Turgame (turgame.com)", "https://www.turgame.com", True, "USD", "game_giftcard", "resale_manual", True, "官网公开浏览目录，JSON API 须通过 Reseller 独立站审核。"),
+        ("codashop", "Codashop (codashop.com)", "https://www.codashop.com", True, "USD", "game_giftcard", "cps_affiliate", True, "官方直充渠道。"),
+        ("gmg", "Green Man Gaming (greenmangaming.com)", "https://www.greenmangaming.com", True, "USD", "game_giftcard", "cps_affiliate", True, "正版 PC 游戏 Key，商业联盟提供 Catalog API。"),
+        ("eneba", "Eneba (eneba.com)", "https://www.eneba.com", True, "EUR", "game_giftcard", "cps_affiliate", True, "个人可做 Affiliate 或手动下单，API 采购需企业 KYB/AML。"),
+        ("g2a", "G2A (g2a.com)", "https://www.g2a.com", True, "EUR", "game_giftcard", "cps_affiliate", False, "个人可做 Affiliate 或手动下单，API 采购需企业 KYB/AML。"),
+        ("kinguin", "Kinguin (kinguin.net)", "https://www.kinguin.net", True, "EUR", "game_giftcard", "cps_affiliate", False, "个人可做 Affiliate，API 采购需企业 KYB/AML。"),
+        ("offgamers", "OffGamers (offgamers.com)", "https://www.offgamers.com", True, "USD", "game_giftcard", "cps_affiliate", True, "API 采购需企业 KYB/AML。"),
+        ("gamivo", "Gamivo (gamivo.com)", "https://www.gamivo.com", True, "EUR", "game_giftcard", "cps_affiliate", False, "实测受 Cloudflare 拦截。"),
+        ("fanatical", "Fanatical (fanatical.com)", "https://www.fanatical.com/api/algolia/trending", True, "USD", "game_giftcard", "cps_affiliate", False, "实测受 Cloudflare 403 拦截。"),
+        ("humble", "Humble Bundle (humblebundle.com)", "https://www.humblebundle.com/store", True, "USD", "game_giftcard", "cps_affiliate", True, "正版游戏特惠商城，启用良性 SPA 渲染尝试抽取。"),
     ]
-    for sid, name, url, px, cur, cat, mode, notes in other_pricing:
+    for sid, name, url, px, cur, cat, mode, spa, notes in other_pricing:
         registry.register(
             PricingPageAdapter(
                 SourceMeta(
@@ -816,6 +1429,7 @@ def register_section7(registry: AdapterRegistry) -> None:
                 target_urls=[url],
                 category=cat,
                 default_currency=cur,
+                allow_spa_render=spa,
             )
         )
 
@@ -850,67 +1464,89 @@ def register_section7(registry: AdapterRegistry) -> None:
         )
 
     registry.register(
-        CredentialOrProbeAdapter(
+        PricingPageAdapter(
             SourceMeta(
                 source_id="ggsel",
                 display_name="GGsel (ggsel.net)",
                 section=_SECTION,
                 section_name=_SECTION_NAME,
-                homepage="https://ggsel.net",
+                homepage="https://ggsel.net/en/",
                 monetization_mode="resale_manual",
                 compliance_zone="isolated_grey",
-                default_enabled=False,
                 requires_proxy=True,
-                requires_auth=False,
-                notes="俄区/东欧大型数字商品与 AI 会员自动发卡集市（与 plati_market 同梯队，常见超低价 ChatGPT/Midjourney/Cursor/Netflix/Spotify），先建档备查。",
+                notes="俄区/东欧大型数字商品与 AI 会员自动发卡集市（英文入口 /en/ 可正常返回 200 目录，避开根域 401）。",
             ),
-            requirements_to_unblock="已建档备查；后续若需扩充海外低价自动发卡通道，补齐公开搜索/商品接口解析器并启用即可。",
-            default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+            target_urls=["https://ggsel.net/en/"],
+            category="game_giftcard",
+            default_currency="USD",
+            custom_parser=_parse_ggsel,
         )
     )
 
-    # 全球低价数字大市、Key 全网比价雷达与土区/加密货币礼品卡直采源（2026-12-02 并发探活 HTTP 200 验证，先建档备查）
-    extra_global_markets = [
-        ("funpay", "FunPay (funpay.com)", "https://funpay.com/en/", "resale_manual", "isolated_grey",
-         "俄罗斯最大 C2C 游戏/AI/订阅交易集市，价格极度内卷（实测 HTTP 200 621KB）。"),
-        ("wmcentre", "WMCentre (wmcentre.net)", "https://wmcentre.net/en/", "resale_manual", "isolated_grey",
-         "东欧 Digiseller 生态老牌数字商品与 AI/流媒体自动发卡集市（实测 HTTP 200 62KB）。"),
-        ("g2g", "G2G (g2g.com)", "https://www.g2g.com", "resale_manual", "isolated_grey",
-         "全球最大英文游戏/AI 账号/订阅/礼品卡托管交易市场（实测 HTTP 200 364KB）。"),
-        ("k4g", "K4G (k4g.com)", "https://k4g.com", "resale_manual", "compliant",
-         "全球低价软件 Key、订阅码与游戏激活码集市（实测 HTTP 200 526KB）。"),
-        ("royalcdkeys", "RoyalCDKeys (royalcdkeys.com)", "https://royalcdkeys.com", "resale_manual", "compliant",
-         "全球超低价 Windows/Office/工具软件激活码与试用订阅源（实测 HTTP 200 716KB）。"),
-        ("instant_gaming", "Instant Gaming (instant-gaming.com)", "https://www.instant-gaming.com", "cps_affiliate", "compliant",
-         "全球高折扣正版游戏与充值卡平台，支持联盟返佣（实测 HTTP 200 472KB）。"),
-        ("allkeyshop", "AllKeyShop (allkeyshop.com)", "https://www.allkeyshop.com/blog/", "radar_reference", "compliant",
-         "全球数字 Key 全网比价聚合雷达（实测 HTTP 200 468KB）。"),
-        ("isthereanydeal", "IsThereAnyDeal (isthereanydeal.com)", "https://isthereanydeal.com", "radar_reference", "compliant",
-         "全球正版数字商店历史最低价与全网打折雷达，提供公开 API（实测 HTTP 200 319KB）。"),
-        ("eshop_prices", "eShop-Prices (eshop-prices.com)", "https://eshop-prices.com", "radar_reference", "compliant",
-         "全球 50+ 国家 Nintendo Switch eShop 跨区低价套利雷达（实测 HTTP 200 116KB）。"),
-        ("mtcgame", "MTCGame (mtcgame.com)", "https://www.mtcgame.com", "resale_manual", "compliant",
-         "土耳其/中东及全球折扣礼品卡直采源（实测 HTTP 200 467KB）。"),
-        ("coinsbee", "Coinsbee (coinsbee.com)", "https://www.coinsbee.com/en/", "resale_manual", "compliant",
-         "全球加密货币直购各国 Apple/Google/流媒体礼品卡平台（实测 HTTP 200 112KB）。"),
+    registry.register(
+        ShopifyProductsAdapter(
+            SourceMeta(
+                source_id="royalcdkeys",
+                display_name="RoyalCDKeys (royalcdkeys.com)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://royalcdkeys.com",
+                monetization_mode="resale_manual",
+                compliance_zone="compliant",
+                requires_proxy=True,
+                notes="全球超低价 Windows/Office/软件 Key 源，原生支持 Shopify /products.json 全量拉取。",
+            ),
+            base_url="https://royalcdkeys.com",
+            default_currency="USD",
+            default_category="game_giftcard",
+        )
+    )
+
+    # 全球低价数字大市与 Key 比价雷达（已逐一接入 HTML/__NEXT_DATA__/良性 SPA 解析）
+    adapted_s7 = [
+        ("k4g", "K4G (k4g.com)", ["https://k4g.com"], "resale_manual", "compliant", "USD", False, _parse_k4g_next_data,
+         "全球低价软件 Key、订阅码与游戏激活码集市，从 __NEXT_DATA__ 解析美元/欧元折后价。"),
+        ("instant_gaming", "Instant Gaming (instant-gaming.com)", ["https://www.instant-gaming.com"], "cps_affiliate", "compliant", "EUR", False, _parse_instant_gaming,
+         "全球高折扣正版游戏与充值卡平台，直采 article.item 欧元折扣价。"),
+        ("eshop_prices", "eShop-Prices (eshop-prices.com)", ["https://eshop-prices.com"], "radar_reference", "compliant", "USD", False, _parse_eshop_prices,
+         "全球 50+ 国家 Nintendo Switch eShop 跨区低价套利雷达。"),
+        ("wmcentre", "WMCentre (wmcentre.net)", ["https://wmcentre.net/en/"], "resale_manual", "isolated_grey", "USD", False, _parse_wmcentre,
+         "东欧 Digiseller 生态老牌数字商品与 AI/流媒体自动发卡集市。"),
+        ("allkeyshop", "AllKeyShop (allkeyshop.com)", ["https://www.allkeyshop.com/blog/"], "radar_reference", "compliant", "EUR", False, _parse_allkeyshop,
+         "全球数字 Key 全网比价聚合雷达。"),
+        ("mtcgame", "MTCGame (mtcgame.com)", ["https://www.mtcgame.com/itunes-gift-cards", "https://www.mtcgame.com/league-of-legends-rp-gift-cards", "https://www.mtcgame.com"], "resale_manual", "compliant", "USD", True, None,
+         "土耳其/中东及全球折扣礼品卡直采源，抓热门礼品卡二级定价页并保留良性 SPA 回退。"),
+        ("coinsbee", "Coinsbee (coinsbee.com)", ["https://www.coinsbee.com/en/shop", "https://www.coinsbee.com/en/"], "resale_manual", "compliant", "EUR", True, None,
+         "全球加密货币直购各国 Apple/Google/流媒体礼品卡平台（良性 SPA 提取）。"),
+        ("funpay", "FunPay (funpay.com)", ["https://funpay.com/en/"], "resale_manual", "isolated_grey", "USD", True, None,
+         "俄罗斯最大 C2C 游戏/AI/订阅交易集市（良性 SPA 提取）。"),
+        ("g2g", "G2G (g2g.com)", ["https://www.g2g.com"], "resale_manual", "isolated_grey", "USD", True, None,
+         "全球最大英文游戏/AI 账号/订阅/礼品卡托管交易市场（良性 SPA 提取）。"),
+        ("isthereanydeal", "IsThereAnyDeal (isthereanydeal.com)", ["https://isthereanydeal.com/deals/", "https://isthereanydeal.com"], "radar_reference", "compliant", "USD", True, None,
+         "全球正版数字商店历史最低价与全网打折雷达（良性 SPA 提取）。"),
     ]
-    for sid, name, url, mode, zone, notes in extra_global_markets:
+    for sid, name, urls, mode, zone, cur, spa, parser, notes in adapted_s7:
         registry.register(
-            CredentialOrProbeAdapter(
+            PricingPageAdapter(
                 SourceMeta(
                     source_id=sid,
                     display_name=name,
                     section=_SECTION,
                     section_name=_SECTION_NAME,
-                    homepage=url,
+                    homepage=urls[0],
                     monetization_mode=mode,
                     compliance_zone=zone,
-                    default_enabled=False,
                     requires_proxy=True,
-                    requires_auth=False,
                     notes=notes,
                 ),
-                requirements_to_unblock="已通过并发探活建档备查；后续按优先级补齐公开接口/HTML 解析器并启用即可。",
-                default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+                target_urls=urls,
+                category="game_giftcard",
+                default_currency=cur,
+                allow_spa_render=spa,
+                custom_parser=parser,
             )
         )
+
+    registry.register(CheapSharkAdapter())
+    registry.register(GogCatalogAdapter())
+    registry.register(SteamSpecialsAdapter())

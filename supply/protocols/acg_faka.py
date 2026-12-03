@@ -153,6 +153,7 @@ class AcgFakaAdapter(BaseSourceAdapter):
 
         by_id: dict[str, dict[str, Any]] = {}
         failed_cats = 0
+        failed_cat_reasons: list[str] = []
         for cat in categories:
             if not isinstance(cat, dict) or cat.get("id") is None:
                 continue
@@ -166,11 +167,14 @@ class AcgFakaAdapter(BaseSourceAdapter):
             )
             if not comm_resp.ok:
                 failed_cats += 1
+                reason = f"HTTP {comm_resp.status_code}" if comm_resp.status_code else (comm_resp.error_type or "err")
+                failed_cat_reasons.append(f"{cname or cid}({reason})")
                 continue
             try:
                 comm_json = json.loads(comm_resp.text)
             except Exception:
                 failed_cats += 1
+                failed_cat_reasons.append(f"{cname or cid}(invalid_json)")
                 continue
             items = comm_json.get("data")
             if not isinstance(items, list):
@@ -312,6 +316,11 @@ class AcgFakaAdapter(BaseSourceAdapter):
             )
 
         status = FetchStatus.OK if failed_cats == 0 else FetchStatus.PARTIAL
+        partial_detail = (
+            f"{failed_cats}/{len(categories)} 个分类请求失败: " + ", ".join(failed_cat_reasons[:5])
+            if failed_cats > 0
+            else ""
+        )
         return self.make_result(
             status=status,
             offers=offers,
@@ -319,6 +328,8 @@ class AcgFakaAdapter(BaseSourceAdapter):
             method="json_api",
             used_proxy=cat_resp.used_proxy,
             http_status=cat_resp.status_code,
+            blocker_type="partial_category_fetch" if failed_cats > 0 else "",
+            blocker_detail=partial_detail,
             data_quality_notes=(
                 f"成功抓取 {len(categories)} 个分类、去重后 {len(offers)} 条商品（已用 commodityDetail 校验真实标价与预定状态）"
                 + (f"（{failed_cats} 个分类请求失败）" if failed_cats else "（完整快照）")

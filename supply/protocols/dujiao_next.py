@@ -103,6 +103,7 @@ class DujiaoNextAdapter(BaseSourceAdapter):
         seen_ids: set[str] = set()
         last_resp = cfg_resp
         partial = False
+        partial_reason = ""
         max_pages = 20
 
         for page in range(1, max_pages + 1):
@@ -117,6 +118,8 @@ class DujiaoNextAdapter(BaseSourceAdapter):
                 if page == 1:
                     return self.result_from_http_failure(prod_resp, method="json_api")
                 partial = True
+                err_desc = f"HTTP {prod_resp.status_code}" if prod_resp.status_code else (prod_resp.error_type or "err")
+                partial_reason = f"第 {page} 页请求失败 ({err_desc})"
                 break
 
             try:
@@ -132,6 +135,7 @@ class DujiaoNextAdapter(BaseSourceAdapter):
                         blocker_detail=f"/api/v1/public/products 解析失败: {exc}",
                     )
                 partial = True
+                partial_reason = f"第 {page} 页 JSON 解析失败: {exc}"
                 break
 
             page_rows = payload.get("data") if isinstance(payload, dict) else None
@@ -291,6 +295,8 @@ class DujiaoNextAdapter(BaseSourceAdapter):
             method="json_api",
             used_proxy=last_resp.used_proxy,
             http_status=last_resp.status_code,
+            blocker_type="partial_page_fetch" if final_status == FetchStatus.PARTIAL else "",
+            blocker_detail=partial_reason if final_status == FetchStatus.PARTIAL else "",
             data_quality_notes=f"通过 Dujiao-Next /api/v1/public/products 抓取 {len(offers)} 个商品（币种 {currency}）",
             fetched_at=now,
         )

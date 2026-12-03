@@ -20,15 +20,25 @@
 </div>
 
 <div class="panel" style="overflow-x:auto;">
-  <h3 style="margin-top:0;">启用源头实时健康度与波动感知</h3>
-  <p class="muted" style="margin-top:-6px;">复盘文本日志：<code>logs/supply_sync.log</code> ｜ 结构化历史：<code>logs/supply_runs.jsonl</code> ｜ 横向对比文档：<code>supply/SOURCE_INGESTION_REPORT.md</code></p>
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:8px;">
+    <h3 style="margin:0;">启用源头实时健康度与波动感知</h3>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="btn {% if status_filter == 'all' or not status_filter %}btn-primary{% endif %}" href="/stats?days={{ days }}&status_filter=all">全部 ({{ total_sources if total_sources is defined else source_statuses|length }})</a>
+      <a class="btn {% if status_filter == 'failed' %}btn-primary{% endif %}" href="/stats?days={{ days }}&status_filter=failed">仅看未成功 / 异常 ({{ failed_count if failed_count is defined else 0 }})</a>
+      <a class="btn {% if status_filter == 'ok' %}btn-primary{% endif %}" href="/stats?days={{ days }}&status_filter=ok">仅看正常成功 ({{ ok_count if ok_count is defined else 0 }})</a>
+    </div>
+  </div>
+  <p class="muted" style="margin-top:0;">复盘文本日志：<code>logs/supply_sync.log</code> ｜ 结构化历史：<code>logs/supply_runs.jsonl</code> ｜ 横向对比文档：<code>supply/SOURCE_INGESTION_REPORT.md</code>（第三节含全部失败源链接总表）</p>
   <table>
-    <thead><tr><th>source_id</th><th>平台名</th><th>最新状态</th><th>本轮抓取 (较上次)</th><th>在库活跃</th><th>HTTP / 耗时</th><th>异常感知与说明</th></tr></thead>
+    <thead><tr><th>source_id</th><th>平台名与原站链接</th><th>最新状态</th><th>本轮抓取 (较上次)</th><th>在库活跃</th><th>HTTP / 耗时</th><th>失败原因 / 排查参考</th></tr></thead>
     <tbody>
       {% for s in source_statuses %}
       <tr>
         <td class="mono"><strong>{{ s.source_id }}</strong></td>
-        <td>{{ s.display_name }}</td>
+        <td>
+          <div><a href="{{ s.homepage }}" target="_blank" rel="noopener"><strong>{{ s.display_name }}</strong></a></div>
+          <div class="mono muted" style="font-size:11px;"><a href="{{ s.homepage }}" target="_blank" rel="noopener">{{ s.homepage }}</a></div>
+        </td>
         <td>
           <span class="badge {% if s.status.value == 'ok' %}badge-ok{% elif s.status.value in ('challenge_blocked','error','unreachable') %}badge-err{% else %}badge-warn{% endif %}">{{ s.status.value }}</span>
         </td>
@@ -42,16 +52,22 @@
         <td class="mono muted">{{ s.http_status or '-' }} / {{ s.duration_ms }}ms</td>
         <td class="muted">
           {% if s.anomalies %}
-            <span style="color:var(--danger);font-weight:600;">{{ s.anomalies | join('；') }}</span>
+            <div style="color:var(--danger);font-weight:600;">{{ s.anomalies | join('；') }}</div>
+            {% if s.requirements_to_unblock %}
+            <div style="font-size:12px;margin-top:4px;">排查参考：{{ s.requirements_to_unblock }}</div>
+            {% endif %}
           {% elif s.blocker_type or s.blocker_detail %}
-            {{ s.blocker_type }} {{ s.blocker_detail[:80] }}
+            <div>{{ s.blocker_type }} {{ s.blocker_detail[:100] }}</div>
+            {% if s.requirements_to_unblock %}
+            <div style="font-size:12px;margin-top:4px;">排查参考：{{ s.requirements_to_unblock }}</div>
+            {% endif %}
           {% else %}
             {{ s.price_range_summary[:64] or '正常' }}
           {% endif %}
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="7" class="muted" style="text-align:center;padding:20px;">暂无抓取记录，请先运行 python run_sync.py --once</td></tr>
+      <tr><td colspan="7" class="muted" style="text-align:center;padding:20px;">暂无符合条件的记录，请先运行 python run_sync.py --once</td></tr>
       {% endfor %}
     </tbody>
   </table>

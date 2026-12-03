@@ -664,6 +664,191 @@ class StackSocialAdapter(BaseSourceAdapter):
         )
 
 
+def _parse_dealmirror(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 DealMirror (`div.pc-category-product`) 海外 SaaS 终身买断特惠列表。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://dealmirror.com"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for card in soup.select("div.pc-category-product"):
+        link = card.select_one("a[href*='/product/']") or card.find("a", href=True)
+        href = str(link.get("href") or "").strip() if link else ""
+        title_el = card.select_one("h4, h3, h2, h6, .pc-product-category-name")
+        title = clean_text(title_el.get_text(" ") if title_el else "", max_len=160)
+        if not title:
+            img = card.select_one("img[alt]")
+            title = clean_text(img.get("alt") if img else "", max_len=160)
+        if not title:
+            continue
+        ext_id = stable_id("dealmirror", href or title)
+        if ext_id in seen:
+            continue
+
+        sale_el = card.select_one(".pc-product-sale-price")
+        reg_el = card.select_one(".pc-product-regular-price")
+        pv: float | None = None
+        orig_p: float | None = None
+        cur = "USD"
+        pt = ""
+        if sale_el:
+            pv, _, cur, pt = parse_price_and_currency(clean_text(sale_el.get_text(" ")), default_currency="USD")
+        if reg_el:
+            rp, _, rcur, rpt = parse_price_and_currency(clean_text(reg_el.get_text(" ")), default_currency="USD")
+            if pv is None:
+                pv, cur, pt = rp, rcur, rpt
+            elif rp is not None and rp > pv:
+                orig_p = rp
+        if pv is None:
+            txt = clean_text(card.get_text(" "))
+            nums = [
+                float(m.replace(",", ""))
+                for m in re.findall(r"\$\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)", txt)
+            ]
+            nums = [n for n in nums if n > 0]
+            if not nums:
+                continue
+            pv = min(nums)
+            orig_p = max(nums) if max(nums) > pv else None
+            pt = f"${pv:g}"
+        if pv is None or pv <= 0:
+            continue
+
+        seen.add(ext_id)
+        img = card.select_one("img[src]")
+        cover = urljoin(base_url, str(img.get("src") or "")) if img and img.get("src") else ""
+        item_url = urljoin(base_url, href) if href else base_url
+        offers.append(
+            adapter.make_offer(
+                external_id=ext_id,
+                title=title,
+                fetched_at=now,
+                summary=f"DealMirror 现价 ${pv:g}" + (f" (原价 ${orig_p:g})" if orig_p else ""),
+                raw_category="海外SaaS终身买断特惠",
+                category=infer_digital_category(title, default="software"),
+                price=pv,
+                price_text=pt or f"${pv:g}",
+                currency=cur or "USD",
+                original_price=orig_p,
+                billing_cycle="lifetime" if "lifetime" in title.lower() else "",
+                in_stock=True,
+                delivery_mode="cps_redirect",
+                url=item_url,
+                cover=cover,
+                tags=["dealmirror", "ltd"],
+            )
+        )
+    return offers
+
+
+def _parse_idplr(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 IDPLR (`article.mc-card`) 首页 PLR/MRR 带价资产卡片。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://www.idplr.com"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for card in soup.select("article.mc-card"):
+        link = card.select_one("a.plr-pub-product-url, a[href]")
+        href = str(link.get("href") or "").strip() if link else ""
+        ext_id = str(link.get("data-product-uuid") or "").strip() if link else ""
+        title_el = card.select_one(".mc-title, h3, h4")
+        title = clean_text(title_el.get_text(" ") if title_el else (link.get_text(" ") if link else ""), max_len=140)
+        if not title:
+            continue
+        ext_id = ext_id or stable_id("idplr", href or title)
+        if ext_id in seen:
+            continue
+        price_el = card.select_one(".plr-pub-price-amount, .plr-pub-product-card-price")
+        pv, pm, cur, pt = parse_price_and_currency(
+            clean_text(price_el.get_text(" ") if price_el else card.get_text(" ")),
+            default_currency="USD",
+        )
+        if pv is None or pv <= 0:
+            continue
+        seen.add(ext_id)
+        lic_el = card.select_one(".mc-lic")
+        lic_txt = clean_text(lic_el.get_text(" ") if lic_el else "")
+        img = card.select_one("img[src]")
+        cover = urljoin(base_url, str(img.get("src") or "")) if img and img.get("src") else ""
+        offers.append(
+            adapter.make_offer(
+                external_id=ext_id,
+                title=title,
+                fetched_at=now,
+                summary=f"{lic_txt or 'PLR'} | 单买 ${pv:g} USD",
+                raw_category=lic_txt or "PLR/MRR 数字资产",
+                category="plr_assets",
+                price=pv,
+                price_max=pm,
+                price_text=pt or f"${pv:g}",
+                currency=cur or "USD",
+                in_stock=True,
+                delivery_mode="digital_download",
+                url=urljoin(base_url, href) if href else base_url,
+                cover=cover,
+                tags=["idplr", lic_txt] if lic_txt else ["idplr"],
+            )
+        )
+    return offers
+
+
+def _parse_envato_market(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 Envato Market (`themeforest` / `codecanyon`) 热门网站模板、源码与插件报价。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or adapter.meta.homepage
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for card in soup.select("[data-item-id]"):
+        eid = str(card.get("data-item-id") or "").strip()
+        if not eid or eid in seen:
+            continue
+        raw_p = str(card.get("data-price") or "").strip()
+        try:
+            pv = float(raw_p) if raw_p else 0.0
+        except (TypeError, ValueError):
+            pv = 0.0
+        if pv <= 0:
+            continue
+        title = ""
+        href = ""
+        for a in card.select("h3 a[href], a[href*='/item/']"):
+            candidate_href = str(a.get("href") or "").strip()
+            if candidate_href and not href:
+                href = candidate_href
+            cand_t = clean_text(a.get_text(" ") or a.get("title") or "", max_len=140)
+            if cand_t and len(cand_t) >= 3:
+                title = cand_t
+                href = candidate_href or href
+                break
+        if not title and href:
+            slug_part = href.rstrip("/").split("/")[-2] if href.rstrip("/").split("/")[-1].isdigit() else href.rstrip("/").split("/")[-1]
+            title = clean_text(slug_part.replace("-", " ").title(), max_len=120)
+        if not title:
+            continue
+        seen.add(eid)
+        img = card.select_one("img[src]")
+        cover = urljoin(base_url, str(img.get("src") or "")) if img and img.get("src") else ""
+        item_url = urljoin(base_url, href) if href else base_url
+        offers.append(
+            adapter.make_offer(
+                external_id=eid,
+                title=title,
+                fetched_at=now,
+                summary=f"Envato Market 商业授权 ${pv:g} USD",
+                raw_category="主题模板与源码脚本",
+                category="software",
+                price=pv,
+                price_text=f"${pv:g}",
+                currency="USD",
+                in_stock=True,
+                delivery_mode="cps_redirect",
+                url=item_url,
+                cover=cover,
+                tags=[adapter.meta.source_id, "template"],
+            )
+        )
+    return offers
+
+
 def register_section4(registry: AdapterRegistry) -> None:
     """注册分区 4 全部适配器（37 个来源）。"""
     registry.register(LizhiAdapter())
@@ -758,7 +943,7 @@ def register_section4(registry: AdapterRegistry) -> None:
         )
     )
     registry.register(
-        CredentialOrProbeAdapter(
+        PricingPageAdapter(
             SourceMeta(
                 source_id="idplr",
                 display_name="IDPLR (idplr.com)",
@@ -768,10 +953,13 @@ def register_section4(registry: AdapterRegistry) -> None:
                 monetization_mode="buyout_plr",
                 compliance_zone="compliant",
                 requires_proxy=True,
-                notes="12,130+ PLR/MRR 库；公开首页仅展示无价分类导航，完整访问与价格须登录会员区。",
+                notes="12,130+ PLR/MRR 库；公开首页直接解析带价 article.mc-card 资产及 /pricing 会员计划。",
             ),
-            requirements_to_unblock="需在 https://www.idplr.com 注册或购买 Gold 会员后查看完整下载与单品权限。",
-            default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+            target_urls=["https://www.idplr.com", "https://www.idplr.com/pricing"],
+            category="plr_assets",
+            default_currency="USD",
+            allow_spa_render=True,
+            custom_parser=_parse_idplr,
         )
     )
     registry.register(
@@ -785,15 +973,16 @@ def register_section4(registry: AdapterRegistry) -> None:
                 monetization_mode="buyout_plr",
                 compliance_zone="compliant",
                 requires_proxy=True,
-                notes="海外教练/内容营销 PLR 资源库，按点数计费（公开定价需前端交互选择点数）。",
+                notes="海外教练/内容营销 PLR 资源库，按点数计费（支持良性 SPA 渲染读取定价）。",
             ),
             target_urls=["https://www.plr.me/pricing", "https://www.plr.me/resources"],
             category="plr_assets",
             default_currency="USD",
+            allow_spa_render=True,
         )
     )
 
-    # 联盟目录与数字产品市场（仅保留有真实结构化商品/佣金数据的源）
+    # 联盟目录与数字产品市场（启用通用定价与良性 SPA 只读渲染回退）
     registry.register(
         CredentialOrProbeAdapter(
             SourceMeta(
@@ -815,11 +1004,11 @@ def register_section4(registry: AdapterRegistry) -> None:
         )
     )
     for sid, name, url, note in [
-        ("affiliate_watch", "Affiliate.Watch (affiliate.watch)", "https://affiliate.watch", "前端 SPA 动态加载联盟目录，静态 HTML 无公开报价表。"),
-        ("anderro", "Anderro (anderro.com)", "https://anderro.com", "首页仅展示商家入驻费($25/月)，具体联盟产品目录需登录后查看。"),
-        ("whop", "Whop Marketplace (whop.com)", "https://whop.com/discover/", "Marketplace 列表由客户端 RSC 动态加载，无免登公开价格列表。"),
-        ("digistore24", "Digistore24 (digistore24.com)", "https://www.digistore24.com/en/home", "具体商品与 50%~100% 佣金清单须注册进入 Marketplace 后台查看。"),
-        ("gumroad", "Gumroad Discover (gumroad.com)", "https://gumroad.com/discover", "Discover 列表由前端动态脚本加载且无公开 JSON 接口。"),
+        ("affiliate_watch", "Affiliate.Watch (affiliate.watch)", "https://affiliate.watch", "前端 SPA 动态加载联盟目录，启用良性 SPA 只读渲染尝试抓取。"),
+        ("anderro", "Anderro (anderro.com)", "https://anderro.com", "首页展示商家入驻与目录入口，启用良性 SPA/通用卡片解析。"),
+        ("whop", "Whop Marketplace (whop.com)", "https://whop.com/discover/", "Marketplace 列表由客户端加载，启用良性 SPA 只读渲染提取公开带价商品。"),
+        ("digistore24", "Digistore24 (digistore24.com)", "https://www.digistore24.com/en/home", "具体商品与 50%~100% 佣金清单主要位于推广后台，官网支持通用提取尝试。"),
+        ("gumroad", "Gumroad Discover (gumroad.com)", "https://gumroad.com/discover", "Discover 列表由前端动态加载，启用良性 SPA 只读渲染提取公开带价商品。"),
     ]:
         registry.register(
             CredentialOrProbeAdapter(
@@ -836,6 +1025,10 @@ def register_section4(registry: AdapterRegistry) -> None:
                 ),
                 requirements_to_unblock=f"需在 {url} 注册推广者账号进后台浏览 Marketplace，或在正常浏览器访问动态目录。",
                 default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+                allow_spa_render=True,
+                use_generic_pricing_fallback=True,
+                default_category="software",
+                default_currency="USD",
             )
         )
 
@@ -885,21 +1078,21 @@ def register_section4(registry: AdapterRegistry) -> None:
 
     # 创意素材与软件订阅官网定价页
     creative_pricing = [
-        ("envato", "Envato Elements (elements.envato.com)", "https://elements.envato.com/pricing", True, "USD", "software", "core_high_value", "", _parse_envato_pricing),
-        ("hellorf", "站酷海洛 (hellorf.com)", "https://www.hellorf.com/pricing", False, "CNY", "software", "core_high_value", "", None),
-        ("gaoding", "稿定设计 (gaoding.com)", "https://www.gaoding.com", False, "CNY", "software", "core_high_value", "", None),
-        ("creativemarket", "Creative Market (creativemarket.com)", "https://creativemarket.com", True, "USD", "software", "core_high_value", "", None),
-        ("appsumo", "AppSumo (appsumo.com)", "https://appsumo.com", True, "USD", "software", "core_high_value", "", None),
-        ("ui8", "UI8 (ui8.net)", "https://ui8.net", True, "USD", "software", "core_high_value", "", None),
-        ("shutterstock", "Shutterstock (shutterstock.com)", "https://www.shutterstock.com/pricing", True, "USD", "software", "core_high_value", "", None),
-        ("artlist", "Artlist (artlist.io)", "https://artlist.io/pricing", True, "USD", "software", "core_high_value", "", None),
-        ("epidemic", "Epidemic Sound (epidemicsound.com)", "https://www.epidemicsound.com/pricing/", True, "USD", "software", "core_high_value", "", None),
-        ("adobe", "Adobe Creative Cloud (adobe.com)", "https://www.adobe.com/creativecloud/plans.html", True, "USD", "software", "core_high_value", "", None),
-        ("canva", "Canva (canva.com)", "https://www.canva.com/pricing/", True, "USD", "software", "core_high_value", "", None),
-        ("setapp", "Setapp (setapp.com)", "https://setapp.com/pricing", True, "USD", "software", "core_high_value", "", None),
-        ("fiverr", "Fiverr (fiverr.com)", "https://www.fiverr.com", True, "USD", "cps_promo", "commodity_excluded", "零散外包众包服务平台（非标准化高信息差虚拟品，且首页无报价并强风控）", None),
+        ("envato", "Envato Elements (elements.envato.com)", "https://elements.envato.com/pricing", True, "USD", "software", "core_high_value", "", _parse_envato_pricing, False),
+        ("hellorf", "站酷海洛 (hellorf.com)", "https://www.hellorf.com/pricing", False, "CNY", "software", "core_high_value", "", None, True),
+        ("gaoding", "稿定设计 (gaoding.com)", "https://www.gaoding.com", False, "CNY", "software", "core_high_value", "", None, False),
+        ("creativemarket", "Creative Market (creativemarket.com)", "https://creativemarket.com", True, "USD", "software", "core_high_value", "", None, False),
+        ("appsumo", "AppSumo (appsumo.com)", "https://appsumo.com", True, "USD", "software", "core_high_value", "", None, False),
+        ("ui8", "UI8 (ui8.net)", "https://ui8.net", True, "USD", "software", "core_high_value", "", None, False),
+        ("shutterstock", "Shutterstock (shutterstock.com)", "https://www.shutterstock.com/pricing", True, "USD", "software", "core_high_value", "", None, False),
+        ("artlist", "Artlist (artlist.io)", "https://artlist.io/pricing", True, "USD", "software", "core_high_value", "", None, False),
+        ("epidemic", "Epidemic Sound (epidemicsound.com)", "https://www.epidemicsound.com/pricing/", True, "USD", "software", "core_high_value", "", None, True),
+        ("adobe", "Adobe Creative Cloud (adobe.com)", "https://www.adobe.com/creativecloud/plans.html", True, "USD", "software", "core_high_value", "", None, False),
+        ("canva", "Canva (canva.com)", "https://www.canva.com/pricing/", True, "USD", "software", "core_high_value", "", None, False),
+        ("setapp", "Setapp (setapp.com)", "https://setapp.com/pricing", True, "USD", "software", "core_high_value", "", None, False),
+        ("fiverr", "Fiverr (fiverr.com)", "https://www.fiverr.com", True, "USD", "cps_promo", "commodity_excluded", "零散外包众包服务平台（非标准化高信息差虚拟品，且首页无报价并强风控）", None, False),
     ]
-    for sid, name, url, px, cur, cat, tier, ex_reason, parser in creative_pricing:
+    for sid, name, url, px, cur, cat, tier, ex_reason, parser, spa in creative_pricing:
         registry.register(
             PricingPageAdapter(
                 SourceMeta(
@@ -919,15 +1112,16 @@ def register_section4(registry: AdapterRegistry) -> None:
                 target_urls=[url],
                 category=cat,
                 default_currency=cur,
+                allow_spa_render=spa,
                 custom_parser=parser,
             )
         )
 
     registry.register(StackSocialAdapter())
 
-    # 海外高折扣正版终身买断（LTD）特惠站（stacksocial 已启用专用解析器；dealmirror 先建档备查）
+    # 海外高折扣正版终身买断（LTD）特惠站
     registry.register(
-        CredentialOrProbeAdapter(
+        PricingPageAdapter(
             SourceMeta(
                 source_id="dealmirror",
                 display_name="DealMirror (dealmirror.com)",
@@ -936,12 +1130,77 @@ def register_section4(registry: AdapterRegistry) -> None:
                 homepage="https://dealmirror.com",
                 monetization_mode="cps_affiliate",
                 compliance_zone="compliant",
-                default_enabled=False,
                 requires_proxy=True,
-                requires_auth=False,
-                notes="海外 SaaS 与 AI 工具终身买断特惠站，高佣 CPS（实测 HTTP 200 488KB）。",
+                notes="海外 SaaS 与 AI 工具终身买断特惠站，高佣 CPS（首页直采 50+ 买断特惠 SKU）。",
             ),
-            requirements_to_unblock="已通过并发探活建档备查；后续可补齐公开特惠列表解析器并启用。",
-            default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+            target_urls=["https://dealmirror.com"],
+            category="software",
+            default_currency="USD",
+            custom_parser=_parse_dealmirror,
         )
     )
+
+    # 新增：网站模板/源码脚本市场与正版 VPN/隐私安全软件订阅
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="themeforest",
+                display_name="ThemeForest (themeforest.net)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://themeforest.net/popular_item/by_category?category=wordpress",
+                monetization_mode="cps_affiliate",
+                compliance_zone="compliant",
+                requires_proxy=True,
+                notes="Envato 旗下全球最大 WordPress 主题与网站模板市场（高单价商业源码模板 CPS）。",
+            ),
+            target_urls=["https://themeforest.net/popular_item/by_category?category=wordpress"],
+            category="software",
+            default_currency="USD",
+            custom_parser=_parse_envato_market,
+        )
+    )
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="codecanyon",
+                display_name="CodeCanyon (codecanyon.net)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://codecanyon.net/popular_item/by_category?category=php-scripts",
+                monetization_mode="cps_affiliate",
+                compliance_zone="compliant",
+                requires_proxy=True,
+                notes="Envato 旗下 PHP/JS 成品脚本、SaaS 源码与插件市场（高毛利可二次打包/CPS）。",
+            ),
+            target_urls=["https://codecanyon.net/popular_item/by_category?category=php-scripts"],
+            category="software",
+            default_currency="USD",
+            custom_parser=_parse_envato_market,
+        )
+    )
+    for sid, name, url, note in [
+        ("proton", "Proton (proton.me)", "https://proton.me/pricing", "Proton VPN / Mail / Drive / Pass 隐私套件官方订阅，高佣 CPS。"),
+        ("adguard", "AdGuard (adguard.com)", "https://adguard.com/en/license.html", "AdGuard 广告拦截与 VPN 年度/终身买断授权。"),
+        ("bitwarden", "Bitwarden (bitwarden.com)", "https://bitwarden.com/pricing/", "开源密码管理器官方个人与团队付费方案。"),
+        ("surfshark", "Surfshark VPN (surfshark.com)", "https://surfshark.com/pricing", "海外高佣 VPN 与隐私安全订阅官方定价。"),
+    ]:
+        registry.register(
+            PricingPageAdapter(
+                SourceMeta(
+                    source_id=sid,
+                    display_name=name,
+                    section=_SECTION,
+                    section_name=_SECTION_NAME,
+                    homepage=url,
+                    monetization_mode="cps_affiliate",
+                    compliance_zone="compliant",
+                    requires_proxy=True,
+                    notes=note,
+                ),
+                target_urls=[url],
+                category="software",
+                default_currency="USD",
+                allow_spa_render=True,
+            )
+        )

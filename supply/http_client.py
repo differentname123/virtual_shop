@@ -2,13 +2,22 @@
 """Layer 1 统一 HTTP 与只读 SPA 客户端（确定性人机校验识别，严禁任何绕过/破解）。"""
 from __future__ import annotations
 
+import gzip
+import http.client
+import http.cookiejar
+import json
 import logging
 import re
+import socket
+import ssl
+import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
-
-import httpx
 
 from core.config_loader import get_proxy_url
 
@@ -18,6 +27,25 @@ DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+# 限制无头浏览器最大并发实例数，防止多线程批量抓取时同时拉起过多 Chromium 耗尽 Windows 内存
+_BROWSER_SEMAPHORE = threading.Semaphore(2)
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    """构建严格校验的统一 HTTPS TLS 上下文（补充 certifi CA 防止 Windows 偶发缺中间根证书失败）。"""
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+
+        ctx.load_verify_locations(cafile=certifi.where())
+    except Exception:
+        pass
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    return ctx
+
+
+_SSL_CONTEXT = _build_ssl_context()
 
 _CF_TITLE_RE = re.compile(r"<title>\s*(?:Just a moment\.\.\.|Attention Required!\s*\|\s*Cloudflare)\s*</title>", re.I)
 _CF_BODY_MARKERS = (
@@ -157,8 +185,45 @@ def is_benign_spa_shell(resp: HttpResponse) -> bool:
     return has_spa_root and has_module_script
 
 
+def _decompress_body(raw_bytes: bytes, headers: dict[str, str]) -> bytes:
+    """按响应 Content-Encoding 安全解压 gzip/deflate 内容（兼容服务端未压缩错标）。"""
+    if not raw_bytes:
+        return b""
+    enc = ""
+    for k, v in (headers or {}).items():
+        if str(k).lower() == "content-encoding":
+            enc = str(v).strip().lower()
+            break
+    if not enc:
+        return raw_bytes
+    try:
+        if "gzip" in enc:
+            return gzip.decompress(raw_bytes)
+        if "deflate" in enc:
+            try:
+                return zlib.decompress(raw_bytes)
+            except zlib.error:
+                return zlib.decompress(raw_bytes, -zlib.MAX_WBITS)
+    except Exception:
+        return raw_bytes
+    return raw_bytes
+
+
+def _build_request_url(url: str, params: Optional[dict[str, Any]]) -> str:
+    """安全拼接 query 参数并对路径中的非 ASCII 字符做百分号编码。"""
+    parts = urllib.parse.urlsplit(url)
+    encoded_path = urllib.parse.quote(parts.path, safe="/:@!$&'()*+,;=-._~%")
+    query_items = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    if params:
+        for key, val in params.items():
+            if val is not None:
+                query_items.append((str(key), str(val)))
+    query_str = urllib.parse.urlencode(query_items, doseq=True)
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, encoded_path, query_str, parts.fragment))
+
+
 class SupplyHttpClient:
-    """面向多源抓取的统一 HTTP 客户端：独立会话、代理路由、确定性退避与只读 SPA 渲染。"""
+    """面向多源抓取的统一 HTTP 客户端：线程局部标准库会话、代理隔离、确定性退避与只读 SPA 渲染。"""
 
     def __init__(
         self,
@@ -170,37 +235,26 @@ class SupplyHttpClient:
         self.timeout = float(timeout)
         self.max_retries = max(0, int(max_retries))
         self._proxy_url = proxy_url if proxy_url is not None else get_proxy_url()
-        self._direct_client: Optional[httpx.Client] = None
-        self._proxy_client: Optional[httpx.Client] = None
+        self._local = threading.local()
 
     @property
     def proxy_url(self) -> Optional[str]:
         return self._proxy_url
 
-    def _get_client(self, use_proxy: bool) -> httpx.Client:
-        headers = {
-            "User-Agent": DEFAULT_USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7",
-            "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-        }
-        if use_proxy and self._proxy_url:
-            if self._proxy_client is None:
-                self._proxy_client = httpx.Client(
-                    headers=headers,
-                    proxy=self._proxy_url,
-                    timeout=self.timeout,
-                    follow_redirects=True,
-                    trust_env=False,
-                )
-            return self._proxy_client
-        if self._direct_client is None:
-            self._direct_client = httpx.Client(
-                headers=headers,
-                timeout=self.timeout,
-                follow_redirects=True,
-                trust_env=False,
-            )
-        return self._direct_client
+    def _get_opener(self, use_proxy: bool) -> urllib.request.OpenerDirector:
+        attr = "proxy" if (use_proxy and self._proxy_url) else "direct"
+        cached = getattr(self._local, attr, None)
+        if cached is not None:
+            return cached
+
+        proxies = {"http": self._proxy_url, "https": self._proxy_url} if (attr == "proxy" and self._proxy_url) else {}
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler(proxies),
+            urllib.request.HTTPSHandler(context=_SSL_CONTEXT),
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+        )
+        setattr(self._local, attr, opener)
+        return opener
 
     def request(
         self,
@@ -263,61 +317,137 @@ class SupplyHttpClient:
         data: Any,
         timeout: Optional[float],
     ) -> HttpResponse:
-        client = self._get_client(use_proxy)
+        opener = self._get_opener(use_proxy)
         req_timeout = float(timeout) if timeout is not None else self.timeout
+        target_url = _build_request_url(url, params)
+
+        merged_headers: dict[str, str] = {
+            "User-Agent": DEFAULT_USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7",
+            "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Accept-Encoding": "gzip, deflate",
+        }
+        if headers:
+            lower_map = {k.lower(): k for k in list(merged_headers.keys())}
+            for k, v in headers.items():
+                if v is None:
+                    continue
+                prev_key = lower_map.get(str(k).lower())
+                if prev_key and prev_key != k:
+                    merged_headers.pop(prev_key, None)
+                merged_headers[str(k)] = str(v)
+                lower_map[str(k).lower()] = str(k)
+
+        body_bytes: Optional[bytes] = None
+        if json_body is not None:
+            body_bytes = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
+            if not any(k.lower() == "content-type" for k in merged_headers):
+                merged_headers["Content-Type"] = "application/json; charset=utf-8"
+        elif data is not None:
+            if isinstance(data, bytes):
+                body_bytes = data
+            elif isinstance(data, str):
+                body_bytes = data.encode("utf-8")
+            elif isinstance(data, dict):
+                body_bytes = urllib.parse.urlencode(
+                    [(str(k), "" if v is None else str(v)) for k, v in data.items()],
+                    doseq=True,
+                ).encode("utf-8")
+                if not any(k.lower() == "content-type" for k in merged_headers):
+                    merged_headers["Content-Type"] = "application/x-www-form-urlencoded; charset=utf-8"
+            else:
+                body_bytes = str(data).encode("utf-8")
+
         last_err: Optional[Exception] = None
         last_err_type = ""
 
         for attempt in range(self.max_retries + 1):
             try:
-                raw = client.request(
-                    method,
-                    url,
-                    headers=headers,
-                    params=params,
-                    json=json_body,
-                    data=data,
-                    timeout=req_timeout,
+                req = urllib.request.Request(
+                    target_url,
+                    data=body_bytes,
+                    headers=merged_headers,
+                    method=method.upper(),
                 )
-                resp_headers = dict(raw.headers)
-                text = decode_html_bytes(raw.content, resp_headers)
-                challenge = detect_challenge(raw.status_code, resp_headers, text)
+                with opener.open(req, timeout=req_timeout) as raw:
+                    status_code = int(raw.status)
+                    final_url = str(raw.geturl() or target_url)
+                    resp_headers = dict(raw.headers.items())
+                    raw_bytes = _decompress_body(raw.read(), resp_headers)
 
-                if raw.status_code >= 500 and raw.status_code != 521 and attempt < self.max_retries:
+                text = decode_html_bytes(raw_bytes, resp_headers)
+                challenge = detect_challenge(status_code, resp_headers, text)
+                if status_code >= 500 and status_code != 521 and attempt < self.max_retries:
                     time.sleep(0.5 * (2**attempt))
                     continue
-
                 return HttpResponse(
                     url=url,
-                    final_url=str(raw.url),
-                    status_code=raw.status_code,
+                    final_url=final_url,
+                    status_code=status_code,
                     headers=resp_headers,
                     text=text,
-                    content=raw.content,
+                    content=raw_bytes,
                     used_proxy=use_proxy,
                     challenge=challenge,
                 )
-            except httpx.TimeoutException as exc:
+            except urllib.error.HTTPError as exc:
+                try:
+                    status_code = int(exc.code)
+                    final_url = str(exc.geturl() or target_url)
+                    resp_headers = dict(exc.headers.items()) if exc.headers else {}
+                    raw_bytes = _decompress_body(exc.read() if exc.fp is not None else b"", resp_headers)
+                finally:
+                    exc.close()
+                text = decode_html_bytes(raw_bytes, resp_headers)
+                challenge = detect_challenge(status_code, resp_headers, text)
+                if status_code >= 500 and status_code != 521 and attempt < self.max_retries:
+                    time.sleep(0.5 * (2**attempt))
+                    continue
+                return HttpResponse(
+                    url=url,
+                    final_url=final_url,
+                    status_code=status_code,
+                    headers=resp_headers,
+                    text=text,
+                    content=raw_bytes,
+                    used_proxy=use_proxy,
+                    challenge=challenge,
+                )
+            except (TimeoutError, socket.timeout) as exc:
                 last_err = exc
                 last_err_type = "timeout"
-            except httpx.ConnectError as exc:
-                last_err = exc
-                msg = str(exc).lower()
-                if "certificate" in msg or "ssl" in msg:
-                    # SSL 证书错误属于明确服务端/域名配置故障，不盲目重试也不关闭校验
+            except ssl.SSLError as exc:
+                return HttpResponse(
+                    url=url,
+                    used_proxy=use_proxy,
+                    error=f"{type(exc).__name__}: {exc}",
+                    error_type="ssl_error",
+                )
+            except urllib.error.URLError as exc:
+                reason = exc.reason
+                reason_msg = str(reason).lower()
+                if isinstance(reason, ssl.SSLError) or "certificate" in reason_msg or "ssl" in reason_msg:
                     return HttpResponse(
                         url=url,
                         used_proxy=use_proxy,
-                        error=f"{type(exc).__name__}: {exc}",
+                        error=f"{type(exc).__name__}: {reason}",
                         error_type="ssl_error",
                     )
-                if "getaddrinfo" in msg or "name or service not known" in msg:
+                if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in reason_msg:
+                    last_err = exc
+                    last_err_type = "timeout"
+                elif isinstance(reason, socket.gaierror) or any(
+                    tok in reason_msg for tok in ("getaddrinfo", "name or service not known", "nodename nor servname", "failed to resolve")
+                ):
+                    last_err = exc
                     last_err_type = "dns_error"
                     break
-                last_err_type = "connect_error"
-            except httpx.HTTPError as exc:
+                else:
+                    last_err = exc
+                    last_err_type = "connect_error"
+            except (OSError, http.client.HTTPException) as exc:
                 last_err = exc
-                last_err_type = "http_error"
+                last_err_type = "timeout" if "timed out" in str(exc).lower() else "http_error"
 
             if attempt < self.max_retries:
                 time.sleep(0.5 * (2**attempt))
@@ -336,7 +466,7 @@ class SupplyHttpClient:
         use_proxy: bool = False,
         wait_selector: Optional[str] = None,
         api_url_patterns: Optional[list[str]] = None,
-        timeout_ms: int = 15000,
+        timeout_ms: int = 10000,
     ) -> tuple[HttpResponse, list[dict[str, Any]]]:
         """
         仅用于无任何 WAF/验证码的良性 HTTP 200 SPA 页面渲染与公开 JSON 响应捕获。
@@ -358,65 +488,92 @@ class SupplyHttpClient:
                 captured_json,
             )
 
-        browser = None
-        context = None
-        try:
-            with sync_playwright() as pw:
-                launch_kwargs: dict[str, Any] = {"headless": True, "channel": "chrome"}
-                if use_proxy and self._proxy_url:
-                    launch_kwargs["proxy"] = {"server": self._proxy_url}
-                try:
-                    browser = pw.chromium.launch(**launch_kwargs)
-                except Exception:
-                    launch_kwargs.pop("channel", None)
-                    browser = pw.chromium.launch(**launch_kwargs)
-                context = browser.new_context(
-                    user_agent=DEFAULT_USER_AGENT,
-                    locale="zh-CN",
-                )
-                page = context.new_page()
-                page.set_default_timeout(timeout_ms)
+        with _BROWSER_SEMAPHORE:
+            browser = None
+            context = None
+            page = None
+            try:
+                with sync_playwright() as pw:
+                    # 使用 Chromium 原生启动参数禁用图片解码，避免 page.route Python greenlet 在关闭时抛出 CancelledError 刷屏
+                    launch_kwargs: dict[str, Any] = {
+                        "headless": True,
+                        "channel": "chrome",
+                        "args": ["--blink-settings=imagesEnabled=false"],
+                    }
+                    if use_proxy and self._proxy_url:
+                        launch_kwargs["proxy"] = {"server": self._proxy_url}
+                    try:
+                        browser = pw.chromium.launch(**launch_kwargs)
+                    except Exception:
+                        launch_kwargs.pop("channel", None)
+                        browser = pw.chromium.launch(**launch_kwargs)
+                    context = browser.new_context(
+                        user_agent=DEFAULT_USER_AGENT,
+                        locale="zh-CN",
+                    )
+                    page = context.new_page()
+                    page.set_default_timeout(timeout_ms)
 
-                # 拦截图片/字体/媒体以加速无头只读渲染（不涉及页面逻辑）
-                def _abort_heavy(route: Any) -> None:
-                    if route.request.resource_type in ("image", "media", "font"):
-                        route.abort()
-                    else:
-                        route.continue_()
+                    if patterns:
+                        def _on_response(res: Any) -> None:
+                            try:
+                                res_url = str(res.url)
+                                if not any(pat in res_url.lower() for pat in patterns):
+                                    return
+                                ct = (res.headers.get("content-type") or "").lower()
+                                if "json" in ct or res.status == 200:
+                                    payload = res.json()
+                                    captured_json.append({"url": res_url, "status": res.status, "data": payload})
+                            except Exception:
+                                pass
 
-                page.route("**/*", _abort_heavy)
+                        page.on("response", _on_response)
 
-                if patterns:
-                    def _on_response(res: Any) -> None:
+                    nav_resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                    status_code = nav_resp.status if nav_resp else 200
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=min(3500, timeout_ms))
+                    except Exception:
                         try:
-                            res_url = str(res.url)
-                            if not any(pat in res_url.lower() for pat in patterns):
-                                return
-                            ct = (res.headers.get("content-type") or "").lower()
-                            if "json" in ct or res.status == 200:
-                                payload = res.json()
-                                captured_json.append({"url": res_url, "status": res.status, "data": payload})
+                            page.wait_for_timeout(1000)
+                        except Exception:
+                            pass
+                    if wait_selector:
+                        try:
+                            page.wait_for_selector(wait_selector, timeout=min(5000, timeout_ms))
                         except Exception:
                             pass
 
-                    page.on("response", _on_response)
+                    final_url = page.url
+                    html = page.content()
+                    challenge = detect_challenge(status_code, {}, html)
+                    if challenge.blocked:
+                        return (
+                            HttpResponse(
+                                url=url,
+                                final_url=final_url,
+                                status_code=status_code,
+                                text=html,
+                                used_proxy=use_proxy,
+                                challenge=challenge,
+                            ),
+                            captured_json,
+                        )
 
-                nav_resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-                status_code = nav_resp.status if nav_resp else 200
-                try:
-                    page.wait_for_load_state("networkidle", timeout=min(8000, timeout_ms))
-                except Exception:
-                    pass
-                if wait_selector:
-                    try:
-                        page.wait_for_selector(wait_selector, timeout=min(5000, timeout_ms))
-                    except Exception:
-                        pass
+                    if _LOGIN_REDIRECT_RE.search(final_url) and not _LOGIN_REDIRECT_RE.search(url):
+                        return (
+                            HttpResponse(
+                                url=url,
+                                final_url=final_url,
+                                status_code=401,
+                                text=html,
+                                used_proxy=use_proxy,
+                                error=f"Redirected to login gate: {final_url}",
+                                error_type="auth_redirect",
+                            ),
+                            captured_json,
+                        )
 
-                final_url = page.url
-                html = page.content()
-                challenge = detect_challenge(status_code, {}, html)
-                if challenge.blocked:
                     return (
                         HttpResponse(
                             url=url,
@@ -424,62 +581,36 @@ class SupplyHttpClient:
                             status_code=status_code,
                             text=html,
                             used_proxy=use_proxy,
-                            challenge=challenge,
+                            challenge=ChallengeInfo(False),
                         ),
                         captured_json,
                     )
-
-                if _LOGIN_REDIRECT_RE.search(final_url) and not _LOGIN_REDIRECT_RE.search(url):
-                    return (
-                        HttpResponse(
-                            url=url,
-                            final_url=final_url,
-                            status_code=401,
-                            text=html,
-                            used_proxy=use_proxy,
-                            error=f"Redirected to login gate: {final_url}",
-                            error_type="auth_redirect",
-                        ),
-                        captured_json,
-                    )
-
+            except Exception as exc:
                 return (
                     HttpResponse(
                         url=url,
-                        final_url=final_url,
-                        status_code=status_code,
-                        text=html,
                         used_proxy=use_proxy,
-                        challenge=ChallengeInfo(False),
+                        error=f"browser_render error: {type(exc).__name__}: {exc}",
+                        error_type="browser_error",
                     ),
                     captured_json,
                 )
-        except Exception as exc:
-            return (
-                HttpResponse(
-                    url=url,
-                    used_proxy=use_proxy,
-                    error=f"browser_render error: {type(exc).__name__}: {exc}",
-                    error_type="browser_error",
-                ),
-                captured_json,
-            )
-        finally:
-            if context is not None:
-                try:
-                    context.close()
-                except Exception:
-                    pass
-            if browser is not None:
-                try:
-                    browser.close()
-                except Exception:
-                    pass
+            finally:
+                if page is not None:
+                    try:
+                        page.close()
+                    except Exception:
+                        pass
+                if context is not None:
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+                if browser is not None:
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
 
     def close(self) -> None:
-        if self._direct_client is not None:
-            self._direct_client.close()
-            self._direct_client = None
-        if self._proxy_client is not None:
-            self._proxy_client.close()
-            self._proxy_client = None
+        self._local = threading.local()

@@ -17,15 +17,34 @@ from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffe
 _WS_RE = re.compile(r"\s+")
 _TEMPLATE_EXPR_RE = re.compile(r"\{\{[^{}]*\}\}")
 _BLANK_LINES_RE = re.compile(r"\n{3,}")
+_NUM_GROUP_PAT = r"[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:[.,][0-9]+)?"
 _CURRENCY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"(?:¥|￥|RMB|CNY)\s*([0-9]+(?:\.[0-9]+)?)", re.I), "CNY"),
-    (re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(?:元|块|人民币)", re.I), "CNY"),
-    (re.compile(r"(?:US\$|\$|USD)\s*([0-9]+(?:\.[0-9]+)?)", re.I), "USD"),
-    (re.compile(r"(?:€|EUR)\s*([0-9]+(?:\.[0-9]+)?)", re.I), "EUR"),
-    (re.compile(r"(?:£|GBP)\s*([0-9]+(?:\.[0-9]+)?)", re.I), "GBP"),
-    (re.compile(r"(?:₽|RUB)\s*([0-9]+(?:\.[0-9]+)?)", re.I), "RUB"),
-    (re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(?:₽|RUB|руб)", re.I), "RUB"),
+    (re.compile(rf"(?:¥|￥|RMB|CNY)\s*({_NUM_GROUP_PAT})", re.I), "CNY"),
+    (re.compile(rf"({_NUM_GROUP_PAT})\s*(?:元|块|人民币)", re.I), "CNY"),
+    (re.compile(rf"(?:US\$|\$|USD)\s*({_NUM_GROUP_PAT})", re.I), "USD"),
+    (re.compile(rf"({_NUM_GROUP_PAT})\s*(?:US\$|\$|USD)(?![A-Za-z])", re.I), "USD"),
+    (re.compile(rf"(?:€|EUR)\s*({_NUM_GROUP_PAT})", re.I), "EUR"),
+    (re.compile(rf"({_NUM_GROUP_PAT})\s*(?:€|EUR)(?![A-Za-z])", re.I), "EUR"),
+    (re.compile(rf"(?:£|GBP)\s*({_NUM_GROUP_PAT})", re.I), "GBP"),
+    (re.compile(rf"({_NUM_GROUP_PAT})\s*(?:£|GBP)(?![A-Za-z])", re.I), "GBP"),
+    (re.compile(rf"(?:₽|RUB)\s*({_NUM_GROUP_PAT})", re.I), "RUB"),
+    (re.compile(rf"({_NUM_GROUP_PAT})\s*(?:₽|RUB|руб)", re.I), "RUB"),
 ]
+
+
+def _normalize_numeric_token(raw_num: str) -> str:
+    """规范化数字串：安全区分欧洲小数逗号(0,139 / 7,25 / 63,72)与千分位逗号(1,200)。"""
+    s = str(raw_num or "").strip().replace(" ", "")
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            return s.replace(".", "").replace(",", ".")
+        return s.replace(",", "")
+    if "," in s:
+        # 例: 0,139 / 7,25 / 12,5 / 120,50 -> 欧洲小数；1,200 / 12,500 -> 千分位
+        if re.fullmatch(r"0,[0-9]+", s) or re.fullmatch(r"[0-9]+,[0-9]{1,2}", s):
+            return s.replace(",", ".")
+        return s.replace(",", "")
+    return s
 
 
 def utc_now_iso() -> str:
@@ -87,9 +106,9 @@ def parse_price_and_currency(
         return (low, high if high > low else None, currency, clean_text(range_match.group(0)))
 
     for pattern, currency in _CURRENCY_PATTERNS:
-        m = pattern.search(text.replace(",", ""))
+        m = pattern.search(text)
         if m:
-            return (float(m.group(1)), None, currency, clean_text(m.group(0)))
+            return (float(_normalize_numeric_token(m.group(1))), None, currency, clean_text(m.group(0)))
 
     if allow_bare_number and default_currency:
         bare_range = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*[-~至到]\s*([0-9]+(?:\.[0-9]+)?)", text.replace(",", ""))
@@ -514,6 +533,16 @@ class BaseSourceAdapter(ABC):
                 or "目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。",
             )
         if resp.error:
+            if resp.error_type == "auth_redirect":
+                return self.make_result(
+                    status=FetchStatus.AUTH_REQUIRED,
+                    method=method,
+                    used_proxy=resp.used_proxy,
+                    http_status=resp.status_code or 401,
+                    blocker_type="auth_redirect",
+                    blocker_detail=resp.error,
+                    requirements_to_unblock=requirements_to_unblock or "目标页面跳转至登录入口，须人工登录后查看。",
+                )
             return self.make_result(
                 status=FetchStatus.UNREACHABLE,
                 method=method,

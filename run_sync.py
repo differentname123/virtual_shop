@@ -67,6 +67,7 @@ def run_once_sync(*, update_report: bool = True) -> dict[str, object]:
                 "upserted": summary.total_upserted_offers,
                 "status": summary.counts_by_status,
                 "anomalies": [a.get("source_id") for a in summary.anomalies],
+                "failed_count": len(summary.anomalies),
                 "catalog_items": cat_res.get("canonical_items", 0),
                 "skipped": False,
             }
@@ -102,7 +103,12 @@ def main() -> int:
             if res.get("skipped"):
                 print("[run_sync] 检测到另一进程正在同步中，本轮已安全跳过（防双写互踩）。")
             else:
-                anom_txt = f" | 异常源: {res['anomalies']}" if res["anomalies"] else " | 全部正常"
+                failed_cnt = int(res.get("failed_count", len(res.get("anomalies") or [])))
+                anom_txt = (
+                    f" | 未成功/异常源={failed_cnt}个（原站网址与原因见 logs/supply_sync.log 及 supply/SOURCE_INGESTION_REPORT.md）"
+                    if failed_cnt > 0
+                    else " | 全部正常"
+                )
                 print(
                     f"[run_sync] 批次 {res['run_id']} 完成 | 源数={res['sources']} | "
                     f"抓取={res['fetched']} | 入库={res['upserted']} | 状态={res['status']}{anom_txt}"

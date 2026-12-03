@@ -22,17 +22,25 @@ _SENSITIVE_EXC_PATTERN = re.compile(
 )
 
 
-class WindowsSafeTimedRotatingFileHandler(TimedRotatingFileHandler):
+class _WindowsSafeRolloverMixin:
     """Windows 下多进程或文件被占用时安全跳过本次滚动，避免抛 PermissionError 中断业务。"""
 
     def doRollover(self):
         try:
-            super().doRollover()
+            super().doRollover()  # type: ignore[misc]
         except PermissionError:
-            if self.stream is None:
-                self.stream = self._open()
-            current_time = int(time.time())
-            self.rolloverAt = self.computeRollover(current_time)
+            if getattr(self, "stream", None) is None:
+                self.stream = self._open()  # type: ignore[attr-defined]
+            if hasattr(self, "computeRollover") and hasattr(self, "rolloverAt"):
+                self.rolloverAt = self.computeRollover(int(time.time()))  # type: ignore[attr-defined]
+
+
+class WindowsSafeRotatingFileHandler(_WindowsSafeRolloverMixin, RotatingFileHandler):
+    """Windows 下按体积滚动的安全文件日志处理器。"""
+
+
+class WindowsSafeTimedRotatingFileHandler(_WindowsSafeRolloverMixin, TimedRotatingFileHandler):
+    """Windows 下按时间滚动的安全文件日志处理器。"""
 
 
 def is_file_logging_disabled() -> bool:
@@ -112,7 +120,7 @@ def configure_named_logger(
                     delay=True,
                 )
             else:
-                fh = RotatingFileHandler(
+                fh = WindowsSafeRotatingFileHandler(
                     resolved_path,
                     maxBytes=max_bytes,
                     backupCount=backup_count,

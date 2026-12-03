@@ -777,6 +777,315 @@ def _parse_adspower(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) ->
     return offers
 
 
+class OnlineSimAdapter(BaseSourceAdapter):
+    """OnlineSim（onlinesim.io）：通过公开 `getTariffs.php` 接口拉取多国接码服务单价与库存。"""
+
+    meta = SourceMeta(
+        source_id="onlinesim",
+        display_name="OnlineSim (onlinesim.io)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://onlinesim.io",
+        monetization_mode="resale_api",
+        compliance_zone="isolated_grey",
+        requires_proxy=True,
+        requires_auth=False,
+        auth_fields=["api_key"],
+        notes="老牌全球多国接码与长租号码平台，/api/getTariffs.php 公开返回服务价格与可用数量（自动下单需配 api_key）。",
+    )
+
+    _TOP_COUNTRIES = [
+        (1, "US"),
+        (44, "UK"),
+        (31, "NL"),
+        (49, "DE"),
+    ]
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        offers: list[SupplyOffer] = []
+        seen: set[str] = set()
+        last_resp: HttpResponse | None = None
+
+        for cid, cname in self._TOP_COUNTRIES:
+            resp = client.get(
+                "https://onlinesim.io/api/getTariffs.php",
+                params={"lang": "en", "country": cid},
+                use_proxy=True,
+                timeout=15.0,
+            )
+            last_resp = resp
+            if not resp.ok:
+                if cid == self._TOP_COUNTRIES[0][0]:
+                    return self.result_from_http_failure(resp, method="json_api")
+                continue
+            try:
+                payload = json.loads(resp.text)
+            except Exception:
+                continue
+            svcs = payload.get("services")
+            if not isinstance(svcs, dict):
+                continue
+            for key, item in svcs.items():
+                if not isinstance(item, dict):
+                    continue
+                svc_name = clean_text(item.get("service") or item.get("slug") or key)
+                if not svc_name:
+                    continue
+                try:
+                    pv = float(str(item.get("price") or "0").strip())
+                except (TypeError, ValueError):
+                    pv = 0.0
+                if pv <= 0:
+                    continue
+                slug = str(item.get("slug") or item.get("id") or key).strip()
+                ext_id = f"{cname}:{slug}"
+                if ext_id in seen:
+                    continue
+                seen.add(ext_id)
+                try:
+                    cnt = int(item.get("count")) if item.get("count") is not None else None
+                except (TypeError, ValueError):
+                    cnt = None
+                offers.append(
+                    self.make_offer(
+                        external_id=ext_id,
+                        title=f"OnlineSim {cname} - {svc_name}",
+                        fetched_at=now,
+                        summary=f"国家 {cname} | 价格 ${pv:g} USD | 可用库存 {cnt if cnt is not None else '-'}",
+                        raw_category="全球接码平台",
+                        category="sms_verify",
+                        price=pv,
+                        price_text=f"${pv:g}",
+                        currency="USD",
+                        in_stock=(cnt > 0) if cnt is not None else True,
+                        stock_count=cnt,
+                        delivery_mode="api_call",
+                        url="https://onlinesim.io",
+                        tags=["onlinesim", cname, slug],
+                        specs={"country_id": cid, "country": cname, "slug": slug, "service": svc_name},
+                    )
+                )
+
+        if not offers and last_resp is not None and not last_resp.ok:
+            return self.result_from_http_failure(last_resp, method="json_api")
+        return self.make_result(
+            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            offers=offers,
+            is_complete_snapshot=False,
+            method="json_api",
+            used_proxy=last_resp.used_proxy if last_resp else True,
+            http_status=last_resp.status_code if last_resp else None,
+            data_quality_notes=f"通过 OnlineSim /api/getTariffs.php 拉取美/英/荷/德共 {len(offers)} 条接码项目实时报价",
+            fetched_at=now,
+        )
+
+
+def _parse_herosms(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 HeroSMS 首页 `div.service-card` 公开起价与库存数量。"""
+    soup = parse_html_soup(resp.text)
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for card in soup.select("div.service-card"):
+        title_el = card.select_one(".service-card__title")
+        title = clean_text(title_el.get_text(" ") if title_el else "", max_len=100)
+        if not title or title.lower() in seen:
+            continue
+        txt = clean_text(card.get_text(" "))
+        pv, pm, cur, pt = parse_price_and_currency(txt, default_currency="USD")
+        if pv is None or pv <= 0:
+            continue
+        seen.add(title.lower())
+        m_cnt = re.search(r"(\d+)\s*(?:个|pcs)", txt)
+        cnt = int(m_cnt.group(1)) if m_cnt else None
+        offers.append(
+            adapter.make_offer(
+                external_id=stable_id("herosms", title),
+                title=f"HeroSMS - {title}",
+                fetched_at=now,
+                summary=clean_text(txt, max_len=220),
+                raw_category="海外接码平台",
+                category="sms_verify",
+                price=pv,
+                price_max=pm,
+                price_text=pt or f"${pv:g}",
+                currency=cur or "USD",
+                in_stock=(cnt > 0) if cnt is not None else True,
+                stock_count=cnt,
+                delivery_mode="api_call",
+                url="https://hero-sms.com",
+            )
+        )
+    return offers
+
+
+def _parse_smspva(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 SMSPVA 首页 `a.item-c__box` 各国家接码最低美元起价。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or "https://smspva.com"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for box in soup.select("a.item-c__box"):
+        h5 = box.select_one("h5")
+        country = clean_text(h5.get_text(" ") if h5 else "", max_len=80)
+        if not country or country.lower() in seen:
+            continue
+        p_el = box.select_one(".item-c__price")
+        pv, pm, cur, pt = parse_price_and_currency(
+            clean_text(p_el.get_text(" ") if p_el else box.get_text(" ")),
+            default_currency="USD",
+        )
+        if pv is None or pv <= 0:
+            continue
+        seen.add(country.lower())
+        href = str(box.get("href") or "").strip()
+        offers.append(
+            adapter.make_offer(
+                external_id=stable_id("smspva", country),
+                title=f"SMSPVA {country}",
+                fetched_at=now,
+                summary=f"SMSPVA {country} 接码起价 ${pv:g} USD",
+                raw_category="全球实卡接码",
+                category="sms_verify",
+                price=pv,
+                price_max=pm,
+                price_text=pt or f"${pv:g}",
+                currency=cur or "USD",
+                in_stock=True,
+                delivery_mode="api_call",
+                url=urljoin(base_url, href) if href else base_url,
+            )
+        )
+    return offers
+
+
+def _parse_textverified(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 TextVerified 首页 `article.plan` 美国物理 SIM 接码/租号方案价。"""
+    soup = parse_html_soup(resp.text)
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for plan in soup.select("article.plan"):
+        h3 = plan.select_one("h3")
+        title = clean_text(h3.get_text(" ").lstrip("✓ ") if h3 else "", max_len=80)
+        if not title or title.lower() in seen:
+            continue
+        p_el = plan.select_one(".price")
+        pv, pm, cur, pt = parse_price_and_currency(
+            clean_text(p_el.get_text(" ") if p_el else plan.get_text(" ")),
+            default_currency="USD",
+        )
+        if pv is None or pv <= 0:
+            continue
+        seen.add(title.lower())
+        offers.append(
+            adapter.make_offer(
+                external_id=stable_id("textverified", title),
+                title=f"TextVerified - {title}",
+                fetched_at=now,
+                summary=clean_text(plan.get_text(" "), max_len=240),
+                raw_category="美国物理SIM接码",
+                category="sms_verify",
+                price=pv,
+                price_max=pm,
+                price_text=pt or f"${pv:g}",
+                currency=cur or "USD",
+                in_stock=True,
+                delivery_mode="api_call",
+                url="https://www.textverified.com",
+            )
+        )
+    return offers
+
+
+class LinodeAdapter(BaseSourceAdapter):
+    """Akamai / Linode：通过官方公开 `/v4/linode/types` JSON API 拉取全量云主机月/小时定价。"""
+
+    meta = SourceMeta(
+        source_id="linode",
+        display_name="Akamai Linode (linode.com)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://www.linode.com/pricing/",
+        monetization_mode="cps_affiliate",
+        compliance_zone="compliant",
+        requires_proxy=True,
+        notes="老牌海外 VPS 云主机，/v4/linode/types 免登返回全量实例规格与美元月/小时报价。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://api.linode.com/v4/linode/types", use_proxy=True, timeout=15.0)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="json_api")
+        try:
+            items = json.loads(resp.text).get("data") or []
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"Linode /v4/linode/types 解析失败: {exc}",
+            )
+
+        offers: list[SupplyOffer] = []
+        for it in items:
+            if not isinstance(it, dict) or not it.get("id"):
+                continue
+            eid = str(it["id"]).strip()
+            label = clean_text(it.get("label") or eid)
+            p_obj = it.get("price") if isinstance(it.get("price"), dict) else {}
+            try:
+                monthly = float(p_obj.get("monthly") or 0)
+            except (TypeError, ValueError):
+                monthly = 0.0
+            if monthly <= 0:
+                continue
+            hourly = p_obj.get("hourly")
+            gpus = int(it.get("gpus") or 0)
+            mem_gb = round(float(it.get("memory") or 0) / 1024.0, 1)
+            disk_gb = round(float(it.get("disk") or 0) / 1024.0, 1)
+            vcpus = it.get("vcpus")
+            cls = clean_text(it.get("class") or "standard")
+            offers.append(
+                self.make_offer(
+                    external_id=eid,
+                    title=f"Linode {label} ({cls})",
+                    fetched_at=now,
+                    summary=f"${monthly:g}/mo | {vcpus or '-'} vCPU | {mem_gb:g}GB RAM | {disk_gb:g}GB SSD",
+                    raw_category="海外云主机VPS",
+                    category="gpu_compute" if gpus > 0 else "vps_cloud",
+                    price=monthly,
+                    price_text=f"${monthly:g}/mo",
+                    currency="USD",
+                    billing_cycle="monthly",
+                    in_stock=True,
+                    delivery_mode="cps_redirect",
+                    url="https://www.linode.com/pricing/",
+                    specs={
+                        "hourly_usd": hourly,
+                        "memory_mb": it.get("memory"),
+                        "disk_mb": it.get("disk"),
+                        "transfer_gb": it.get("transfer"),
+                        "vcpus": vcpus,
+                        "gpus": gpus,
+                        "class": cls,
+                    },
+                )
+            )
+        return self.make_result(
+            status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="json_api",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"通过 Linode /v4/linode/types 获取 {len(offers)} 款官方云主机实例",
+            fetched_at=now,
+        )
+
+
 def register_section6(registry: AdapterRegistry) -> None:
     """注册分区 6 全部适配器（44 个来源）。"""
     registry.register(VultrAdapter())
@@ -840,26 +1149,30 @@ def register_section6(registry: AdapterRegistry) -> None:
                 compliance_zone="compliant",
                 requires_auth=True,
                 auth_fields=["username", "api_password"],
-                notes="域名注册表在前端由动态脚本加载（已移除早先错误匹配 1000 元的正则）；真实代理价需调 V2/V3 API。",
+                notes="域名注册表由前端脚本渲染（启用良性 SPA 提取公开首年价）；完整代理价需调 V2/V3 API。",
             ),
             requirements_to_unblock="在西部数码注册实名并开通 API 接口，配置 username 与 api_password 后拉取真实各后缀代理价。",
             default_blocker_status=FetchStatus.NO_PUBLIC_CATALOG,
+            allow_spa_render=True,
+            use_generic_pricing_fallback=True,
+            default_category="domain_ssl",
+            default_currency="CNY",
         )
     )
 
     pricing_sites = [
         # 国内云 & 金融收款（非稀缺品，归入 commodity_excluded）
         ("rainyun", "雨云 (rainyun.com)", "https://www.rainyun.com", False, "CNY", "vps_cloud", "cps_affiliate", "core_high_value", "", "api.v2.rainyun.com 支持 API 查购实例（需先查询产品列表参数）。", True, None),
-        ("aliyun", "阿里云 (aliyun.com)", "https://www.aliyun.com/product/ecs", False, "CNY", "vps_cloud", "cps_affiliate", "commodity_excluded", "常规大厂原价云首页无结构化折扣 SKU，需云大使后台活动页选品", "云大使最高 35%~45% 现金。", False, None),
-        ("tencent_cloud", "腾讯云 (cloud.tencent.com)", "https://cloud.tencent.com/product/cvm", False, "CNY", "vps_cloud", "cps_affiliate", "commodity_excluded", "常规大厂云产品首页无结构化折扣价", "20%~35% CPS。", False, None),
-        ("qiniu", "七牛云 (qiniu.com)", "https://www.qiniu.com/prices", False, "CNY", "vps_cloud", "cps_affiliate", "commodity_excluded", "云存储官方按量计费大路服务，非低价稀缺货源", "25%~35% 免税月结。", False, None),
+        ("aliyun", "阿里云 (aliyun.com)", "https://www.aliyun.com/product/ecs", False, "CNY", "vps_cloud", "cps_affiliate", "commodity_excluded", "常规大厂原价云首页无结构化折扣 SKU，需云大使后台活动页选品", "云大使最高 35%~45% 现金。", True, None),
+        ("tencent_cloud", "腾讯云 (cloud.tencent.com)", "https://cloud.tencent.com/product/cvm", False, "CNY", "vps_cloud", "cps_affiliate", "commodity_excluded", "常规大厂云产品首页无结构化折扣价", "20%~35% CPS。", True, None),
+        ("qiniu", "七牛云 (qiniu.com)", "https://www.qiniu.com/prices", False, "CNY", "vps_cloud", "cps_affiliate", "commodity_excluded", "云存储官方按量计费大路服务，非低价稀缺货源", "25%~35% 免税月结。", True, None),
         ("wise", "Wise (wise.com)", "https://wise.com", True, "USD", "cps_promo", "cps_affiliate", "commodity_excluded", "跨境汇款金融工具推广（非虚拟商品报价源）", "个人 $10 / 企业 $50，365 天 Cookie。", False, None),
         ("payoneer", "Payoneer (payoneer.com)", "https://www.payoneer.com", True, "USD", "cps_promo", "cps_affiliate", "commodity_excluded", "跨境收款工具推广（非虚拟商品报价源）", "$25+ CPA。", False, None),
         # 海外 VPS / 域名 / CDN
         ("cloudcone", "CloudCone (cloudcone.com)", "https://cloudcone.com/vps/", True, "USD", "vps_cloud", "cps_affiliate", "core_high_value", "", "低价海外 KVM VPS。", False, None),
         ("hostinger", "Hostinger (hostinger.com)", "https://www.hostinger.com/pricing", True, "USD", "vps_cloud", "cps_affiliate", "core_high_value", "", "高转化虚拟主机与 VPS。", False, None),
         ("bunny_net", "Bunny.net (bunny.net)", "https://bunny.net/pricing/", True, "USD", "vps_cloud", "cps_affiliate", "core_high_value", "", "CDN 与对象存储按量付费。", False, None),
-        ("shopify", "Shopify (shopify.com)", "https://www.shopify.com/pricing", True, "USD", "vps_cloud", "cps_affiliate", "core_high_value", "", "独立站建站平台高 CPA。", False, None),
+        ("shopify", "Shopify (shopify.com)", "https://www.shopify.com/pricing", True, "USD", "vps_cloud", "cps_affiliate", "core_high_value", "", "独立站建站平台高 CPA。", True, None),
         ("racknerd", "RackNerd (racknerd.com)", "https://www.racknerd.com/BlackFriday/", True, "USD", "vps_cloud", "cps_affiliate", "core_high_value", "", "15% 循环佣金免审核直开（实测受 Cloudflare 拦截）。", False, None),
         ("dmit", "DMIT (dmit.io)", "https://www.dmit.io/pages/pricing", True, "USD", "vps_cloud", "cps_affiliate", "core_high_value", "", "高端 CN2 GIA VPS（实测受 Cloudflare 拦截）。", False, None),
         ("contabo", "Contabo (contabo.com)", "https://contabo.com/en/vps/", True, "EUR", "vps_cloud", "cps_affiliate", "core_high_value", "", "高性价比大盘鸡（实测受 Cloudflare 拦截）。", False, None),
@@ -869,22 +1182,22 @@ def register_section6(registry: AdapterRegistry) -> None:
         ("proxy_seller", "Proxy-Seller (proxy-seller.com)", "https://proxy-seller.com/pricing/", True, "USD", "proxy_ip", "resale_api", "core_high_value", "", "有算价与自动下单购买代理 IP 的 API。", False, None),
         ("decodo", "Decodo 原Smartproxy (decodo.com)", "https://decodo.com/pricing", True, "USD", "proxy_ip", "cps_affiliate", "core_high_value", "", "最高 50% 代理分润。", False, _parse_webshare_or_decodo),
         ("webshare", "Webshare (webshare.io)", "https://www.webshare.io/pricing", True, "USD", "proxy_ip", "cps_affiliate", "core_high_value", "", "首月 50% + 10% 循环周结（提现需 ID KYC）。", False, _parse_webshare_or_decodo),
-        ("brightdata", "Bright Data (brightdata.com)", "https://brightdata.com/pricing", True, "USD", "proxy_ip", "cps_affiliate", "core_high_value", "", "企业级数据采集代理。", False, None),
-        ("oxylabs", "Oxylabs (oxylabs.io)", "https://oxylabs.io/pricing", True, "USD", "proxy_ip", "cps_affiliate", "core_high_value", "", "企业级住宅代理。", False, None),
+        ("brightdata", "Bright Data (brightdata.com)", "https://brightdata.com/pricing", True, "USD", "proxy_ip", "cps_affiliate", "core_high_value", "", "企业级数据采集代理。", True, None),
+        ("oxylabs", "Oxylabs (oxylabs.io)", "https://oxylabs.io/pricing", True, "USD", "proxy_ip", "cps_affiliate", "core_high_value", "", "企业级住宅代理。", True, None),
         ("iproyal", "IPRoyal (iproyal.com)", "https://iproyal.com/pricing/", True, "USD", "proxy_ip", "cps_affiliate", "core_high_value", "", "实测易遇 Cloudflare 403。", False, None),
         ("lunaproxy", "LunaProxy (lunaproxy.com)", "https://www.lunaproxy.com/pricing/", True, "USD", "proxy_ip", "cps_affiliate", "core_high_value", "", "海外住宅代理。", False, None),
         # 指纹浏览器 / 云手机 / 远控
         ("adspower", "AdsPower (adspower.net)", "https://www.adspower.net/pricing", False, "USD", "software", "cps_affiliate", "core_high_value", "", "最高 30% 循环分成。", False, None),
-        ("bitbrowser", "比特浏览器 (bitbrowser.cn)", "https://www.bitbrowser.cn/price", False, "CNY", "software", "cps_affiliate", "core_high_value", "", "永久分成（价格由前端动态渲染）。", False, None),
-        ("ziniao", "紫鸟浏览器 (ziniao.com)", "https://www.ziniao.com", False, "CNY", "software", "cps_affiliate", "core_high_value", "", "跨境电商浏览器，首单 ¥30。", False, None),
-        ("morelogin", "MoreLogin (morelogin.com)", "https://www.morelogin.com/pricing/", True, "USD", "software", "cps_affiliate", "core_high_value", "", "跨境指纹浏览器。", False, None),
+        ("bitbrowser", "比特浏览器 (bitbrowser.cn)", "https://www.bitbrowser.cn/price", False, "CNY", "software", "cps_affiliate", "core_high_value", "", "永久分成（价格由前端动态渲染）。", True, None),
+        ("ziniao", "紫鸟浏览器 (ziniao.com)", "https://www.ziniao.com", False, "CNY", "software", "cps_affiliate", "core_high_value", "", "跨境电商浏览器，首单 ¥30。", True, None),
+        ("morelogin", "MoreLogin (morelogin.com)", "https://www.morelogin.com/pricing/", True, "USD", "software", "cps_affiliate", "core_high_value", "", "跨境指纹浏览器。", True, None),
         ("dolphin_anty", "Dolphin{anty} (dolphin-anty.com)", "https://dolphin-anty.com/en/pricing/", True, "USD", "software", "cps_affiliate", "core_high_value", "", "海外指纹浏览器。", False, None),
-        ("ldcloud", "雷电云手机 (ldcloud.net)", "https://www.ldcloud.net", False, "CNY", "software", "cps_affiliate", "core_high_value", "", "云手机套餐。", False, None),
-        ("hongshouzhi", "红手指 (gc.com.cn)", "https://www.gc.com.cn", False, "CNY", "software", "cps_affiliate", "core_high_value", "", "云手机套餐。", False, None),
+        ("ldcloud", "雷电云手机 (ldcloud.net)", "https://www.ldcloud.net", False, "CNY", "software", "cps_affiliate", "core_high_value", "", "云手机套餐。", True, None),
+        ("hongshouzhi", "红手指 (gc.com.cn)", "https://www.gc.com.cn", False, "CNY", "software", "cps_affiliate", "core_high_value", "", "云手机套餐。", True, None),
         ("todesk", "ToDesk (todesk.com)", "https://www.todesk.com/price.html", False, "CNY", "software", "cps_affiliate", "core_high_value", "", "远程控制专业版。", True, None),
-        ("sunlogin", "向日葵 (sunlogin.oray.com)", "https://sunlogin.oray.com/price", False, "CNY", "software", "cps_affiliate", "core_high_value", "", "远程控制软件。", False, None),
+        ("sunlogin", "向日葵 (sunlogin.oray.com)", "https://sunlogin.oray.com/price", False, "CNY", "software", "cps_affiliate", "core_high_value", "", "远程控制软件。", True, None),
         # 旅游 eSIM & 行情
-        ("holafly", "Holafly eSIM (esim.holafly.com)", "https://esim.holafly.com", True, "USD", "esim_travel", "cps_affiliate", "core_high_value", "", "不限流量旅游 eSIM。", False, None),
+        ("holafly", "Holafly eSIM (esim.holafly.com)", "https://esim.holafly.com", True, "USD", "esim_travel", "cps_affiliate", "core_high_value", "", "不限流量旅游 eSIM。", True, None),
         ("saily", "Saily eSIM (saily.com)", "https://saily.com", True, "USD", "esim_travel", "cps_affiliate", "core_high_value", "", "实测受 Cloudflare 拦截。", False, None),
         ("tradingview", "TradingView (tradingview.com)", "https://www.tradingview.com/pricing/", True, "USD", "software", "cps_affiliate", "core_high_value", "", "$10~$400 CPA。", False, None),
     ]
@@ -913,13 +1226,13 @@ def register_section6(registry: AdapterRegistry) -> None:
             )
         )
 
-    for sid, name, url, af, req in [
+    for sid, name, url, af, req, pub_parser, spa in [
         ("herosms", "HeroSMS (hero-sms.com)", "https://hero-sms.com", ["api_key"],
-         "注册 HeroSMS 账户领取 API Key 并调用标准 action=getPrices/getNumber 接口。"),
+         "注册 HeroSMS 账户领取 API Key 并调用标准 action=getPrices/getNumber 接口（已先抓首页公开起价）。", _parse_herosms, True),
         ("sms_man", "SMS-Man (sms-man.com)", "https://sms-man.com", ["token"],
-         "在 SMS-Man 注册获取 token 后调用 /control/get-prices。"),
+         "在 SMS-Man 注册获取 token 后调用 /control/get-prices。", None, False),
         ("smspva", "SMSPVA (smspva.com)", "https://smspva.com", ["apikey"],
-         "在 SMSPVA 注册并获取 apikey 调用 priemnik.php 读价与取号。"),
+         "在 SMSPVA 注册并获取 apikey 调用 priemnik.php 读价与取号（已先抓首页 60+ 国家起价）。", _parse_smspva, False),
     ]:
         registry.register(
             CredentialOrProbeAdapter(
@@ -931,26 +1244,54 @@ def register_section6(registry: AdapterRegistry) -> None:
                     homepage=url,
                     monetization_mode="resale_api",
                     compliance_zone="isolated_grey",
-                    default_enabled=False,
                     requires_proxy=True,
                     requires_auth=True,
                     auth_fields=af,
                     notes="接码平台，须选 Non-VoIP 通道并与主资产隔离。",
                 ),
                 requirements_to_unblock=req,
+                public_parser=pub_parser,
+                allow_spa_render=spa,
+                use_generic_pricing_fallback=True,
+                default_category="sms_verify",
+                default_currency="USD",
             )
         )
 
-    # 美国物理 SIM 非 VoIP 及欧洲低价实卡接码 API（2026-12-02 并发探活 HTTP 200 验证，先建档备查）
-    extra_non_voip_sms = [
-        ("textverified", "TextVerified (textverified.com)", "https://www.textverified.com", ["api_key"],
-         "美国纯物理 SIM 非 VoIP 接码王（DaisySMS 停运后过 OpenAI/Claude 严风控首选，$0.25+/次，实测 HTTP 200 145KB）。"),
-        ("juicysms", "JuicySMS (juicysms.com)", "https://juicysms.com", ["api_key"],
-         "欧美低价临时实卡接码 API，收不到码不扣费（实测 HTTP 200 218KB）。"),
-        ("onlinesim", "OnlineSim (onlinesim.io)", "https://onlinesim.io", ["api_key"],
-         "老牌全球多国接码与长租号码 API 平台（实测 HTTP 200 314KB）。"),
-    ]
-    for sid, name, url, af, notes in extra_non_voip_sms:
+    # 美国物理 SIM 非 VoIP 及欧洲/全球低价接码平台（已接公开报价/API 解析）
+    registry.register(OnlineSimAdapter())
+    registry.register(LinodeAdapter())
+    for sid, name, url, cur, cat, mode, notes in [
+        ("digitalocean", "DigitalOcean (digitalocean.com)", "https://www.digitalocean.com/pricing/droplets", "USD", "vps_cloud", "cps_affiliate", "全球开发者主流 VPS 云（$200/$25 CPS 与官方定价参考）。"),
+        ("hetzner", "Hetzner Cloud (hetzner.com)", "https://www.hetzner.com/cloud", "EUR", "vps_cloud", "cps_affiliate", "欧洲极高性价比 VPS 与独立服务器官方价格目录。"),
+        ("mobimatter", "MobiMatter eSIM (mobimatter.com)", "https://mobimatter.com", "USD", "esim_travel", "resale_manual", "全球超低价 eSIM 卡聚合成交市场（含香港/美日欧大流量卡）。"),
+        ("esimdb", "eSIMDB (esimdb.com)", "https://esimdb.com", "USD", "esim_travel", "radar_reference", "全球上千家 eSIM 套餐实时比价聚合雷达。"),
+    ]:
+        registry.register(
+            PricingPageAdapter(
+                SourceMeta(
+                    source_id=sid,
+                    display_name=name,
+                    section=_SECTION,
+                    section_name=_SECTION_NAME,
+                    homepage=url,
+                    monetization_mode=mode,
+                    compliance_zone="compliant",
+                    requires_proxy=True,
+                    notes=notes,
+                ),
+                target_urls=[url],
+                category=cat,
+                default_currency=cur,
+                allow_spa_render=True,
+            )
+        )
+    for sid, name, url, af, cur, pub_parser, spa, notes in [
+        ("textverified", "TextVerified (textverified.com)", "https://www.textverified.com", ["api_key"], "USD", _parse_textverified, False,
+         "美国纯物理 SIM 非 VoIP 接码王（DaisySMS 停运后过 OpenAI/Claude 严风控首选）。"),
+        ("juicysms", "JuicySMS (juicysms.com)", "https://juicysms.com", ["api_key"], "EUR", None, True,
+         "欧美低价临时实卡接码 API，收不到码不扣费（公开页从 €0.50 起）。"),
+    ]:
         registry.register(
             CredentialOrProbeAdapter(
                 SourceMeta(
@@ -961,12 +1302,16 @@ def register_section6(registry: AdapterRegistry) -> None:
                     homepage=url,
                     monetization_mode="resale_api",
                     compliance_zone="isolated_grey",
-                    default_enabled=False,
                     requires_proxy=True,
                     requires_auth=True,
                     auth_fields=af,
                     notes=notes,
                 ),
-                requirements_to_unblock=f"在 {url} 注册充值并配置 {', '.join(af)} 后按需接入。",
+                requirements_to_unblock=f"在 {url} 注册充值并配置 {', '.join(af)} 可调全自动 API；已先抽取公开定价供比对。",
+                public_parser=pub_parser,
+                allow_spa_render=spa,
+                use_generic_pricing_fallback=True,
+                default_category="sms_verify",
+                default_currency=cur,
             )
         )

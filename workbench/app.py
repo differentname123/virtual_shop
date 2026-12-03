@@ -412,16 +412,16 @@ def create_workbench_app(
         return templates.TemplateResponse(request=request, name="alerts.html", context=ctx)
 
     @app.get("/stats", response_class=HTMLResponse)
-    async def stats_page(request: Request, days: int = 7) -> HTMLResponse:
+    async def stats_page(request: Request, days: int = 7, status_filter: str = "all") -> HTMLResponse:
         ctx = _ctx_base("stats")
         enabled_set = set(ctx["cfg"]["enabled_sources"])
-        source_statuses = []
+        all_source_statuses = []
         recent_runs = []
         supply_stats: dict[str, Any] = {}
         error_msg = ""
         try:
             all_statuses = active_supply.list_source_statuses()
-            source_statuses = (
+            all_source_statuses = (
                 [s for s in all_statuses if s.source_id in enabled_set]
                 if enabled_set
                 else all_statuses
@@ -431,6 +431,27 @@ def create_workbench_app(
                 recent_runs = active_supply.list_recent_runs(limit=12)
         except Exception as exc:
             error_msg = str(exc)
+
+        def _is_failed(rec: Any) -> bool:
+            return bool(rec.anomalies) or rec.fetched_count == 0 or rec.status.value in (
+                "error",
+                "unreachable",
+                "challenge_blocked",
+                "auth_required",
+                "no_public_catalog",
+            )
+
+        norm_filter = status_filter.strip().lower()
+        if norm_filter not in ("all", "failed", "ok"):
+            norm_filter = "all"
+        failed_count = sum(1 for s in all_source_statuses if _is_failed(s))
+        ok_count = len(all_source_statuses) - failed_count
+        if norm_filter == "failed":
+            source_statuses = [s for s in all_source_statuses if _is_failed(s)]
+        elif norm_filter == "ok":
+            source_statuses = [s for s in all_source_statuses if not _is_failed(s)]
+        else:
+            source_statuses = sorted(all_source_statuses, key=lambda s: (0 if _is_failed(s) else 1, s.section, s.source_id))
 
         telemetry_summary: dict[str, Any] = {
             "days": days,
@@ -446,6 +467,10 @@ def create_workbench_app(
         ctx.update({
             "page_title": "源头健康与复盘监控",
             "days": days,
+            "status_filter": norm_filter,
+            "total_sources": len(all_source_statuses),
+            "failed_count": failed_count,
+            "ok_count": ok_count,
             "source_statuses": source_statuses,
             "recent_runs": recent_runs,
             "supply_stats": supply_stats,
