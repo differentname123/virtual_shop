@@ -25,6 +25,7 @@ from tools.google_login.login import (
     get_account_profile_dir,
     login_google_account,
     normalize_phone_number,
+    open_saved_profile_browser,
 )
 import tools.google_login.login as _login_mod
 from tools.google_login.totp import get_totp_code, normalize_totp_secret
@@ -2871,6 +2872,85 @@ class TestProxyManager(unittest.TestCase):
                     self.assertEqual(lk2.depth, 2)
                 self.assertEqual(lk1.depth, 1)
             self.assertEqual(lk1.depth, 0)
+
+    def test_open_saved_profile_browser_selection_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dir_a = Path(get_account_profile_dir("alice@gmail.com", str(root)))
+            dir_b = Path(get_account_profile_dir("bob@gmail.com", str(root)))
+            dir_a.mkdir(parents=True, exist_ok=True)
+            dir_b.mkdir(parents=True, exist_ok=True)
+            dirs = [str(dir_a), str(dir_b)]
+
+            opened_calls = []
+
+            @contextmanager
+            def _fake_open_safe_chrome(profile_dir: str, proxy, *, headless: bool = True, lock_timeout_sec: float = 300):
+                opened_calls.append((profile_dir, proxy, headless, lock_timeout_sec))
+                ctx = _FakeContext()
+                ctx.cookie_list = [
+                    {"name": "SID", "value": "sid-ok"},
+                    {"name": "HSID", "value": "hsid-ok"},
+                ]
+                pg = _FakePage(ctx)
+                # 第一次 wait_for_event("close") 后模拟用户关窗清空 context.pages
+                pg.wait_for_event = lambda *_a, **_kw: ctx.pages.clear()
+                ctx.pages = [pg]
+                yield ctx, pg
+
+            with patch.object(_login_mod, "_open_safe_chrome", side_effect=_fake_open_safe_chrome):
+                # 1. 按列表 + 序号选择打开第 2 个目录（headless=False，走指定代理）
+                res_idx = open_saved_profile_browser(
+                    dirs,
+                    index=1,
+                    proxy="http://127.0.0.1:7891",
+                )
+                self.assertTrue(res_idx.success)
+                self.assertEqual(Path(res_idx.profile_dir).resolve(), dir_b.resolve())
+                self.assertEqual(opened_calls[-1][1], "http://127.0.0.1:7891")
+                self.assertFalse(opened_calls[-1][2])
+
+                # 2. 传列表且 index=None 时走交互输入选择
+                res_interactive = open_saved_profile_browser(
+                    dirs,
+                    input_fn=lambda _prompt: "0",
+                )
+                self.assertTrue(res_interactive.success)
+                self.assertEqual(Path(res_interactive.profile_dir).resolve(), dir_a.resolve())
+                self.assertIsNone(opened_calls[-1][1])
+
+                # 3. 交互输入 q 取消打开（不触发启动浏览器）
+                call_cnt_before_cancel = len(opened_calls)
+                res_cancel = open_saved_profile_browser(
+                    dirs,
+                    input_fn=lambda _prompt: "q",
+                )
+                self.assertFalse(res_cancel.success)
+                self.assertEqual(res_cancel.error_tag, "cancelled")
+                self.assertEqual(len(opened_calls), call_cnt_before_cancel)
+
+                # 4. 传邮箱字符串可自动映射至对应目录并保持代理参数
+                res_email = open_saved_profile_browser(
+                    "alice@gmail.com",
+                    profile_base_dir=str(root),
+                    proxy="",
+                )
+                self.assertTrue(res_email.success)
+                self.assertEqual(Path(res_email.profile_dir).resolve(), dir_a.resolve())
+                self.assertEqual(opened_calls[-1][1], "")
+
+                # 5. 不存在的目录或越界序号 Fail-Closed：绝不自动新建空目录，也绝不启动浏览器
+                missing_dir = root / "not_existing_profile"
+                call_cnt_before_fail = len(opened_calls)
+                res_missing = open_saved_profile_browser(str(missing_dir))
+                self.assertFalse(res_missing.success)
+                self.assertEqual(res_missing.error_tag, "profile_not_found")
+                self.assertFalse(missing_dir.exists())
+
+                res_oob = open_saved_profile_browser(dirs, index=99)
+                self.assertFalse(res_oob.success)
+                self.assertEqual(res_oob.error_tag, "invalid_selection")
+                self.assertEqual(len(opened_calls), call_cnt_before_fail)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from tools.google_login.login import (
     get_account_profile_dir,
     login_google_account,
     normalize_phone_number,
+    open_saved_profile_browser,
 )
 from tools.google_login.totp import get_totp_code, normalize_totp_secret
 
@@ -21,4 +22,5 @@ __all__ = [
     "login_google_account",
     "normalize_phone_number",
     "normalize_totp_secret",
+    "open_saved_profile_browser",
 ]

@@ -20,7 +20,7 @@ import re
 import sys
 import threading
 import time
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import urlparse
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -90,10 +90,28 @@ _SMS_CODE_SELECTORS = (
     'input[id*="idvPin" i]',
 )
 _DISMISS_INTERSTITIAL_HINTS = ("passkeyenrollment", "/interstitials", "gds.google.com/web/")
+_DISMISS_BODY_HINTS = (
+    "passkey",
+    "通行密钥",
+    "添加人脸视频",
+    "面部短视频",
+    "人脸视频",
+    "add a selfie",
+    "selfie video",
+    "short video of your face",
+)
 _SPEEDBUMP_URL_HINT = "speedbump"
 _INTERSTITIAL_HINTS = (*_DISMISS_INTERSTITIAL_HINTS, _SPEEDBUMP_URL_HINT)
 _CN_OPTION_RE = re.compile(r"(\+86|中国|China)", re.IGNORECASE)
 _MASKED_PHONE_RE = re.compile(r"(?:[•*·●]{2,}[\s\-]*)+(\d{2,4})")
+_WRONG_PASSWORD_HINTS = (
+    "wrong password",
+    "incorrect password",
+    "password was changed",
+    "密码错误",
+    "密码有误",
+    "发生了更改",
+)
 _PHONE_RETRYABLE_HINTS = (
     "次数过多",
     "换个电话号码",
@@ -107,6 +125,9 @@ _PHONE_RETRYABLE_HINTS = (
     "不匹配",
     "有误",
     "错误",
+    "国家/地区",
+    "未能识别",
+    "国际拨号",
     "too many",
     "already used",
     "different phone",
@@ -122,6 +143,10 @@ _PHONE_RETRYABLE_HINTS = (
     "doesn't match",
     "wrong number",
     "incorrect",
+    "country",
+    "recognize",
+    "recognise",
+    "international",
 )
 _CODE_RETRYABLE_HINTS = (
     "错误",
@@ -260,6 +285,15 @@ def _force_terminate_profile_browsers(profile_dir: str) -> int:
     return len(matched)
 
 
+_INTERACTIVE_ACTION_STATES = frozenset(
+    {"need_captcha", "need_phone", "need_sms_code", "need_totp", "need_device_prompt"}
+)
+_EXTERNAL_WAIT_STATES = frozenset(
+    {"need_phone", "need_sms_code", "need_totp", "need_device_prompt"}
+)
+ACTIVE_TASK_STATES = frozenset({"queued", "running", *_INTERACTIVE_ACTION_STATES})
+
+
 @dataclass
 class GoogleLoginResult:
     """单次 Google 登录调用结果。"""
@@ -359,7 +393,7 @@ class LoginInteractionController:
             return self.task_deadline_mono
 
     def _active_heartbeat_limit_locked(self) -> float:
-        if self.state in ("need_phone", "need_sms_code"):
+        if self.state in _EXTERNAL_WAIT_STATES:
             return self.external_heartbeat_timeout_sec
         return self.heartbeat_timeout_sec
 
@@ -393,7 +427,6 @@ class LoginInteractionController:
             if screenshot_path:
                 self.screenshot_path = screenshot_path
             self.live_frame_bytes = b""
-            self.frame_seq = 0
             self.action_deadline_mono = None
         self.record_audit("failed", message)
         self._notify_listeners("state")
@@ -440,8 +473,7 @@ class LoginInteractionController:
                     self.screenshot_path = screenshot_path
                 if clear_frame and state != "need_captcha":
                     self.live_frame_bytes = b""
-                    self.frame_seq = 0
-                if state not in ("need_captcha", "need_phone", "need_sms_code"):
+                if state not in _INTERACTIVE_ACTION_STATES:
                     self.action_deadline_mono = None
         if not self.timed_out:
             self.record_audit(state, message)
@@ -503,7 +535,6 @@ class LoginInteractionController:
         with self._lock:
             self.cancelled = True
             self.live_frame_bytes = b""
-            self.frame_seq = 0
         self._notify_listeners("state")
 
     def is_cancelled(self) -> bool:
@@ -516,7 +547,6 @@ class LoginInteractionController:
             if limit > 0 and (time.monotonic() - self.last_poll_mono) > limit:
                 self.cancelled = True
                 self.live_frame_bytes = b""
-                self.frame_seq = 0
                 return True
             return False
 
@@ -528,7 +558,7 @@ class LoginInteractionController:
                 task_remaining_sec = max(0, int(round(self.task_deadline_mono - now)))
 
             effective_deadline: Optional[float] = None
-            if self.state in ("need_captcha", "need_phone", "need_sms_code"):
+            if self.state in _INTERACTIVE_ACTION_STATES:
                 candidates = [d for d in (self.action_deadline_mono, self.task_deadline_mono) if d is not None]
                 if candidates:
                     effective_deadline = min(candidates)
@@ -536,7 +566,9 @@ class LoginInteractionController:
                 effective_deadline = self.task_deadline_mono
 
             remaining_sec: Optional[int] = None
-            if effective_deadline is not None and self.state in ("need_captcha", "need_phone", "need_sms_code", "running"):
+            if effective_deadline is not None and (
+                self.state in _INTERACTIVE_ACTION_STATES or self.state == "running"
+            ):
                 remaining_sec = max(0, int(round(effective_deadline - now)))
 
             return {
@@ -754,6 +786,24 @@ def _human_click(page: Any, locator: Any) -> None:
         return
 
     locator.click(timeout=10000)
+
+
+def _safe_click(page: Any, locator: Any, *, desc: str = "") -> bool:
+    """容错点击辅助函数：页面在探测后瞬时跳转时记录日志并返回 False，避免整单未捕获崩溃。"""
+    if locator is None:
+        return False
+    try:
+        scroll_fn = getattr(locator, "scroll_into_view_if_needed", None)
+        if callable(scroll_fn):
+            try:
+                scroll_fn(timeout=1500)
+            except Exception:
+                pass
+        _human_click(page, locator)
+        return True
+    except Exception as exc:
+        logger.warning(f"[GoogleLogin] 点击元素跳过（页面可能已跳转）| target={desc or '-'} | err={exc}")
+        return False
 
 
 def _human_type(page: Any, locator: Any, text: str) -> None:
@@ -1020,6 +1070,59 @@ def _has_auth_cookies(context: Any) -> bool:
     return len(auth_names) >= 2 and bool(auth_names & _CORE_SID_COOKIES)
 
 
+def _canonical_email(email: str) -> str:
+    """按 Gmail 规则归一化邮箱：Gmail/Googlemail 忽略用户名点号及 +tag。"""
+    clean = str(email or "").strip().lower()
+    if "@" not in clean:
+        return clean
+    local, domain = clean.split("@", 1)
+    if domain in ("gmail.com", "googlemail.com"):
+        local = local.split("+", 1)[0].replace(".", "")
+        domain = "gmail.com"
+    return f"{local}@{domain}"
+
+
+def _is_device_prompt_page(low_url: str, low_body: str) -> bool:
+    """识别 Google 手机推送确认（点按通知中的"是"/数字）挑战页。"""
+    if any(h in low_url for h in ("/challenge/selection", "/challenge/totp", "/challenge/pwd")):
+        return False
+    if "/challenge/dp" in low_url:
+        return True
+    if "/challenge/" not in low_url:
+        return False
+    has_zh = ("查看您的" in low_body) and ("点按" in low_body or "通知中的是" in low_body)
+    has_en = ("check your" in low_body) and ("tap yes" in low_body or "notification" in low_body)
+    return has_zh or has_en
+
+
+def _extract_device_prompt_info(body_text: str) -> Tuple[str, str]:
+    """从手机推送确认页提取目标设备型号与匹配数字（如 `15`），不误取型号中的数字。"""
+    txt = str(body_text or "")
+    device = ""
+    for pat in (
+        r"查看您的\s*([^\r\n]{1,40})",
+        r"check your\s+([^\r\n.]{1,40})",
+    ):
+        m = re.search(pat, txt, re.IGNORECASE)
+        if m:
+            cand = re.sub(r"\s+", " ", m.group(1)).strip(" .,:;，。：\"'“”")
+            if cand and "google" not in cand.lower():
+                device = cand
+                break
+
+    number = ""
+    for pat in (
+        r"点按\s*(\d{1,3})\b",
+        r"tap\s+(\d{1,3})\s+on\s+your",
+        r"(?:^|\n)\s*(\d{1,3})\s*(?:\r?\n)+\s*(?:查看您的|check your)",
+    ):
+        m = re.search(pat, txt, re.IGNORECASE)
+        if m:
+            number = m.group(1).strip()
+            break
+    return device, number
+
+
 def _is_logged_in(page: Any, context: Any, email: str) -> bool:
     url = str(getattr(page, "url", "") or "")
     parsed = urlparse(url)
@@ -1032,8 +1135,11 @@ def _is_logged_in(page: Any, context: Any, email: str) -> bool:
         return False
 
     target = email.strip().lower()
+    target_canon = _canonical_email(target)
     body_low = _body_text(page).lower()
     if target in body_low:
+        return True
+    if target_canon and any(_canonical_email(found) == target_canon for found in _EMAIL_RE.findall(body_low)):
         return True
 
     try:
@@ -1042,8 +1148,9 @@ def _is_logged_in(page: Any, context: Any, email: str) -> bool:
             label = str(nodes.nth(idx).get_attribute("aria-label") or "").lower()
             if target in label:
                 return True
-            if _EMAIL_RE.search(label):
-                return False
+            matched = _EMAIL_RE.findall(label)
+            if matched:
+                return any(_canonical_email(found) == target_canon for found in matched)
     except Exception:
         pass
 
@@ -1094,8 +1201,11 @@ def _classify_page(
     pwd_loc = _first_visible(page, ('input[name="Passwd"]', 'input[type="password"]'))
     if (
         ("/challenge/pwd" in low_url or pwd_loc is not None)
-        and any(h in low_body for h in ("wrong password", "incorrect password", "密码错误", "密码有误"))
+        and any(h in low_body for h in _WRONG_PASSWORD_HINTS)
     ):
+        if "发生了更改" in low_body or "was changed" in low_body:
+            err_detail = _extract_google_error_text(page)
+            return "wrong_password", err_detail or "账号密码已更改，请核对最新密码后重试"
         return "wrong_password", "账号密码错误，请核对后重试"
 
     # 2. 扫码验证直接失败交售后（禁止把扫码转交给客户）
@@ -1104,9 +1214,9 @@ def _classify_page(
 
     # 3. 登录后引导/资料补全页（必须在邮箱/密码/手机选择器之前判定，防止 GDS 辅助邮箱框撞登录框）
     if any(h in low_url for h in _DISMISS_INTERSTITIAL_HINTS) or (
-        host == "accounts.google.com"
+        host in ("accounts.google.com", "gds.google.com")
         and "/challenge/" not in low_url
-        and ("passkey" in low_body or "通行密钥" in low_body)
+        and any(h in low_body for h in _DISMISS_BODY_HINTS)
     ):
         return "interstitial_dismiss", None
 
@@ -1173,6 +1283,9 @@ def _classify_page(
 
     if any(h in low_url for h in ("/challenge/iap", "/challenge/ipp", "/challenge/idv", "/challenge/ootp")):
         return "phone_unknown", None
+
+    if _is_device_prompt_page(low_url, low_body):
+        return "device_prompt", None
 
     if "/challenge/" in low_url:
         return "other_challenge", None
@@ -1243,8 +1356,23 @@ def _wait_state_change(
     return kind, payload, err_txt
 
 
-def _wait_until_browser_closed(context: Any, page: Any, email: str) -> bool:
-    """保持浏览器打开直到用户手动关闭窗口，期间检测用户是否顺手完成了登录。"""
+def _is_saved_session_page_active(page: Any, context: Any) -> bool:
+    """判断页面是否处于带登录 Cookie 的有效 Google 已登录页面（不依赖邮箱文本精确匹配）。"""
+    if not _has_auth_cookies(context):
+        return False
+    url = str(getattr(page, "url", "") or "").lower()
+    parsed = urlparse(url)
+    if not parsed.netloc:
+        return False
+    if "accounts.google.com" in parsed.netloc:
+        return False
+    if parsed.netloc == "myaccount.google.com" and parsed.path.startswith("/intro"):
+        return False
+    return True
+
+
+def _wait_until_browser_closed(context: Any, page: Any, email: str = "") -> bool:
+    """保持浏览器打开直到用户手动关闭窗口，期间检测窗口内是否已处于登录态。"""
     logged_in = False
     while True:
         try:
@@ -1256,9 +1384,11 @@ def _wait_until_browser_closed(context: Any, page: Any, email: str) -> bool:
 
         if not logged_in:
             try:
-                if _is_logged_in(page, context, email):
+                active = _is_logged_in(page, context, email) if email else _is_saved_session_page_active(page, context)
+                if active:
                     logged_in = True
-                    logger.info(f"[GoogleLogin] 检测到已在窗口内完成人工登录，关闭浏览器即可保存退出 | email={email}")
+                    target_desc = email or "saved_profile"
+                    logger.info(f"[GoogleLogin] 检测到窗口内已处于登录态，关闭浏览器即可保存退出 | target={target_desc}")
             except Exception:
                 pass
 
@@ -1866,6 +1996,232 @@ def _interact_code_input(
     return "sms_code_failed", f"{fail_prefix}：多次输入均未通过，请查看下方截图"
 
 
+def _click_try_another_way(
+    page: Any,
+    context: Any,
+    email: str,
+    from_kind: str,
+    *,
+    controller: Optional[LoginInteractionController] = None,
+    task_deadline: Optional[float] = None,
+    timeout_sec: float = 10.0,
+) -> Tuple[str, Any, str]:
+    """尝试滚动页面并点击“试试其他方式”，等待页面真正离开当前挑战。"""
+    try:
+        eval_fn = getattr(page, "evaluate", None)
+        if callable(eval_fn):
+            eval_fn("() => window.scrollTo(0, document.body ? document.body.scrollHeight : 9999)")
+    except Exception:
+        pass
+
+    try_btn = _visible_button(page, _TRY_ANOTHER_WAY_RE)
+    if try_btn is None:
+        return "not_found", None, ""
+
+    pre_alerts = _snapshot_alert_texts(page)
+    clicked = _safe_click(page, try_btn, desc="try_another_way")
+    if not clicked:
+        try:
+            try_btn.click(timeout=5000)
+            clicked = True
+        except Exception as exc:
+            logger.warning(f"[GoogleLogin] 点击试试其他方式失败: {exc}")
+            return "click_failed", None, ""
+
+    return _wait_state_change(
+        page,
+        context,
+        email,
+        from_kind,
+        timeout_sec=timeout_sec,
+        controller=controller,
+        task_deadline=task_deadline,
+        ignore_alerts=pre_alerts,
+    )
+
+
+def _interact_totp_input(
+    page: Any,
+    context: Any,
+    email: str,
+    controller: LoginInteractionController,
+    *,
+    initial_prompt: str = "当前账号需要两步验证，请输入验证器当前显示的 6 位验证码（或 2FA 密钥）",
+    had_prior_error: bool = False,
+    timeout_sec: float = 300.0,
+    task_deadline: Optional[float] = None,
+    timeout_msg: str = "本次验证已超过 5 分钟总时限，已自动停止",
+    prior_err_grace_sec: float = 2.5,
+) -> Optional[Tuple[str, str]]:
+    """白名单 4：到达 2FA 页时实时弹窗让用户输入最新 6 位动态码（或密钥），支持有限次原地重输。"""
+    prompt_msg = initial_prompt
+    stage_deadline = time.monotonic() + timeout_sec
+    if task_deadline is not None:
+        stage_deadline = min(stage_deadline, float(task_deadline))
+
+    attempts_used = 0
+    prior_err_active = bool(had_prior_error)
+    while attempts_used < _MAX_CODE_ATTEMPTS:
+        if controller.is_timed_out() or _is_deadline_exceeded(task_deadline):
+            return "task_timeout", timeout_msg
+        if time.monotonic() >= stage_deadline:
+            return "totp_timeout", "等待输入两步验证码超时"
+
+        totp_loc = _first_visible(page, ("input#totpPin", 'input[name="totpPin"]'), timeout_ms=2000)
+        if totp_loc is None:
+            cur_kind, _ = _classify_page(page, context, email)
+            if cur_kind not in ("totp_input", "invalid_totp", "loading"):
+                return None
+            return "invalid_totp", "未能识别两步验证码输入框，请查看下方截图"
+
+        controller.set_action_deadline_until(stage_deadline)
+        controller.set_state("need_totp", prompt_msg)
+        raw_totp = _wait_user_input(controller, "totp_code", timeout_sec, deadline_mono=stage_deadline)
+        if not raw_totp:
+            if controller.is_timed_out() or _is_deadline_exceeded(task_deadline):
+                return "task_timeout", timeout_msg
+            if controller.is_cancelled():
+                return "cancelled", "页面已关闭或已取消验证"
+            return "totp_timeout", "等待输入两步验证码超时"
+
+        try:
+            code, is_direct = resolve_totp_code(raw_totp)
+        except ValueError as exc:
+            prompt_msg = f"{exc}，请直接输入验证器当前 6 位数字或有效的 Base32 密钥"
+            continue
+
+        attempts_used += 1
+        controller.record_audit("totp_submit", f"第{attempts_used}次提交2FA({ '6位码' if is_direct else '密钥算码' })")
+        controller.set_state("running", "正在校验两步验证码，请稍候...")
+
+        pre_alerts = _snapshot_alert_texts(page)
+        _human_type(page, totp_loc, code)
+        _human_pause(200, 380, page=page)
+        _submit_with_next(page, ("#totpNext button", "#totpNext"), totp_loc)
+
+        wait_start = time.monotonic()
+        wait_deadline = wait_start + 12.0
+        if task_deadline is not None:
+            wait_deadline = min(wait_deadline, float(task_deadline))
+
+        settled_next = False
+        err_txt = ""
+        last_kind = "totp_input"
+        while time.monotonic() < wait_deadline:
+            if controller.is_timed_out() or _is_deadline_exceeded(task_deadline):
+                return "task_timeout", timeout_msg
+            if controller.is_cancelled():
+                return "cancelled", "页面已关闭或已取消验证"
+
+            cur_kind, _cur_payload = _classify_page(page, context, email)
+            last_kind = cur_kind
+            if cur_kind not in ("totp_input", "invalid_totp", "loading", "phone_unknown"):
+                settled_next = True
+                break
+
+            elapsed = time.monotonic() - wait_start
+            cand_err = _extract_google_error_text(page, ignore_texts=pre_alerts)
+            norm_err = _normalize_text(cand_err) if cand_err else ""
+            if cand_err:
+                is_stale_err = prior_err_active and norm_err in pre_alerts
+                if not is_stale_err and elapsed >= 0.4:
+                    err_txt = cand_err
+                    break
+                if is_stale_err and elapsed >= prior_err_grace_sec:
+                    err_txt = cand_err
+                    break
+            elif cur_kind == "invalid_totp":
+                if not prior_err_active and elapsed >= 0.6:
+                    err_txt = "两步验证码有误或已过期"
+                    break
+                if prior_err_active and elapsed >= prior_err_grace_sec:
+                    err_txt = "两步验证码有误或已过期"
+                    break
+
+            _human_pause(150, 240, page=page)
+
+        if settled_next:
+            return None
+        if controller.is_timed_out() or _is_deadline_exceeded(task_deadline):
+            return "task_timeout", timeout_msg
+
+        prior_err_active = True
+        can_retry = (
+            attempts_used < _MAX_CODE_ATTEMPTS
+            and time.monotonic() < stage_deadline
+            and _first_visible(page, ("input#totpPin", 'input[name="totpPin"]'), timeout_ms=400) is not None
+        )
+        if can_retry:
+            prompt_msg = "两步验证码有误或已过期，请重新获取并输入最新的 6 位验证码"
+            controller.record_audit("totp_rejected", f"第{attempts_used}次2FA被拒: {err_txt or last_kind}")
+            continue
+
+        return "invalid_totp", err_txt or "两步验证码有误或已过期，请核对 2FA 密钥或重新获取 6 位验证码后重试"
+
+    return "invalid_totp", "多次输入两步验证码均未通过，请查看下方截图"
+
+
+def _format_device_prompt_message(device: str, number: str) -> str:
+    dev_txt = f"「{device}」" if device else "已登录的手机"
+    if number:
+        return f"请打开手机{dev_txt}收到的 Google 通知，点按「是」并点击数字【{number}】"
+    return f"请打开手机{dev_txt}收到的 Google 通知，点按「是」以确认登录"
+
+
+def _interact_device_prompt(
+    page: Any,
+    context: Any,
+    email: str,
+    controller: LoginInteractionController,
+    *,
+    timeout_sec: float = 120.0,
+    task_deadline: Optional[float] = None,
+    timeout_msg: str = "本次验证已超过 5 分钟总时限，已自动停止",
+) -> Optional[Tuple[str, str]]:
+    """白名单 5：手机端点击 Google 通知确认（点按是/匹配数字），支持实时等待确认或切其他方式。"""
+    prompt_timeout = min(float(timeout_sec or 120.0), 120.0)
+    stage_deadline = time.monotonic() + max(5.0, prompt_timeout)
+    if task_deadline is not None:
+        stage_deadline = min(stage_deadline, float(task_deadline))
+
+    dev, num = _extract_device_prompt_info(_body_text(page))
+    last_msg = _format_device_prompt_message(dev, num)
+    controller.set_action_deadline_until(stage_deadline)
+    controller.set_state("need_device_prompt", last_msg)
+
+    while time.monotonic() < stage_deadline:
+        if controller.is_timed_out() or _is_deadline_exceeded(task_deadline):
+            return "task_timeout", timeout_msg
+        if controller.is_cancelled():
+            return "cancelled", "页面已关闭或已取消验证"
+
+        try:
+            in_kind, in_val = controller.input_queue.get_nowait()
+            if in_kind == "device_prompt_action" and in_val == "try_another_way":
+                controller.set_state("running", "正在尝试切换其他验证方式...")
+                return "switch_method", ""
+        except queue.Empty:
+            pass
+
+        cur_kind, _ = _classify_page(page, context, email)
+        if cur_kind not in ("device_prompt", "loading"):
+            controller.set_state("running", "手机端已确认，正在继续...")
+            return None
+
+        if cur_kind == "device_prompt":
+            cur_dev, cur_num = _extract_device_prompt_info(_body_text(page))
+            cur_msg = _format_device_prompt_message(cur_dev, cur_num)
+            if cur_msg != last_msg:
+                last_msg = cur_msg
+                controller.set_state("need_device_prompt", cur_msg)
+
+        _human_pause(220, 340, page=page)
+
+    if _is_deadline_exceeded(task_deadline) or controller.is_timed_out():
+        return "task_timeout", timeout_msg
+    return "device_prompt_timeout", "等待手机端点击确认超时，请重试或尝试其他验证方式"
+
+
 def login_google_account(
     email: str,
     password: str,
@@ -2432,25 +2788,224 @@ def login_google_account(
             watchdog_thread.join(timeout=0.5)
 
 
-if __name__ == "__main__":
-    # 直接在此填写账号信息并运行，无需任何命令行参数
-    EMAIL = "LousteauWeitzel@gmail.com"
-    PASSWORD = "ersn5o0kedm"
-    TOTP_SECRET = "37gs lnaz p53x rtyx wxit nvct xehi hodz"
-    PROFILE_BASE_DIR = r"W:\temp\google_accounts"
-    PROXY = "http://127.0.0.1:7891"                  # None=使用 config/config.json 默认代理；""=直连不用代理
-    KEEP_OPEN_ON_CAPTCHA = True   # 遇人机/手机验证时不自动关闭窗口，方便自己先查看处理
+class _ProfileSelectionCancelled(Exception):
+    """用户在交互式选择留存目录时主动取消。"""
 
-    result = login_google_account(
-        email=EMAIL,
-        password=PASSWORD,
-        totp_secret=TOTP_SECRET,
-        profile_base_dir=PROFILE_BASE_DIR,
-        proxy=PROXY,
-        keep_open_on_captcha=KEEP_OPEN_ON_CAPTCHA,
-    )
-    print(f"是否成功: {result.success}")
-    print(f"结果说明: {result.message}")
-    print(f"留存目录: {result.profile_dir}")
-    if result.screenshot_path:
-        print(f"问题截图: {result.screenshot_path}")
+
+def _resolve_saved_profile_target(
+    profile_target: Optional[Union[str, Sequence[str]]] = None,
+    *,
+    index: Optional[int] = None,
+    profile_base_dir: str = DEFAULT_PROFILE_BASE_DIR,
+    input_fn: Callable[[str], str] = input,
+) -> Tuple[str, str]:
+    """
+    解析要打开的已留存账号目录：支持直接传目录路径、传邮箱、传目录列表+序号，或自动扫描根目录交互选择。
+    返回 `(resolved_dir, email_hint)`；目录不存在或序号非法时 Fail-Closed 抛出异常（绝不新建空目录）。
+    """
+    candidates: Optional[List[str]] = None
+    if profile_target is None:
+        base_root = Path(
+            resolve_cross_platform_path(profile_base_dir, DEFAULT_SESSION_ROOT / "google_accounts")
+        )
+        if not base_root.is_dir():
+            raise FileNotFoundError(f"账号留存根目录不存在：{base_root}")
+        candidates = [
+            str(d)
+            for d in sorted(
+                (p for p in base_root.iterdir() if p.is_dir()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+        ]
+        if not candidates:
+            raise FileNotFoundError(f"目录下没有任何已留存账号文件夹：{base_root}")
+    elif not isinstance(profile_target, (str, bytes, os.PathLike)):
+        candidates = [str(item or "").strip() for item in profile_target if str(item or "").strip()]
+        if not candidates:
+            raise ValueError("提供的账号目录列表为空")
+
+    if candidates is not None:
+        if index is not None:
+            if isinstance(index, bool) or not isinstance(index, int):
+                raise ValueError(f"目录序号必须为整数：{index!r}")
+            if not (0 <= index < len(candidates)):
+                raise ValueError(f"目录序号超出范围：{index}（有效范围 0~{len(candidates) - 1}）")
+            chosen_raw = candidates[index]
+            logger.info(f"[GoogleLogin] 按序号选择留存目录 [{index}] -> {chosen_raw}")
+        else:
+            print("可选已留存账号目录列表：")
+            for idx, item in enumerate(candidates):
+                print(f"  [{idx}] {item}")
+            raw_choice = str(
+                input_fn(f"请输入要打开的目录序号 (0~{len(candidates) - 1}，回车默认 0，输入 q 取消): ") or ""
+            ).strip()
+            if raw_choice.lower() in ("q", "quit", "exit"):
+                raise _ProfileSelectionCancelled("用户已取消选择")
+            if raw_choice == "":
+                chosen_idx = 0
+            else:
+                try:
+                    chosen_idx = int(raw_choice)
+                except ValueError as exc:
+                    raise ValueError(f"输入序号无效：{raw_choice!r}") from exc
+                if not (0 <= chosen_idx < len(candidates)):
+                    raise ValueError(f"目录序号超出范围：{chosen_idx}（有效范围 0~{len(candidates) - 1}）")
+            chosen_raw = candidates[chosen_idx]
+    else:
+        chosen_raw = os.fspath(profile_target).strip()
+        if not chosen_raw:
+            raise ValueError("目录路径或邮箱不能为空")
+
+    email_hint = ""
+    if os.path.isdir(chosen_raw):
+        resolved_dir = str(Path(chosen_raw).resolve())
+    elif "@" in chosen_raw and "/" not in chosen_raw and "\\" not in chosen_raw:
+        email_hint = chosen_raw
+        resolved_dir = get_account_profile_dir(chosen_raw, profile_base_dir)
+    else:
+        resolved_dir = str(Path(resolve_cross_platform_path(chosen_raw, chosen_raw)).resolve())
+
+    if not os.path.isdir(resolved_dir):
+        raise FileNotFoundError(f"留存账号目录不存在（未新建空目录）：{resolved_dir}")
+    return resolved_dir, email_hint
+
+
+def open_saved_profile_browser(
+    profile_target: Optional[Union[str, Sequence[str]]] = None,
+    *,
+    index: Optional[int] = None,
+    profile_base_dir: str = DEFAULT_PROFILE_BASE_DIR,
+    proxy: Optional[str] = None,
+    start_url: str = GOOGLE_VERIFY_URL,
+    lock_timeout_sec: float = 10.0,
+    input_fn: Callable[[str], str] = input,
+) -> GoogleLoginResult:
+    """
+    以可见桌面 Chrome 窗口直接打开已留存登录态的账号目录供人工查看/使用，直到手动关闭窗口后保存退出。
+
+    :param profile_target: 目标目录路径、账号邮箱，或目录/邮箱列表（传列表或 `None` 时支持按 `index` 或控制台交互选择）
+    :param index: 当 `profile_target` 为列表或 `None` 时指定 0 起的下标；传 `None` 时在控制台输出列表交互选择
+    :param profile_base_dir: 传邮箱或扫描全部目录时的根目录，默认 `W:\\temp\\google_accounts`
+    :param proxy: 代理地址；`None` 使用 `config/config.json`/日常默认代理（如 `7890`），`""` 直连，也可显式传 `"http://127.0.0.1:7891"`
+    :param start_url: 打开后默认跳转地址，默认 `https://myaccount.google.com/personal-info`
+    :param lock_timeout_sec: 目录独占锁等待秒数（防与后台并发核验任务同时写同一目录）
+    """
+    try:
+        resolved_dir, _email_hint = _resolve_saved_profile_target(
+            profile_target,
+            index=index,
+            profile_base_dir=profile_base_dir,
+            input_fn=input_fn,
+        )
+    except _ProfileSelectionCancelled:
+        msg = "已取消打开留存目录浏览器"
+        print(msg)
+        return GoogleLoginResult(False, msg, "", error_tag="cancelled")
+    except FileNotFoundError as exc:
+        msg = str(exc)
+        logger.error(f"[GoogleLogin] {msg}")
+        print(msg)
+        return GoogleLoginResult(False, msg, "", error_tag="profile_not_found")
+    except ValueError as exc:
+        msg = str(exc)
+        logger.error(f"[GoogleLogin] {msg}")
+        print(msg)
+        return GoogleLoginResult(False, msg, "", error_tag="invalid_selection")
+
+    target_url = str(start_url or GOOGLE_VERIFY_URL).strip() or GOOGLE_VERIFY_URL
+    logger.info(f"[GoogleLogin] 准备打开留存账号浏览器 | dir={resolved_dir} | url={target_url}")
+
+    try:
+        with _open_safe_chrome(resolved_dir, proxy, headless=False, lock_timeout_sec=lock_timeout_sec) as (context, page):
+            nav_error = ""
+            try:
+                page.goto(target_url, wait_until="domcontentloaded", timeout=60000)
+                _human_pause(350, 550, page=page)
+            except Exception as exc:
+                nav_error = str(exc)
+                logger.warning(f"[GoogleLogin] 打开留存目录页面失败 | dir={resolved_dir} | err={exc}")
+                print(f"页面打开失败（请检查代理或网络）：{exc}")
+
+            initial_active = _is_saved_session_page_active(page, context)
+            has_cookies = _has_auth_cookies(context)
+            if initial_active:
+                status_tip = "当前目录检测到有效登录态，浏览器窗口将保持打开；关闭全部窗口后自动保存并退出。"
+            elif has_cookies:
+                status_tip = f"当前目录存在登录 Cookie（当前页：{getattr(page, 'url', '')}），关闭全部窗口后自动退出。"
+            else:
+                status_tip = "当前窗口已打开（暂未检测到活跃登录页，如会话过期可在窗口内确认）；关闭全部窗口后退出。"
+            logger.info(f"[GoogleLogin] {status_tip} | dir={resolved_dir}")
+            print(f"[{resolved_dir}] {status_tip}")
+
+            # 传入空 email 让 _wait_until_browser_closed 基于通用登录 Cookie+域名判定（兼容点号归一化与纯目录入参）
+            runtime_active = _wait_until_browser_closed(context, page, "")
+            if nav_error and not (initial_active or runtime_active):
+                return GoogleLoginResult(
+                    False,
+                    f"打开页面失败：{nav_error}",
+                    resolved_dir,
+                    error_tag="navigation_failed",
+                )
+            if initial_active or runtime_active:
+                return GoogleLoginResult(True, "已确认处于登录状态，关闭窗口后会话已保存", resolved_dir)
+            return GoogleLoginResult(
+                False,
+                "浏览器已关闭；打开期间未检测到有效 Google 登录态",
+                resolved_dir,
+                error_tag="not_logged_in",
+            )
+    except Exception as exc:
+        msg = f"打开留存浏览器失败：{exc}"
+        logger.exception(f"[GoogleLogin] {msg} | dir={resolved_dir}")
+        return GoogleLoginResult(False, msg, resolved_dir, error_tag="open_failed")
+
+
+if __name__ == "__main__":
+    # ==================== 方式一：打开已通过账号的本地留存目录（默认开启） ====================
+    # 按时间从新到旧排列：修改 SELECTED_INDEX（0 起）或设为 None 在控制台交互选择即可直接打开
+    SAVED_PROFILE_DIRS = [
+        r"W:\temp\google_accounts\winnielou1108_gmail_com",          # [0] 2026-12-03 19:47:14 | DB成功
+        r"W:\temp\google_accounts\h01026783505_gmail_com",           # [1] 2026-12-03 14:01:42 | DB成功
+        r"W:\temp\google_accounts\umanawei527_gmail_com",            # [2] 2026-12-03 11:17:44 | DB成功
+        r"W:\temp\google_accounts\salvatorsugar_gmail_com",          # [3] 2026-12-03 11:16:01 | DB成功
+        r"W:\temp\google_accounts\arnaudettemplin911_gmail_com",     # [4] 2026-12-03 09:54:53 | DB成功
+        r"W:\temp\google_accounts\aubreygojgx2611iufmoz_gmail_com",  # [5] 2026-12-03 03:34:49 | DB成功
+        r"W:\temp\google_accounts\m6744_7656_gmail_com",             # [6] 2026-12-02 21:58:50 | 截图实证已进主页
+        r"W:\temp\google_accounts\zesmslazpowti_gmail_com",          # [7] 2026-12-02 18:48:48 | DB成功
+    ]
+    SELECTED_INDEX = 7            # 填 0~7 直接打开对应目录；设为 None 则运行时让你输入序号选择
+    OPEN_PROXY = None             # None=走日常默认代理(7890，节省7891流量)；若需同核验出口可改为 "http://127.0.0.1:7891"
+    RUN_MODE = "open_profile"     # "open_profile"=打开上面选中的留存目录浏览器；"login"=执行下方单账号登录测试
+
+    if RUN_MODE == "open_profile":
+        result = open_saved_profile_browser(
+            SAVED_PROFILE_DIRS,
+            index=SELECTED_INDEX,
+            proxy=OPEN_PROXY,
+        )
+        print(f"打开结果: {result.success}")
+        print(f"状态说明: {result.message}")
+        print(f"使用目录: {result.profile_dir}")
+    else:
+        # ==================== 方式二：单账号测试登录 ====================
+        EMAIL = "LousteauWeitzel@gmail.com"
+        PASSWORD = "ersn5o0kedm"
+        TOTP_SECRET = "37gs lnaz p53x rtyx wxit nvct xehi hodz"
+        PROFILE_BASE_DIR = r"W:\temp\google_accounts"
+        PROXY = "http://127.0.0.1:7891"                  # None=使用 config/config.json 默认代理；""=直连不用代理
+        KEEP_OPEN_ON_CAPTCHA = True   # 遇人机/手机验证时不自动关闭窗口，方便自己先查看处理
+
+        result = login_google_account(
+            email=EMAIL,
+            password=PASSWORD,
+            totp_secret=TOTP_SECRET,
+            profile_base_dir=PROFILE_BASE_DIR,
+            proxy=PROXY,
+            keep_open_on_captcha=KEEP_OPEN_ON_CAPTCHA,
+        )
+        print(f"是否成功: {result.success}")
+        print(f"结果说明: {result.message}")
+        print(f"留存目录: {result.profile_dir}")
+        if result.screenshot_path:
+            print(f"问题截图: {result.screenshot_path}")
