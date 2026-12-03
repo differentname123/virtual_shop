@@ -35,17 +35,19 @@ AUTO_SYNC_INTERVAL_MINUTES: int = 120     # 定时拉取间隔（分钟）
 AUTO_SYNC_WORKERS: int = 10               # 并发抓取线程数（无头浏览器仍由内部 Semaphore(2) 严格限流）
 AUTO_SYNC_TIMEOUT_SECONDS: float = 20.0   # 单请求超时（秒）
 
-# 当前启用的供货源头（已从 255 精简为 221 个；直接屏蔽 39 个确认无货源/工具壳/死站/纯企业KYB/开源免费社区等，见下方 EXCLUDED_SOURCES）
+# 当前启用的供货源头（新增 6 个核验可用聚合源后共 227 个；另有 39 个确认无货源/工具壳/死站/纯企业KYB/开源免费社区等，见下方 EXCLUDED_SOURCES）
 # 说明：对遇盾/限流/未配密钥/断连的合理来源保持启用并在 logs/supply_sync.log 与监测档案如实记录原站网址与原因，绝不静默跳过。
 ENABLED_SOURCES: list[str] = [
-    # --- 分区 1：AI 比价雷达、一手卡网、餐饮/卡券聚合与海外账号/邮箱批量源（26 个）---
+    # --- 分区 1：AI 比价雷达、一手卡网、餐饮/卡券聚合与海外账号/邮箱批量源（29 个）---
     "accsmarket",       # AccsMarket (accsmarket.com)
     "ai_iq6",           # IQ6 AI (ai.iq6.cn)
     "aiapiprice",       # 别买贵 (aiapiprice.com)
+    "aibijia",          # Aibijia 比价 (aibijia.org)
     "aiguangchang",     # AI 广场 (aiguangchang.cn)
     "aisou_pro",        # Aisou 智充 (aisou.pro)
     "aixuvo",           # 云际小铺 (aixuvo.top)
     "apppricelens",     # AppPriceLens (apppricelens.com)
+    "cardnav",          # 卡网大全 CardNav (cardnav.xyz)
     "catcard",          # 猫咔 AI (catcard.uk)
     "cccrad",           # CC 卡网 (cccrad.uk)
     "ccdawang",         # 大王 AI (ccdawang.win)
@@ -60,6 +62,7 @@ ENABLED_SOURCES: list[str] = [
     "onlyai",           # OnlyAI (onlyai.pro)
     "openprice",        # OpenPrice (openprice.club)
     "qifeng_ai",        # 奇风 AI (shop.qifeng-ai.com)
+    "quanqusou",        # 全渠搜 (quanqusou.com)
     "tehuio",           # 特惠 AI (tehuio.com)
     "tuzifaka",         # 兔子发卡 (tuzifaka.net)
     "xxxyan",           # 乄杂货小店 (xxxyan.cc)
@@ -162,6 +165,7 @@ ENABLED_SOURCES: list[str] = [
     "gamma",            # Gamma (gamma.app)
     "gamsgo",           # GamsGo (gamsgo.com)
     "goingbus",         # 环球巴士 (goingbus.com)
+    "gpuprice",         # GPU价网 (gpuprice.cn)
     "gpushare",         # 恒源云 (gpushare.com)
     "happyapi",         # Happy API (happyapi.org)
     "heygen",           # HeyGen (heygen.com)
@@ -182,6 +186,7 @@ ENABLED_SOURCES: list[str] = [
     "suno",             # Suno AI (suno.com)
     "synthesia",        # Synthesia (synthesia.io)
     "together_ai",      # Together AI (together.ai)
+    "tokenprice",       # TokenPrice 中转比价 (tokenprice.cc)
     "vast_ai",          # Vast.ai GPU 算力市场 (vast.ai)
     "volcengine",       # 火山引擎方舟 (volcengine.com)
     "webflow",          # Webflow (webflow.com)
@@ -198,6 +203,7 @@ ENABLED_SOURCES: list[str] = [
     "dmit",             # DMIT (dmit.io)
     "dolphin_anty",     # Dolphin{anty} (dolphin-anty.com)
     "esimdb",           # eSIMDB (esimdb.com)
+    "esims_io",         # eSIMs.io (esims.io)
     "fivesim",          # 5sim 接码 (5sim.net)
     "gogetssl",         # GoGetSSL (gogetssl.com)
     "grizzlysms",       # GrizzlySMS (grizzlysms.com)

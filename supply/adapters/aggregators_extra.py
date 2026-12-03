@@ -1,0 +1,1022 @@
+# -*- coding: utf-8 -*-
+"""扩展高覆盖聚合比价雷达适配器（卡网大全、全渠搜、Aibijia、TokenPrice、GPU价网、eSIMs.io）。"""
+from __future__ import annotations
+
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Optional
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
+
+from supply.base import (
+    BaseSourceAdapter,
+    clean_text,
+    infer_digital_category,
+    parse_html_soup,
+    parse_price_and_currency,
+    stable_id,
+    utc_now_iso,
+)
+from supply.http_client import SupplyHttpClient
+from supply.registry import AdapterRegistry
+from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
+
+_SEC1 = 1
+_SEC1_NAME = "AI 比价雷达、卡网聚合与公开 JSON 货源"
+_SEC5 = 5
+_SEC5_NAME = "AI 工具、AI 中转、算力云与海外流媒体合租"
+_SEC6 = 6
+_SEC6_NAME = "云主机、VPS、域名、SSL、代理 IP、指纹浏览器、接码与 eSIM"
+
+_DOMAIN_HOST_RE = re.compile(r"^[a-z0-9.-]+\.[a-z]{2,}$", re.I)
+
+
+def _extract_domain(url: str) -> str:
+    if not url:
+        return ""
+    host = urlparse(url).netloc.lower().strip()
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def _strip_utm(url: str) -> str:
+    if not url:
+        return ""
+    try:
+        parsed = urlparse(url)
+        kept = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if not k.lower().startswith("utm_")]
+        return urlunparse(parsed._replace(query=urlencode(kept)))
+    except Exception:
+        return url
+
+
+def _parse_all_markdown_tables(md_text: str) -> list[list[dict[str, str]]]:
+    """按连续表格块分别解析多段 Markdown 表格，保留每张表各自的表头列名。"""
+    tables: list[list[dict[str, str]]] = []
+    block: list[str] = []
+
+    def _flush() -> None:
+        if len(block) >= 3:
+            headers = [clean_text(c) for c in block[0].strip("|").split("|")]
+            parsed: list[dict[str, str]] = []
+            for ln in block[2:]:
+                if set(ln.replace("|", "").replace("-", "").replace(":", "").strip()) == set():
+                    continue
+                cols = [clean_text(c) for c in ln.strip("|").split("|")]
+                if len(cols) < len(headers):
+                    cols.extend([""] * (len(headers) - len(cols)))
+                parsed.append(dict(zip(headers, cols[: len(headers)])))
+            if parsed:
+                tables.append(parsed)
+        block.clear()
+
+    for raw_ln in (md_text or "").splitlines():
+        s = raw_ln.strip()
+        if s.startswith("|") and s.endswith("|"):
+            block.append(s)
+        else:
+            _flush()
+    _flush()
+    return tables
+
+
+def _extract_ratio_value(raw: str) -> Optional[float]:
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*x\b", str(raw or ""), re.I)
+    if m:
+        return float(m.group(1))
+    return None
+
+
+class CardNavAdapter(BaseSourceAdapter):
+    """卡网大全 CardNav（cardnav.xyz）：遍历 llms.txt 全品类 SSR 报价表并直取原店链接。"""
+
+    meta = SourceMeta(
+        source_id="cardnav",
+        display_name="卡网大全 CardNav (cardnav.xyz)",
+        section=_SEC1,
+        section_name=_SEC1_NAME,
+        homepage="https://cardnav.xyz",
+        monetization_mode="radar_reference",
+        compliance_zone="isolated_grey",
+        notes="聚合 1,095+ 家卡网、5.3万+ AI/软件/会员/代理/接码商品，91 个品类 SSR 直出且附直达原店铺外链。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        llms_resp = client.get("https://cardnav.xyz/llms.txt", auto_proxy_fallback=True)
+        if not llms_resp.ok:
+            return self.result_from_http_failure(llms_resp, method="ssr_html")
+
+        cats: list[str] = []
+        seen_cats: set[str] = set()
+        for m in re.finditer(r"https?://cardnav\.xyz/market/category/([a-zA-Z0-9_-]+)", llms_resp.text):
+            slug = m.group(1).strip()
+            if slug and slug not in seen_cats:
+                seen_cats.add(slug)
+                cats.append(slug)
+
+        if not cats:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="ssr_html",
+                used_proxy=llms_resp.used_proxy,
+                http_status=llms_resp.status_code,
+                blocker_type="empty_category_list",
+                blocker_detail="llms.txt 中未提取到 /market/category/ 品类",
+            )
+
+        def _fetch_cat(slug: str) -> tuple[bool, list[SupplyOffer]]:
+            cat_url = f"https://cardnav.xyz/market/category/{slug}"
+            c = SupplyHttpClient(timeout=15.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
+            active_client = c if c is not None else client
+            out: list[SupplyOffer] = []
+            try:
+                r = active_client.get(cat_url, use_proxy=llms_resp.used_proxy)
+                if not r.ok:
+                    return (False, out)
+                tr_chunks = re.findall(r"<tr\b[^>]*>.*?</tr>", r.text, re.S)
+                for chunk in tr_chunks:
+                    tr = parse_html_soup(chunk).find("tr")
+                    if tr is None:
+                        continue
+
+                    # 优先匹配 CardNav 真实 semantic class（序号列为 <th scope="row">）
+                    prod_td = tr.select_one("td.flat-product-cell")
+                    price_td = tr.select_one("td.flat-price-cell")
+                    status_td = tr.select_one("td.flat-status-cell")
+                    score_td = tr.select_one("td.data-table-product-score-cell")
+                    plat_td = tr.select_one("td.flat-platform-cell")
+                    merch_td = tr.select_one("td.flat-merchant-cell")
+                    refresh_td = tr.select_one("td.flat-refresh-cell")
+
+                    if prod_td is None or price_td is None:
+                        cells = tr.find_all(["th", "td"])
+                        if len(cells) < 7 or tr.find("td") is None:
+                            continue
+                        idx_cell = cells[0]
+                        prod_td = cells[1]
+                        price_td = cells[2]
+                        status_td = cells[3]
+                        score_td = cells[4]
+                        plat_td = cells[5]
+                        merch_td = cells[6]
+                        refresh_td = cells[7] if len(cells) > 7 else None
+                    else:
+                        idx_cell = tr.find("th")
+
+                    link_el = prod_td.select_one("a.product-link") or prod_td.find("a", href=True)
+                    buy_url = _strip_utm(clean_text(link_el["href"])) if link_el else cat_url
+                    if link_el is not None:
+                        raw_title = clean_text(link_el.get("data-umami-event-name") or link_el.get_text(" ", strip=True))
+                    else:
+                        raw_title = clean_text(prod_td.get_text(" ", strip=True))
+                    rank_txt = clean_text(idx_cell.get_text(" ", strip=True)) if idx_cell else ""
+                    if rank_txt.isdigit() and raw_title.startswith(rank_txt + " "):
+                        raw_title = raw_title[len(rank_txt) + 1 :].strip()
+                    if not raw_title:
+                        continue
+
+                    pv, pmax, ccy, pt = parse_price_and_currency(price_td.get_text(" ", strip=True), default_currency="CNY")
+                    if pv is None:
+                        continue
+
+                    stk_txt = clean_text(status_td.get_text(" ", strip=True)) if status_td else ""
+                    in_stock = True if "有货" in stk_txt else (False if "无货" in stk_txt or "缺货" in stk_txt else None)
+                    score = clean_text(score_td.get_text(" ", strip=True)) if score_td else ""
+                    platform = clean_text(plat_td.get_text(" ", strip=True)) if plat_td else ""
+
+                    merch_a = merch_td.find("a") if merch_td else None
+                    shop_name = clean_text(merch_a.get_text(" ", strip=True)) if merch_a else (clean_text(merch_td.get_text(" ", strip=True)) if merch_td else "")
+                    shop_href = urljoin("https://cardnav.xyz", str(merch_a.get("href") or "")) if merch_a else ""
+                    refresh_time_el = refresh_td.select_one("time[datetime]") if refresh_td else None
+                    updated_at = str(refresh_time_el.get("datetime") or "").strip() if refresh_time_el else ""
+                    refresh_txt = clean_text(refresh_td.get_text(" ", strip=True)) if refresh_td else ""
+                    shop_domain = _extract_domain(buy_url)
+                    if shop_domain == "cardnav.xyz":
+                        shop_domain = ""
+
+                    out.append(
+                        self.make_offer(
+                            external_id=stable_id(buy_url, raw_title, shop_name),
+                            title=raw_title,
+                            fetched_at=now,
+                            summary=f"品类[{slug}] | 商家: {shop_name or '-'} ({platform or '-'}) | 评分: {score or '-'}",
+                            raw_category=slug,
+                            category=infer_digital_category(f"{slug} {raw_title}", default="digital_goods"),
+                            price=pv,
+                            price_max=pmax,
+                            price_text=pt,
+                            currency=ccy,
+                            in_stock=in_stock,
+                            url=buy_url,
+                            shop_name=shop_name,
+                            tags=[slug] + ([platform] if platform else []),
+                            specs={
+                                "category_slug": slug,
+                                "platform": platform,
+                                "score": score,
+                                "shop_profile": shop_href,
+                                "shop_domain": shop_domain,
+                                "refresh_hint": refresh_txt,
+                            },
+                            source_updated_at=updated_at,
+                        )
+                    )
+                return (True, out)
+            finally:
+                if c is not None:
+                    c.close()
+
+        seen_offers: dict[str, SupplyOffer] = {}
+        ok_cats = 0
+        target_cats = cats[:120]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for ok, batch in pool.map(_fetch_cat, target_cats):
+                if ok:
+                    ok_cats += 1
+                for off in batch:
+                    seen_offers.setdefault(off.external_id, off)
+
+        offers = list(seen_offers.values())
+        if not offers:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="ssr_html",
+                used_proxy=llms_resp.used_proxy,
+                http_status=llms_resp.status_code,
+                blocker_type="empty_cardnav_offers",
+                blocker_detail="CardNav 品类页未解析到有效报价",
+            )
+
+        return self.make_result(
+            status=FetchStatus.OK if ok_cats == len(target_cats) else FetchStatus.PARTIAL,
+            offers=offers,
+            is_complete_snapshot=(ok_cats == len(target_cats)),
+            method="ssr_html",
+            used_proxy=llms_resp.used_proxy,
+            http_status=llms_resp.status_code,
+            data_quality_notes=f"遍历 {ok_cats}/{len(target_cats)} 个 CardNav 品类页，去重入库 {len(offers)} 条报价",
+            fetched_at=now,
+        )
+
+
+class QuanQuSouAdapter(BaseSourceAdapter):
+    """全渠搜（quanqusou.com）：抓取 llms.txt 全部 54 个细类目 SSR 报价表及原店铺外链。"""
+
+    meta = SourceMeta(
+        source_id="quanqusou",
+        display_name="全渠搜 (quanqusou.com)",
+        section=_SEC1,
+        section_name=_SEC1_NAME,
+        homepage="https://quanqusou.com",
+        monetization_mode="radar_reference",
+        compliance_zone="isolated_grey",
+        notes="按细类目直接输出 16688/链动小铺/独角数卡等在售商品、库存、质保、销量与直达买链（含 Apple ID/接码/AI）。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        llms_resp = client.get("https://quanqusou.com/llms.txt", auto_proxy_fallback=True)
+        if not llms_resp.ok:
+            return self.result_from_http_failure(llms_resp, method="ssr_html")
+
+        channels: list[str] = []
+        seen_ch: set[str] = set()
+        for m in re.finditer(r"https?://quanqusou\.com/channels/([a-zA-Z0-9_-]+)", llms_resp.text):
+            ch = m.group(1).strip()
+            if ch and ch not in seen_ch:
+                seen_ch.add(ch)
+                channels.append(ch)
+
+        if not channels:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="ssr_html",
+                used_proxy=llms_resp.used_proxy,
+                http_status=llms_resp.status_code,
+                blocker_type="empty_channel_list",
+                blocker_detail="llms.txt 中未解析到 /channels/ 类目",
+            )
+
+        def _fetch_ch(ch: str) -> tuple[bool, list[SupplyOffer]]:
+            ch_url = f"https://quanqusou.com/channels/{ch}"
+            c = SupplyHttpClient(timeout=15.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
+            active_client = c if c is not None else client
+            out: list[SupplyOffer] = []
+            try:
+                r = active_client.get(ch_url, use_proxy=llms_resp.used_proxy)
+                if not r.ok:
+                    return (False, out)
+                chunks = re.findall(r'<tr\b[^>]*id="raw_[^"]*"[^>]*>.*?</tr>', r.text, re.S)
+                for chunk in chunks:
+                    tr = parse_html_soup(chunk).find("tr")
+                    if tr is None:
+                        continue
+                    raw_id = str(tr.get("id") or "").strip()
+                    data_plat = clean_text(tr.get("data-platform") or "")
+                    data_cat = clean_text(tr.get("data-category") or "")
+
+                    price_el = tr.select_one(".price")
+                    if price_el is None:
+                        continue
+                    pv, pmax, ccy, pt = parse_price_and_currency(price_el.get_text(" ", strip=True), default_currency="CNY")
+                    if pv is None:
+                        continue
+
+                    sales_nodes = tr.select(".source-sales-text")
+                    orig_title = clean_text(sales_nodes[0].get_text(" ", strip=True)) if sales_nodes else ""
+                    prod_title_el = tr.select_one(".product-title")
+                    short_title = clean_text(prod_title_el.get_text(" ", strip=True)) if prod_title_el else ""
+                    title = orig_title or short_title
+                    if not title:
+                        continue
+                    sales_hint = clean_text(sales_nodes[1].get_text(" ", strip=True)) if len(sales_nodes) > 1 else ""
+
+                    inv_el = tr.select_one(".inventory-column")
+                    inv_txt = clean_text(inv_el.get_text(" ", strip=True)) if inv_el else ""
+                    in_stock = True if "有货" in inv_txt else (False if "缺货" in inv_txt or "无货" in inv_txt else None)
+                    stock_cnt = None
+                    m_stk = re.search(r"库存\s*(\d+)", inv_txt)
+                    if m_stk:
+                        stock_cnt = int(m_stk.group(1))
+
+                    merch_el = tr.select_one(".merchantcell")
+                    shop_name = clean_text(merch_el.get_text(" ", strip=True)) if merch_el else ""
+                    war_el = tr.select_one(".warrantybadge")
+                    warranty = clean_text(war_el.get_text(" ", strip=True)) if war_el else ""
+                    upd_el = tr.select_one(".updated")
+                    updated_at = clean_text(upd_el.get_text(" ", strip=True)) if upd_el else ""
+                    buy_el = tr.select_one("a.open")
+                    buy_url = clean_text(buy_el.get("href") or "") if buy_el else ch_url
+                    shop_domain = _extract_domain(buy_url)
+                    if shop_domain == "quanqusou.com":
+                        shop_domain = ""
+
+                    ext_id = raw_id or stable_id(buy_url, title, shop_name)
+                    out.append(
+                        self.make_offer(
+                            external_id=ext_id,
+                            title=title,
+                            fetched_at=now,
+                            summary=f"类目[{data_plat or ch}] | 店铺: {shop_name or '-'} | {sales_hint or '-'} | 质保: {warranty or '-'}",
+                            raw_category=f"{data_plat or ch} ({data_cat})" if data_cat else (data_plat or ch),
+                            category=infer_digital_category(f"{data_plat} {ch} {title}", default="digital_goods"),
+                            price=pv,
+                            price_max=pmax,
+                            price_text=pt,
+                            currency=ccy,
+                            in_stock=in_stock,
+                            stock_count=stock_cnt,
+                            warranty=warranty,
+                            url=buy_url,
+                            shop_name=shop_name,
+                            tags=[ch] + ([data_plat] if data_plat else []),
+                            specs={
+                                "channel": ch,
+                                "data_platform": data_plat,
+                                "shop_domain": shop_domain,
+                                "sales_hint": sales_hint,
+                            },
+                            source_updated_at=updated_at,
+                        )
+                    )
+                return (True, out)
+            finally:
+                if c is not None:
+                    c.close()
+
+        seen_offers: dict[str, SupplyOffer] = {}
+        ok_ch = 0
+        target_ch = channels[:80]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for ok, batch in pool.map(_fetch_ch, target_ch):
+                if ok:
+                    ok_ch += 1
+                for off in batch:
+                    seen_offers.setdefault(off.external_id, off)
+
+        offers = list(seen_offers.values())
+        if not offers:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="ssr_html",
+                used_proxy=llms_resp.used_proxy,
+                http_status=llms_resp.status_code,
+                blocker_type="empty_quanqusou_offers",
+                blocker_detail="全渠搜频道页未解析到有效报价",
+            )
+
+        return self.make_result(
+            status=FetchStatus.OK if ok_ch == len(target_ch) else FetchStatus.PARTIAL,
+            offers=offers,
+            is_complete_snapshot=(ok_ch == len(target_ch)),
+            method="ssr_html",
+            used_proxy=llms_resp.used_proxy,
+            http_status=llms_resp.status_code,
+            data_quality_notes=f"遍历 {ok_ch}/{len(target_ch)} 个全渠搜频道，去重入库 {len(offers)} 条报价",
+            fetched_at=now,
+        )
+
+
+class AiBiJiaAdapter(BaseSourceAdapter):
+    """Aibijia（aibijia.org）：单页直采全站 200+ AI 订阅比价卡片及原站链接。"""
+
+    meta = SourceMeta(
+        source_id="aibijia",
+        display_name="Aibijia 比价 (aibijia.org)",
+        section=_SEC1,
+        section_name=_SEC1_NAME,
+        homepage="https://aibijia.org",
+        monetization_mode="radar_reference",
+        compliance_zone="isolated_grey",
+        notes="GitHub 开源热门 AI 比价站，单页直出 200+ 条在售卡网报价（含店名/平台/直达链接）。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://aibijia.org/", auto_proxy_fallback=True)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="ssr_html")
+
+        cards = re.findall(r'<a\b[^>]*class="offer"[^>]*>.*?</a>', resp.text, re.S)
+        offers: list[SupplyOffer] = []
+        seen_ids: set[str] = set()
+        for chunk in cards:
+            a = parse_html_soup(chunk).find("a")
+            if a is None:
+                continue
+            buy_url = clean_text(a.get("href") or "")
+            model_attr = clean_text(a.get("data-outbound-model") or "")
+            title_el = a.select_one(".offer-title")
+            title = clean_text(title_el.get_text(" ", strip=True)) if title_el else clean_text(a.get("data-outbound-link-label") or "")
+            if not title:
+                continue
+            price_el = a.select_one(".platform-price")
+            if price_el is None:
+                continue
+            pv, pmax, ccy, pt = parse_price_and_currency(price_el.get_text(" ", strip=True), default_currency="CNY")
+            if pv is None:
+                continue
+
+            shop_el = a.select_one(".offer-store-name-source")
+            plat_el = a.select_one(".offer-store-name-platform")
+            shop_name = clean_text(shop_el.get_text(" ", strip=True)) if shop_el else ""
+            platform = clean_text(plat_el.get_text(" ", strip=True)) if plat_el else ""
+            shop_domain = _extract_domain(buy_url)
+            if shop_domain == "aibijia.org":
+                shop_domain = ""
+
+            ext_id = stable_id(buy_url, title, shop_name)
+            if ext_id in seen_ids:
+                continue
+            seen_ids.add(ext_id)
+            offers.append(
+                self.make_offer(
+                    external_id=ext_id,
+                    title=title,
+                    fetched_at=now,
+                    summary=f"模型[{model_attr or '-'}] | 店铺: {shop_name or '-'} ({platform or '-'})",
+                    raw_category=model_attr or "AI订阅比价",
+                    category=infer_digital_category(f"{model_attr} {title}", default="ai_subscription"),
+                    price=pv,
+                    price_max=pmax,
+                    price_text=pt,
+                    currency=ccy,
+                    in_stock=True,
+                    url=buy_url or "https://aibijia.org",
+                    shop_name=shop_name,
+                    tags=[t for t in (model_attr, platform) if t],
+                    specs={"model": model_attr, "platform": platform, "shop_domain": shop_domain},
+                )
+            )
+
+        if not offers:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="ssr_html",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="empty_aibijia_cards",
+                blocker_detail="未从 aibijia.org 解析到 <a class='offer'> 报价卡片",
+            )
+
+        return self.make_result(
+            status=FetchStatus.OK,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="ssr_html",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"直采 Aibijia 首页 {len(offers)} 条实时卡网报价",
+            fetched_at=now,
+        )
+
+
+class TokenPriceAdapter(BaseSourceAdapter):
+    """TokenPrice（tokenprice.cc）：拉取 4,000+ API 中转站系列排行榜与 240 个模型最低 token 价 Markdown 数据。"""
+
+    meta = SourceMeta(
+        source_id="tokenprice",
+        display_name="TokenPrice 中转比价 (tokenprice.cc)",
+        section=_SEC5,
+        section_name=_SEC5_NAME,
+        homepage="https://tokenprice.cc",
+        monetization_mode="radar_reference",
+        compliance_zone="isolated_grey",
+        notes="OpenPrice 姊妹站：收录 4,106+ 家在线 API 中转站实际倍率、可用率、Claude Code/Codex 专项价与 240 个热门模型每百万 token 最低价。",
+    )
+
+    _SERIES = ("claude", "gpt", "gemini", "grok", "deepseek", "glm", "kimi", "qwen", "claude-code", "codex", "new")
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        urls = [f"https://tokenprice.cc/md/relay/{s}.md" for s in self._SERIES] + [
+            "https://tokenprice.cc/md/llm-gateway/models.md"
+        ]
+
+        def _fetch_one(u: str) -> tuple[str, bool, bool, int, str]:
+            c = SupplyHttpClient(timeout=15.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
+            active_client = c if c is not None else client
+            try:
+                r = active_client.get(u, auto_proxy_fallback=True)
+                return (u, r.ok, bool(r.used_proxy), int(r.status_code or 0), r.text if r.ok else "")
+            finally:
+                if c is not None:
+                    c.close()
+
+        fetched: list[tuple[str, bool, bool, int, str]] = []
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            fetched = list(pool.map(_fetch_one, urls))
+
+        ok_pages = [x for x in fetched if x[1]]
+        if not ok_pages:
+            first = fetched[0]
+            return self.make_result(
+                status=FetchStatus.UNREACHABLE,
+                method="markdown_feed",
+                used_proxy=first[2],
+                http_status=first[3] or None,
+                blocker_type="unreachable",
+                blocker_detail="TokenPrice 全部 Markdown 榜单请求失败",
+            )
+
+        used_proxy = any(x[2] for x in ok_pages)
+        offers_by_id: dict[str, SupplyOffer] = {}
+
+        for u, ok, _, _, text in ok_pages:
+            if not ok or not text:
+                continue
+            tables = _parse_all_markdown_tables(text)
+            if u.endswith("/models.md"):
+                for tbl in tables:
+                    for row in tbl:
+                        m_name = row.get("模型") or ""
+                        m_id = row.get("模型 ID") or ""
+                        if not m_id:
+                            continue
+                        pv, pmax, ccy, pt = parse_price_and_currency(row.get("最低输入") or "", default_currency="CNY")
+                        out_p = row.get("同一报价的输出") or "-"
+                        sites_n = row.get("有效报价站点") or "-"
+                        ratio_off = row.get("约官方价") or "-"
+                        ext_id = f"model:{m_id}"
+                        offers_by_id.setdefault(
+                            ext_id,
+                            self.make_offer(
+                                external_id=ext_id,
+                                title=f"{m_name or m_id} ({m_id}) 中转最低输入/1M",
+                                fetched_at=now,
+                                summary=f"有效站点 {sites_n} 家 | 最低输入 {pt or '-'} | 同报输出 {out_p} | 约官方 {ratio_off}",
+                                raw_category="API中转模型最低价",
+                                category="ai_api",
+                                price=pv,
+                                price_max=pmax,
+                                price_text=pt,
+                                currency=ccy,
+                                in_stock=True,
+                                delivery_mode="api_relay",
+                                url=row.get("各站价格") or "https://tokenprice.cc/llm-gateway/models",
+                                specs={"model_id": m_id, "sites": sites_n, "output_price": out_p, "vs_official": ratio_off},
+                            ),
+                        )
+                continue
+
+            series = u.rsplit("/", 1)[-1].removesuffix(".md")
+            for tbl in tables:
+                for row in tbl:
+                    site_name = row.get("站点") or ""
+                    raw_host = row.get("网址") or ""
+                    if not site_name or not raw_host:
+                        continue
+                    domain = _extract_domain(raw_host if "://" in raw_host else f"https://{raw_host}")
+                    if not domain or not _DOMAIN_HOST_RE.match(domain):
+                        continue
+
+                    ratio_str = row.get("实际倍率") or row.get("最低倍率") or ""
+                    ratio_val = _extract_ratio_value(ratio_str)
+                    pv: Optional[float] = ratio_val
+                    pt = ratio_str
+                    ccy = "CNY" if ratio_val is not None else ""
+                    cycle = "topup_ratio" if ratio_val is not None else ""
+
+                    if pv is None:
+                        # claude-code / codex 专项榜以人民币/百万token标价
+                        for col_k, col_v in row.items():
+                            if "输入" in col_k and col_v and col_v != "—":
+                                p_parsed, _, c_parsed, pt_parsed = parse_price_and_currency(col_v, default_currency="CNY")
+                                if p_parsed is not None:
+                                    pv, ccy, pt, cycle = p_parsed, c_parsed, pt_parsed, "per_1m_input"
+                                    break
+                    if pv is None:
+                        continue
+
+                    uptime = row.get("可用性") or ""
+                    model_cnt = row.get("模型数") or ""
+                    days = row.get("收录天数") or ""
+                    detail_url = row.get("详情") or f"https://tokenprice.cc/llm-gateway/{domain.replace('.', '-')}"
+                    ext_id = f"relay:{series}:{domain}"
+                    offers_by_id.setdefault(
+                        ext_id,
+                        self.make_offer(
+                            external_id=ext_id,
+                            title=f"[{series}] {site_name} ({domain})",
+                            fetched_at=now,
+                            summary=f"系列: {series} | 倍率/单价: {pt or '-'} | 可用性: {uptime or '-'} | 模型数: {model_cnt or '-'}",
+                            raw_category=f"API中转-{series}",
+                            category="ai_api",
+                            price=pv,
+                            price_text=pt,
+                            currency=ccy,
+                            billing_cycle=cycle,
+                            in_stock=True,
+                            delivery_mode="api_relay",
+                            url=f"https://{domain}",
+                            shop_name=site_name,
+                            tags=["api_relay", series, domain],
+                            specs={
+                                "domain": domain,
+                                "series": series,
+                                "ratio": ratio_str,
+                                "uptime": uptime,
+                                "model_count": model_cnt,
+                                "listed_days": days,
+                                "tokenprice_detail": detail_url,
+                            },
+                        ),
+                    )
+
+        offers = list(offers_by_id.values())
+        return self.make_result(
+            status=FetchStatus.OK if len(ok_pages) == len(urls) else FetchStatus.PARTIAL,
+            offers=offers,
+            is_complete_snapshot=(len(ok_pages) == len(urls)),
+            method="markdown_feed",
+            used_proxy=used_proxy,
+            http_status=ok_pages[0][3],
+            data_quality_notes=f"读取 {len(ok_pages)}/{len(urls)} 个 TokenPrice Markdown 榜单，入库 {len(offers)} 条中转/模型报价",
+            fetched_at=now,
+        )
+
+
+class GpuPriceAdapter(BaseSourceAdapter):
+    """GPU价网（gpuprice.cn）：结合 /prices.json 与全量显卡详情页提取 220+ 国内/海外算力平台实时报价。"""
+
+    meta = SourceMeta(
+        source_id="gpuprice",
+        display_name="GPU价网 (gpuprice.cn)",
+        section=_SEC5,
+        section_name=_SEC5_NAME,
+        homepage="https://gpuprice.cn",
+        monetization_mode="radar_reference",
+        compliance_zone="compliant",
+        notes="覆盖 222+ 家海内外算力平台（国内35/海外187）、105 种显卡型号、1600+ 条统一人民币单卡小时价（每6小时更新）。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        idx_resp = client.get("https://gpuprice.cn/prices.json", auto_proxy_fallback=True)
+        if not idx_resp.ok:
+            return self.result_from_http_failure(idx_resp, method="json_and_ssr")
+
+        try:
+            idx_data = json.loads(idx_resp.text)
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_and_ssr",
+                used_proxy=idx_resp.used_proxy,
+                http_status=idx_resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"prices.json 解析失败: {exc}",
+            )
+
+        gpus = idx_data.get("gpus") or []
+        if not isinstance(gpus, list) or not gpus:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_and_ssr",
+                used_proxy=idx_resp.used_proxy,
+                http_status=idx_resp.status_code,
+                blocker_type="empty_gpu_list",
+                blocker_detail="prices.json 中 gpus 列表为空",
+            )
+
+        def _fetch_gpu_page(g: dict[str, Any]) -> tuple[bool, list[SupplyOffer]]:
+            g_name = clean_text(g.get("name") or "")
+            vram = g.get("vramGb")
+            g_url = clean_text(g.get("url") or "")
+            if not g_name or not g_url:
+                return (False, [])
+            c = SupplyHttpClient(timeout=15.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
+            active_client = c if c is not None else client
+            out: list[SupplyOffer] = []
+            try:
+                r = active_client.get(g_url, use_proxy=idx_resp.used_proxy)
+                if r.ok:
+                    blocks = re.findall(r'<details\b[^>]*class="offer"[^>]*>.*?</details>', r.text, re.S)
+                    for blk in blocks:
+                        soup = parse_html_soup(blk)
+                        cell = soup.select_one(".cell-text")
+                        cost_el = soup.select_one(".cost")
+                        if cost_el is None:
+                            summary_el = soup.select_one("summary")
+                            if summary_el is not None:
+                                for sp in summary_el.find_all("span", recursive=False):
+                                    classes = set(sp.get("class") or [])
+                                    if classes & {"name", "month-col", "stock-col"}:
+                                        continue
+                                    if sp.get_text(" ", strip=True):
+                                        cost_el = sp
+                                        break
+                        if cell is None or cost_el is None:
+                            continue
+                        note_el = cell.select_one(".note")
+                        note_txt = clean_text(note_el.get_text(" ", strip=True)) if note_el else ""
+                        if note_el is not None:
+                            note_el.decompose()
+                        provider = clean_text(cell.get_text(" ", strip=True))
+                        if not provider:
+                            continue
+                        pv, pmax, ccy, pt = parse_price_and_currency(cost_el.get_text(" ", strip=True), default_currency="CNY")
+                        if pv is None:
+                            continue
+                        month_el = soup.select_one(".month-col")
+                        month_txt = clean_text(month_el.get_text(" ", strip=True)) if month_el else ""
+                        stock_el = soup.select_one(".stock-col")
+                        stock_txt = clean_text(stock_el.get_text(" ", strip=True)) if stock_el else ""
+                        in_stock = False if any(k in stock_txt for k in ("售罄", "无货", "缺货")) else (True if "有货" in stock_txt else None)
+                        btn = soup.select_one("a.btn")
+                        buy_url = clean_text(btn.get("href") or "") if btn else g_url
+                        shop_domain = _extract_domain(buy_url)
+                        if shop_domain == "gpuprice.cn":
+                            shop_domain = ""
+
+                        out.append(
+                            self.make_offer(
+                                external_id=stable_id(g_name, provider, buy_url, pv, note_txt),
+                                title=f"{provider} - {g_name}" + (f" ({note_txt})" if note_txt else ""),
+                                fetched_at=now,
+                                summary=f"显卡: {g_name} ({vram or '-'}GB) | 包月参考: {month_txt or '-'} | {note_txt or '按量'}",
+                                raw_category="GPU算力租赁",
+                                category="gpu_compute",
+                                price=pv,
+                                price_max=pmax,
+                                price_text=pt,
+                                currency=ccy,
+                                billing_cycle="hourly",
+                                in_stock=in_stock,
+                                url=buy_url,
+                                shop_name=provider,
+                                tags=[g_name, "gpu_cloud"] + ([shop_domain] if shop_domain else []),
+                                specs={
+                                    "gpu_model": g_name,
+                                    "vram_gb": vram,
+                                    "monthly_ref": month_txt,
+                                    "note": note_txt,
+                                    "shop_domain": shop_domain,
+                                },
+                            )
+                        )
+                    if out:
+                        return (True, out)
+
+                # 回退使用 prices.json 的国内/海外最低参考价，避免整卡丢失
+                for scope_key, scope_label in (("cn", "国内最低"), ("global", "海外最低")):
+                    sc = g.get(scope_key)
+                    if isinstance(sc, dict) and sc.get("lowest") is not None:
+                        low_p = float(sc["lowest"])
+                        low_plat = clean_text(sc.get("lowestPlatform") or "")
+                        out.append(
+                            self.make_offer(
+                                external_id=stable_id("summary", g_name, scope_key, low_plat),
+                                title=f"{g_name} ({scope_label}: {low_plat or '多平台'})",
+                                fetched_at=now,
+                                summary=f"{scope_label} | 平台数: {sc.get('platforms') or '-'} | 中位价: ¥{sc.get('median') or '-'}",
+                                raw_category="GPU算力租赁",
+                                category="gpu_compute",
+                                price=low_p,
+                                price_text=f"¥{low_p:g}",
+                                currency="CNY",
+                                billing_cycle="hourly",
+                                in_stock=True,
+                                url=g_url,
+                                shop_name=low_plat,
+                                specs={"gpu_model": g_name, "vram_gb": vram, "scope": scope_key},
+                            )
+                        )
+                return (r.ok, out)
+            finally:
+                if c is not None:
+                    c.close()
+
+        seen_offers: dict[str, SupplyOffer] = {}
+        ok_gpus = 0
+        target_gpus = gpus[:120]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for ok, batch in pool.map(_fetch_gpu_page, target_gpus):
+                if ok:
+                    ok_gpus += 1
+                for off in batch:
+                    seen_offers.setdefault(off.external_id, off)
+
+        offers = list(seen_offers.values())
+        return self.make_result(
+            status=FetchStatus.OK if ok_gpus == len(target_gpus) else FetchStatus.PARTIAL,
+            offers=offers,
+            is_complete_snapshot=(ok_gpus == len(target_gpus)),
+            method="json_and_ssr",
+            used_proxy=idx_resp.used_proxy,
+            http_status=idx_resp.status_code,
+            data_quality_notes=f"读取 {ok_gpus}/{len(target_gpus)} 个 GPU 型号页，入库 {len(offers)} 条平台小时报价",
+            fetched_at=now,
+        )
+
+
+class EsimsIoAdapter(BaseSourceAdapter):
+    """eSIMs.io（esims.io）：解析热门目的地/大洲 Next.js SSR `__NEXT_DATA__`，聚合 46+ eSIM 供应商最低报价。"""
+
+    meta = SourceMeta(
+        source_id="esims_io",
+        display_name="eSIMs.io 全球 eSIM 比价 (esims.io)",
+        section=_SEC6,
+        section_name=_SEC6_NAME,
+        homepage="https://esims.io",
+        monetization_mode="radar_reference",
+        compliance_zone="compliant",
+        notes="聚合 Airalo/Holafly/Nomad/Yesim/Saily/MobiMatter 等 46+ 家主流旅游 eSIM 供应商各目的地最低实价。",
+    )
+
+    _TARGETS: tuple[tuple[str, str], ...] = (
+        ("countries", "japan"),
+        ("countries", "south-korea"),
+        ("countries", "united-states"),
+        ("countries", "hong-kong"),
+        ("countries", "taiwan"),
+        ("countries", "singapore"),
+        ("countries", "thailand"),
+        ("countries", "united-kingdom"),
+        ("countries", "france"),
+        ("countries", "germany"),
+        ("countries", "italy"),
+        ("countries", "spain"),
+        ("countries", "canada"),
+        ("countries", "australia"),
+        ("countries", "vietnam"),
+        ("countries", "malaysia"),
+        ("countries", "indonesia"),
+        ("countries", "turkey"),
+        ("countries", "united-arab-emirates"),
+        ("countries", "switzerland"),
+        ("countries", "macau"),
+        ("countries", "china"),
+        ("countries", "netherlands"),
+        ("countries", "new-zealand"),
+        ("countries", "philippines"),
+        ("regions", "asia"),
+        ("regions", "europe"),
+        ("regions", "global"),
+        ("regions", "north-america"),
+        ("regions", "middle-east"),
+        ("regions", "oceania"),
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+
+        def _fetch_dest(target: tuple[str, str]) -> tuple[bool, bool, int, list[SupplyOffer]]:
+            kind, slug = target
+            dest_url = f"https://esims.io/en/{kind}/{slug}"
+            c = SupplyHttpClient(timeout=15.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
+            active_client = c if c is not None else client
+            out: list[SupplyOffer] = []
+            try:
+                r = active_client.get(dest_url, auto_proxy_fallback=True)
+                if not r.ok:
+                    return (False, bool(r.used_proxy), int(r.status_code or 0), out)
+                m = re.search(r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.S)
+                if not m:
+                    return (False, bool(r.used_proxy), int(r.status_code or 0), out)
+                nd = json.loads(m.group(1))
+                prods = (
+                    ((nd.get("props") or {}).get("pageProps") or {})
+                    .get("initialFilteredProducts")
+                    or {}
+                ).get("products") or []
+                for p in prods:
+                    if not isinstance(p, dict):
+                        continue
+                    ext_id = clean_text(p.get("externalId") or "")
+                    disp = clean_text(p.get("displayName") or "")
+                    p_info = p.get("providerName") or {}
+                    provider = clean_text(p_info.get("displayName") or "")
+                    provider_slug = clean_text(p_info.get("slug") or "")
+                    price_obj = p.get("price") or {}
+                    pv_raw = price_obj.get("value")
+                    if not ext_id or not disp or pv_raw is None:
+                        continue
+                    try:
+                        pv = float(pv_raw)
+                    except (TypeError, ValueError):
+                        continue
+                    ccy = clean_text(((price_obj.get("currency") or {}).get("code")) or "USD")
+                    dur = p.get("duration")
+                    cap_mb = p.get("capacity")
+                    cov = [str(x) for x in (p.get("coverages") or [])[:15]]
+                    out.append(
+                        self.make_offer(
+                            external_id=ext_id,
+                            title=f"[{slug}] {provider} - {disp}" if provider else f"[{slug}] {disp}",
+                            fetched_at=now,
+                            summary=f"目的地: {slug} | 供应商: {provider or '-'} | 容量: {cap_mb or '-'}MB | 天数: {dur or '-'}天",
+                            raw_category=f"eSIM-{slug}",
+                            category="esim_travel",
+                            price=pv,
+                            price_text=f"{ccy} {pv:g}",
+                            currency=ccy,
+                            billing_cycle=f"{dur}d" if dur else "",
+                            in_stock=True,
+                            url=dest_url,
+                            shop_name=provider,
+                            tags=["esim", slug] + ([provider_slug] if provider_slug else []),
+                            specs={
+                                "provider_slug": provider_slug,
+                                "destination": slug,
+                                "destination_kind": kind,
+                                "capacity_mb": cap_mb,
+                                "duration_days": dur,
+                                "coverages": cov,
+                            },
+                        )
+                    )
+                return (True, bool(r.used_proxy), int(r.status_code or 0), out)
+            except Exception:
+                return (False, False, 0, out)
+            finally:
+                if c is not None:
+                    c.close()
+
+        seen_offers: dict[str, SupplyOffer] = {}
+        ok_dests = 0
+        used_proxy = False
+        first_http = 200
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for ok, up, st_code, batch in pool.map(_fetch_dest, self._TARGETS):
+                if up:
+                    used_proxy = True
+                if ok:
+                    ok_dests += 1
+                    first_http = st_code or first_http
+                for off in batch:
+                    seen_offers.setdefault(off.external_id, off)
+
+        offers = list(seen_offers.values())
+        if not offers:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="next_data_ssr",
+                used_proxy=used_proxy,
+                http_status=first_http,
+                blocker_type="empty_esims_io",
+                blocker_detail="未从 eSIMs.io 页面解析到 __NEXT_DATA__ eSIM 报价",
+            )
+
+        return self.make_result(
+            status=FetchStatus.OK if ok_dests == len(self._TARGETS) else FetchStatus.PARTIAL,
+            offers=offers,
+            is_complete_snapshot=False,  # 采样抓取 31 个核心国家/大洲首页 Top20 最优套餐
+            method="next_data_ssr",
+            used_proxy=used_proxy,
+            http_status=first_http,
+            data_quality_notes=f"抓取 {ok_dests}/{len(self._TARGETS)} 个国家/大洲页，聚合 {len(offers)} 条跨供应商 eSIM 报价",
+            fetched_at=now,
+        )
+
+
+def register_extra_aggregators(registry: AdapterRegistry) -> None:
+    """注册扩展聚合比价适配器。"""
+    registry.register(CardNavAdapter())
+    registry.register(QuanQuSouAdapter())
+    registry.register(AiBiJiaAdapter())
+    registry.register(TokenPriceAdapter())
+    registry.register(GpuPriceAdapter())
+    registry.register(EsimsIoAdapter())

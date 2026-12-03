@@ -14,6 +14,7 @@ def build_default_registry() -> AdapterRegistry:
     from supply.adapters.sec5_ai_compute_stream import register_section5
     from supply.adapters.sec6_cloud_proxy_sms import register_section6
     from supply.adapters.sec7_gaming_gift_apis import register_section7
+    from supply.adapters.aggregators_extra import register_extra_aggregators
 
     registry = AdapterRegistry()
     register_section1(registry)
@@ -23,4 +24,5 @@ def build_default_registry() -> AdapterRegistry:
     register_section5(registry)
     register_section6(registry)
     register_section7(registry)
+    register_extra_aggregators(registry)
     return registry

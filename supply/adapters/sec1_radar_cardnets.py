@@ -6,7 +6,7 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from supply.base import (
     BaseSourceAdapter,
@@ -57,7 +57,7 @@ def _parse_markdown_table_rows(md_text: str) -> list[dict[str, str]]:
 
 
 class OpenPriceAdapter(BaseSourceAdapter):
-    """OpenPrice（openprice.club）：抓取 /md/index.md 与所有 /md/subscriptions/*.md 细分交付口径最低价。"""
+    """OpenPrice（openprice.club）：抓取全品类 SSR 店铺报价明细表（回退 /md/*.md 聚合口径）。"""
 
     meta = SourceMeta(
         source_id="openprice",
@@ -72,45 +72,54 @@ class OpenPriceAdapter(BaseSourceAdapter):
 
     def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
         now = utc_now_iso()
-        idx_url = "https://openprice.club/md/index.md"
-        idx_resp = client.get(idx_url, auto_proxy_fallback=True)
-        if not idx_resp.ok:
-            return self.result_from_http_failure(idx_resp, method="markdown_feed")
+        smap_resp = client.get("https://openprice.club/sitemap-subscriptions.xml", auto_proxy_fallback=True)
+        idx_resp = client.get("https://openprice.club/md/index.md", auto_proxy_fallback=True)
+        if not smap_resp.ok and not idx_resp.ok:
+            return self.result_from_http_failure(idx_resp, method="ssr_and_markdown")
 
-        rows = _parse_markdown_table_rows(idx_resp.text)
-        if not rows:
-            return self.make_result(
-                status=FetchStatus.NO_PUBLIC_CATALOG,
-                method="markdown_feed",
-                used_proxy=idx_resp.used_proxy,
-                http_status=idx_resp.status_code,
-                blocker_type="empty_markdown_table",
-                blocker_detail="/md/index.md 未解析到报价表格行",
-            )
+        base_resp = smap_resp if smap_resp.ok else idx_resp
+        used_proxy = bool(base_resp.used_proxy)
 
-        offers: list[SupplyOffer] = []
-        sub_urls: list[tuple[str, str]] = []
+        # 1. 从 sitemap-subscriptions.xml 抽取所有基础品类 slug
+        slug_names: dict[str, str] = {}
+        ordered_slugs: list[str] = []
+        if smap_resp.ok and "<loc>" in smap_resp.text:
+            for m in re.finditer(r"<loc>\s*https?://openprice\.club/subscriptions/([^/<\s]+)\s*</loc>", smap_resp.text):
+                slug = clean_text(m.group(1))
+                if slug and slug not in slug_names:
+                    slug_names[slug] = slug.replace("-", " ").title()
+                    ordered_slugs.append(slug)
 
-        for row in rows:
-            name = clean_text(row.get("商品") or "")
-            if not name:
-                continue
-            price_raw = clean_text(row.get("最低价") or "")
-            p_val, p_max, cur, p_text = parse_price_and_currency(price_raw, default_currency="CNY")
-            stock_str = clean_text(row.get("是否有货") or "")
-            in_stock = True if "有货" in stock_str else (False if "缺货" in stock_str or "无货" in stock_str else None)
-            shop_name = clean_text(row.get("最低价店铺") or "")
-            in_stock_ratio = clean_text(row.get("有货报价") or "")
-            shop_count = clean_text(row.get("在卖店铺") or "")
-            page_cell = row.get("比价页") or ""
-            m_url = _URL_IN_TEXT_RE.search(page_cell)
-            md_url = m_url.group(0) if m_url else ""
-            web_url = md_url.replace("/md/", "/").removesuffix(".md") if md_url else "https://openprice.club"
-            if md_url:
-                sub_urls.append((name, md_url))
+        # 2. 解析 /md/index.md 补充品类展示名与无 SSR 兜底索引行
+        index_rows: list[dict[str, str]] = []
+        index_offers_by_slug: dict[str, SupplyOffer] = {}
+        index_offers_no_slug: list[SupplyOffer] = []
+        if idx_resp.ok:
+            index_rows = _parse_markdown_table_rows(idx_resp.text)
+            for row in index_rows:
+                name = clean_text(row.get("商品") or "")
+                if not name:
+                    continue
+                price_raw = clean_text(row.get("最低价") or "")
+                p_val, p_max, cur, p_text = parse_price_and_currency(price_raw, default_currency="CNY")
+                stock_str = clean_text(row.get("是否有货") or "")
+                in_stock = True if "有货" in stock_str else (False if "缺货" in stock_str or "无货" in stock_str else None)
+                shop_name = clean_text(row.get("最低价店铺") or "")
+                in_stock_ratio = clean_text(row.get("有货报价") or "")
+                shop_count = clean_text(row.get("在卖店铺") or "")
+                page_cell = row.get("比价页") or ""
+                m_url = _URL_IN_TEXT_RE.search(page_cell)
+                md_url = m_url.group(0) if m_url else ""
+                web_url = md_url.replace("/md/", "/").removesuffix(".md") if md_url else "https://openprice.club"
+                slug = ""
+                if "/subscriptions/" in md_url:
+                    slug = md_url.rsplit("/subscriptions/", 1)[-1].removesuffix(".md").split("/")[0].strip()
+                    if slug:
+                        if slug not in slug_names:
+                            ordered_slugs.append(slug)
+                        slug_names[slug] = name
 
-            offers.append(
-                self.make_offer(
+                idx_offer = self.make_offer(
                     external_id=stable_id("index", name),
                     title=name,
                     fetched_at=now,
@@ -128,17 +137,23 @@ class OpenPriceAdapter(BaseSourceAdapter):
                         "in_stock_quotes": in_stock_ratio,
                         "selling_shops": shop_count,
                         "md_source": md_url,
+                        "slug": slug,
                     },
                 )
-            )
+                if slug:
+                    index_offers_by_slug[slug] = idx_offer
+                else:
+                    index_offers_no_slug.append(idx_offer)
 
-        # 并发拉取各品种 /md/subscriptions/*.md 细分页，获取按交付方式（成品号/代充/卡密/拼车/长质保）拆分的报价行
-        seen_sub = set()
-        unique_subs = []
-        for pname, u in sub_urls:
-            if u not in seen_sub:
-                seen_sub.add(u)
-                unique_subs.append((pname, u))
+        if not ordered_slugs and not index_rows:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="ssr_and_markdown",
+                used_proxy=used_proxy,
+                http_status=base_resp.status_code,
+                blocker_type="empty_openprice_catalog",
+                blocker_detail="sitemap-subscriptions.xml 与 /md/index.md 均未解析到品类",
+            )
 
         def _extract_op_markdown_overview(md_text: str) -> str:
             """截取 OpenPrice 订阅说明正文（保留价格速览、口径说明与常见问题，去掉超长全表噪音）。"""
@@ -146,7 +161,6 @@ class OpenPriceAdapter(BaseSourceAdapter):
             kept: list[str] = []
             for ln in lines:
                 stripped = ln.strip()
-                # 到达全量店铺明细表段落时停止，避免整张百行比价大表淹没核心说明
                 if stripped.startswith("## ") and any(k in stripped for k in ("全部报价", "有货报价列表", "店铺列表", "全部店铺")):
                     break
                 kept.append(ln)
@@ -155,23 +169,139 @@ class OpenPriceAdapter(BaseSourceAdapter):
                 text = text[:4998].rstrip() + "\n…"
             return text
 
-        def _fetch_sub(item: tuple[str, str]) -> tuple[str, str, list[SupplyOffer]]:
-            pname, sub_url = item
-            sub_offers: list[SupplyOffer] = []
-            overview_md = ""
-            c = SupplyHttpClient(timeout=12.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
+        def _parse_ssr_offers(slug: str, pname: str, html_text: str) -> list[SupplyOffer]:
+            tr_chunks = re.findall(r"<tr\b[^>]*>.*?</tr>", html_text or "", re.S)
+            if not tr_chunks:
+                return []
+            page_url = f"https://openprice.club/subscriptions/{slug}"
+            cur_shop: dict[str, Any] = {"name": "", "platform": "", "profile_url": "", "chips": []}
+            parsed: list[SupplyOffer] = []
+            seen_ids: set[str] = set()
+
+            for chunk in tr_chunks:
+                tr = parse_html_soup(chunk).find("tr")
+                if tr is None or not tr.find("td"):
+                    continue
+                is_sub = "cx-sub" in (tr.get("class") or [])
+                if not is_sub:
+                    shop_a = tr.select_one(".cx-shop-name")
+                    plat_el = tr.select_one(".cx-platform")
+                    chips = [clean_text(s.get_text(" ", strip=True)) for s in tr.select(".cx-chips span") if clean_text(s.get_text(" ", strip=True))]
+                    s_href = str(shop_a.get("href") or "") if shop_a else ""
+                    cur_shop = {
+                        "name": clean_text(shop_a.get_text(" ", strip=True)) if shop_a else "",
+                        "platform": clean_text(plat_el.get_text(" ", strip=True)) if plat_el else "",
+                        "profile_url": urljoin("https://openprice.club", s_href) if s_href else "",
+                        "chips": chips,
+                    }
+
+                name_el = tr.select_one(".cx-name")
+                price_el = tr.select_one(".cx-price")
+                if name_el is None or price_el is None:
+                    continue
+
+                delivery_label = ""
+                warranty = ""
+                for em in name_el.select("em.cx-term"):
+                    badge = clean_text(em.get_text(" ", strip=True))
+                    if badge in ("成品号", "代充", "卡密", "车位", "拼车", "车位 / 拼车", "邀请码"):
+                        delivery_label = badge
+                    elif any(w in badge for w in ("质保", "首登", "天", "保")):
+                        warranty = badge
+                    em.decompose()
+
+                raw_title = clean_text(name_el.get_text(" ", strip=True))
+                if not raw_title:
+                    continue
+
+                for sm in price_el.select("small"):
+                    sm.decompose()
+                price_raw = clean_text(price_el.get_text(" ", strip=True))
+                pv, pmax, ccy, pt = parse_price_and_currency(price_raw, default_currency="CNY")
+                if pv is None:
+                    continue
+
+                status_el = tr.select_one(".cx-status")
+                status_txt = clean_text(status_el.get_text(" ", strip=True)) if status_el else ""
+                in_stock = True if "有货" in status_txt else (False if "缺货" in status_txt or "无货" in status_txt else None)
+                stock_el = tr.select_one(".cx-stock")
+                stock_cnt = None
+                if stock_el is not None:
+                    m_stk = re.search(r"(\d+)", stock_el.get_text(" ", strip=True))
+                    if m_stk:
+                        stock_cnt = int(m_stk.group(1))
+
+                time_el = tr.select_one("time[datetime]")
+                updated_at = str(time_el.get("datetime") or "").strip() if time_el else ""
+
+                buy_a = tr.select_one("a.cx-buy")
+                buy_url = clean_text(buy_a.get("href") or "") if buy_a else ""
+                if not buy_url:
+                    buy_url = page_url
+                shop_domain = urlparse(buy_url).netloc.lower().removeprefix("www.")
+                if shop_domain == "openprice.club":
+                    shop_domain = ""
+
+                ext_id = f"ssr:{slug}:{stable_id(buy_url, cur_shop['name'], raw_title)}"
+                if ext_id in seen_ids:
+                    continue
+                seen_ids.add(ext_id)
+
+                norm_dm = normalize_delivery_mode(delivery_label, default="") if delivery_label else ""
+                parsed.append(
+                    self.make_offer(
+                        external_id=ext_id,
+                        title=raw_title,
+                        fetched_at=now,
+                        summary=f"品类: {pname} | 店铺: {cur_shop['name'] or '-'} | 方式: {delivery_label or '-'} | 质保: {warranty or '-'}",
+                        raw_category=pname,
+                        category=_infer_ai_or_digital_cat(f"{pname} {raw_title}"),
+                        price=pv,
+                        price_max=pmax,
+                        price_text=pt,
+                        currency=ccy,
+                        in_stock=in_stock,
+                        stock_count=stock_cnt,
+                        delivery_mode=norm_dm,
+                        warranty=warranty,
+                        url=buy_url,
+                        shop_name=cur_shop["name"],
+                        tags=[slug] + ([delivery_label] if delivery_label else []),
+                        specs={
+                            "slug": slug,
+                            "platform": cur_shop["platform"],
+                            "shop_profile": cur_shop["profile_url"],
+                            "shop_domain": shop_domain,
+                            "chips": cur_shop["chips"],
+                            "delivery_label": delivery_label,
+                            "is_standard": tr.get("data-standard") == "1",
+                        },
+                        source_updated_at=updated_at,
+                    )
+                )
+            return parsed
+
+        def _fetch_slug(slug: str) -> tuple[str, bool, list[SupplyOffer]]:
+            pname = slug_names.get(slug) or slug.replace("-", " ").title()
+            c = SupplyHttpClient(timeout=15.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
             active_client = c if c is not None else client
             try:
-                r = active_client.get(sub_url, use_proxy=idx_resp.used_proxy)
-                if not r.ok:
-                    return (pname, "", sub_offers)
-                overview_md = _extract_op_markdown_overview(r.text)
-                # 从二级 Markdown 速览段抽取按交付方式的拆分报价（如：成品号最低 ¥11.80（554 家有货））
-                # 仅保留每页首次出现的速览匹配，避免后续 FAQ 段落重复命中并覆盖首条
+                ssr_resp = active_client.get(f"https://openprice.club/subscriptions/{slug}", use_proxy=used_proxy)
+                if ssr_resp.ok and "<tr" in ssr_resp.text:
+                    ssr_offers = _parse_ssr_offers(slug, pname, ssr_resp.text)
+                    if ssr_offers:
+                        return (slug, True, ssr_offers)
+
+                # 回退抓取 /md/subscriptions/<slug>.md 交付口径速览
+                md_resp = active_client.get(f"https://openprice.club/md/subscriptions/{slug}.md", use_proxy=used_proxy)
+                if not md_resp.ok:
+                    return (slug, False, [])
+                overview_md = _extract_op_markdown_overview(md_resp.text)
+                sub_offers: list[SupplyOffer] = []
                 seen_sub_ids: set[str] = set()
                 for m in re.finditer(
                     r"(成品号|代充|卡密|车位\s*/\s*拼车|拼车|写明质保[^最低]*)\s*最低\s*([¥￥]\s*[0-9]+(?:\.[0-9]+)?)",
-                    r.text,
+                    md_resp.text,
                 ):
                     mode_label = clean_text(m.group(1))
                     ext_id = stable_id("submode", pname, mode_label)
@@ -180,7 +310,6 @@ class OpenPriceAdapter(BaseSourceAdapter):
                     seen_sub_ids.add(ext_id)
                     pv, _, ccy, pt = parse_price_and_currency(m.group(2), default_currency="CNY")
                     is_warranty_bucket = "质保" in mode_label
-                    # “写明质保XX天”是质保口径汇总而非具体履约方式，不能硬标成 manual
                     norm_dm = "" if is_warranty_bucket else normalize_delivery_mode(mode_label, default="")
                     sub_offers.append(
                         self.make_offer(
@@ -196,38 +325,82 @@ class OpenPriceAdapter(BaseSourceAdapter):
                             in_stock=True,
                             delivery_mode=norm_dm,
                             warranty=mode_label if is_warranty_bucket else "",
-                            url=sub_url.replace("/md/", "/").removesuffix(".md"),
+                            url=f"https://openprice.club/subscriptions/{slug}",
                             detail_markdown=overview_md,
-                            specs={"delivery_label": mode_label},
+                            specs={"delivery_label": mode_label, "slug": slug},
                         )
                     )
+                if slug in index_offers_by_slug and overview_md:
+                    index_offers_by_slug[slug] = index_offers_by_slug[slug].model_copy(
+                        update={"detail_markdown": overview_md}
+                    )
+                return (slug, False, sub_offers)
             finally:
                 if c is not None:
                     c.close()
-            return (pname, overview_md, sub_offers)
 
-        overview_by_pname: dict[str, str] = {}
-        target_subs = unique_subs[:200]  # 安全上限：覆盖全量索引子页，防止截断丢失详情
+        target_slugs = ordered_slugs[:200]
+        offers_by_id: dict[str, SupplyOffer] = {}
+        ssr_slugs_ok: set[str] = set()
         with ThreadPoolExecutor(max_workers=6) as pool:
-            for pname, ov_md, sub_list in pool.map(_fetch_sub, target_subs):
-                if ov_md:
-                    overview_by_pname[pname] = ov_md
-                offers.extend(sub_list)
+            for slug, got_ssr, sub_list in pool.map(_fetch_slug, target_slugs):
+                if got_ssr:
+                    ssr_slugs_ok.add(slug)
+                for off in sub_list:
+                    offers_by_id.setdefault(off.external_id, off)
 
-        # 将抓取到的 /md/subscriptions/*.md 完整速览与 FAQ 回填到主索引商品
-        if overview_by_pname:
-            for idx_i, off in enumerate(offers):
-                if not off.detail_markdown and off.title in overview_by_pname:
-                    offers[idx_i] = off.model_copy(update={"detail_markdown": overview_by_pname[off.title]})
+        # 未抓到 SSR 店铺明细的品类，补充 /md/index.md 汇总行以保证全覆盖及桩测试兼容
+        for slug, idx_off in index_offers_by_slug.items():
+            if slug not in ssr_slugs_ok:
+                offers_by_id.setdefault(idx_off.external_id, idx_off)
+        if not ssr_slugs_ok:
+            for idx_off in index_offers_no_slug:
+                offers_by_id.setdefault(idx_off.external_id, idx_off)
 
+        # 补充拉取 /md/official.md 全球地区官方最低价对照（仅在 SSR 主流程成功或官方页可用时）
+        if ssr_slugs_ok:
+            off_resp = client.get("https://openprice.club/md/official.md", use_proxy=used_proxy)
+            if off_resp.ok:
+                for row in _parse_markdown_table_rows(off_resp.text):
+                    prod_name = clean_text(row.get("产品") or row.get("商品") or row.get("订阅") or "")
+                    price_raw = clean_text(row.get("最低价") or row.get("最低月费") or row.get("价格") or "")
+                    region = clean_text(row.get("最便宜地区") or row.get("地区") or "")
+                    if not prod_name or not price_raw:
+                        continue
+                    pv, pmax, ccy, pt = parse_price_and_currency(price_raw, default_currency="CNY")
+                    if pv is None:
+                        continue
+                    ext_id = stable_id("official", prod_name, region)
+                    offers_by_id.setdefault(
+                        ext_id,
+                        self.make_offer(
+                            external_id=ext_id,
+                            title=f"{prod_name}（官方最低区：{region or '全球'}）",
+                            fetched_at=now,
+                            summary=f"OpenPrice 官方地区最低基准 | 地区: {region or '-'} | 折合 {pt}",
+                            raw_category="AI官方地区最低价",
+                            category=_infer_ai_or_digital_cat(prod_name),
+                            price=pv,
+                            price_max=pmax,
+                            price_text=pt,
+                            currency=ccy,
+                            in_stock=True,
+                            url="https://openprice.club/official",
+                            specs={"official_region": region},
+                        ),
+                    )
+
+        offers = list(offers_by_id.values())
         return self.make_result(
             status=FetchStatus.OK,
             offers=offers,
             is_complete_snapshot=True,
-            method="markdown_feed",
-            used_proxy=idx_resp.used_proxy,
-            http_status=idx_resp.status_code,
-            data_quality_notes=f"解析 /md/index.md（{len(rows)} 个主品种）+ {len(target_subs)} 个订阅详情页，共 {len(offers)} 条报价",
+            method="ssr_and_markdown" if ssr_slugs_ok else "markdown_feed",
+            used_proxy=used_proxy,
+            http_status=base_resp.status_code,
+            data_quality_notes=(
+                f"SSR 抓取 {len(ssr_slugs_ok)}/{len(target_slugs)} 个品类页 + 回退/官方对照，共 {len(offers)} 条报价"
+            ),
             fetched_at=now,
         )
 
@@ -495,11 +668,13 @@ class _PriceCheckRadarAdapter(BaseSourceAdapter):
         base_url: str,
         keywords: list[str],
         default_category: str,
+        limit: int = 30,
     ) -> None:
         self.meta = meta
         self.base_url = base_url.rstrip("/")
         self.keywords = keywords
         self.default_category = default_category
+        self.limit = max(1, int(limit))
 
     def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
         now = utc_now_iso()
@@ -533,7 +708,7 @@ class _PriceCheckRadarAdapter(BaseSourceAdapter):
                     "Referer": entry_url,
                     "Origin": self.base_url,
                 },
-                data={"keyword": kw, "offset": 0, "limit": 30},
+                data={"keyword": kw, "offset": 0, "limit": self.limit},
             )
             if not q_resp.ok:
                 failed_kws += 1
@@ -1364,8 +1539,13 @@ def register_section1(registry: AdapterRegistry) -> None:
                 notes="32 个 AI 代充/账号卡网实时比价 + 收录站点导航。",
             ),
             base_url="https://www.aiguangchang.cn",
-            keywords=["ChatGPT", "Claude", "Gemini", "Grok", "Cursor"],
+            keywords=[
+                "ChatGPT", "GPT", "Claude", "Gemini", "Grok",
+                "Cursor", "Midjourney", "Apple", "Gmail", "接码",
+                "Netflix", "Spotify", "API",
+            ],
             default_category="ai_subscription",
+            limit=200,
         )
     )
     registry.register(

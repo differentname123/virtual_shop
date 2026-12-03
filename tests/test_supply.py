@@ -1523,12 +1523,12 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
     assert parse_price_and_currency("$2,999.50")[0] == 2999.5
     assert isinstance(_BROWSER_SEMAPHORE, threading.Semaphore) and _BROWSER_SEMAPHORE._value == 2
 
-    # 2. settings.ENABLED_SOURCES has 221 unique valid source_ids (39 confirmed-useless/infra/free/KYB-only excluded)
+    # 2. settings.ENABLED_SOURCES has 227 unique valid source_ids (39 confirmed-useless/infra/free/KYB-only excluded)
     reg = build_default_registry()
     all_reg_ids = {a.meta.source_id for a in reg.all_adapters()}
-    assert len(reg.all_adapters()) == 260
-    assert len(app_settings.ENABLED_SOURCES) == 221
-    assert len(set(app_settings.ENABLED_SOURCES)) == 221
+    assert len(reg.all_adapters()) == 266
+    assert len(app_settings.ENABLED_SOURCES) == 227
+    assert len(set(app_settings.ENABLED_SOURCES)) == 227
     assert len(app_settings.EXCLUDED_SOURCES) == 39
     assert set(app_settings.ENABLED_SOURCES).isdisjoint(set(app_settings.EXCLUDED_SOURCES))
     assert (set(app_settings.ENABLED_SOURCES) | set(app_settings.EXCLUDED_SOURCES)) == all_reg_ids
@@ -1546,6 +1546,7 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
         "aiapiprice", "kelie_faka", "royalcdkeys", "plati_market",
         "fivesim", "kaquanjishi", "kaquanwang", "themeforest",
         "cheapshark", "gog", "steam_specials", "linode", "onepvf",
+        "cardnav", "quanqusou", "aibijia", "tokenprice", "gpuprice", "esims_io",
     ):
         assert kept_id in app_settings.ENABLED_SOURCES
 
@@ -1770,3 +1771,191 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
         {},
     )
     assert st_res.status == FetchStatus.OK and st_res.offers[0].price == 53.99 and st_res.offers[0].original_price == 59.99
+
+
+def test_new_and_upgraded_aggregators() -> None:
+    from supply.adapters.aggregators_extra import (
+        AiBiJiaAdapter,
+        CardNavAdapter,
+        EsimsIoAdapter,
+        GpuPriceAdapter,
+        QuanQuSouAdapter,
+        TokenPriceAdapter,
+    )
+
+    # 1. OpenPrice SSR parent + cx-sub inheritance
+    op_html = (
+        '<table><tbody>'
+        '<tr><th>状态</th><th>渠道</th><th>原始商品名</th><th>价格</th><th>更新时间</th><th>操作</th></tr>'
+        '<tr>'
+        '<td><span class="cx-status cx-ok">有货</span><small class="cx-stock">库存 5</small></td>'
+        '<td><div><a class="cx-shop-name" href="/shops/ldxp-foo">小熊维尼</a><small class="cx-platform">链动小铺</small><span class="cx-chips"><span>收录 40 天</span></span></div></td>'
+        '<td class="cx-c-name"><span class="cx-name"><em class="cx-term">成品号</em><em class="cx-term">质保首登</em>Plus 独享</span></td>'
+        '<td class="cx-price">¥11.80<small>起</small></td>'
+        '<td class="cx-c-time"><time datetime="2026-12-02T01:20:50.313Z">1天前</time></td>'
+        '<td class="cx-actions"><a class="cx-buy" href="https://wzyp.cn/item/a1">前往购买</a></td>'
+        '</tr>'
+        '<tr class="cx-sub" hidden data-in-stock="1" data-standard="1">'
+        '<td><span class="cx-status cx-ok">有货</span><small class="cx-stock">库存 17</small></td>'
+        '<td></td>'
+        '<td class="cx-c-name"><span class="cx-name"><em class="cx-term">代充</em><em class="cx-term">30天质保</em>Plus 菲区直充</span></td>'
+        '<td class="cx-price">¥109</td>'
+        '<td class="cx-c-time"><time datetime="2026-12-03T02:00:00Z">今天</time></td>'
+        '<td class="cx-actions"><a class="cx-buy" href="https://wzyp.cn/item/b2">前往购买</a></td>'
+        '</tr>'
+        '</tbody></table>'
+    )
+    op_res = OpenPriceAdapter().fetch(
+        _StubHttpClient({
+            "https://openprice.club/sitemap-subscriptions.xml": HttpResponse(
+                url="https://openprice.club/sitemap-subscriptions.xml",
+                status_code=200,
+                text="<urlset><url><loc>https://openprice.club/subscriptions/gpt-plus</loc></url></urlset>",
+            ),
+            "https://openprice.club/md/index.md": HttpResponse(
+                url="https://openprice.club/md/index.md",
+                status_code=200,
+                text="| 商品 | 最低价 | 是否有货 | 最低价店铺 | 有货报价 | 在卖店铺 | 比价页 |\n| --- | --- | --- | --- | --- | --- | --- |\n| GPT Plus | ¥11.80 | 有货 | 小熊维尼 | 10/20 | 5 | https://openprice.club/md/subscriptions/gpt-plus.md |\n",
+            ),
+            "https://openprice.club/subscriptions/gpt-plus": HttpResponse(
+                url="https://openprice.club/subscriptions/gpt-plus",
+                status_code=200,
+                text=op_html,
+            ),
+            "https://openprice.club/md/official.md": HttpResponse(
+                url="https://openprice.club/md/official.md",
+                status_code=404,
+                text="",
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert op_res.status == FetchStatus.OK and len(op_res.offers) == 2
+    assert op_res.offers[0].shop_name == "小熊维尼" and op_res.offers[0].url == "https://wzyp.cn/item/a1"
+    assert op_res.offers[1].shop_name == "小熊维尼" and op_res.offers[1].price == 109.0 and op_res.offers[1].stock_count == 17
+    assert op_res.offers[1].specs["shop_domain"] == "wzyp.cn"
+
+    # 2. CardNav 8-col table + utm stripping
+    cn_res = CardNavAdapter().fetch(
+        _StubHttpClient({
+            "https://cardnav.xyz/llms.txt": HttpResponse(url="https://cardnav.xyz/llms.txt", status_code=200, text="- [GPT](https://cardnav.xyz/market/category/gpt-plus)"),
+            "https://cardnav.xyz/market/category/gpt-plus": HttpResponse(
+                url="https://cardnav.xyz/market/category/gpt-plus",
+                status_code=200,
+                text='<table><tr><td>1</td><td><a href="https://www.16688.com.cn/goods/G1?utm_source=cardnav&foo=bar">1 Codex plus 成品号</a></td><td>¥39.6</td><td>有货</td><td>73.6</td><td>16688</td><td><a href="/market/shop/aiso">爱搜 AISO</a></td><td>8小时前</td></tr></table>',
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert cn_res.status == FetchStatus.OK and len(cn_res.offers) == 1
+    assert cn_res.offers[0].url == "https://www.16688.com.cn/goods/G1?foo=bar"
+    assert cn_res.offers[0].price == 39.6 and cn_res.offers[0].shop_name == "爱搜 AISO"
+
+    # 3. QuanQuSou raw row
+    qq_res = QuanQuSouAdapter().fetch(
+        _StubHttpClient({
+            "https://quanqusou.com/llms.txt": HttpResponse(url="https://quanqusou.com/llms.txt", status_code=200, text="- https://quanqusou.com/channels/chatgpt-plus"),
+            "https://quanqusou.com/channels/chatgpt-plus": HttpResponse(
+                url="https://quanqusou.com/channels/chatgpt-plus",
+                status_code=200,
+                text='<table><tr id="raw_123" data-platform="ChatGPT" data-category="订阅"><td class="inventory-column"><span class="available">有货 · 库存 23</span></td><td><div class="merchantcell"><span>AIMart</span></div></td><td><span class="product-title"><b>GPT Plus</b></span><small class="source-sales-text">Plus 独享成品</small><small class="source-sales-text">12人付款</small></td><td><span class="price">¥9.71</span></td><td class="warranty-column"><span class="warrantybadge">仅首登质保</span></td><td><span class="updated">2026-12-01</span></td><td><a class="open" href="https://www.16688.store/goods/G36">购买</a></td></tr></table>',
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert qq_res.status == FetchStatus.OK and len(qq_res.offers) == 1
+    assert qq_res.offers[0].external_id == "raw_123" and qq_res.offers[0].price == 9.71 and qq_res.offers[0].stock_count == 23
+
+    # 4. AiBiJia offer cards
+    ab_res = AiBiJiaAdapter().fetch(
+        _StubHttpClient({
+            "https://aibijia.org/": HttpResponse(
+                url="https://aibijia.org/",
+                status_code=200,
+                text='<a class="offer" href="https://wzyp.cn/item/c4uobu" data-outbound-model="chatgpt"><span class="offer-title">OpenAI 普号</span><span class="offer-store-name-source">启航AI</span><span class="offer-store-name-platform">LDXP</span><span class="platform-price">¥0.84</span></a>',
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert ab_res.status == FetchStatus.OK and ab_res.offers[0].price == 0.84 and ab_res.offers[0].shop_name == "启航AI"
+
+    # 5. TokenPrice multi-table markdown
+    tp_stubs: dict[str, HttpResponse] = {
+        "https://tokenprice.cc/md/relay/claude.md": HttpResponse(
+            url="https://tokenprice.cc/md/relay/claude.md",
+            status_code=200,
+            text=(
+                "| # | 站点 | 网址 | 实际倍率 | 可用性 | 模型数 | 收录天数 | 详情 |\n"
+                "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+                "| 1 | BotCF | edge.botcf.com | 0.12x | 100% | 582 | 40 | https://tokenprice.cc/llm-gateway/edge-botcf-com |\n"
+            ),
+        ),
+        "https://tokenprice.cc/md/relay/claude-code.md": HttpResponse(
+            url="https://tokenprice.cc/md/relay/claude-code.md",
+            status_code=200,
+            text=(
+                "| # | 站点 | 网址 | Opus 5.5 输入 | Opus 5.5 输出 | 可用性 | 详情 |\n"
+                "| --- | --- | --- | --- | --- | --- | --- |\n"
+                "| 1 | Oba ai | api.oba.net | ¥0.6 | ¥2.5 | 100% | https://tokenprice.cc/llm-gateway/oba-net |\n"
+            ),
+        ),
+        "https://tokenprice.cc/md/llm-gateway/models.md": HttpResponse(
+            url="https://tokenprice.cc/md/llm-gateway/models.md",
+            status_code=200,
+            text=(
+                "| 模型 | 模型 ID | 有效报价站点 | 最低输入 | 同一报价的输出 | 约官方价 | 各站价格 |\n"
+                "| --- | --- | --- | --- | --- | --- | --- |\n"
+                "| Claude Opus 5.5 | claude-opus-5-5 | 2279 | ¥0.6 | ¥2.5 | 2.2% | https://tokenprice.cc/llm-gateway/models/claude-opus-5-5 |\n"
+            ),
+        ),
+    }
+    tp_res = TokenPriceAdapter().fetch(_StubHttpClient(tp_stubs), {})  # type: ignore[arg-type]
+    assert tp_res.status == FetchStatus.PARTIAL and len(tp_res.offers) == 3
+
+    # 6. GpuPrice JSON + details HTML
+    gp_res = GpuPriceAdapter().fetch(
+        _StubHttpClient({
+            "https://gpuprice.cn/prices.json": HttpResponse(
+                url="https://gpuprice.cn/prices.json",
+                status_code=200,
+                text=json.dumps({"gpus": [{"name": "RTX 4090 24GB", "vramGb": 24, "url": "https://gpuprice.cn/gpu/rtx-4090"}]}),
+            ),
+            "https://gpuprice.cn/gpu/rtx-4090": HttpResponse(
+                url="https://gpuprice.cn/gpu/rtx-4090",
+                status_code=200,
+                text='<details class="offer"><summary><span class="cell-text">D算力（亿速云）<span class="note">官网活动价</span></span><span class="cost">¥0.98</span><span class="month-col">¥706</span><span class="stock-col">—</span><a class="btn" href="https://www.ddd.cn/">去租用</a></summary></details>',
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert gp_res.status == FetchStatus.OK and gp_res.offers[0].price == 0.98 and gp_res.offers[0].shop_name == "D算力（亿速云）"
+
+    # 7. EsimsIo __NEXT_DATA__
+    es_res = EsimsIoAdapter().fetch(
+        _StubHttpClient({
+            "https://esims.io/en/countries/japan": HttpResponse(
+                url="https://esims.io/en/countries/japan",
+                status_code=200,
+                text='<script id="__NEXT_DATA__" type="application/json">' + json.dumps({
+                    "props": {
+                        "pageProps": {
+                            "initialFilteredProducts": {
+                                "products": [{
+                                    "externalId": "esim-jp-1",
+                                    "displayName": "Japan 1GB 7Days",
+                                    "providerName": {"displayName": "Airalo", "slug": "airalo"},
+                                    "price": {"value": 4.5, "currency": {"code": "USD"}},
+                                    "capacity": 1024,
+                                    "duration": 7,
+                                    "coverages": ["JP"],
+                                }]
+                            }
+                        }
+                    }
+                }) + "</script>",
+            ),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert es_res.status == FetchStatus.PARTIAL and len(es_res.offers) == 1
+    assert es_res.offers[0].price == 4.5 and es_res.offers[0].shop_name == "Airalo" and es_res.offers[0].billing_cycle == "7d"
