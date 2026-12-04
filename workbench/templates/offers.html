@@ -15,14 +15,12 @@
       <option value="{{ ck }}" {% if category == ck %}selected{% endif %}>{{ cl }}</option>
       {% endfor %}
     </select>
-    {% if canon_category_labels %}
     <select name="canon_category">
       <option value="">全部AI清洗分类</option>
-      {% for ck, cl in canon_category_labels.items() %}
-      <option value="{{ ck }}" {% if canon_category == ck %}selected{% endif %}>{{ cl }}</option>
+      {% for ck in canon_categories or [] %}
+      <option value="{{ ck }}" {% if canon_category == ck %}selected{% endif %}>{{ ck }}</option>
       {% endfor %}
     </select>
-    {% endif %}
     <select name="origin_platform">
       <option value="">全部真实平台</option>
       {% for ok, ol in origin_platform_labels.items() %}

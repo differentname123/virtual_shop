@@ -15,8 +15,8 @@ from pymongo.errors import PyMongoError
 
 from core.config_loader import get_config
 from supply.canonicalizer import (
+    CANON_FIELD_KEYS,
     apply_canonical_fields,
-    classify_structured_offer,
     compute_canon_key,
 )
 from supply.origin import FAKA_DOCK_ORIGIN_PLATFORMS
@@ -32,24 +32,19 @@ SUPPLY_CANONICAL_CACHE_COLLECTION = "supply_canonical_cache"
 SUPPLY_CLASSIFY_RUNS_COLLECTION = "supply_classify_runs"
 
 _BULK_BATCH_SIZE = 500
-_CANON_FIELD_KEYS = (
-    "canon_key",
-    "canon_listing_type",
-    "canon_category",
-    "canon_brand",
-    "canon_variant",
-    "canon_delivery_form",
-    "canon_region",
-    "canon_duration",
-    "canon_quota_or_qty",
-    "canon_restriction",
-    "group_l1",
-    "group_l2",
-    "group_label",
-    "canon_tags",
-    "canon_source",
-    "canon_updated_at",
-)
+_OFFER_COMPARE_FIELDS: dict[str, Any] = {
+    "_pmiss": {"$cond": [{"$in": [{"$type": "$price"}, ["double", "int", "long", "decimal"]]}, 0, 1]},
+    "_stk_rank": {"$cond": [{"$eq": ["$in_stock", True]}, 0, {"$cond": [{"$eq": ["$in_stock", False]}, 2, 1]}]},
+    "_cur_rank": {
+        "$switch": {
+            "branches": [
+                {"case": {"$eq": ["$currency", "CNY"]}, "then": 0},
+                {"case": {"$eq": ["$currency", "USD"]}, "then": 1},
+            ],
+            "default": 2,
+        }
+    },
+}
 _EVENT_TTL_SECONDS = 30 * 86400  # 异动事件保留 30 天自动清理，防止长期堆积占满存储
 _RUN_TTL_SECONDS = 90 * 86400  # 批次运行审计保留 90 天自动清理，防止 supply_runs 无限增长
 _MAX_EVENTS_PER_RUN = 100  # 单源单次最多记录 100 条异动，防止上游改 ID 或整批改版时写爆事件表
@@ -262,6 +257,7 @@ class SupplyStore:
             self._offers.create_index([("origin_domain", 1), ("active", 1)])
             self._offers.create_index([("compliance_zone", 1)])
             self._offers.create_index([("canon_key", 1), ("active", 1)])
+            self._offers.create_index([("canon_stage", 1), ("active", 1)])
             self._offers.create_index([("canon_listing_type", 1), ("active", 1)])
             self._offers.create_index([("group_l1", 1), ("active", 1)])
             self._offers.create_index([("group_l2", 1), ("active", 1)])
@@ -273,6 +269,7 @@ class SupplyStore:
             self._events.create_index("created_at", expireAfterSeconds=_EVENT_TTL_SECONDS)
             self._events.create_index([("created_at", -1), ("source_id", 1)])
             self._canon_cache.create_index("canon_key", unique=True)
+            self._canon_cache.create_index([("group_l1", 1), ("canon_stage", 1)])
             self._classify_runs.create_index([("started_at", -1)])
             self._classify_runs.create_index("created_at", expireAfterSeconds=_RUN_TTL_SECONDS)
         except PyMongoError as exc:
@@ -301,12 +298,8 @@ class SupplyStore:
             for idx, offer in enumerate(unique_offers):
                 ck = offer.canon_key or compute_canon_key(offer)
                 cur_offer = offer if offer.canon_key == ck else offer.model_copy(update={"canon_key": ck})
-                if not cur_offer.canon_listing_type:
-                    s_fields = classify_structured_offer(cur_offer, canon_key=ck)
-                    if s_fields is not None:
-                        cur_offer = apply_canonical_fields(cur_offer, s_fields)
-                    else:
-                        need_cache_indices.append((idx, ck))
+                if int(cur_offer.canon_stage or 0) < 2:
+                    need_cache_indices.append((idx, ck))
                 enriched_offers.append(cur_offer)
 
             if need_cache_indices:
@@ -682,29 +675,24 @@ class SupplyStore:
             raise SupplyStoreError(f"MongoDB count_all_active_offers failed: {exc}") from exc
 
     def list_offers_for_canonicalize(self, *, only_untagged: bool = True) -> list[dict[str, Any]]:
-        """轻量读取待清洗打标的活跃报价行（跳过正文详情与冗余列表）。"""
+        """轻量读取待两阶段清洗打标的活跃报价行（跳过正文详情与无关上下文噪音）。"""
         query: dict[str, Any] = {"active": True}
         if only_untagged:
             query["$or"] = [
-                {"canon_listing_type": {"$exists": False}},
-                {"canon_listing_type": ""},
+                {"canon_stage": {"$exists": False}},
+                {"canon_stage": None},
+                {"canon_stage": {"$lt": 2}},
             ]
         proj = {
             "_id": 0,
             "source_id": 1,
             "external_id": 1,
             "title": 1,
-            "raw_category": 1,
-            "category": 1,
-            "price": 1,
-            "currency": 1,
-            "price_text": 1,
-            "billing_cycle": 1,
-            "summary": 1,
-            "specs": 1,
             "in_stock": 1,
             "canon_key": 1,
+            "canon_stage": 1,
             "canon_listing_type": 1,
+            "group_l1": 1,
         }
         try:
             return list(self._offers.find(query, proj))
@@ -739,7 +727,7 @@ class SupplyStore:
         try:
             ops = []
             for sid, eid, fields in updates:
-                patch = {k: fields[k] for k in _CANON_FIELD_KEYS if k in fields}
+                patch = {k: fields[k] for k in CANON_FIELD_KEYS if k in fields}
                 if sid and eid and patch:
                     ops.append(UpdateOne({"source_id": sid, "external_id": eid}, {"$set": patch}))
             modified = 0
@@ -795,15 +783,15 @@ class SupplyStore:
         try:
             ops = []
             for ck, fields in cache_by_key.items():
-                patch = {k: fields[k] for k in _CANON_FIELD_KEYS if k in fields}
+                patch = {k: fields[k] for k in CANON_FIELD_KEYS if k in fields}
                 if ck and patch:
                     patch["canon_key"] = ck
                     filt: dict[str, Any] = {"canon_key": ck, "active": True}
                     if only_untagged:
                         filt["$or"] = [
-                            {"canon_listing_type": {"$exists": False}},
-                            {"canon_listing_type": None},
-                            {"canon_listing_type": ""},
+                            {"canon_stage": {"$exists": False}},
+                            {"canon_stage": None},
+                            {"canon_stage": {"$lt": 2}},
                         ]
                     ops.append(UpdateMany(filt, {"$set": patch}))
             touched = 0
@@ -835,40 +823,118 @@ class SupplyStore:
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB list_recent_classify_runs failed: {exc}") from exc
 
+    def get_stage1_taxonomy(self, *, brand_limit: int = 150) -> dict[str, list[str]]:
+        """从持久化缓存表聚合当前已有动态词表（按频次降序，供 Stage 1 复用并生长）。"""
+        safe_limit = min(max(10, int(brand_limit)), 300)
+        try:
+            cats = [
+                str(d["_id"]).strip()
+                for d in self._canon_cache.aggregate([
+                    {"$match": {"canon_category": {"$nin": ["", None, "unknown", "excluded"]}}},
+                    {"$group": {"_id": "$canon_category", "n": {"$sum": 1}}},
+                    {"$sort": {"n": -1, "_id": 1}},
+                    {"$limit": 60},
+                ])
+                if d.get("_id")
+            ]
+            brands = [
+                str(d["_id"]).strip()
+                for d in self._canon_cache.aggregate([
+                    {"$match": {"canon_brand": {"$nin": ["", None, "unknown"]}}},
+                    {"$group": {"_id": "$canon_brand", "n": {"$sum": 1}}},
+                    {"$sort": {"n": -1, "_id": 1}},
+                    {"$limit": safe_limit},
+                ])
+                if d.get("_id")
+            ]
+            forms = [
+                str(d["_id"]).strip()
+                for d in self._canon_cache.aggregate([
+                    {"$match": {"canon_delivery_form": {"$nin": ["", None, "unknown"]}}},
+                    {"$group": {"_id": "$canon_delivery_form", "n": {"$sum": 1}}},
+                    {"$sort": {"n": -1, "_id": 1}},
+                    {"$limit": 40},
+                ])
+                if d.get("_id")
+            ]
+            return {"categories": cats, "brands": brands, "delivery_forms": forms}
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB get_stage1_taxonomy failed: {exc}") from exc
+
+    def get_stage2_bucket_products(self, group_l1: str, *, limit: int = 150) -> list[str]:
+        """从缓存表读取指定 Stage 1 粗组下已建立的唯一标准商品名（供 Stage 2 桶内复用）。"""
+        clean_g1 = str(group_l1 or "").strip()
+        if not clean_g1:
+            return []
+        safe_limit = min(max(10, int(limit)), 300)
+        try:
+            docs = self._canon_cache.aggregate([
+                {"$match": {"group_l1": clean_g1, "canon_stage": 2, "canon_listing_type": "groupable", "group_label": {"$nin": ["", None]}}},
+                {"$group": {"_id": "$group_label", "n": {"$sum": 1}}},
+                {"$sort": {"n": -1, "_id": 1}},
+                {"$limit": safe_limit},
+            ])
+            return [str(d["_id"]).strip() for d in docs if d.get("_id")]
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB get_stage2_bucket_products failed: {exc}") from exc
+
+    def list_canonical_filter_options(self) -> dict[str, list[str]]:
+        """读取全库当前活跃商品中动态生成的分类与交付形态清单，供工作台下拉框筛选。"""
+        try:
+            cats = [
+                str(d["_id"]).strip()
+                for d in self._offers.aggregate([
+                    {"$match": {"active": True, "canon_category": {"$nin": ["", None]}}},
+                    {"$group": {"_id": "$canon_category", "n": {"$sum": 1}}},
+                    {"$sort": {"n": -1, "_id": 1}},
+                    {"$limit": 80},
+                ])
+                if d.get("_id")
+            ]
+            forms = [
+                str(d["_id"]).strip()
+                for d in self._offers.aggregate([
+                    {"$match": {"active": True, "canon_delivery_form": {"$nin": ["", None]}}},
+                    {"$group": {"_id": "$canon_delivery_form", "n": {"$sum": 1}}},
+                    {"$sort": {"n": -1, "_id": 1}},
+                    {"$limit": 50},
+                ])
+                if d.get("_id")
+            ]
+            return {"categories": cats, "delivery_forms": forms}
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB list_canonical_filter_options failed: {exc}") from exc
+
     def get_canonical_stats(self) -> dict[str, Any]:
-        """统计全库活跃商品清洗打标覆盖率、类别分布及 L1/L2 分组数量。"""
+        """统计全库活跃商品两阶段清洗覆盖率、类别分布及 L1/L2 分组数量。"""
         try:
             total_active = int(self._offers.count_documents({"active": True}))
-            active_tagged = int(
-                self._offers.count_documents({
-                    "active": True,
-                    "canon_listing_type": {"$in": ["single", "multi_sku", "invalid"]},
-                })
-            )
+            active_tagged = int(self._offers.count_documents({"active": True, "canon_stage": 2}))
+            stage1_only = int(self._offers.count_documents({"active": True, "canon_stage": 1}))
             by_cat_docs = list(
                 self._offers.aggregate([
-                    {"$match": {"active": True, "canon_listing_type": {"$in": ["single", "multi_sku", "invalid"]}}},
+                    {"$match": {"active": True, "canon_stage": {"$in": [1, 2]}}},
                     {"$group": {"_id": "$canon_category", "count": {"$sum": 1}}},
                     {"$sort": {"count": -1, "_id": 1}},
                 ])
             )
             by_type_docs = list(
                 self._offers.aggregate([
-                    {"$match": {"active": True, "canon_listing_type": {"$in": ["single", "multi_sku", "invalid"]}}},
+                    {"$match": {"active": True, "canon_stage": {"$in": [1, 2]}}},
                     {"$group": {"_id": "$canon_listing_type", "count": {"$sum": 1}}},
                     {"$sort": {"count": -1, "_id": 1}},
                 ])
             )
             l1_res = list(
                 self._offers.aggregate([
-                    {"$match": {"active": True, "canon_listing_type": "single", "group_l1": {"$ne": ""}}},
+                    {"$match": {"active": True, "canon_listing_type": "groupable", "group_l1": {"$nin": ["", None]}}},
                     {"$group": {"_id": "$group_l1"}},
                     {"$count": "n"},
                 ])
             )
             l2_res = list(
                 self._offers.aggregate([
-                    {"$match": {"active": True, "canon_listing_type": "single", "group_l2": {"$ne": ""}}},
+                    {"$match": {"active": True, "canon_listing_type": "groupable", "group_l2": {"$nin": ["", None]}}},
                     {"$group": {"_id": "$group_l2"}},
                     {"$count": "n"},
                 ])
@@ -876,6 +942,7 @@ class SupplyStore:
             return {
                 "total_active": total_active,
                 "active_tagged": active_tagged,
+                "stage1_only": stage1_only,
                 "pending_count": max(0, total_active - active_tagged),
                 "coverage_pct": round(active_tagged * 100.0 / total_active, 1) if total_active > 0 else 100.0,
                 "groups_l1_count": int(l1_res[0]["n"]) if l1_res else 0,
@@ -905,7 +972,7 @@ class SupplyStore:
 
         match_q: dict[str, Any] = {
             "active": True,
-            "canon_listing_type": "single",
+            "canon_listing_type": "groupable",
             group_field: {"$nin": [None, ""]},
         }
         if category and category.strip():
@@ -924,7 +991,7 @@ class SupplyStore:
                     "$or": [
                         {"group_label": rx},
                         {"canon_brand": rx},
-                        {"canon_variant": rx},
+                        {"canon_category": rx},
                         {"title": rx},
                         {"canon_tags": rx},
                     ]
@@ -945,24 +1012,11 @@ class SupplyStore:
             sort_spec = {"offer_count": -1, "source_count": -1, "_id": 1}
 
         faka_plats = sorted(FAKA_DOCK_ORIGIN_PLATFORMS)
-        compare_fields = {
-            "_pmiss": {"$cond": [{"$in": [{"$type": "$price"}, ["double", "int", "long", "decimal"]]}, 0, 1]},
-            "_stk_rank": {"$cond": [{"$eq": ["$in_stock", True]}, 0, {"$cond": [{"$eq": ["$in_stock", False]}, 2, 1]}]},
-            "_cur_rank": {
-                "$switch": {
-                    "branches": [
-                        {"case": {"$eq": ["$currency", "CNY"]}, "then": 0},
-                        {"case": {"$eq": ["$currency", "USD"]}, "then": 1},
-                    ],
-                    "default": 2,
-                }
-            },
-        }
         try:
             skip = (safe_page - 1) * safe_size
             pipeline = [
                 {"$match": match_q},
-                {"$addFields": compare_fields},
+                {"$addFields": _OFFER_COMPARE_FIELDS},
                 {
                     "$group": {
                         "_id": f"${group_field}",
@@ -970,11 +1024,7 @@ class SupplyStore:
                         "group_label": {"$first": "$group_label"},
                         "category": {"$first": "$canon_category"},
                         "brand": {"$first": "$canon_brand"},
-                        "variant": {"$first": "$canon_variant"},
                         "delivery_form": {"$first": "$canon_delivery_form"},
-                        "region": {"$first": "$canon_region"},
-                        "duration": {"$first": "$canon_duration"},
-                        "quota_or_qty": {"$first": "$canon_quota_or_qty"},
                         "tags": {"$first": "$canon_tags"},
                         "offer_count": {"$sum": 1},
                         "in_stock_count": {"$sum": {"$cond": [{"$eq": ["$in_stock", True]}, 1, 0]}},
@@ -998,7 +1048,7 @@ class SupplyStore:
                                     "origin_domain": "$origin_domain",
                                     "url": "$url",
                                     "warranty": "$warranty",
-                                    "canon_restriction": "$canon_restriction",
+                                    "canon_tags": "$canon_tags",
                                     "summary": "$summary",
                                     "cover": "$cover",
                                     "delivery_mode": "$delivery_mode",
@@ -1042,18 +1092,22 @@ class SupplyStore:
 
             groups: list[dict[str, Any]] = []
             for g in raw_items:
+                g_key = str(g.get("_id") or "")
+                cat_s = str(g.get("category") or "unknown")
+                br_s = str(g.get("brand") or "")
+                df_s = str(g.get("delivery_form") or "unknown")
+                if group_field == "group_l1":
+                    lbl = f"{br_s or cat_s} · {df_s}"
+                else:
+                    lbl = str(g.get("group_label") or g_key)
                 groups.append({
-                    "group_key": str(g.get("_id") or ""),
+                    "group_key": g_key,
                     "group_field": group_field,
                     "group_l1": str(g.get("group_l1") or ""),
-                    "group_label": str(g.get("group_label") or g.get("_id") or ""),
-                    "category": str(g.get("category") or "unknown"),
-                    "brand": str(g.get("brand") or "unknown"),
-                    "variant": str(g.get("variant") or "base"),
-                    "delivery_form": str(g.get("delivery_form") or "unknown"),
-                    "region": str(g.get("region") or "none"),
-                    "duration": str(g.get("duration") or "none"),
-                    "quota_or_qty": str(g.get("quota_or_qty") or "none"),
+                    "group_label": lbl,
+                    "category": cat_s,
+                    "brand": br_s,
+                    "delivery_form": df_s,
                     "tags": list(g.get("tags") or []),
                     "offer_count": int(g.get("offer_count") or 0),
                     "in_stock_count": int(g.get("in_stock_count") or 0),
@@ -1094,7 +1148,7 @@ class SupplyStore:
         safe_limit = min(max(1, int(limit)), 200)
         match_q: dict[str, Any] = {
             "active": True,
-            "canon_listing_type": "single",
+            "canon_listing_type": "groupable",
             field: key,
         }
         if in_stock_only:
@@ -1105,21 +1159,7 @@ class SupplyStore:
                 return {"items": [], "total": 0, "group_field": field, "group_key": key}
             pipeline = [
                 {"$match": match_q},
-                {
-                    "$addFields": {
-                        "_pmiss": {"$cond": [{"$in": [{"$type": "$price"}, ["double", "int", "long", "decimal"]]}, 0, 1]},
-                        "_stk_rank": {"$cond": [{"$eq": ["$in_stock", True]}, 0, {"$cond": [{"$eq": ["$in_stock", False]}, 2, 1]}]},
-                        "_cur_rank": {
-                            "$switch": {
-                                "branches": [
-                                    {"case": {"$eq": ["$currency", "CNY"]}, "then": 0},
-                                    {"case": {"$eq": ["$currency", "USD"]}, "then": 1},
-                                ],
-                                "default": 2,
-                            }
-                        },
-                    }
-                },
+                {"$addFields": _OFFER_COMPARE_FIELDS},
                 {"$sort": {"_pmiss": 1, "_stk_rank": 1, "_cur_rank": 1, "price": 1, "source_id": 1, "external_id": 1}},
                 {"$limit": safe_limit},
                 {"$project": {"_id": 0, "_pmiss": 0, "_stk_rank": 0, "_cur_rank": 0}},
@@ -1133,6 +1173,25 @@ class SupplyStore:
             }
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB query_group_offers failed: {exc}") from exc
+
+    def clear_all_supply_data(self) -> dict[str, int]:
+        """清空全套供给与清洗集合（绝不触碰前台独立的 products 商品库）。"""
+        try:
+            targets = {
+                "supply_offers": self._offers,
+                "supply_sources": self._sources,
+                "supply_runs": self._runs,
+                "supply_events": self._events,
+                "supply_canonical_cache": self._canon_cache,
+                "supply_classify_runs": self._classify_runs,
+            }
+            deleted: dict[str, int] = {}
+            for name, coll in targets.items():
+                res = coll.delete_many({})
+                deleted[name] = int(res.deleted_count)
+            return deleted
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB clear_all_supply_data failed: {exc}") from exc
 
     def close(self) -> None:
         """显式关闭 MongoClient 连接池。"""

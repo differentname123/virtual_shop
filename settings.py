@@ -45,80 +45,41 @@ AUTO_CLASSIFY_TIMEOUT_SECONDS: int = 180  # 单批大模型请求超时（秒）
 
 # 当前启用的供货源头（73 个全量高价值/低价差/未完全重复货源；上游全量拉取不过滤，下游可在工作台按“自动化/可货源对接类型”筛选）
 # 说明：其余 193 个已 100% 确认淘汰、纯官网原价及用户明确排除的中转站写入下方 EXCLUDED_SOURCES；遇盾/未配密钥源保持启用并如实落盘。
+# 当前启用的核心供货源头（33 个聚焦 AI/SaaS 会员、账号邮箱、软件买断、礼品卡、合租与高信息差综合货源）
+# 说明：非核心红海赛道（接码 API / GPU 算力 / 域名 SSL / 旅游 eSIM / 英文 PLR 电子书 / 海外纯游戏点卡）已移入下方 PAUSED_SOURCES 暂停拉取；
+# 其余 193 个永久淘汰源写入 EXCLUDED_SOURCES。
 ENABLED_SOURCES: list[str] = [
-    # --- 1. 聚合比价与卡网货源对接雷达（8 个，含大量链动小铺 wzyp/ldxp、16688 卡网、云猫、异次元可一键对接店）---
+    # --- 1. 核心聚合比价与卡网货源对接雷达（6 个）---
     "openprice",        # OpenPrice (openprice.club)
     "cardnav",          # 卡网大全 CardNav (cardnav.xyz)
     "aiapiprice",       # 别买贵 (aiapiprice.com)
     "quanqusou",        # 全渠搜 (quanqusou.com)
     "aiguangchang",     # AI 广场 (aiguangchang.cn)
-    "gpuprice",         # GPU价网 (gpuprice.cn)
-    "esims_io",         # eSIMs.io 全球 eSIM 比价 (esims.io)
     "apppricelens",     # AppPriceLens (apppricelens.com)
     # --- 2. 海外批发账号 / 批发邮箱（4 个）---
     "accsmarket",       # AccsMarket (accsmarket.com)
     "darkstore",        # DarkStore (dark.shopping)
     "firstmail",        # FirstMail (firstmail.ltd)
     "zhanghaoya",       # 账号鸭 (zhanghaoya.com)
-    # --- 3. 全球全自动接码 API（8 个）---
-    "fivesim",          # 5sim 接码 (5sim.net)
-    "grizzlysms",       # GrizzlySMS (grizzlysms.com)
-    "onlinesim",        # OnlineSim (onlinesim.io)
-    "smspva",           # SMSPVA (smspva.com)
-    "herosms",          # HeroSMS (hero-sms.com)
-    "textverified",     # TextVerified (textverified.com)
-    "juicysms",         # JuicySMS (juicysms.com)
-    "sms_man",          # SMS-Man (sms-man.com)
-    # --- 4. 海外/俄区低价多品类发卡、跨区礼品卡与软件 Key 集市（18 个）---
+    # --- 3. 全球数字礼品卡 / 多品类数字集市（7 个）---
     "bitrefill",        # Bitrefill (bitrefill.com)
     "plati_market",     # Plati.market / Digiseller (plati.io)
     "wmcentre",         # WMCentre (wmcentre.net)
     "ggsel",            # GGsel (ggsel.net)
-    "driffle",          # Driffle (driffle.com)
-    "k4g",              # K4G (k4g.com)
-    "mtcgame",          # MTCGame (mtcgame.com)
-    "royalcdkeys",      # RoyalCDKeys (royalcdkeys.com)
     "g2g",              # G2G (g2g.com)
     "funpay",           # FunPay (funpay.com)
-    "g2a",              # G2A (g2a.com)
-    "eneba",            # Eneba (eneba.com)
-    "kinguin",          # Kinguin (kinguin.net)
-    "gamivo",           # Gamivo (gamivo.com)
     "coinsbee",         # Coinsbee (coinsbee.com)
-    "seagm",            # SEAGM (seagm.com)
-    "turgame",          # Turgame (turgame.com)
-    "offgamers",        # OffGamers (offgamers.com)
-    # --- 5. 海外软件终身买断 / 商业源码 / PLR 可转售素材 / 数字集市（12 个）---
+    # --- 4. 海外软件终身买断 / 商业源码 / 数字集市（8 个）---
     "stacksocial",      # StackSocial (stacksocial.com)
     "dealmirror",       # DealMirror (dealmirror.com)
     "codecanyon",       # CodeCanyon (codecanyon.net)
     "themeforest",      # ThemeForest (themeforest.net)
-    "resellready",      # ResellReady PLR (resellready.co)
-    "systemdigitalstudio",  # System Digital Studio (systemdigitalstudio.com)
-    "idplr",            # IDPLR (idplr.com)
-    "plr_me",           # PLR.me (plr.me)
     "gumroad",          # Gumroad Discover (gumroad.com)
     "appsumo",          # AppSumo (appsumo.com)
     "whop",             # Whop Marketplace (whop.com)
     "apsdai",           # 软代 (apsdai.com)
-    # --- 6. 域名地板价 / SSL 批发 / 代理 IP / 性价比与高佣 VPS / eSIM 雷达（16 个）---
-    "porkbun",          # Porkbun 域名 (porkbun.com)
-    "gogetssl",         # GoGetSSL (gogetssl.com)
-    "proxy_seller",     # Proxy-Seller (proxy-seller.com)
-    "decodo",           # Decodo 原Smartproxy (decodo.com)
-    "webshare",         # Webshare (webshare.io)
-    "bandwagonhost",    # 搬瓦工 BandwagonHost (bwh81.net)
-    "racknerd",         # RackNerd (racknerd.com)
-    "dmit",             # DMIT (dmit.io)
-    "contabo",          # Contabo (contabo.com)
-    "iproyal",          # IPRoyal (iproyal.com)
-    "saily",            # Saily eSIM (saily.com)
-    "mobimatter",       # MobiMatter eSIM (mobimatter.com)
-    "esimdb",           # eSIMDB (esimdb.com)
+    # --- 5. AI 比价 / 合租 & 可对接发卡单站 & 出海联盟（8 个）---
     "geopriced",        # GeoPriced (geopriced.com)
-    "namecheap",        # Namecheap (namecheap.com)
-    "namesilo",         # NameSilo (namesilo.com)
-    # --- 7. 长尾多品类合租 & 可对接发卡单站 & 出海联盟（7 个）---
     "goingbus",         # 环球巴士 (goingbus.com)
     "gamsgo",           # GamsGo (gamsgo.com)
     "nf_video",         # 银河录像局 (nf.video)
@@ -127,6 +88,54 @@ ENABLED_SOURCES: list[str] = [
     "qifeng_ai",        # 奇风 AI (shop.qifeng-ai.com)
     "partnershare",     # PartnerShare (partnershare.net)
 ]
+
+# 已暂停抓取的 40 个非主营/红海数据源（保留适配器代码，暂不进入采集与清洗队列，按需可随时恢复进 ENABLED_SOURCES）
+PAUSED_SOURCES: dict[str, str] = {
+    # --- 接码 API（8 个）---
+    "fivesim": "暂停：纯接码 API 赛道，单价极低且数量庞大，暂不纳入核心比价",
+    "grizzlysms": "暂停：纯接码 API 赛道",
+    "onlinesim": "暂停：纯接码 API 赛道",
+    "smspva": "暂停：纯接码 API 赛道",
+    "herosms": "暂停：纯接码 API 赛道",
+    "textverified": "暂停：纯接码 API 赛道",
+    "juicysms": "暂停：纯接码 API 赛道",
+    "sms_man": "暂停：纯接码 API 赛道",
+    # --- 纯海外游戏 Key / 点卡集市（11 个）---
+    "driffle": "暂停：纯海外游戏 Key 集市，非当前主营 AI/软件核心赛道",
+    "k4g": "暂停：纯海外游戏 Key 集市",
+    "mtcgame": "暂停：纯海外游戏点卡集市",
+    "royalcdkeys": "暂停：纯海外游戏 Key 集市（2500+ 长尾游戏噪音）",
+    "g2a": "暂停：纯海外游戏 Key 集市",
+    "eneba": "暂停：纯海外游戏 Key 集市",
+    "kinguin": "暂停：纯海外游戏 Key 集市",
+    "gamivo": "暂停：纯海外游戏 Key 集市",
+    "seagm": "暂停：海外游戏充值点卡",
+    "turgame": "暂停：海外游戏点卡",
+    "offgamers": "暂停：海外游戏点卡",
+    # --- 英文 PLR 电子书与素材站（4 个）---
+    "resellready": "暂停：英文 PLR 旧电子书，非当前主营赛道",
+    "systemdigitalstudio": "暂停：英文 PLR 素材包",
+    "idplr": "暂停：英文 PLR 素材库",
+    "plr_me": "暂停：英文 PLR 素材库",
+    # --- 纯基础设施：GPU 算力 / 域名 / SSL / 代理 IP / VPS / 旅游 eSIM（17 个）---
+    "gpuprice": "暂停：GPU 按小时算力比价，与虚拟数字会员/账号不是同一业务",
+    "porkbun": "暂停：纯域名后缀注册续费价（900 条同质透明官网价）",
+    "namecheap": "暂停：纯域名注册基础设施",
+    "namesilo": "暂停：纯域名注册基础设施",
+    "gogetssl": "暂停：纯 SSL 证书批发",
+    "proxy_seller": "暂停：纯代理 IP 基础设施",
+    "decodo": "暂停：纯住宅代理基础设施",
+    "webshare": "暂停：纯代理 IP 基础设施",
+    "iproyal": "暂停：纯代理 IP 基础设施",
+    "bandwagonhost": "暂停：纯 VPS 云服务器",
+    "racknerd": "暂停：纯 VPS 云服务器",
+    "dmit": "暂停：纯 VPS 云服务器",
+    "contabo": "暂停：纯 VPS 云服务器",
+    "esims_io": "暂停：纯旅游 eSIM 流量卡",
+    "esimdb": "暂停：纯旅游 eSIM 流量卡",
+    "mobimatter": "暂停：纯旅游 eSIM 流量卡",
+    "saily": "暂停：纯旅游 eSIM 流量卡",
+}
 
 # 已 100% 确定淘汰及用户明确排除的 193 个数据源（保留审计记录，防止后续重复接入踩坑）
 EXCLUDED_SOURCES: dict[str, str] = {

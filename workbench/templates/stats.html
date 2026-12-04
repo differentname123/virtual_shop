@@ -112,7 +112,7 @@
     {% endif %}
   </p>
   <table>
-    <thead><tr><th>Run ID</th><th>触发方式</th><th>开始时间</th><th>状态</th><th>本轮更新 (规则/缓存/AI)</th><th>AI批成功/总</th><th>全库覆盖率</th><th>耗时</th><th>异常/备注</th></tr></thead>
+    <thead><tr><th>Run ID</th><th>触发方式</th><th>开始时间</th><th>状态</th><th>本轮更新 (缓存/AI)</th><th>S1批 / S2批</th><th>全库覆盖率</th><th>耗时</th><th>异常/备注</th></tr></thead>
     <tbody>
       {% for r in recent_classify_runs or [] %}
       <tr>
@@ -122,8 +122,8 @@
         <td>
           <span class="badge {% if r.status in ('ok','idle') %}badge-ok{% elif r.status == 'partial' %}badge-warn{% else %}badge-err{% endif %}">{{ r.status }}</span>
         </td>
-        <td class="mono">{{ r.offers_updated }} ({{ r.structured_applied }}/{{ r.cache_applied }}/{{ r.llm_offers_applied }})</td>
-        <td class="mono">{{ r.llm_batches_ok }} / {{ r.llm_batches_total }}</td>
+        <td class="mono">{{ r.offers_updated }} ({{ r.cache_applied }}/{{ r.llm_offers_applied }})</td>
+        <td class="mono">{{ r.get('stage1_batches_ok', 0) }}/{{ r.get('stage1_batches_total', 0) }} · {{ r.get('stage2_batches_ok', 0) }}/{{ r.get('stage2_batches_total', 0) }}</td>
         <td class="mono">{{ r.coverage_pct }}% ({{ r.groups_l2_count }}组)</td>
         <td class="mono muted">{{ r.duration_ms }}ms</td>
         <td class="muted">{{ r.error_summary or '-' }}</td>

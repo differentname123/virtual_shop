@@ -1523,26 +1523,37 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
     assert parse_price_and_currency("$2,999.50")[0] == 2999.5
     assert isinstance(_BROWSER_SEMAPHORE, threading.Semaphore) and _BROWSER_SEMAPHORE._value == 2
 
-    # 2. settings.ENABLED_SOURCES (73 kept) + EXCLUDED_SOURCES (193 filtered) strictly partition all 266 adapters
+    # 2. settings.ENABLED_SOURCES (33 active) + PAUSED_SOURCES (40 paused) + EXCLUDED_SOURCES (193 filtered) strictly partition all 266 adapters
     reg = build_default_registry()
     all_reg_ids = {a.meta.source_id for a in reg.all_adapters()}
     assert len(reg.all_adapters()) == 266
-    assert len(app_settings.ENABLED_SOURCES) == 73
-    assert len(set(app_settings.ENABLED_SOURCES)) == 73
+    assert len(app_settings.ENABLED_SOURCES) == 33
+    assert len(set(app_settings.ENABLED_SOURCES)) == 33
+    assert len(app_settings.PAUSED_SOURCES) == 40
+    assert len(set(app_settings.PAUSED_SOURCES)) == 40
     assert len(app_settings.EXCLUDED_SOURCES) == 193
+    assert set(app_settings.ENABLED_SOURCES).isdisjoint(set(app_settings.PAUSED_SOURCES))
     assert set(app_settings.ENABLED_SOURCES).isdisjoint(set(app_settings.EXCLUDED_SOURCES))
-    assert (set(app_settings.ENABLED_SOURCES) | set(app_settings.EXCLUDED_SOURCES)) == all_reg_ids
-    for sid in app_settings.ENABLED_SOURCES:
+    assert set(app_settings.PAUSED_SOURCES).isdisjoint(set(app_settings.EXCLUDED_SOURCES))
+    assert (
+        set(app_settings.ENABLED_SOURCES)
+        | set(app_settings.PAUSED_SOURCES)
+        | set(app_settings.EXCLUDED_SOURCES)
+    ) == all_reg_ids
+    for sid in list(app_settings.ENABLED_SOURCES) + list(app_settings.PAUSED_SOURCES):
         assert reg.get(sid) is not None, f"missing source_id: {sid}"
     for sid, reason in app_settings.EXCLUDED_SOURCES.items():
         assert isinstance(reason, str) and reason.strip(), f"empty exclusion reason for {sid}"
     for kept_id in (
-        "openprice", "cardnav", "aiapiprice", "gpuprice", "esims_io",
-        "fivesim", "accsmarket", "plati_market", "stacksocial", "resellready",
-        "goingbus", "plr_me", "royalcdkeys", "appsumo", "g2g", "zhanghaoya",
+        "openprice", "cardnav", "aiapiprice", "accsmarket", "plati_market",
+        "stacksocial", "goingbus", "appsumo", "g2g", "zhanghaoya",
         "kelie_faka", "qifeng_ai", "wmcentre", "ggsel",
     ):
         assert kept_id in app_settings.ENABLED_SOURCES
+    for paused_id in (
+        "gpuprice", "esims_io", "fivesim", "resellready", "plr_me", "royalcdkeys",
+    ):
+        assert paused_id in app_settings.PAUSED_SOURCES
     for cut_id in (
         "aibijia", "shadeform", "tehuio", "ai_iq6", "runpod", "airalo",
         "kaquanjishi", "kaquanwang", "affiliate_watch", "digistore24",
@@ -2130,7 +2141,7 @@ def test_new_auto_api_providers_and_channel_guides() -> None:
     assert len(API_CHANNEL_GUIDES) == 6
     assert len(ACTIVE_AUTO_API_IDS) == 6
     guide_ids = {g["source_id"] for g in CPS_CHANNEL_GUIDES} | {g["source_id"] for g in API_CHANNEL_GUIDES}
-    assert guide_ids.issubset(set(app_settings.ENABLED_SOURCES))
+    assert guide_ids.issubset(set(app_settings.ENABLED_SOURCES) | set(app_settings.PAUSED_SOURCES))
 
     # 6 类自动化/可货源对接分类器精确验证
     assert classify_offer_automation(source_id="openprice", url="https://shop.wzyp.cn/a") == ("faka_dock", "发卡一键对接 · 链动小铺")

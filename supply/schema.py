@@ -166,15 +166,11 @@ class SupplyOffer(BaseModel):
     origin_platform: str = ""
     origin_domain: str = ""
     canon_key: str = ""
+    canon_stage: int = 0
     canon_listing_type: str = ""
     canon_category: str = ""
     canon_brand: str = ""
-    canon_variant: str = ""
     canon_delivery_form: str = ""
-    canon_region: str = ""
-    canon_duration: str = ""
-    canon_quota_or_qty: str = ""
-    canon_restriction: str = ""
     group_l1: str = ""
     group_l2: str = ""
     group_label: str = ""
@@ -217,12 +213,7 @@ class SupplyOffer(BaseModel):
         "canon_listing_type",
         "canon_category",
         "canon_brand",
-        "canon_variant",
         "canon_delivery_form",
-        "canon_region",
-        "canon_duration",
-        "canon_quota_or_qty",
-        "canon_restriction",
         "group_l1",
         "group_l2",
         "group_label",
