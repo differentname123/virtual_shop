@@ -945,25 +945,24 @@ class SupplyStore:
             sort_spec = {"offer_count": -1, "source_count": -1, "_id": 1}
 
         faka_plats = sorted(FAKA_DOCK_ORIGIN_PLATFORMS)
+        compare_fields = {
+            "_pmiss": {"$cond": [{"$in": [{"$type": "$price"}, ["double", "int", "long", "decimal"]]}, 0, 1]},
+            "_stk_rank": {"$cond": [{"$eq": ["$in_stock", True]}, 0, {"$cond": [{"$eq": ["$in_stock", False]}, 2, 1]}]},
+            "_cur_rank": {
+                "$switch": {
+                    "branches": [
+                        {"case": {"$eq": ["$currency", "CNY"]}, "then": 0},
+                        {"case": {"$eq": ["$currency", "USD"]}, "then": 1},
+                    ],
+                    "default": 2,
+                }
+            },
+        }
         try:
             skip = (safe_page - 1) * safe_size
             pipeline = [
                 {"$match": match_q},
-                {
-                    "$addFields": {
-                        "_pmiss": {"$cond": [{"$in": [{"$type": "$price"}, ["double", "int", "long", "decimal"]]}, 0, 1]},
-                        "_stk_rank": {"$cond": [{"$eq": ["$in_stock", True]}, 0, {"$cond": [{"$eq": ["$in_stock", False]}, 2, 1]}]},
-                        "_cur_rank": {
-                            "$switch": {
-                                "branches": [
-                                    {"case": {"$eq": ["$currency", "CNY"]}, "then": 0},
-                                    {"case": {"$eq": ["$currency", "USD"]}, "then": 1},
-                                ],
-                                "default": 2,
-                            }
-                        },
-                    }
-                },
+                {"$addFields": compare_fields},
                 {
                     "$group": {
                         "_id": f"${group_field}",
@@ -1076,6 +1075,64 @@ class SupplyStore:
             }
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB query_offer_groups failed: {exc}") from exc
+
+    def query_group_offers(
+        self,
+        *,
+        group_field: str = "group_l2",
+        group_key: str,
+        in_stock_only: bool = False,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """查询单个标准分组内的报价列表（按有货优先、实价从低到高排序），供前端点击展开。"""
+        field = (group_field or "").strip()
+        key = (group_key or "").strip()
+        if field not in ("group_l1", "group_l2"):
+            raise ValueError(f"不支持的分组字段: {field}")
+        if not key:
+            raise ValueError("group_key 不能为空")
+        safe_limit = min(max(1, int(limit)), 200)
+        match_q: dict[str, Any] = {
+            "active": True,
+            "canon_listing_type": "single",
+            field: key,
+        }
+        if in_stock_only:
+            match_q["in_stock"] = True
+        try:
+            total = int(self._offers.count_documents(match_q))
+            if total == 0:
+                return {"items": [], "total": 0, "group_field": field, "group_key": key}
+            pipeline = [
+                {"$match": match_q},
+                {
+                    "$addFields": {
+                        "_pmiss": {"$cond": [{"$in": [{"$type": "$price"}, ["double", "int", "long", "decimal"]]}, 0, 1]},
+                        "_stk_rank": {"$cond": [{"$eq": ["$in_stock", True]}, 0, {"$cond": [{"$eq": ["$in_stock", False]}, 2, 1]}]},
+                        "_cur_rank": {
+                            "$switch": {
+                                "branches": [
+                                    {"case": {"$eq": ["$currency", "CNY"]}, "then": 0},
+                                    {"case": {"$eq": ["$currency", "USD"]}, "then": 1},
+                                ],
+                                "default": 2,
+                            }
+                        },
+                    }
+                },
+                {"$sort": {"_pmiss": 1, "_stk_rank": 1, "_cur_rank": 1, "price": 1, "source_id": 1, "external_id": 1}},
+                {"$limit": safe_limit},
+                {"$project": {"_id": 0, "_pmiss": 0, "_stk_rank": 0, "_cur_rank": 0}},
+            ]
+            docs = list(self._offers.aggregate(pipeline, allowDiskUse=True))
+            return {
+                "items": [SupplyOffer.model_validate(d) for d in docs],
+                "total": total,
+                "group_field": field,
+                "group_key": key,
+            }
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB query_group_offers failed: {exc}") from exc
 
     def close(self) -> None:
         """显式关闭 MongoClient 连接池。"""

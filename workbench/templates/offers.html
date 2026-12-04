@@ -10,11 +10,19 @@
       {% endfor %}
     </select>
     <select name="category">
-      <option value="">全部分类</option>
+      <option value="">全部原站分类</option>
       {% for ck, cl in category_labels.items() %}
       <option value="{{ ck }}" {% if category == ck %}selected{% endif %}>{{ cl }}</option>
       {% endfor %}
     </select>
+    {% if canon_category_labels %}
+    <select name="canon_category">
+      <option value="">全部AI清洗分类</option>
+      {% for ck, cl in canon_category_labels.items() %}
+      <option value="{{ ck }}" {% if canon_category == ck %}selected{% endif %}>{{ cl }}</option>
+      {% endfor %}
+    </select>
+    {% endif %}
     <select name="origin_platform">
       <option value="">全部真实平台</option>
       {% for ok, ol in origin_platform_labels.items() %}
@@ -38,6 +46,7 @@
     <button class="btn btn-primary" type="submit">筛选</button>
     <a class="btn" href="/">重置</a>
     <span class="muted">共 <strong>{{ result.total }}</strong> 条原始拉取记录</span>
+    <a class="btn btn-sm" href="/groups" style="margin-left:auto;">合并同品 &amp; 点击展开视图 →</a>
   </form>
   {% if group_l2 or group_l1 or canon_category %}
   <div class="pills">

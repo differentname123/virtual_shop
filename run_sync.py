@@ -155,22 +155,8 @@ def _print_sync_summary(res: dict[str, Any]) -> None:
 
 def _print_classify_summary(res: dict[str, Any]) -> None:
     if res.get("skipped"):
-        print("[run_classify] 检测到另一清洗任务正在运行，本轮已跳过。")
+        print("[run_classify] 检测到另一清洗任务正在运行，本轮已跳过。", flush=True)
         return
-    st = res.get("status", "unknown")
-    cov = res.get("coverage_pct", 0.0)
-    extra = ""
-    if st in ("skipped_no_key", "auth_error", "error") and res.get("error_summary"):
-        extra = f" | 提示={res['error_summary']}"
-    elif res.get("pending_after", 0) > 0:
-        extra = f" | 待处理剩余={res['pending_after']}条"
-    print(
-        f"[run_classify] 清洗 {res.get('run_id', '-')} ({st}, 模型组={res.get('model_group', 'low')}) | "
-        f"更新={res.get('offers_updated', 0)}条 [规则={res.get('structured_applied', 0)}, "
-        f"缓存={res.get('cache_applied', 0)}, AI={res.get('llm_offers_applied', 0)}] | "
-        f"覆盖={res.get('active_offers_tagged', 0)}/{res.get('active_offers_total', 0)} ({cov}%) | "
-        f"分组 L1={res.get('groups_l1_count', 0)} / L2={res.get('groups_l2_count', 0)}{extra}"
-    )
 
 
 def main() -> int:
@@ -215,7 +201,8 @@ def main() -> int:
 
     print(
         f"[run_sync] 双定时守护已启动 | 拉取=每 {interval_min} 分钟 (源={len(getattr(app_settings, 'ENABLED_SOURCES', []))}) | "
-        f"并行清洗打标={'每 ' + str(classify_min) + ' 分钟 + 拉后自动唤醒' if classify_enabled else '关闭'}"
+        f"并行清洗打标={'每 ' + str(classify_min) + ' 分钟 + 拉后自动唤醒' if classify_enabled else '关闭'}",
+        flush=True,
     )
     stop_event = threading.Event()
     wake_classify_event = threading.Event()

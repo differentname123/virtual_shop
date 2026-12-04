@@ -900,21 +900,18 @@ def _get_classify_logger() -> logging.Logger:
         log_path=log_path,
         max_bytes=_CLASSIFY_LOG_MAX_BYTES,
         backup_count=_CLASSIFY_LOG_BACKUPS,
-        stream_level=logging.WARNING,
+        stream_level=logging.INFO,
     )
     cl_logger.propagate = False
     return cl_logger
 
 
-def _write_classify_audit(summary: Mapping[str, Any], *, warning_notes: list[str]) -> None:
-    """只写精简高信噪比的汇总日志与结构化 JSONL，绝不逐条刷屏（尊重无盘模式）。"""
-    if is_file_logging_disabled():
-        return
-
+def _write_classify_audit(summary: Mapping[str, Any]) -> None:
+    """写精简高信噪比的汇总日志与结构化 JSONL，绝不逐条刷屏（尊重无盘模式）。"""
     cl_logger = _get_classify_logger()
     cov = summary.get("coverage_pct", 0.0)
     header = (
-        f"[CLASSIFY {summary['run_id']}] 触发={summary['trigger']} | 模型组={summary.get('model_group', 'low')} | 状态={summary['status']} | "
+        f"[CLASSIFY {summary['run_id']}] 完成 | 触发={summary['trigger']} | 模型组={summary.get('model_group', 'low')} | 状态={summary['status']} | "
         f"耗时={summary['duration_ms']}ms | 本轮更新={summary['offers_updated']}条 "
         f"(规则直通={summary['structured_applied']}, 缓存={summary['cache_applied']}, AI={summary['llm_offers_applied']}) | "
         f"AI批={summary['llm_batches_ok']}/{summary['llm_batches_total']} | "
@@ -926,8 +923,8 @@ def _write_classify_audit(summary: Mapping[str, Any], *, warning_notes: list[str
     else:
         cl_logger.warning("%s | 说明=%s", header, summary.get("error_summary") or "-")
 
-    for note in warning_notes[:8]:
-        cl_logger.warning("  [BATCH_WARN] %s", note)
+    if is_file_logging_disabled():
+        return
 
     append_bounded_jsonl(
         DEFAULT_LOG_DIR / "supply_classify_runs.jsonl",
@@ -1069,9 +1066,33 @@ def run_canonicalize_pass(
     safe_workers = max(1, min(int(workers), 6))
     abort_event = threading.Event()
     used_models: set[str] = set()
+    cl_logger = _get_classify_logger()
+
+    if llm_batches_total > 0:
+        pre_pending = max(0, sum(b["count"] for b in remaining_items))
+        pre_tagged = max(0, total_active - pre_pending) if not retag else (structured_applied + cache_applied)
+        pre_cov = round(pre_tagged * 100.0 / total_active, 1) if total_active > 0 else 100.0
+        cl_logger.info(
+            "[CLASSIFY %s] 启动 | 触发=%s | 模型组=%s | 待AI=%d唯一标题 (%d批, 并发=%d) | 规则直通=%d | 缓存复用=%d | 当前覆盖=%d/%d (%.1f%%)",
+            run_id,
+            trigger,
+            norm_group,
+            len(remaining_items),
+            llm_batches_total,
+            safe_workers,
+            structured_applied,
+            cache_applied,
+            pre_tagged,
+            total_active,
+            pre_cov,
+        )
 
     def _should_stop() -> bool:
         return abort_event.is_set() or (stop_event is not None and stop_event.is_set())
+
+    waves_done = 0
+    batches_done = 0
+    last_progress_ts = time.perf_counter()
 
     # 按波次（每波最多 safe_workers 批）并发提交：一旦首个波次检测到未配 API Key 等致命错误立即中止，绝不打爆日志
     for wave_start in range(0, len(batches), safe_workers):
@@ -1117,10 +1138,13 @@ def run_canonicalize_pass(
                         ))
 
         cache_docs: dict[str, dict[str, Any]] = {}
+        wave_models: set[str] = set()
         for b_idx, b_items, (fields_map, meta) in wave_results:
+            batches_done += 1
             model_used = str(meta.get("model_used") or "").strip()
             if model_used:
                 used_models.add(model_used)
+                wave_models.add(model_used)
             if meta.get("ok") and fields_map:
                 llm_batches_ok += 1
                 sample_lookup = {it["canon_key"]: it for it in b_items}
@@ -1140,16 +1164,48 @@ def run_canonicalize_pass(
                         fatal_error = err_msg
                         abort_event.set()
                 elif len(warning_notes) < 8:
-                    warning_notes.append(f"batch#{b_idx + 1} ({len(b_items)}条) 失败: {err_msg[:140]}")
+                    warn_text = f"batch#{b_idx + 1} ({len(b_items)}条) 失败: {err_msg[:140]}"
+                    warning_notes.append(warn_text)
+                    cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, warn_text)
 
+        wave_applied = 0
         if cache_docs:
             store.upsert_canonical_cache_batch(list(cache_docs.values()))
             try:
-                applied = store.apply_canonical_cache_to_offers(cache_docs, only_untagged=(not retag))
+                wave_applied = store.apply_canonical_cache_to_offers(cache_docs, only_untagged=(not retag))
             except TypeError:
-                applied = store.apply_canonical_cache_to_offers(cache_docs)
+                wave_applied = store.apply_canonical_cache_to_offers(cache_docs)
             llm_keys_tagged += len(cache_docs)
-            llm_offers_applied += applied
+            llm_offers_applied += wave_applied
+
+        waves_done += 1
+        now_perf = time.perf_counter()
+        if (
+            not _should_stop()
+            and batches_done < llm_batches_total
+            and (waves_done == 1 or (now_perf - last_progress_ts) >= 20.0)
+        ):
+            last_progress_ts = now_perf
+            elapsed_s = max(0.1, now_perf - t0)
+            pct = round(batches_done * 100.0 / llm_batches_total, 1)
+            eta_min = round((elapsed_s / max(1, batches_done)) * max(0, llm_batches_total - batches_done) / 60.0, 1)
+            total_updated_now = structured_applied + cache_applied + llm_offers_applied
+            models_hint = ",".join(sorted(wave_models)[-2:]) or norm_group
+            cl_logger.info(
+                "[CLASSIFY %s] 进度 | AI批=%d/%d (%.1f%%) | 唯一键=%d/%d | 累计更新=%d条 (+%d) | 失败=%d | 已用=%.0fs | 预计剩余≈%.1fmin | 模型=%s",
+                run_id,
+                batches_done,
+                llm_batches_total,
+                pct,
+                llm_keys_tagged,
+                len(remaining_items),
+                total_updated_now,
+                wave_applied,
+                llm_batches_failed,
+                elapsed_s,
+                eta_min,
+                models_hint,
+            )
 
     stats_after = store.get_canonical_stats()
     active_tagged = int(stats_after.get("active_tagged") or 0)
@@ -1200,5 +1256,5 @@ def run_canonicalize_pass(
     if hasattr(store, "save_classify_run_summary"):
         store.save_classify_run_summary(summary)
 
-    _write_classify_audit(summary, warning_notes=warning_notes)
+    _write_classify_audit(summary)
     return summary

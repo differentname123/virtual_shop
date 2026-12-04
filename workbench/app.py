@@ -672,6 +672,7 @@ def create_workbench_app(
             "group_l1": norm_g1,
             "group_l2": norm_g2,
             "canon_category": norm_cc,
+            "canon_category_labels": CANON_CATEGORY_LABELS,
             "in_stock_only": only_stock,
             "sort": sort.strip() or "newest",
             "rows": rows,
@@ -1071,6 +1072,84 @@ def create_workbench_app(
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
         return JSONResponse({"ok": True, "deactivated": count, "message": f"已下线 {count} 条旧预览商品，前台仅展示你的自建与精选商品"})
+
+    @app.get("/api/group-offers")
+    async def get_group_offers(
+        group_field: str = "group_l2",
+        group_key: str = "",
+        in_stock: str = "",
+        limit: int = 100,
+    ) -> JSONResponse:
+        field = group_field.strip()
+        key = group_key.strip()
+        if field not in ("group_l1", "group_l2") or not key:
+            return JSONResponse({"ok": False, "error": "缺少有效的分组键或分组维度"}, status_code=400)
+        only_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
+        safe_limit = min(max(1, int(limit)), 200)
+        try:
+            if hasattr(active_supply, "query_group_offers"):
+                res = active_supply.query_group_offers(
+                    group_field=field,
+                    group_key=key,
+                    in_stock_only=only_stock,
+                    limit=safe_limit,
+                )
+            else:
+                q_kw = {field: key, "in_stock_only": only_stock, "sort": "price_asc", "page": 1, "page_size": safe_limit}
+                res = active_supply.query_offers(**q_kw)
+                raw_items = list(res.get("items") or [])
+                raw_items.sort(
+                    key=lambda o: (
+                        0 if o.in_stock is True else (2 if o.in_stock is False else 1),
+                        0 if o.price is not None else 1,
+                        0 if o.currency == "CNY" else (1 if o.currency == "USD" else 2),
+                        o.price if o.price is not None else 0.0,
+                        o.source_id,
+                    )
+                )
+                res["items"] = raw_items
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+        serialized: list[dict[str, Any]] = []
+        for off in res.get("items") or []:
+            auto_code, auto_label = classify_offer_automation(
+                source_id=off.source_id,
+                url=off.url,
+                delivery_mode=off.delivery_mode,
+                monetization_mode=off.monetization_mode,
+                origin_platform=off.origin_platform,
+                specs=off.specs,
+            )
+            serialized.append({
+                "source_id": off.source_id,
+                "external_id": off.external_id,
+                "title": off.title,
+                "shop_name": off.shop_name,
+                "origin_platform": off.origin_platform,
+                "origin_label": ORIGIN_PLATFORM_LABELS.get(off.origin_platform, off.origin_platform or "-"),
+                "origin_domain": off.origin_domain,
+                "auto_code": auto_code,
+                "auto_label": auto_label,
+                "price": off.price,
+                "currency": off.currency,
+                "in_stock": off.in_stock,
+                "stock_count": off.stock_count,
+                "warranty": off.warranty,
+                "canon_restriction": off.canon_restriction or "",
+                "restriction_label": CANON_RESTRICTION_LABELS.get(off.canon_restriction or "", ""),
+                "delivery_mode": off.delivery_mode,
+                "url": off.url,
+                "summary": off.summary,
+                "prefill": _build_offer_prefill(off),
+            })
+        return JSONResponse({
+            "ok": True,
+            "group_field": field,
+            "group_key": key,
+            "total": int(res.get("total") or len(serialized)),
+            "items": serialized,
+        })
 
     @app.get("/automation", response_class=HTMLResponse)
     async def automation_page(request: Request) -> HTMLResponse:

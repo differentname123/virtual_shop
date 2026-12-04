@@ -450,6 +450,17 @@ def test_run_canonicalize_pass_dedup_cache_and_fatal_abort(tmp_path: Path, monke
     assert r_offers_g1.status_code == 200
     assert "环球巴士 - ChatGPT Plus充值" in r_offers_g1.text
     assert "当前分组过滤" in r_offers_g1.text
+    assert 'name="canon_category"' in r_offers_g1.text
+
+    assert "展开全部" in r_grp.text and "toggleGroupOffers" in r_grp.text
+    r_grp_items = client.get("/api/group-offers?group_field=group_l1&group_key=subscription%3Achatgpt%3Aplus%3Arecharge")
+    assert r_grp_items.status_code == 200
+    gj = r_grp_items.json()
+    assert gj["ok"] is True and gj["total"] == 4 and len(gj["items"]) == 4
+    assert gj["items"][0]["price"] == 105.0
+    assert "prefill" in gj["items"][0]
+
+    assert client.get("/api/group-offers?group_field=bad&group_key=x").status_code == 400
 
     r_cls_api = client.post("/api/classify")
     assert r_cls_api.status_code == 200 and r_cls_api.json()["started"] is True
@@ -559,6 +570,19 @@ def test_supply_store_upsert_preenriches_cache_and_groups_pipeline() -> None:
     assert "$topN" in pipe[2]["$group"]["top_offers"]
     assert "$facet" in pipe[-1]
 
+    class _CountingOffersColl(_FakeOffersColl):
+        def count_documents(self, filt: dict[str, Any]):
+            return 1
+
+        def aggregate(self, pipeline: list[dict[str, Any]], **kwargs: Any):
+            recorded_pipelines.append(pipeline)
+            return [free_offer.model_dump(mode="python")]
+
+    store._offers = _CountingOffersColl()
+    go_res = store.query_group_offers(group_field="group_l2", group_key="subscription:chatgpt:plus:recharge:none:1m:none", limit=50)
+    assert go_res["total"] == 1 and len(go_res["items"]) == 1
+    assert recorded_pipelines[-1][0]["$match"]["group_l2"] == "subscription:chatgpt:plus:recharge:none:1m:none"
+
 
 def test_run_sync_classify_only_and_lock(tmp_path: Path, monkeypatch: Any) -> None:
     """验证 run_sync.run_once_classify 独立锁并发跳过与 --classify-only CLI 调度。"""
@@ -643,3 +667,72 @@ def test_default_uses_model_group_low_without_pinning_model(monkeypatch: Any) ->
     assert len(captured) == 1
     assert captured[0]["model"] is None
     assert captured[0]["preset_model_group"] == "low"
+
+
+def test_canonicalize_emits_live_start_and_progress_logs(monkeypatch: Any) -> None:
+    """验证多波次清洗时会实时输出 启动/进度/完成 日志，而非等全量结束才输出。"""
+    import logging
+
+    monkeypatch.setenv("VIRTUAL_SHOP_LOG_DIR", "-")
+    now = "2026-12-04T00:00:00+00:00"
+    offers = [
+        SupplyOffer(
+            source_id="cardnav",
+            external_id=f"live-{idx}",
+            title=f"ChatGPT Plus 直充测试套餐 #{idx}",
+            category="ai_subscription",
+            price=100.0 + idx,
+            currency="CNY",
+            in_stock=True,
+            fetched_at=now,
+        )
+        for idx in range(3)
+    ]
+    store = _InMemoryCanonicalSupplyStore(offers)
+
+    records: list[str] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(self.format(record))
+
+    cl_logger = logging.getLogger("virtual_shop.supply.classify")
+    h = _ListHandler()
+    cl_logger.addHandler(h)
+    try:
+        def _stub_llm(batch: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+            return (
+                [
+                    {
+                        "id": it["id"],
+                        "listing_type": "single",
+                        "category": "subscription",
+                        "brand": "chatgpt",
+                        "variant": "plus",
+                        "delivery_form": "recharge",
+                        "region": "none",
+                        "duration": "1m",
+                        "quota_or_qty": "none",
+                        "restriction": "none",
+                    }
+                    for it in batch
+                ],
+                {"ok": True, "model_used": "group-low-stub"},
+            )
+
+        res = run_canonicalize_pass(
+            store,
+            trigger="live_log_test",
+            batch_size=1,
+            workers=1,
+            preset_model_group="low",
+            llm_caller=_stub_llm,
+        )
+    finally:
+        cl_logger.removeHandler(h)
+
+    assert res["status"] == "ok" and res["llm_batches_ok"] == 3
+    joined = "\n".join(records)
+    assert "启动 |" in joined
+    assert "进度 | AI批=1/3" in joined
+    assert "完成 |" in joined

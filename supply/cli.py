@@ -159,15 +159,6 @@ def _cmd_classify(args: argparse.Namespace) -> int:
             retag=args.retag,
             preset_model_group=args.model_group,
         )
-        print(
-            f"清洗打标完成 [{res['run_id']}] 状态={res['status']} | 耗时={res['duration_ms']}ms | "
-            f"本轮更新={res['offers_updated']} (规则={res['structured_applied']}, 缓存={res['cache_applied']}, "
-            f"AI={res['llm_offers_applied']}) | AI批={res['llm_batches_ok']}/{res['llm_batches_total']} | "
-            f"覆盖={res['active_offers_tagged']}/{res['active_offers_total']} ({res['coverage_pct']}%) | "
-            f"分组 L1={res['groups_l1_count']} / L2={res['groups_l2_count']}"
-        )
-        if res.get("error_summary"):
-            print(f"提示: {res['error_summary']}")
         return 0 if res["status"] != "error" else 1
     except SupplyStoreError as exc:
         print(f"[supply] 清洗失败: {exc}", file=sys.stderr)

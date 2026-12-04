@@ -68,7 +68,8 @@
     </label>
     <button class="btn btn-primary" type="submit">筛选</button>
     <a class="btn" href="/groups">重置</a>
-    <span class="muted">共 <strong>{{ result.total }}</strong> 个标准商品组</span>
+    <span class="muted">共 <strong>{{ result.total }}</strong> 个合并分组（点击行或「展开全部」原地看明细）</span>
+    <button type="button" class="btn btn-sm" onclick="collapseAllGroups()" style="margin-left:auto;">全部收起</button>
   </form>
 </div>
 
@@ -76,24 +77,26 @@
   <table>
     <thead>
       <tr>
-        <th>标准商品组 &amp; 标签</th>
+        <th>合并商品组 &amp; 标签</th>
         <th>同口径跨源最低价</th>
         <th>供给规模</th>
-        <th>低价现货候选（点击「上架」直填选品表）</th>
+        <th>最优低价预览 &amp; 点击展开全部</th>
       </tr>
     </thead>
     <tbody>
       {% for g in groups %}
-      <tr>
+      {% set idx = loop.index0 %}
+      <tr class="group-summary-row" data-group-idx="{{ idx }}">
         <td style="min-width:250px;max-width:340px;">
-          <div><strong>{{ g.group_label }}</strong></div>
+          <div style="cursor:pointer;" onclick="toggleGroupOffers({{ idx }})">
+            <strong style="color:var(--accent);">{{ g.group_label }}</strong>
+          </div>
           <div style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap;">
             {% for tg in g.tags %}
             <span class="badge {% if tg.startswith('限制:') %}badge-warn{% elif tg.startswith('分类:') %}badge-info{% endif %}">{{ tg }}</span>
             {% endfor %}
           </div>
           <div class="mono muted" style="margin-top:5px;font-size:11px;">{{ g.group_key }}</div>
-          <div style="margin-top:4px;"><a class="muted" href="{{ g.offers_url }}">查看组内全部 {{ g.offer_count }} 条报价 →</a></div>
         </td>
         <td class="mono" style="white-space:nowrap;">
           {% if g.min_cny is not none %}
@@ -108,8 +111,8 @@
           <div><strong>{{ g.offer_count }}</strong> 条 (有货 {{ g.in_stock_count }})</div>
           <div class="muted">{{ g.source_count }} 渠道{% if g.faka_dock_count > 0 %} · <span style="color:var(--ok);">发卡对接 {{ g.faka_dock_count }}</span>{% endif %}</div>
         </td>
-        <td style="min-width:440px;">
-          {% for o in g.top_offers %}
+        <td style="min-width:460px;">
+          {% for o in g.top_offers[:2] %}
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;{% if not loop.last %}border-bottom:1px dashed var(--border);{% endif %}">
             <div style="min-width:0;flex:1;">
               <span class="mono"><strong>{% if o.price is not none %}{{ o.currency }} {{ '%g' % o.price }}{% else %}-{% endif %}</strong></span>
@@ -117,7 +120,7 @@
               {% if o.origin_label and o.origin_label != '-' %}<span class="badge badge-info">{{ o.origin_label }}</span>{% endif %}
               {% if o.restriction_label %}<span class="badge badge-warn">{{ o.restriction_label }}</span>{% endif %}
               {% if o.in_stock is sameas false %}<span class="badge badge-err">缺货</span>{% endif %}
-              <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:460px;" title="{{ o.title }}">{{ o.title }}</div>
+              <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:440px;" title="{{ o.title }}">{{ o.title }}</div>
             </div>
             <div style="white-space:nowrap;display:flex;gap:4px;">
               {% if o.url %}<a class="btn btn-sm" href="{{ o.url }}" target="_blank" rel="noopener">原链</a>{% endif %}
@@ -127,6 +130,34 @@
             </div>
           </div>
           {% endfor %}
+          <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button"
+                    id="toggle-btn-{{ idx }}"
+                    class="btn btn-sm"
+                    data-group-field="{{ g.group_field }}"
+                    data-group-key="{{ g.group_key }}"
+                    data-offer-count="{{ g.offer_count }}"
+                    data-offers-url="{{ g.offers_url }}"
+                    onclick="toggleGroupOffers({{ idx }})">展开全部 {{ g.offer_count }} 条 ▾</button>
+            <a class="muted" href="{{ g.offers_url }}" style="font-size:12px;">独立页查看 →</a>
+          </div>
+        </td>
+      </tr>
+      <tr id="group-detail-row-{{ idx }}" class="group-detail-row" hidden>
+        <td colspan="4" style="background:#f9fafb;padding:12px 14px;border-bottom:2px solid var(--border);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+            <div>
+              <strong>{{ g.group_label }}</strong>
+              <span id="detail-meta-{{ idx }}" class="muted" style="margin-left:8px;">准备加载...</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;">
+                <input type="checkbox" id="detail-stock-{{ idx }}" {% if in_stock_only %}checked{% endif %} onchange="reloadGroupOffers({{ idx }})"> 仅看有货
+              </label>
+              <button type="button" class="btn btn-sm" onclick="toggleGroupOffers({{ idx }})">收起 ▲</button>
+            </div>
+          </div>
+          <div id="detail-body-{{ idx }}" class="muted">加载中...</div>
         </td>
       </tr>
       {% else %}
@@ -149,6 +180,136 @@
 </div>
 
 <script>
+const _groupOffersCache = {};
+
+function _escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, function(ch) {
+    return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch];
+  });
+}
+
+function _renderOfferStockBadge(o) {
+  if (o.in_stock === true) {
+    const cnt = o.stock_count != null ? ` (${o.stock_count})` : '';
+    return `<span class="badge badge-ok">有货${_escHtml(cnt)}</span>`;
+  }
+  if (o.in_stock === false) {
+    return '<span class="badge badge-err">缺货</span>';
+  }
+  return '<span class="badge">未知</span>';
+}
+
+async function _loadAndRenderGroup(idx) {
+  const btn = document.getElementById('toggle-btn-' + idx);
+  const metaEl = document.getElementById('detail-meta-' + idx);
+  const bodyEl = document.getElementById('detail-body-' + idx);
+  const stockCb = document.getElementById('detail-stock-' + idx);
+  if (!btn || !bodyEl) return;
+
+  const gField = btn.getAttribute('data-group-field') || 'group_l2';
+  const gKey = btn.getAttribute('data-group-key') || '';
+  const offersUrl = btn.getAttribute('data-offers-url') || '/';
+  const stockOnly = stockCb && stockCb.checked ? '1' : '0';
+  const cacheKey = gField + '|' + gKey + '|' + stockOnly;
+
+  let payload = _groupOffersCache[cacheKey];
+  if (!payload) {
+    bodyEl.innerHTML = '<div class="muted" style="padding:8px 0;">正在拉取组内所有跨店报价...</div>';
+    try {
+      const qs = new URLSearchParams({
+        group_field: gField,
+        group_key: gKey,
+        in_stock: stockOnly,
+        limit: '100',
+      });
+      const r = await fetch('/api/group-offers?' + qs.toString());
+      payload = await r.json();
+      if (!r.ok || !payload.ok) {
+        bodyEl.innerHTML = '<div style="color:var(--danger);">加载失败：' + _escHtml(payload.error || r.status) + '</div>';
+        return;
+      }
+      _groupOffersCache[cacheKey] = payload;
+    } catch (e) {
+      bodyEl.innerHTML = '<div style="color:var(--danger);">请求异常：' + _escHtml(e) + '</div>';
+      return;
+    }
+  }
+
+  const items = payload.items || [];
+  const total = Number(payload.total || items.length);
+  if (metaEl) {
+    metaEl.textContent = `已加载 ${items.length} / ${total} 条（有货优先 · 低价升序）`;
+  }
+  if (!items.length) {
+    bodyEl.innerHTML = '<div class="muted" style="padding:8px 0;">当前筛选条件下组内暂无报价</div>';
+    return;
+  }
+
+  let html = '<div style="overflow-x:auto;background:#fff;border:1px solid var(--border);border-radius:8px;"><table><thead><tr>' +
+    '<th>价格</th><th>来源 / 底层平台 / 商家</th><th>完整商品标题与限制</th><th>对接与质保</th><th>库存</th><th>操作</th>' +
+    '</tr></thead><tbody>';
+
+  items.forEach(function(o) {
+    const priceStr = o.price != null ? `${_escHtml(o.currency || 'CNY')} ${o.price}` : '-';
+    const autoCls = ['faka_dock', 'api_auto', 'cps_redirect'].includes(o.auto_code) ? 'badge-ok' : (o.auto_code === 'buyout_plr' ? 'badge-info' : 'badge-warn');
+    const originBadge = (o.origin_label && o.origin_label !== '-') ? ` <span class="badge badge-info">${_escHtml(o.origin_label)}</span>` : '';
+    const shopHtml = o.shop_name ? `<div class="muted">商家：${_escHtml(o.shop_name)}${o.origin_domain ? ' · ' + _escHtml(o.origin_domain) : ''}</div>` : (o.origin_domain ? `<div class="muted">${_escHtml(o.origin_domain)}</div>` : '');
+    const restBadge = o.restriction_label ? ` <span class="badge badge-warn">${_escHtml(o.restriction_label)}</span>` : '';
+    const warHtml = o.warranty ? `<div class="muted">质保：${_escHtml(String(o.warranty).slice(0, 36))}</div>` : '';
+    const linkBtn = o.url ? `<a class="btn btn-sm" href="${_escHtml(o.url)}" target="_blank" rel="noopener">原链</a> ` : '';
+    const prefillJson = _escHtml(JSON.stringify(o.prefill || {}));
+
+    html += '<tr>' +
+      `<td class="mono" style="white-space:nowrap;"><strong>${priceStr}</strong></td>` +
+      `<td style="white-space:nowrap;"><span class="badge">${_escHtml(o.source_id)}</span>${originBadge}${shopHtml}</td>` +
+      `<td style="min-width:260px;max-width:460px;"><div>${_escHtml(o.title)}${restBadge}</div>${o.summary ? `<div class="muted">${_escHtml(o.summary)}</div>` : ''}</td>` +
+      `<td><span class="badge ${autoCls}">${_escHtml(o.auto_label || '')}</span>${warHtml}</td>` +
+      `<td style="white-space:nowrap;">${_renderOfferStockBadge(o)}</td>` +
+      `<td style="white-space:nowrap;">${linkBtn}<button type="button" class="btn btn-primary btn-sm" data-prefill="${prefillJson}" onclick="openStorefrontModal(JSON.parse(this.getAttribute('data-prefill')))">上架</button></td>` +
+      '</tr>';
+  });
+  html += '</tbody></table></div>';
+  if (total > items.length) {
+    html += `<div style="margin-top:8px;"><a href="${_escHtml(offersUrl)}">组内共 ${total} 条（当前展开前 ${items.length} 条），点此在原始报价页完整分页查看全部 →</a></div>`;
+  }
+  bodyEl.innerHTML = html;
+}
+
+async function toggleGroupOffers(idx) {
+  const detailRow = document.getElementById('group-detail-row-' + idx);
+  const btn = document.getElementById('toggle-btn-' + idx);
+  if (!detailRow || !btn) return;
+  const offerCount = btn.getAttribute('data-offer-count') || '';
+  if (detailRow.hidden) {
+    detailRow.hidden = false;
+    btn.textContent = '收起 ▲';
+    btn.classList.add('btn-primary');
+    await _loadAndRenderGroup(idx);
+  } else {
+    detailRow.hidden = true;
+    btn.textContent = `展开全部 ${offerCount} 条 ▾`;
+    btn.classList.remove('btn-primary');
+  }
+}
+
+async function reloadGroupOffers(idx) {
+  const detailRow = document.getElementById('group-detail-row-' + idx);
+  if (detailRow && !detailRow.hidden) {
+    await _loadAndRenderGroup(idx);
+  }
+}
+
+function collapseAllGroups() {
+  document.querySelectorAll('.group-detail-row').forEach(function(row) {
+    row.hidden = true;
+  });
+  document.querySelectorAll('[id^="toggle-btn-"]').forEach(function(btn) {
+    const cnt = btn.getAttribute('data-offer-count') || '';
+    btn.textContent = `展开全部 ${cnt} 条 ▾`;
+    btn.classList.remove('btn-primary');
+  });
+}
+
 async function triggerClassify() {
   const btn = document.getElementById('btn-classify');
   const msgEl = document.getElementById('classify-status-msg');
