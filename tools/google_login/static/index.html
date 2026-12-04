@@ -528,8 +528,15 @@
       margin-top: 14px;
       border-radius: 10px;
       border: 1px solid var(--err-border);
+      width: 100%;
       max-width: 100%;
+      height: auto;
       display: block;
+    }
+    .shot-preview.shot-context {
+      margin-top: 10px;
+      border-color: #93c5fd;
+      background: #ffffff;
     }
     .actions {
       margin-top: 18px;
@@ -545,19 +552,44 @@
       padding-top: 14px;
       border-top: 1px dashed var(--border);
       display: flex;
-      align-items: center;
-      justify-content: space-between;
+      flex-direction: column;
       gap: 10px;
-      flex-wrap: wrap;
       font-size: 13px;
       color: var(--muted);
     }
-    .support-qq {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
+    .support-contact {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 11px 13px;
+      border-radius: 12px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      transition: border-color 0.25s ease, box-shadow 0.25s ease, background 0.25s ease;
+    }
+    .support-contact.is-highlighted {
+      background: #eff6ff;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.14);
+    }
+    .support-topics {
+      font-size: 13px;
       font-weight: 600;
-      color: var(--text);
+      color: #334155;
+      line-height: 1.5;
+    }
+    .support-qq {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+    .support-qq-label {
+      color: #475569;
+      font-weight: 600;
     }
     .qq-badge {
       background: #eff6ff;
@@ -567,6 +599,7 @@
       border-radius: 6px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 13.5px;
+      font-weight: 700;
       letter-spacing: 0.02em;
     }
     .copy-btn {
@@ -578,16 +611,27 @@
       color: var(--text);
       cursor: pointer;
       font-weight: 600;
+      transition: border-color 0.15s, color 0.15s, background 0.15s;
     }
     .copy-btn:hover {
       border-color: var(--primary);
       color: var(--primary);
     }
-    .failed-support-tip {
-      margin-top: 10px;
-      font-size: 13px;
-      color: var(--err-text);
-      opacity: 0.92;
+    .support-footer-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .label-link {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--primary);
+      text-decoration: none;
+    }
+    .label-link:hover {
+      text-decoration: underline;
     }
     .shop-promo-card {
       margin-top: 16px;
@@ -905,7 +949,10 @@
       <!-- 提交表单 -->
       <form id="verify-form" class="form-grid">
         <div class="field">
-          <label for="access-key"><span>访问密钥<span class="req">*</span></span></label>
+          <label for="access-key">
+            <span>访问密钥<span class="req">*</span></span>
+            <a id="key-acquire-link" class="label-link" href="#contact-box">批量卡密获取 ↓</a>
+          </label>
           <input id="access-key" type="text" autocomplete="off" spellcheck="false" placeholder="请输入授权密钥（单码限绑 1 账号）" required />
         </div>
         <div class="field">
@@ -999,7 +1046,7 @@
           </div>
         </div>
 
-        <!-- 白名单 3：短信验证码 / 2FA 实时验证码（不展示后台画面） -->
+        <!-- 白名单 3：短信验证码 / 2FA 实时验证码（短信阶段按需展示接收号码参考截图） -->
         <div id="view-sms" class="status-box status-box-action hidden">
           <div class="action-head">
             <span class="action-badge"><span class="pulse-dot"></span>需要验证码</span>
@@ -1007,6 +1054,7 @@
           </div>
           <div id="sms-title" class="status-title">请输入短信验证码</div>
           <div id="sms-msg" class="action-prompt">填写手机收到的验证码后提交</div>
+          <img id="sms-shot" class="shot-preview shot-context hidden" alt="接收验证码参考截图" />
           <form id="sms-form" class="inline-form">
             <input id="sms-input" type="text" placeholder="请输入短信验证码" />
             <button id="sms-submit-btn" type="submit" class="btn btn-primary btn-inline">提交</button>
@@ -1132,12 +1180,18 @@
         </div>
       </div>
 
-      <div class="support-bar">
-        <a class="shop-footer-link" href="/go/shop?pos=footer" target="_blank" rel="noopener">🔥 内部隐藏券/捡漏榜 →</a>
-        <span class="support-qq" style="font-weight:500;color:var(--muted);">
-          技术支持 QQ <span class="qq-badge">2912883162</span>
-          <button id="copy-qq-btn" type="button" class="copy-btn">复制</button>
-        </span>
+      <div id="support-bar" class="support-bar">
+        <div id="contact-box" class="support-contact">
+          <div class="support-topics">批量卡密获取 / 商业合作 / 技术学习 / 技术支持</div>
+          <div class="support-qq">
+            <span class="support-qq-label">请联系 QQ</span>
+            <span class="qq-badge">2912883162</span>
+            <button id="copy-qq-btn" type="button" class="copy-btn">复制</button>
+          </div>
+        </div>
+        <div class="support-footer-row">
+          <a class="shop-footer-link" href="/go/shop?pos=footer" target="_blank" rel="noopener">🔥 内部隐藏券/捡漏榜 →</a>
+        </div>
       </div>
     </div>
   </div>
@@ -1174,6 +1228,7 @@
     const devicePromptNumberVal = document.getElementById("device-prompt-number-val");
     const devicePromptError = document.getElementById("device-prompt-error");
     const altMethodBtn = document.getElementById("alt-method-btn");
+    const smsShot = document.getElementById("sms-shot");
     const failedShot = document.getElementById("failed-shot");
     const defaultTitle = "Google 账号验证";
     const DEFAULT_CAPTCHA_TIP = "提示：点击上方对应位置即可，如出现新图片请继续点击。";
@@ -1198,6 +1253,7 @@
     let burstUntilMs = 0;
     let currentFrameObjectUrl = null;
     let pendingObjectUrl = null;
+    let lastSmsShotKey = "";
 
     let countdownTargetElId = "";
     let countdownPrefix = "";
@@ -1358,8 +1414,23 @@
       captchaLoading.classList.remove("hidden");
     }
 
+    function clearSmsShot() {
+      lastSmsShotKey = "";
+      if (smsShot) {
+        smsShot.removeAttribute("src");
+        smsShot.classList.add("hidden");
+      }
+    }
+
+    if (smsShot) {
+      smsShot.addEventListener("error", () => {
+        smsShot.classList.add("hidden");
+      });
+    }
+
     function showImmediateRunning(title, msg, isQueued = false) {
       stopFramePolling();
+      clearSmsShot();
       lastState = isQueued ? "queued" : "running";
       verifyForm.classList.add("hidden");
       taskPanel.classList.remove("hidden");
@@ -1378,6 +1449,7 @@
       clickCount = 0;
       burstUntilMs = 0;
       stopFramePolling();
+      clearSmsShot();
       document.title = defaultTitle;
       captchaFeedback.textContent = DEFAULT_CAPTCHA_TIP;
       failedShot.removeAttribute("src");
@@ -1438,6 +1510,10 @@
         document.title = defaultTitle;
       }
 
+      if (st !== "need_sms_code") {
+        clearSmsShot();
+      }
+
       if (st === "queued" || st === "running") {
         stopFramePolling();
         clickCount = 0;
@@ -1493,6 +1569,16 @@
         smsMsgEl.textContent = sMsg;
         const isSmsWarn = /错误|有误|不正确|位数|未通过|重新输入/.test(sMsg);
         smsMsgEl.className = isSmsWarn ? "action-prompt status-msg-warn" : "action-prompt";
+        if (data.has_screenshot) {
+          const shotKey = `${currentTaskId}:${sMsg}`;
+          if (enteredNewState || shotKey !== lastSmsShotKey || smsShot.classList.contains("hidden")) {
+            lastSmsShotKey = shotKey;
+            smsShot.src = `/api/tasks/${currentTaskId}/screenshot?t=${Date.now()}`;
+            smsShot.classList.remove("hidden");
+          }
+        } else {
+          clearSmsShot();
+        }
         syncCountdown("sms-countdown", "请在", data.remaining_sec);
         showOnlyView("sms");
         if (enteredNewState) smsInput.focus();
@@ -1862,6 +1948,19 @@
     document.getElementById("cancel-prompt-btn").addEventListener("click", cancelCurrentTask);
     document.getElementById("reset-ok-btn").addEventListener("click", resetToForm);
     document.getElementById("reset-err-btn").addEventListener("click", resetToForm);
+
+    const keyAcquireLink = document.getElementById("key-acquire-link");
+    const contactBox = document.getElementById("contact-box");
+    if (keyAcquireLink && contactBox) {
+      keyAcquireLink.addEventListener("click", (e) => {
+        e.preventDefault();
+        contactBox.scrollIntoView({ behavior: "smooth", block: "center" });
+        contactBox.classList.remove("is-highlighted");
+        void contactBox.offsetWidth;
+        contactBox.classList.add("is-highlighted");
+        setTimeout(() => contactBox.classList.remove("is-highlighted"), 1600);
+      });
+    }
 
     document.getElementById("copy-qq-btn").addEventListener("click", async () => {
       const qq = "2912883162";

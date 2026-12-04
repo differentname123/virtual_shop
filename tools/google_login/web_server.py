@@ -736,11 +736,22 @@ def create_app(task_manager: Optional[LoginTaskManager] = None) -> FastAPI:
         return {"ok": True}
 
     @fastapi_app.get("/api/tasks/{task_id}/screenshot")
-    def get_task_screenshot(task_id: str) -> FileResponse:
+    def get_task_screenshot(task_id: str) -> Response:
         ctrl = _get_manager().get_controller(task_id)
         snap = ctrl.snapshot()
+        state = snap.get("state")
+        if state == "need_sms_code":
+            ctx_bytes = ctrl.get_context_screenshot_bytes()
+            if not ctx_bytes:
+                raise HTTPException(status_code=404, detail="当前无可用的参考截图")
+            media_type = "image/jpeg" if ctx_bytes[:2] == b"\xff\xd8" else "image/png"
+            return Response(
+                content=ctx_bytes,
+                media_type=media_type,
+                headers={"Cache-Control": "no-store"},
+            )
         shot_path = ctrl.screenshot_path
-        if snap.get("state") != "failed" or not shot_path or not Path(shot_path).is_file():
+        if state != "failed" or not shot_path or not Path(shot_path).is_file():
             raise HTTPException(status_code=404, detail="当前无可用的失败截图")
         return FileResponse(
             path=shot_path,

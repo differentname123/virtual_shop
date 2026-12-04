@@ -1425,6 +1425,9 @@ class TestWebServer(unittest.TestCase):
             self.assertIn("恕不退款", home.text)
             self.assertIn("Google 账号验证", home.text)
             self.assertIn("2912883162", home.text)
+            self.assertIn("批量卡密获取 / 商业合作 / 技术学习 / 技术支持", home.text)
+            self.assertIn('id="key-acquire-link"', home.text)
+            self.assertEqual(home.text.count('class="qq-badge"'), 1)
             self.assertIn("开始验证", home.text)
             self.assertIn("留在本页勿关闭", home.text)
             self.assertIn("自行登录", home.text)
@@ -3556,6 +3559,124 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
                 self.assertIn("from=verify_success_deal", redir.headers["location"])
             finally:
                 manager._executor.shutdown(wait=True)
+
+    def test_challenge_selection_with_qr_and_sms_auto_clicks_sms_and_exposes_context_screenshot(self):
+        # 1. 选择登录方式页：同时出现“通过 ••• ••• ••58 接收验证码”和“使用您 iPhone 的相机扫描二维码”时，
+        #    不得误判 qr_verify，应自动点击接收验证码、保留选择页参考截图并允许在 need_sms_code 拉取 /screenshot
+        zh_selection = (
+            "验证身份 选择您想要使用的登录方式：\n"
+            "通过 ••• ••• ••58 接收验证码 辅助电话号码 需要按标准费率支付费用\n"
+            "使用 ••• ••• ••58 接听来电\n"
+            "使用您 iPhone 的相机扫描二维码\n"
+            "确认您的辅助电话号码\n"
+            "试试其他方式"
+        )
+        en_selection = (
+            "Verify it's you Choose how you want to sign in:\n"
+            "Get a verification code at ••• ••• ••58\n"
+            "Call your phone ••• ••• ••58\n"
+            "Use your phone's camera to scan a QR code"
+        )
+        for label, body_txt, sms_body in (
+            ("接收验证码", zh_selection, "请输入我们发送到您的辅助电话号码的验证码"),
+            ("Get a verification code", en_selection, "Enter the code sent to ••• ••• ••58"),
+        ):
+            ctx = _FakeContext()
+            captured_shots = []
+
+            def make_handler(lbl, sel_body, code_body):
+                def handler(p: _FakePage, event: str, target: str):
+                    if event == "goto":
+                        p.url = "https://accounts.google.com/v3/signin/challenge/selection"
+                        p.visible_buttons = {lbl: True, "接听来电": True, "试试其他方式": True}
+                        p.body_text = sel_body
+                    elif event == "click" and lbl.lower() in target.lower():
+                        p.url = "https://accounts.google.com/v3/signin/challenge/ipp"
+                        p.visible_buttons = {}
+                        p.visible_selectors = {"input#idvPin", "#idvPreregisteredPhoneNext button"}
+                        p.body_text = code_body
+                    elif event == "click" and "#idvPreregisteredPhoneNext" in target:
+                        ctx.cookie_list = self._auth_cookies()
+                        p.url = GOOGLE_VERIFY_URL
+                        p.visible_selectors = set()
+                        p.body_text = "hartzshealy96@gmail.com"
+                return handler
+
+            page = _FakePage(ctx, step_handler=make_handler(label, body_txt, sms_body))
+            with tempfile.TemporaryDirectory() as tmp:
+                store = KeyStore(Path(tmp) / "audit.db")
+                store.create_keys(count=0, max_attempts=2, custom_keys=["GV-SMS-SEL"])
+
+                def runner(**kwargs):
+                    with patch(
+                        "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx, page)
+                    ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+                        return login_google_account(
+                            "hartzshealy96@gmail.com",
+                            "pw",
+                            profile_base_dir=tmp,
+                            controller=kwargs.get("controller"),
+                        )
+
+                manager = LoginTaskManager(key_store=store, profile_base_dir=tmp, task_runner=runner)
+                client = TestClient(create_app(manager))
+                try:
+                    home = client.get("/")
+                    self.assertIn('id="sms-shot"', home.text)
+
+                    created = client.post(
+                        "/api/tasks",
+                        json={"access_key": "GV-SMS-SEL", "email": "hartzshealy96@gmail.com", "password": "pw"},
+                    )
+                    self.assertEqual(created.status_code, 200)
+                    tid = created.json()["task_id"]
+
+                    snap = None
+                    for _ in range(100):
+                        snap = client.get(f"/api/tasks/{tid}").json()
+                        if snap["state"] == "need_sms_code":
+                            break
+                        time.sleep(0.01)
+
+                    self.assertIsNotNone(snap)
+                    self.assertEqual(snap["state"], "need_sms_code")
+                    self.assertIn("58", snap["message"])
+                    self.assertIn("截图", snap["message"])
+                    self.assertTrue(snap["has_screenshot"])
+                    # /frame 在 need_sms_code 仍严格关闭，仅开放 /screenshot 参考截图
+                    self.assertEqual(client.get(f"/api/tasks/{tid}/frame").status_code, 404)
+
+                    shot_resp = client.get(f"/api/tasks/{tid}/screenshot")
+                    self.assertEqual(shot_resp.status_code, 200)
+                    self.assertIn(shot_resp.headers["content-type"], ("image/png", "image/jpeg"))
+                    captured_shots.append(shot_resp.content)
+                    self.assertGreater(len(captured_shots[0]), 5)
+
+                    # 提交短信验证码完成验证，终态 success 后参考截图自动清理不可再拉取
+                    sub = client.post(f"/api/tasks/{tid}/sms_code", json={"code": "359120"})
+                    self.assertEqual(sub.status_code, 200)
+
+                    end_snap = None
+                    for _ in range(100):
+                        end_snap = client.get(f"/api/tasks/{tid}").json()
+                        if end_snap["state"] == "success":
+                            break
+                        time.sleep(0.01)
+                    self.assertEqual(end_snap["state"], "success")
+                    self.assertFalse(end_snap["has_screenshot"])
+                    self.assertEqual(client.get(f"/api/tasks/{tid}/screenshot").status_code, 404)
+                    self.assertEqual(page._input_values.get("input#idvPin"), "359120")
+                    self.assertEqual(manager.get_controller(tid).get_context_screenshot_bytes(), b"")
+                finally:
+                    manager._executor.shutdown(wait=True)
+
+        # 2. 若选择页没有任何受支持入口（无 TOTP 也无短信接收验证码）且只有扫码选项，仍保持 qr_verify 快速失败
+        ctx_qr = _FakeContext()
+        page_qr = _FakePage(ctx_qr)
+        page_qr.url = "https://accounts.google.com/v3/signin/challenge/selection"
+        page_qr.body_text = "选择您想要使用的登录方式： 使用您 iPhone 的相机扫描二维码 试试其他方式"
+        page_qr.visible_buttons = {"试试其他方式": True}
+        self.assertEqual(_classify_page(page_qr)[0], "qr_verify")
 
 
 if __name__ == "__main__":

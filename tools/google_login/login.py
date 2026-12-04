@@ -75,6 +75,20 @@ _PHONE_SMS_CHOICE_BTN_RE = re.compile(
     r"^\s*(短信|发送短信|通过短信发送|text|text me|send text|发送|send)\s*$",
     re.IGNORECASE,
 )
+_SMS_SELECTION_INCLUDE_RE = re.compile(
+    r"(?:(?:通过|使用|向|透過).{0,30}(?:接收验证码|获取验证码|发送验证码|接收短信|接收驗證碼|取得驗證碼|獲取驗證碼)"
+    r"|(?:接收|获取|发送|取得|獲取|發送).{0,12}(?:短信|簡訊)?(?:验证码|驗證碼)"
+    r"|接收短信|接收簡訊"
+    r"|get a verification code|text a verification code|send.{0,18}(?:text|sms).{0,12}code"
+    r"|\btext\s+[•*·●‧∙\d]{2,})",
+    re.IGNORECASE,
+)
+_SMS_SELECTION_EXCLUDE_RE = re.compile(
+    r"(?:接听来电|来电|致电|接聽來電|來電|二维码|二維碼|身份验证器|身份驗證器|安全码|安全碼"
+    r"|确认您的辅助电话号码|確認您的備援電話號碼|confirm your recovery phone"
+    r"|authenticator|security code|\bcall\b|\bvoice\b|\bqr\b|tap yes)",
+    re.IGNORECASE,
+)
 _SMS_SUBMIT_RE = re.compile(
     r"^\s*(下一步|验证|确认|继续|next|verify|confirm|continue)\s*$",
     re.IGNORECASE,
@@ -102,7 +116,7 @@ _DISMISS_BODY_HINTS = ("passkey", "通行密钥", *_SELFIE_BODY_HINTS)
 _SPEEDBUMP_URL_HINT = "speedbump"
 _INTERSTITIAL_HINTS = (*_DISMISS_INTERSTITIAL_HINTS, _SPEEDBUMP_URL_HINT)
 _CN_OPTION_RE = re.compile(r"(\+86|中国|China)", re.IGNORECASE)
-_MASKED_PHONE_RE = re.compile(r"(?:[•*·●]{2,}[\s\-]*)+(\d{2,4})")
+_MASKED_PHONE_RE = re.compile(r"(?:[•*·●‧∙]{2,}[\s\-]*)+(\d{2,4})")
 _WRONG_PASSWORD_HINTS = (
     "wrong password",
     "incorrect password",
@@ -322,6 +336,7 @@ class LoginInteractionController:
         self.message = "已提交请求，正在排队等待..."
         self.profile_dir = profile_dir
         self.screenshot_path = ""
+        self.context_screenshot_bytes = b""
         self.live_frame_bytes = b""
         self.frame_seq = 0
         self.frame_format = "jpeg"
@@ -425,6 +440,7 @@ class LoginInteractionController:
             self.message = message
             if screenshot_path:
                 self.screenshot_path = screenshot_path
+            self.context_screenshot_bytes = b""
             self.live_frame_bytes = b""
             self.action_deadline_mono = None
         self.record_audit("failed", message)
@@ -453,6 +469,7 @@ class LoginInteractionController:
         *,
         profile_dir: Optional[str] = None,
         screenshot_path: Optional[str] = None,
+        context_screenshot_bytes: Optional[bytes] = None,
         clear_frame: bool = True,
     ) -> None:
         with self._lock:
@@ -463,6 +480,7 @@ class LoginInteractionController:
                         self.profile_dir = profile_dir
                 else:
                     return
+                self.context_screenshot_bytes = b""
             else:
                 self.state = state
                 self.message = message
@@ -470,6 +488,11 @@ class LoginInteractionController:
                     self.profile_dir = profile_dir
                 if screenshot_path is not None:
                     self.screenshot_path = screenshot_path
+                if state == "need_sms_code":
+                    if context_screenshot_bytes is not None:
+                        self.context_screenshot_bytes = bytes(context_screenshot_bytes)
+                else:
+                    self.context_screenshot_bytes = b""
                 if clear_frame and state != "need_captcha":
                     self.live_frame_bytes = b""
                 if state not in _INTERACTIVE_ACTION_STATES:
@@ -477,6 +500,12 @@ class LoginInteractionController:
         if not self.timed_out:
             self.record_audit(state, message)
         self._notify_listeners("state")
+
+    def get_context_screenshot_bytes(self) -> bytes:
+        with self._lock:
+            if self.state != "need_sms_code":
+                return b""
+            return self.context_screenshot_bytes
 
     def update_frame(self, frame_bytes: bytes, fmt: str = "jpeg") -> None:
         updated = False
@@ -525,6 +554,7 @@ class LoginInteractionController:
             # 收到用户输入立即切回 running 并清空倒计时，防止前端回弹或重复提交
             self.state = "running"
             self.message = "已提交信息，请稍候..."
+            self.context_screenshot_bytes = b""
             self.action_deadline_mono = None
         self.input_queue.put((kind, str(value or "").strip()))
         self._notify_listeners("state")
@@ -533,6 +563,7 @@ class LoginInteractionController:
     def cancel(self) -> None:
         with self._lock:
             self.cancelled = True
+            self.context_screenshot_bytes = b""
             self.live_frame_bytes = b""
         self._notify_listeners("state")
 
@@ -576,7 +607,10 @@ class LoginInteractionController:
                 "has_live_frame": bool(self.state == "need_captcha" and self.live_frame_bytes),
                 "frame_seq": self.frame_seq if self.state == "need_captcha" else 0,
                 "frame_format": self.frame_format,
-                "has_screenshot": bool(self.state == "failed" and self.screenshot_path),
+                "has_screenshot": bool(
+                    (self.state == "failed" and self.screenshot_path)
+                    or (self.state == "need_sms_code" and self.context_screenshot_bytes)
+                ),
                 "remaining_sec": remaining_sec,
                 "task_remaining_sec": task_remaining_sec,
                 "timed_out": self.timed_out,
@@ -627,6 +661,23 @@ def _save_screenshot(page: Any, email: str, tag: str, timeout_ms: int = 4000) ->
     except Exception as exc:
         logger.warning(f"[GoogleLogin] 保存截图失败: {exc}")
         return ""
+
+
+def _capture_screenshot_bytes(page: Any, timeout_ms: int = 4000) -> bytes:
+    """采集当前页面内存截图字节（不落盘），供需用户输入短信验证码时展示接收号码或参考界面。"""
+    if page is None:
+        return b""
+    try:
+        if page.is_closed():
+            return b""
+        try:
+            raw = page.screenshot(full_page=False, timeout=timeout_ms)
+        except TypeError:
+            raw = page.screenshot(full_page=False)
+        return bytes(raw) if raw else b""
+    except Exception as exc:
+        logger.debug(f"[GoogleLogin] 采集交互参考截图失败: {exc}")
+        return b""
 
 
 @lru_cache(maxsize=1)
@@ -1006,6 +1057,55 @@ def _detect_sms_code_input(
     return None
 
 
+def _is_selection_menu_page(low_url: str, low_body: str) -> bool:
+    return (
+        "/challenge/selection" in low_url
+        or "选择您想要使用的登录方式" in low_body
+        or "choose how you want to sign in" in low_body
+    )
+
+
+def _find_sms_selection_choice(page: Any) -> Optional[Any]:
+    """在登录方式选择页中优先匹配“通过 ••• 接收验证码”等短信验证码入口（排除来电/扫码/安全码/手输号码）。"""
+    try:
+        sms_attrs = page.locator('[data-sendmethod="SMS"]')
+        for idx in range(min(sms_attrs.count(), 6)):
+            cand = sms_attrs.nth(idx)
+            if not cand.is_visible(timeout=150):
+                continue
+            txt = re.sub(r"\s+", " ", str(cand.inner_text(timeout=200) or "")).strip()
+            if not _SMS_SELECTION_EXCLUDE_RE.search(txt):
+                return cand
+    except Exception:
+        pass
+
+    for maker, allow_empty_text in (
+        (lambda: page.get_by_role("link", name=_SMS_SELECTION_INCLUDE_RE), True),
+        (lambda: page.get_by_role("button", name=_SMS_SELECTION_INCLUDE_RE), True),
+        (lambda: page.locator('[data-challengetype], [role="link"], [role="button"], button, li'), False),
+    ):
+        try:
+            group = maker()
+            for idx in range(min(group.count(), 12)):
+                cand = group.nth(idx)
+                if not cand.is_visible(timeout=150):
+                    continue
+                txt = re.sub(r"\s+", " ", str(cand.inner_text(timeout=250) or "")).strip()
+                if txt:
+                    if len(txt) > 180:
+                        continue
+                    if not _SMS_SELECTION_INCLUDE_RE.search(txt):
+                        continue
+                    if _SMS_SELECTION_EXCLUDE_RE.search(txt):
+                        continue
+                    return cand
+                if allow_empty_text:
+                    return cand
+        except Exception:
+            continue
+    return None
+
+
 def _is_qr_verify_page(low_url: str, low_body: str) -> bool:
     if "g.co/verify/" in low_body:
         return True
@@ -1052,8 +1152,12 @@ def _extract_device_name(body_text: str) -> str:
 
 
 def _extract_masked_phone_tail(body_text: str) -> str:
-    m = _MASKED_PHONE_RE.search(str(body_text or ""))
-    return m.group(1) if m else ""
+    txt = str(body_text or "")
+    m = _MASKED_PHONE_RE.search(txt)
+    if m:
+        return m.group(1)
+    m2 = re.search(r"(?:尾号(?:为)?\s*|ending\s+in\s+)(\d{2,4})\b", txt, re.IGNORECASE)
+    return m2.group(1) if m2 else ""
 
 
 def _has_auth_cookies(context: Any) -> bool:
@@ -1207,8 +1311,21 @@ def _classify_page(
             return "wrong_password", err_detail or "账号密码已更改，请核对最新密码后重试"
         return "wrong_password", "账号密码错误，请核对后重试"
 
-    # 2. 扫码验证直接失败交售后（禁止把扫码转交给客户）
-    if _is_qr_verify_page(low_url, low_body):
+    # 先探测登录方式选择页的 TOTP/接收验证码入口，防止列表里带有一条“扫描二维码”选项就被提前误杀为 qr_verify
+    selection_mode = _is_selection_menu_page(low_url, low_body)
+    auth_tile = _first_visible(page, ('[data-challengetype="6"]',))
+    sms_selection_el = (
+        _find_sms_selection_choice(page)
+        if (selection_mode and auth_tile is None)
+        else None
+    )
+
+    # 2. 扫码验证直接失败交售后（明确出现 g.co/verify 扫码页，或选择页无 TOTP/短信接收验证码入口时触发）
+    if (
+        "g.co/verify/" in low_body
+        or (not selection_mode and _is_qr_verify_page(low_url, low_body))
+        or (selection_mode and auth_tile is None and sms_selection_el is None and _is_qr_verify_page(low_url, low_body))
+    ):
         return "qr_verify", "当前账号触发手机扫码验证，系统暂不支持自动处理，请联系售后协助"
 
     # 3. 登录后引导/资料补全页（必须在邮箱/密码/手机选择器之前判定，防止 GDS 辅助邮箱框撞登录框）
@@ -1252,7 +1369,6 @@ def _classify_page(
     if "/accountchooser" in low_url or _first_visible(page, ("[data-identifier]",)) is not None:
         return "account_chooser", None
 
-    auth_tile = _first_visible(page, ('[data-challengetype="6"]',))
     if auth_tile is not None:
         return "totp_selection", auth_tile
 
@@ -1278,6 +1394,9 @@ def _classify_page(
         if _is_device_security_code_page(low_url, low_body):
             return "device_security_code", sms_loc
         return "sms_code_input", sms_loc
+
+    if sms_selection_el is not None:
+        return "phone_send_choice", sms_selection_el
 
     if "/challenge/" in low_url and "/challenge/selection" not in low_url:
         has_send_target = bool(_MASKED_PHONE_RE.search(body_text)) or (
@@ -1894,12 +2013,16 @@ def _interact_code_input(
     controller: LoginInteractionController,
     *,
     is_device_security_code: bool = False,
+    context_screenshot_bytes: bytes = b"",
+    fallback_phone_tail: str = "",
     timeout_sec: float = 300.0,
     task_deadline: Optional[float] = None,
     timeout_msg: str = "本次验证已超过 5 分钟总时限，已自动停止",
 ) -> Optional[Tuple[str, str]]:
-    """白名单 3：输入短信验证码或设备 10 位安全码（支持准确引导、去空格清理及有限次原地重输）。"""
+    """白名单 3：输入短信验证码或设备 10 位安全码（支持尾号与参考截图展示、去空格清理及有限次原地重输）。"""
     body_text = _body_text(page)
+    page_tail = ""
+    shot_bytes = b""
     if is_device_security_code:
         dev = _extract_device_name(body_text)
         dev_hint = f"「{dev}」" if dev else "已绑定手机"
@@ -1910,10 +2033,23 @@ def _interact_code_input(
         running_msg = "正在校验设备安全码，请稍候..."
         fail_prefix = "设备安全码校验失败"
         expected_kind = "device_security_code"
+        shot_bytes = _capture_screenshot_bytes(page)
     else:
-        tail = _extract_masked_phone_tail(body_text)
+        page_tail = _extract_masked_phone_tail(body_text)
+        tail = page_tail or str(fallback_phone_tail or "").strip()
         tail_hint = f"（尾号 {tail}）" if tail else ""
-        prompt_msg = f"验证码短信已发送{tail_hint}，请输入收到的短信验证码"
+        current_shot = _capture_screenshot_bytes(page)
+        # 若自动点击了“通过 ••• 接收验证码”但后续输码页未直接展示尾号数字，优先展示含完整号码的选择页截图
+        if page_tail and current_shot:
+            shot_bytes = current_shot
+        elif context_screenshot_bytes:
+            shot_bytes = context_screenshot_bytes
+        else:
+            shot_bytes = current_shot
+        if shot_bytes:
+            prompt_msg = f"验证码短信已发送{tail_hint}，请查看下方截图确认接收号码后输入收到的短信验证码"
+        else:
+            prompt_msg = f"验证码短信已发送{tail_hint}，请输入收到的短信验证码"
         running_msg = "正在校验短信验证码，请稍候..."
         fail_prefix = "短信验证码校验失败"
         expected_kind = "sms_code_input"
@@ -1935,8 +2071,16 @@ def _interact_code_input(
                 return None
             return "sms_input_missing", "未能识别验证码输入框，请查看下方截图"
 
+        if attempt > 1:
+            refreshed_body = _body_text(page)
+            refreshed_tail = _extract_masked_phone_tail(refreshed_body)
+            if is_device_security_code or refreshed_tail or not context_screenshot_bytes:
+                shot_bytes = _capture_screenshot_bytes(page) or shot_bytes
+            else:
+                shot_bytes = context_screenshot_bytes
+
         controller.set_action_deadline_until(stage_deadline)
-        controller.set_state("need_sms_code", prompt_msg)
+        controller.set_state("need_sms_code", prompt_msg, context_screenshot_bytes=shot_bytes)
         sms_code = _wait_user_input(controller, "sms_code", timeout_sec, deadline_mono=stage_deadline)
         if not sms_code:
             if controller.is_timed_out() or _is_deadline_exceeded(task_deadline):
@@ -2386,6 +2530,8 @@ def login_google_account(
             totp_selection_clicks = 0
             try_another_way_clicks = 0
             phone_choice_clicks = 0
+            pending_sms_context_shot = b""
+            pending_sms_context_tail = ""
             interstitial_clicks = 0
             interstitial_url_clicks: Dict[str, int] = {}
             intro_clicks = 0
@@ -2818,8 +2964,24 @@ def login_google_account(
                     return _fail_with_shot(r_tag, r_msg)
 
                 if kind == "phone_send_choice":
-                    if phone_choice_clicks < 1:
-                        _notify_controller(controller, "running", "正在触发手机短信验证码...")
+                    if phone_choice_clicks < 2:
+                        choice_text = ""
+                        try:
+                            choice_text = str(payload.inner_text(timeout=300) or "")
+                        except Exception:
+                            pass
+                        choice_tail = _extract_masked_phone_tail(choice_text) or _extract_masked_phone_tail(_body_text(page))
+                        choice_shot = _capture_screenshot_bytes(page)
+                        if choice_shot:
+                            pending_sms_context_shot = choice_shot
+                        if choice_tail:
+                            pending_sms_context_tail = choice_tail
+                        run_tip = (
+                            f"已选择通过（尾号 {choice_tail}）接收验证码，正在跳转..."
+                            if choice_tail
+                            else "正在触发手机短信验证码..."
+                        )
+                        _notify_controller(controller, "running", run_tip)
                         pre_alerts = _snapshot_alert_texts(page)
                         _human_click(page, payload)
                         phone_choice_clicks += 1
@@ -2862,6 +3024,8 @@ def login_google_account(
                         task_deadline=task_deadline,
                         timeout_msg=timeout_msg,
                     )
+                    pending_sms_context_shot = b""
+                    pending_sms_context_tail = ""
                     if resolved is None:
                         pending_kind = ""
                         continue
@@ -2888,10 +3052,14 @@ def login_google_account(
                         clean_email,
                         controller,
                         is_device_security_code=(kind == "device_security_code"),
+                        context_screenshot_bytes=pending_sms_context_shot,
+                        fallback_phone_tail=pending_sms_context_tail,
                         timeout_sec=interaction_timeout_sec,
                         task_deadline=task_deadline,
                         timeout_msg=timeout_msg,
                     )
+                    pending_sms_context_shot = b""
+                    pending_sms_context_tail = ""
                     if resolved is None:
                         pending_kind = ""
                         continue
