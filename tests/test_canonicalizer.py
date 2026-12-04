@@ -891,3 +891,138 @@ def test_stage1_sliding_window_honors_high_workers_and_never_stalls_on_straggler
     assert res["status"] == "ok" and res["stage1_batches_ok"] == 15
     assert all_fast_finished.is_set()
     assert peak_active > 6  # 验证不再被 6 路硬上限卡死
+
+
+def test_resume_with_mature_lines_skips_warmup_and_emits_stage_progress_logs() -> None:
+    """验证续跑已有成熟产品线时跳过单批热身立即全并发，且全阶段控制台日志里程碑齐全。"""
+    import threading
+    import time
+
+    now = "2026-12-05T00:00:00+00:00"
+    offers = [
+        SupplyOffer(
+            source_id="cardnav",
+            external_id=f"resume-{idx:02d}",
+            title=f"{'ChatGPT' if idx < 5 else 'Claude'} 测试商品 #{idx:02d}",
+            category="ai_subscription",
+            price=80.0 + idx,
+            currency="CNY",
+            in_stock=True,
+            fetched_at=now,
+        )
+        for idx in range(8)
+    ]
+    store = _InMemoryCanonicalSupplyStore(offers)
+    # 预置 2 条同产品线历史缓存，模拟断点续跑场景（已具备成熟产品线）
+    store._cache["seed-chatgpt-1"] = {
+        "canon_key": "seed-chatgpt-1",
+        "group_l1": "chatgpt",
+        "canon_brand": "chatgpt",
+        "canon_category": "subscription",
+        "canon_delivery_form": "recharge",
+        "canon_clean_desc": "ChatGPT Plus 官方代充月卡",
+        "canon_stage": 1,
+        "sample_title": "历史 ChatGPT Plus 月卡",
+    }
+    store._cache["seed-chatgpt-2"] = {
+        "canon_key": "seed-chatgpt-2",
+        "group_l1": "chatgpt",
+        "canon_brand": "chatgpt",
+        "canon_category": "subscription",
+        "canon_delivery_form": "private_account",
+        "canon_clean_desc": "ChatGPT Pro 独享成品号月卡",
+        "canon_stage": 1,
+        "sample_title": "历史 ChatGPT Pro 独享号",
+    }
+
+    lock = threading.Lock()
+    active_cnt = 0
+    peak_active = 0
+    window_ready = threading.Event()
+
+    def _s1_caller(batch: list[dict[str, Any]], ctx: dict[str, Any]):
+        nonlocal active_cnt, peak_active
+        with lock:
+            active_cnt += 1
+            if active_cnt > peak_active:
+                peak_active = active_cnt
+            if active_cnt >= 4:
+                window_ready.set()
+        try:
+            # 所有批次（含第 1 批）共同等待并发窗口就绪，若误走单批热身则第 1 批无法并发汇合
+            window_ready.wait(timeout=1.0)
+            title = batch[0]["title"]
+            if title.endswith("#07"):
+                time.sleep(0.55)
+            line = "chatgpt" if "ChatGPT" in title else "claude"
+            return (
+                [{
+                    "id": batch[0]["id"],
+                    "category": "subscription",
+                    "product_line": line,
+                    "delivery_form": "recharge",
+                    "clean_desc": title,
+                    "tags": [line.upper()],
+                }],
+                {"ok": True, "model_used": "stub-resume"},
+            )
+        finally:
+            with lock:
+                active_cnt -= 1
+
+    def _s2_caller(batch: list[dict[str, Any]], ctx: dict[str, Any]):
+        line = ctx.get("product_line") or "misc"
+        rows = []
+        for it in batch:
+            idx_num = int(str(it.get("title") or "0").rsplit("#", 1)[-1])
+            pname = "ChatGPT Plus｜月卡" if (line == "chatgpt" and idx_num % 2 == 0) else (
+                "ChatGPT Pro｜月卡" if line == "chatgpt" else "Claude Pro｜月卡"
+            )
+            rows.append({"id": it["id"], "product_name": pname, "extra_tags": []})
+        return rows, {"ok": True, "model_used": "stub-resume"}
+
+    class _ListHandler(logging.Handler):
+        def __init__(self) -> None:
+            super().__init__(level=logging.INFO)
+            self.messages: list[str] = []
+
+        def emit(self, record: logging.LogRecord) -> None:
+            self.messages.append(record.getMessage())
+
+    classify_logger = logging.getLogger("virtual_shop.supply.classify")
+    mem_handler = _ListHandler()
+    classify_logger.addHandler(mem_handler)
+    try:
+        res = run_canonicalize_pass(
+            store,
+            trigger="test_resume_logs",
+            batch_size=1,
+            workers=6,
+            preset_model_group="medium",
+            stage1_caller=_s1_caller,
+            stage2_caller=_s2_caller,
+            line_consolidator_caller=lambda summary: ({}, {"ok": True, "model_used": "stub-resume"}),
+            product_consolidator_caller=lambda line, cnts: ({}, {"ok": True, "model_used": "stub-resume"}),
+        )
+    finally:
+        classify_logger.removeHandler(mem_handler)
+
+    assert res["status"] == "ok" and res["stage1_batches_ok"] == 8
+    assert peak_active >= 4  # 证明续跑未阻塞在第 1 批，直接多路齐发
+
+    joined = "\n".join(mem_handler.messages)
+    assert "阶段1热身" not in joined
+    for marker in (
+        "启动 |",
+        "阶段1并发启动 |",
+        "阶段1进度 |",
+        "速度=",
+        "阶段2A启动 |",
+        "阶段2A完成 |",
+        "阶段2B启动 |",
+        "阶段2B进度 |",
+        "阶段3启动 |",
+        "阶段3完成 |",
+        "完成 |",
+    ):
+        assert marker in joined, f"缺少日志里程碑: {marker}\n实际日志:\n{joined}"

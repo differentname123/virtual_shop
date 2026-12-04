@@ -4,7 +4,7 @@
   <div class="stat-box">
     <div class="muted">已清洗打标覆盖率</div>
     <div class="stat-num">{{ canon_stats.coverage_pct or 0 }}%</div>
-    <div class="muted">{{ canon_stats.active_tagged or 0 }} / {{ canon_stats.total_active or 0 }} 条（待标 {{ canon_stats.pending_count or 0 }}）</div>
+    <div class="muted">{{ canon_stats.active_tagged or 0 }} / {{ canon_stats.total_active or 0 }} 条（待标 {{ canon_stats.pending_count or 0 }}{% if canon_stats.stage1_only %} · 初筛已完成 {{ canon_stats.stage1_only }} 条{% endif %}）</div>
   </div>
   <div class="stat-box">
     <div class="muted">主产品线 (`L1`)</div>

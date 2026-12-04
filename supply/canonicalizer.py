@@ -701,6 +701,21 @@ def _merge_vocab(target: list[str], additions: Iterable[str], *, cap: int = 300)
                 break
 
 
+def _format_eta(remaining: int, done: int, elapsed_sec: float) -> str:
+    """根据已完成批数与耗时估算剩余时间，样本不足时返回空串。"""
+    if done < 2 or elapsed_sec < 1.0 or remaining <= 0:
+        return ""
+    rate_per_min = done * 60.0 / elapsed_sec
+    if rate_per_min <= 0:
+        return ""
+    eta_min = remaining / rate_per_min
+    if eta_min < 1.0:
+        return f"预计剩余≈{max(1, int(round(eta_min * 60)))}秒"
+    if eta_min < 60.0:
+        return f"预计剩余≈{eta_min:.1f}分"
+    return f"预计剩余≈{int(eta_min // 60)}小时{int(round(eta_min % 60))}分"
+
+
 def run_canonicalize_pass(
     store: Any,
     *,
@@ -851,6 +866,10 @@ def run_canonicalize_pass(
         live_forms = list(SEED_DELIVERY_FORMS)
         _merge_vocab(live_forms, db_tax.get("delivery_forms") or [], cap=40)
 
+    initial_mature_lines = [k for k, v in line_freq.most_common(150) if v >= 2 and k != "misc"]
+    # 仅在全新空库尚无成熟产品线或显式重刷时单批热身建词表；续跑场景直接开启全量并发避免慢节点拖累其余通道
+    need_warmup = (not initial_mature_lines) or retag
+
     if stage1_batches_total > 0 or stage2_pool:
         cl_logger.info(
             "[CLASSIFY %s] 启动 | 触发=%s | 模型组=%s | 阶段1待标=%d唯一标题 (%d批) | 阶段2续跑=%d唯一标题 | 缓存直达=%d条",
@@ -863,9 +882,9 @@ def run_canonicalize_pass(
             cache_applied,
         )
 
-    # 第 1 批先单批热身建立初始成熟词表并验证密钥可用，随后按滑动窗口持续并发推进
     s1_done = 0
-    s1_last_log = time.perf_counter()
+    s1_start_ts = time.perf_counter()
+    s1_last_log = s1_start_ts
 
     def _s1_vocab_snapshot() -> tuple[list[str], list[str], list[str]]:
         mature = [k for k, v in line_freq.most_common(150) if v >= 2 and k != "misc"]
@@ -875,6 +894,8 @@ def run_canonicalize_pass(
         b_idx: int,
         b_items: list[dict[str, Any]],
         res_pair: tuple[dict[str, dict[str, Any]], dict[str, Any]],
+        *,
+        in_flight_count: int = 0,
     ) -> None:
         nonlocal s1_done, s1_last_log, stage1_batches_ok, stage1_batches_failed
         nonlocal llm_keys_tagged, llm_offers_applied, fatal_error
@@ -923,36 +944,57 @@ def run_canonicalize_pass(
                 cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, wt)
 
         now_p = time.perf_counter()
-        if not _should_stop() and (s1_done == 1 or (now_p - s1_last_log) >= 15.0) and s1_done < stage1_batches_total:
+        if (
+            not _should_stop()
+            and stage1_batches_total > 0
+            and (s1_done == 1 or s1_done == stage1_batches_total or (now_p - s1_last_log) >= 5.0)
+        ):
             s1_last_log = now_p
-            pct = round(s1_done * 100.0 / stage1_batches_total, 1)
+            pct = s1_done * 100.0 / stage1_batches_total
+            elapsed_s1 = now_p - s1_start_ts
             mature_cnt = sum(1 for k, v in line_freq.items() if v >= 2 and k != "misc")
-            cl_logger.info(
-                "[CLASSIFY %s] 阶段1进度 | 批=%d/%d (%.1f%%) | 产品线(全部/成熟)=%d/%d | 累计写入=%d条 | 待入阶段2=%d唯一标题",
-                run_id,
-                s1_done,
-                stage1_batches_total,
-                pct,
-                len(line_freq),
-                mature_cnt,
-                llm_offers_applied,
-                len(stage2_pool),
-            )
+            parts = [
+                f"[CLASSIFY {run_id}] 阶段1进度",
+                f"批={s1_done}/{stage1_batches_total} ({pct:.1f}%)",
+            ]
+            if elapsed_s1 >= 0.5:
+                parts.append(f"速度={s1_done * 60.0 / elapsed_s1:.1f}批/分")
+            eta_s1 = _format_eta(stage1_batches_total - s1_done, s1_done, elapsed_s1)
+            if eta_s1:
+                parts.append(eta_s1)
+            if in_flight_count > 0:
+                parts.append(f"进行中={in_flight_count}路")
+            parts.append(f"产品线(全部/成熟)={len(line_freq)}/{mature_cnt}")
+            parts.append(f"累计写入={llm_offers_applied}条")
+            if stage1_batches_failed > 0:
+                parts.append(f"失败={stage1_batches_failed}批")
+            cl_logger.info(" | ".join(parts))
 
+    remaining_s1: list[tuple[int, list[dict[str, Any]]]] = []
     if stage1_batches_total > 0 and not _should_stop():
-        mature_0, cats_0, forms_0 = _s1_vocab_snapshot()
-        res_0 = classify_stage1_batch(
-            stage1_batches[0],
-            existing_lines=mature_0,
-            existing_categories=cats_0,
-            existing_delivery_forms=forms_0,
-            preset_model_group=norm_group,
-            timeout=timeout,
-            llm_caller=stage1_caller,
-        )
-        _apply_stage1_result(0, stage1_batches[0], res_0)
+        if need_warmup:
+            if safe_workers > 1 and stage1_batches_total > 1:
+                cl_logger.info(
+                    "[CLASSIFY %s] 阶段1热身 | 首次建词表先跑第 1/%d 批，完成后立即开启 %d 路并发...",
+                    run_id,
+                    stage1_batches_total,
+                    safe_workers,
+                )
+            mature_0, cats_0, forms_0 = _s1_vocab_snapshot()
+            res_0 = classify_stage1_batch(
+                stage1_batches[0],
+                existing_lines=mature_0,
+                existing_categories=cats_0,
+                existing_delivery_forms=forms_0,
+                preset_model_group=norm_group,
+                timeout=timeout,
+                llm_caller=stage1_caller,
+            )
+            _apply_stage1_result(0, stage1_batches[0], res_0, in_flight_count=0)
+            remaining_s1 = list(enumerate(stage1_batches[1:], 1))
+        else:
+            remaining_s1 = list(enumerate(stage1_batches, 0))
 
-    remaining_s1 = list(enumerate(stage1_batches[1:], 1))
     if remaining_s1 and not _should_stop():
         if safe_workers == 1:
             for b_idx, b_items in remaining_s1:
@@ -968,8 +1010,16 @@ def run_canonicalize_pass(
                     timeout=timeout,
                     llm_caller=stage1_caller,
                 )
-                _apply_stage1_result(b_idx, b_items, res_b)
+                _apply_stage1_result(b_idx, b_items, res_b, in_flight_count=0)
         else:
+            init_window = min(safe_workers, len(remaining_s1))
+            cl_logger.info(
+                "[CLASSIFY %s] 阶段1并发启动 | 并行窗口=%d路 | 待执行=%d批 | 已有成熟产品线=%d个 | 正在向模型派发...",
+                run_id,
+                init_window,
+                len(remaining_s1),
+                len(initial_mature_lines),
+            )
             with ThreadPoolExecutor(max_workers=safe_workers) as pool:
                 in_flight: dict[Any, tuple[int, list[dict[str, Any]]]] = {}
                 next_pos = 0
@@ -994,14 +1044,28 @@ def run_canonicalize_pass(
 
                 _fill_s1_window()
                 while in_flight:
-                    done_futs, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                    done_futs, _ = wait(in_flight.keys(), timeout=15.0, return_when=FIRST_COMPLETED)
+                    if not done_futs:
+                        if not _should_stop():
+                            pct_w = s1_done * 100.0 / stage1_batches_total if stage1_batches_total else 0.0
+                            cl_logger.info(
+                                "[CLASSIFY %s] 阶段1等待返回 | 已完成=%d/%d (%.1f%%) | 进行中=%d路并行请求 | 已运行=%.0f秒",
+                                run_id,
+                                s1_done,
+                                stage1_batches_total,
+                                pct_w,
+                                len(in_flight),
+                                time.perf_counter() - s1_start_ts,
+                            )
+                        continue
                     for fut in done_futs:
                         b_idx, b_items = in_flight.pop(fut)
                         try:
                             res_b = fut.result()
                         except Exception as exc:
                             res_b = ({}, {"ok": False, "error": format_exc_summary(exc), "fatal": False})
-                        _apply_stage1_result(b_idx, b_items, res_b)
+                        active_now = min(safe_workers, len(in_flight) + (len(remaining_s1) - next_pos))
+                        _apply_stage1_result(b_idx, b_items, res_b, in_flight_count=active_now)
                     _fill_s1_window()
 
     # ---------------- STAGE 2A: 全局产品线自愈归并 ----------------
@@ -1022,6 +1086,11 @@ def run_canonicalize_pass(
                         arr.append(desc)
 
         if len(lines_summary) >= 2:
+            cl_logger.info(
+                "[CLASSIFY %s] 阶段2A启动 | 正在全局审视 %d 条产品线别名并自愈合并...",
+                run_id,
+                len(lines_summary),
+            )
             alias_map, meta2a = consolidate_product_lines(
                 lines_summary,
                 preset_model_group=norm_group,
@@ -1052,6 +1121,8 @@ def run_canonicalize_pass(
                         s1f["canon_brand"] = new_pl
                 affected_lines.update(alias_map.values())
                 cl_logger.info("[CLASSIFY %s] 阶段2A产品线自愈 | 归并别名=%d项 (%s)", run_id, lines_merged_count, alias_map)
+            else:
+                cl_logger.info("[CLASSIFY %s] 阶段2A完成 | 审视 %d 条产品线，无需合并别名", run_id, len(lines_summary))
 
     # ---------------- STAGE 2B: 产品线内精细认亲 ----------------
     buckets_by_line: dict[str, list[dict[str, Any]]] = {}
@@ -1075,9 +1146,13 @@ def run_canonicalize_pass(
 
     touched_lines: set[str] = set()
     stage2_lock = threading.Lock()
+    s2_start_ts = time.perf_counter()
+    s2_last_log = s2_start_ts
+    s2_lines_done = 0
 
     def _process_line(g1: str, b_chunks: list[list[dict[str, Any]]]) -> None:
         nonlocal stage2_batches_ok, stage2_batches_failed, llm_keys_tagged, llm_offers_applied, fatal_error
+        nonlocal s2_last_log, s2_lines_done
         if retag or not hasattr(store, "get_stage2_bucket_products"):
             existing_prods: list[str] = []
         else:
@@ -1129,39 +1204,81 @@ def run_canonicalize_pass(
                         warning_notes.append(wt)
                         cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, wt)
 
+                if chunk_idx == len(b_chunks) - 1:
+                    s2_lines_done += 1
+                s2_done_batches = stage2_batches_ok + stage2_batches_failed
+                now_p = time.perf_counter()
+                if (
+                    not _should_stop()
+                    and stage2_batches_total > 0
+                    and (
+                        s2_done_batches == 1
+                        or s2_done_batches == stage2_batches_total
+                        or (now_p - s2_last_log) >= 5.0
+                    )
+                ):
+                    s2_last_log = now_p
+                    pct2 = s2_done_batches * 100.0 / stage2_batches_total
+                    elapsed_s2 = now_p - s2_start_ts
+                    parts2 = [
+                        f"[CLASSIFY {run_id}] 阶段2B进度",
+                        f"S2批={s2_done_batches}/{stage2_batches_total} ({pct2:.1f}%)",
+                        f"产品线={s2_lines_done}/{len(ordered_lines)}",
+                        f"当前线={g1}",
+                    ]
+                    if elapsed_s2 >= 0.5:
+                        parts2.append(f"速度={s2_done_batches * 60.0 / elapsed_s2:.1f}批/分")
+                    eta2 = _format_eta(stage2_batches_total - s2_done_batches, s2_done_batches, elapsed_s2)
+                    if eta2:
+                        parts2.append(eta2)
+                    parts2.append(f"累计更新={llm_offers_applied}条")
+                    if stage2_batches_failed > 0:
+                        parts2.append(f"失败={stage2_batches_failed}批")
+                    cl_logger.info(" | ".join(parts2))
+
     if ordered_lines and not _should_stop():
-        s2_last_log = time.perf_counter()
-        if safe_workers == 1 or len(ordered_lines) == 1:
-            for b_i, (g1, chunks) in enumerate(ordered_lines, 1):
+        s2_workers = min(safe_workers, len(ordered_lines))
+        cl_logger.info(
+            "[CLASSIFY %s] 阶段2B启动 | 待归并产品线=%d条 (共%d批) | 并行=%d路",
+            run_id,
+            len(ordered_lines),
+            stage2_batches_total,
+            s2_workers,
+        )
+        s2_start_ts = time.perf_counter()
+        s2_last_log = s2_start_ts
+        if s2_workers == 1 or len(ordered_lines) == 1:
+            for g1, chunks in ordered_lines:
                 if _should_stop():
                     break
                 _process_line(g1, chunks)
-                now_p = time.perf_counter()
-                if not _should_stop() and b_i < len(ordered_lines) and (b_i == 1 or (now_p - s2_last_log) >= 20.0):
-                    s2_last_log = now_p
-                    cl_logger.info(
-                        "[CLASSIFY %s] 阶段2B进度 | 产品线=%d/%d | S2批=%d/%d | 累计更新=%d条",
-                        run_id, b_i, len(ordered_lines), stage2_batches_ok, stage2_batches_total, llm_offers_applied,
-                    )
         else:
-            with ThreadPoolExecutor(max_workers=safe_workers) as pool:
-                futs = [pool.submit(_process_line, g1, chunks) for g1, chunks in ordered_lines]
-                done_lines = 0
-                for fut in as_completed(futs):
-                    done_lines += 1
-                    try:
-                        fut.result()
-                    except Exception as exc:
-                        with stage2_lock:
-                            if len(warning_notes) < 8:
-                                warning_notes.append(f"S2 线执行异常: {format_exc_summary(exc)}")
-                    now_p = time.perf_counter()
-                    if not _should_stop() and done_lines < len(ordered_lines) and (done_lines == 1 or (now_p - s2_last_log) >= 20.0):
-                        s2_last_log = now_p
-                        cl_logger.info(
-                            "[CLASSIFY %s] 阶段2B进度 | 产品线=%d/%d | S2批=%d/%d | 累计更新=%d条",
-                            run_id, done_lines, len(ordered_lines), stage2_batches_ok, stage2_batches_total, llm_offers_applied,
-                        )
+            with ThreadPoolExecutor(max_workers=s2_workers) as pool:
+                pending_s2 = {pool.submit(_process_line, g1, chunks) for g1, chunks in ordered_lines}
+                while pending_s2:
+                    done_s2, pending_s2 = wait(pending_s2, timeout=15.0, return_when=FIRST_COMPLETED)
+                    if not done_s2:
+                        if not _should_stop():
+                            with stage2_lock:
+                                s2_done_now = stage2_batches_ok + stage2_batches_failed
+                            pct2 = s2_done_now * 100.0 / stage2_batches_total if stage2_batches_total else 0.0
+                            cl_logger.info(
+                                "[CLASSIFY %s] 阶段2B等待返回 | 已完成批=%d/%d (%.1f%%) | 剩余产品线=%d条 | 已运行=%.0f秒",
+                                run_id,
+                                s2_done_now,
+                                stage2_batches_total,
+                                pct2,
+                                len(pending_s2),
+                                time.perf_counter() - s2_start_ts,
+                            )
+                        continue
+                    for fut in done_s2:
+                        try:
+                            fut.result()
+                        except Exception as exc:
+                            with stage2_lock:
+                                if len(warning_notes) < 8:
+                                    warning_notes.append(f"S2 线执行异常: {format_exc_summary(exc)}")
 
     # ---------------- STAGE 3: 线内标准商品名全局自愈 ----------------
     lines_to_audit = sorted((touched_lines | affected_lines) - {""})
@@ -1183,6 +1300,11 @@ def run_canonicalize_pass(
             return g1, nmap, m3
 
         if line_count_jobs:
+            cl_logger.info(
+                "[CLASSIFY %s] 阶段3启动 | 正在终审 %d 条产品线标准商品名重名...",
+                run_id,
+                len(line_count_jobs),
+            )
             with ThreadPoolExecutor(max_workers=min(safe_workers, len(line_count_jobs))) as pool:
                 futs3 = [pool.submit(_audit_line_products, g1, cnts) for g1, cnts in line_count_jobs]
                 for fut in as_completed(futs3):
@@ -1197,7 +1319,18 @@ def run_canonicalize_pass(
                         store.merge_product_names(g1, nmap)
                         products_merged_count += len(nmap)
             if products_merged_count > 0:
-                cl_logger.info("[CLASSIFY %s] 阶段3商品自愈 | 合并纯措辞重名=%d组", run_id, products_merged_count)
+                cl_logger.info(
+                    "[CLASSIFY %s] 阶段3完成 | 终审 %d 条产品线 | 合并纯措辞重名=%d组",
+                    run_id,
+                    len(line_count_jobs),
+                    products_merged_count,
+                )
+            else:
+                cl_logger.info(
+                    "[CLASSIFY %s] 阶段3完成 | 终审 %d 条产品线 | 无需合并重名",
+                    run_id,
+                    len(line_count_jobs),
+                )
 
     stats_after = store.get_canonical_stats()
     active_tagged = int(stats_after.get("active_tagged") or 0)

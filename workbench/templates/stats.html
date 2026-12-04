@@ -108,7 +108,7 @@
   <p class="muted" style="margin-top:0;">
     精简汇总日志：<code>logs/supply_classify.log</code> ｜ 结构化历史：<code>logs/supply_classify_runs.jsonl</code>
     {% if canon_stats and canon_stats.total_active %}
-    ｜ 当前全库覆盖：<strong>{{ canon_stats.active_tagged }} / {{ canon_stats.total_active }} ({{ canon_stats.coverage_pct }}%)</strong> · L1 组 {{ canon_stats.groups_l1_count }} / L2 组 {{ canon_stats.groups_l2_count }}
+    ｜ 当前全库覆盖：<strong>{{ canon_stats.active_tagged }} / {{ canon_stats.total_active }} ({{ canon_stats.coverage_pct }}%)</strong>{% if canon_stats.stage1_only %} · 初筛已完成 {{ canon_stats.stage1_only }} 条{% endif %} · L1 组 {{ canon_stats.groups_l1_count }} / L2 组 {{ canon_stats.groups_l2_count }}
     {% endif %}
   </p>
   <table>
