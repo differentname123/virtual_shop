@@ -221,12 +221,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_rep = sub.add_parser("report", help="从 MongoDB 生成全量实证报告")
     p_rep.add_argument("--output", default=str(DEFAULT_REPORT_PATH), help="输出 Markdown 路径")
 
-    p_cls = sub.add_parser("classify", help="对存量及未打标商品执行 9 维语义清洗打标与同品分组")
+    p_cls = sub.add_parser("classify", help="对存量及未打标商品执行零过滤单轴两级自愈语义清洗与同品分组")
     p_cls.add_argument("--batch-size", type=int, default=30, help="每批送大模型处理的唯一标题数（默认 30）")
     p_cls.add_argument("--workers", type=int, default=2, help="并发批数（默认 2）")
     p_cls.add_argument("--max-batches", type=int, default=0, help="最多执行多少批（0=全部处理，默认 0）")
     p_cls.add_argument("--retag", action="store_true", help="忽略已有标签，全量重打")
-    p_cls.add_argument("--model-group", default="low", choices=["low", "medium", "high"], help="选用模型组，不指定具体模型（默认 low）")
+    p_cls.add_argument("--model-group", default="medium", choices=["low", "medium", "high"], help="选用模型组，不指定具体模型（默认 medium）")
 
     args = parser.parse_args(argv)
     if args.command == "list":

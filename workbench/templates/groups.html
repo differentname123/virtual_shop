@@ -7,14 +7,14 @@
     <div class="muted">{{ canon_stats.active_tagged or 0 }} / {{ canon_stats.total_active or 0 }} 条（待标 {{ canon_stats.pending_count or 0 }}）</div>
   </div>
   <div class="stat-box">
-    <div class="muted">一级大类组 (`L1`)</div>
+    <div class="muted">主产品线 (`L1`)</div>
     <div class="stat-num">{{ canon_stats.groups_l1_count or 0 }}</div>
-    <div class="muted">按 类别 + 品牌 + 档位 + 交付方式 合并</div>
+    <div class="muted">按消费级产品线单轴归拢（带全局别名自愈）</div>
   </div>
   <div class="stat-box">
-    <div class="muted">精准同口径比价组 (`L2`)</div>
+    <div class="muted">最终标准商品 (`L2`)</div>
     <div class="stat-num">{{ canon_stats.groups_l2_count or 0 }}</div>
-    <div class="muted">再按 地区 + 有效期 + 面额/批量 拆齐</div>
+    <div class="muted">零过滤全归位 · 买家同体验合并比价</div>
   </div>
   <div class="stat-box">
     <div class="muted">清洗日志与后台触发</div>
@@ -38,8 +38,8 @@
   <form class="filters" method="get" action="/groups">
     <input type="text" name="q" value="{{ q }}" placeholder="搜品牌 / 组名 / 标签 / 标题..." style="min-width:230px;">
     <select name="level">
-      <option value="l2" {% if level == 'l2' %}selected{% endif %}>精准同口径组 (L2 含地区/时长/额度)</option>
-      <option value="l1" {% if level == 'l1' %}selected{% endif %}>大类合并组 (L1 品牌+档位+交付)</option>
+      <option value="l2" {% if level == 'l2' %}selected{% endif %}>最终标准商品 (L2 同体验可比价)</option>
+      <option value="l1" {% if level == 'l1' %}selected{% endif %}>主产品线 (L1 产品线汇总)</option>
     </select>
     <select name="category">
       <option value="">全部AI动态大类</option>

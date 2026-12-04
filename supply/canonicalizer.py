@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Layer 1 统一两阶段 AI 语义打标与精细同品分组引擎（SSOT）。
+"""Layer 1 零过滤 · 单主线 · 两级自愈 AI 语义清洗与同品分组引擎（SSOT）。
 
-设计原则：
-1. 纯净统一输入：全库所有来源走同一条 AI 通道（100% 仅基于纯净 title），绝不维护各源特判或硬编码翻译字典；
-2. 阶段 1（通用打标与粗分准入）：动态复用并扩充 category / brand / delivery_form 词表，分离 groupable / standalone / excluded；
-3. 阶段 2（粗组内精细认亲）：按 group_l1 分桶，桶内逐批串行并动态传承已有 product_name，严防偷懒乱合并。
+核心设计（遵循第一性原理）：
+1. 零过滤、纯标题统一输入：全库所有来源走同一条 AI 通道（100% 仅基于纯净 title），绝不丢弃任何有效商品或维护各源特判；
+2. Stage 1（黑话破译 + 单轴主产品线归拢）：只用 `product_line` 一根消费级产品线作为分组轴，拆掉“大类×交付”死墙；成熟词（>=2条确认）才进入动态参考词表以防错词扩散；
+3. Stage 2A（一级自愈 · 产品线全局归并）：Stage 1 完成后全局审视所有 `product_line`，自动合并别名/拼音/母子重名并同步刷新缓存与在库报价；
+4. Stage 2B（线内精细认亲）：在归并后的单一产品线内按批次串行传入已有标准商品名（超大线自动按相关性召回 Top 60 候选防撑爆），映射唯一标准商品；
+5. Stage 3（二级自愈 · 标准目录全局终审）：按产品线全局审视已生成的 `product_name`，仅合并纯措辞/等价单位重名，严禁错并不同规格。
 """
 from __future__ import annotations
 
@@ -15,8 +17,8 @@ import re
 import threading
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 from core.ai.llm_gateway import call_llm_json, render_prompt_template
@@ -28,23 +30,29 @@ from supply.base import utc_now_iso
 logger = logging.getLogger("virtual_shop.supply.canonicalizer")
 
 STAGE1_PROMPT_FILENAME = "offer_stage1_tag.md"
+STAGE2_CONSOLIDATE_LINES_PROMPT_FILENAME = "offer_stage2_consolidate_lines.md"
 STAGE2_PROMPT_FILENAME = "offer_stage2_group.md"
+STAGE3_CONSOLIDATE_PRODUCTS_PROMPT_FILENAME = "offer_stage3_consolidate_products.md"
+
 _CLASSIFY_LOG_MAX_BYTES = 5 * 1024 * 1024
 _CLASSIFY_LOG_BACKUPS = 3
 
 _WS_RE = re.compile(r"\s+")
 _SLUG_INVALID_RE = re.compile(r"[^a-z0-9]+")
-
-ALLOWED_ELIGIBILITIES: tuple[str, ...] = ("groupable", "standalone", "excluded")
+_SIM_TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
 
 SEED_CATEGORIES: tuple[str, ...] = (
     "subscription",
     "account",
-    "giftcard",
+    "email",
     "credits",
+    "virtual_card",
+    "sms_verify",
+    "giftcard",
     "software",
-    "game",
     "service",
+    "bundle",
+    "tutorial",
 )
 
 SEED_DELIVERY_FORMS: tuple[str, ...] = (
@@ -67,6 +75,7 @@ CANON_FIELD_KEYS: tuple[str, ...] = (
     "canon_category",
     "canon_brand",
     "canon_delivery_form",
+    "canon_clean_desc",
     "group_l1",
     "group_l2",
     "group_label",
@@ -127,9 +136,14 @@ def compute_canon_key(offer_or_doc: Any) -> str:
 
 
 def get_canonical_prompt_sha1() -> str:
-    """返回当前两阶段提示词模板联合 SHA1 短指纹，用于缓存溯源。"""
+    """返回当前全部阶段提示词模板联合 SHA1 短指纹，用于缓存与运行溯源。"""
     parts: list[str] = []
-    for fname in (STAGE1_PROMPT_FILENAME, STAGE2_PROMPT_FILENAME):
+    for fname in (
+        STAGE1_PROMPT_FILENAME,
+        STAGE2_CONSOLIDATE_LINES_PROMPT_FILENAME,
+        STAGE2_PROMPT_FILENAME,
+        STAGE3_CONSOLIDATE_PRODUCTS_PROMPT_FILENAME,
+    ):
         try:
             parts.append(load_prompt_cached(PROMPT_DIR / fname))
         except OSError:
@@ -137,18 +151,13 @@ def get_canonical_prompt_sha1() -> str:
     return hashlib.sha1("\n---\n".join(parts).encode("utf-8")).hexdigest()[:12]
 
 
-def build_group_l1_key(category: str, brand: str, delivery_form: str) -> str:
-    """构造 Stage 1 通用粗分组键（缺品牌或大类时拒绝成组，Fail-Closed）。"""
-    cat = _slugify(category, default="")
-    br = _slugify(brand, default="")
-    df = _slugify(delivery_form, default="unknown")
-    if not cat or cat == "unknown" or not br or br == "unknown":
-        return ""
-    return f"{cat}::{br}::{df}"
+def build_group_l1_key(product_line: str) -> str:
+    """构造 Stage 1 单轴主产品线组键（绝不再叠加多维度死墙）。"""
+    return _slugify(product_line, default="misc", max_len=48)
 
 
 def build_group_l2_key(group_l1: str, product_name: str) -> str:
-    """基于 Stage 1 粗组与 Stage 2 标准唯一商品名生成确定性、URL 安全的精确组键。"""
+    """基于 Stage 1 产品线组与 Stage 2B/3 标准唯一商品名生成确定性、URL 安全的精确组键。"""
     clean_g1 = str(group_l1 or "").strip()
     clean_name = _WS_RE.sub(" ", str(product_name or "").strip()).lower()
     if not clean_g1 or not clean_name:
@@ -157,46 +166,107 @@ def build_group_l2_key(group_l1: str, product_name: str) -> str:
     return f"{clean_g1}::{digest}"
 
 
+def _flatten_alias_map(
+    raw_map: Mapping[Any, Any],
+    *,
+    valid_keys: Optional[set[str]] = None,
+    slug_normalize: bool = False,
+) -> dict[str, str]:
+    """展平传递别名链（a->b->c 化为 a->c）并安全打断环路，过滤无效或自指向映射。"""
+    direct: dict[str, str] = {}
+    for rk, rv in (raw_map or {}).items():
+        if slug_normalize:
+            k = _slugify(rk, default="")
+            v = _slugify(rv, default="")
+        else:
+            k = _WS_RE.sub(" ", str(rk or "").strip())
+            v = _WS_RE.sub(" ", str(rv or "").strip())
+        if not k or not v or k == v:
+            continue
+        if valid_keys is not None and k not in valid_keys:
+            continue
+        direct[k] = v
+
+    resolved: dict[str, str] = {}
+    for k in sorted(direct):
+        cur = direct[k]
+        path = [k]
+        seen = {k}
+        while cur in direct:
+            if cur in seen:
+                # 环路安全收口：统一收敛到环内字典序最小节点，彻底避免互换或死循环
+                cycle_start = path.index(cur)
+                cur = min(path[cycle_start:])
+                break
+            seen.add(cur)
+            path.append(cur)
+            cur = direct[cur]
+        if cur and cur != k:
+            resolved[k] = cur
+    return resolved
+
+
+def _sim_features(text: str) -> set[str]:
+    norm = _WS_RE.sub(" ", str(text or "").strip().lower())
+    if not norm:
+        return set()
+    feats: set[str] = set()
+    for tok in _SIM_TOKEN_RE.findall(norm):
+        feats.add(tok)
+        if len(tok) >= 2:
+            for i in range(len(tok) - 1):
+                feats.add(tok[i : i + 2])
+    return feats
+
+
+def _select_relevant_existing_products(
+    existing_products: list[str],
+    batch_items: list[dict[str, Any]],
+    *,
+    max_candidates: int = 60,
+) -> list[str]:
+    """当某产品线历史商品数膨胀时，按批次文本特征召回最相近候选，避免上下文撑爆。"""
+    if len(existing_products) <= max_candidates:
+        return list(existing_products)
+
+    batch_feats: set[str] = set()
+    for it in batch_items:
+        batch_feats.update(_sim_features(f"{it.get('title', '')} {it.get('clean_desc', '')}"))
+
+    if not batch_feats:
+        return list(existing_products[:max_candidates])
+
+    scored: list[tuple[int, int, str]] = []
+    for idx, name in enumerate(existing_products):
+        n_feats = _sim_features(name)
+        overlap = len(batch_feats & n_feats)
+        scored.append((-overlap, idx, name))
+    scored.sort()
+    return [name for _, _, name in scored[:max_candidates]]
+
+
 def build_stage1_fields(
     raw_row: Mapping[str, Any],
     *,
     canon_key: str = "",
     updated_at: str = "",
 ) -> dict[str, Any]:
-    """校验并生成 Stage 1 通用标签与粗分组字段。"""
-    elig = str(raw_row.get("eligibility") or "standalone").strip().lower()
-    if elig not in ALLOWED_ELIGIBILITIES:
-        elig = "standalone"
-
+    """校验并生成 Stage 1 零过滤单轴主产品线与干净白话描述字段。"""
+    product_line = _slugify(raw_row.get("product_line"), default="misc", max_len=48)
     category = _slugify(raw_row.get("category"), default="unknown", max_len=40)
-    brand = _slugify(raw_row.get("brand"), default="", max_len=48)
     delivery_form = _slugify(raw_row.get("delivery_form"), default="unknown", max_len=40)
+    clean_desc = _WS_RE.sub(" ", str(raw_row.get("clean_desc") or "").strip())[:240]
     tags = _clean_tags(raw_row.get("tags"), limit=6)
-
-    if elig == "excluded":
-        category = category or "excluded"
-        group_l1 = ""
-        canon_stage = 2
-    elif elig == "groupable":
-        group_l1 = build_group_l1_key(category, brand, delivery_form)
-        if not group_l1:
-            # Fail-Closed：标准品却缺核心品类或品牌，降级为独立展示绝不乱凑组
-            elig = "standalone"
-            canon_stage = 2
-        else:
-            canon_stage = 1
-    else:
-        group_l1 = ""
-        canon_stage = 2
 
     return {
         "canon_key": canon_key,
-        "canon_stage": canon_stage,
-        "canon_listing_type": elig,
+        "canon_stage": 1,
+        "canon_listing_type": "product",
         "canon_category": category,
-        "canon_brand": brand,
+        "canon_brand": product_line,
         "canon_delivery_form": delivery_form,
-        "group_l1": group_l1,
+        "canon_clean_desc": clean_desc,
+        "group_l1": build_group_l1_key(product_line),
         "group_l2": "",
         "group_label": "",
         "canon_tags": tags,
@@ -211,29 +281,23 @@ def build_stage2_fields(
     *,
     updated_at: str = "",
 ) -> dict[str, Any]:
-    """校验并合成 Stage 2 组内精细同品名与精确分组键（支持 Stage 2 二次否决降级）。"""
+    """校验并合成 Stage 2B 精确唯一标准商品名（零过滤，保证所有商品均获得归属）。"""
     out = dict(stage1_fields)
-    groupable = raw_row.get("groupable") is True
-    product_name = _WS_RE.sub(" ", str(raw_row.get("product_name") or "").strip())[:140]
-    extra_tags = _clean_tags(raw_row.get("extra_tags"), limit=4)
+    g1 = build_group_l1_key(str(out.get("group_l1") or out.get("canon_brand") or "misc"))
+    raw_pname = _WS_RE.sub(" ", str(raw_row.get("product_name") or "").strip())[:140]
+    fallback_pname = _WS_RE.sub(" ", str(out.get("canon_clean_desc") or "").strip())[:140] or g1
+    product_name = raw_pname or fallback_pname
 
-    merged_tags = _clean_tags(list(out.get("canon_tags") or []) + extra_tags, limit=8)
-    out["canon_tags"] = merged_tags
+    extra_tags = _clean_tags(raw_row.get("extra_tags"), limit=4)
+    out["canon_tags"] = _clean_tags(list(out.get("canon_tags") or []) + extra_tags, limit=8)
     out["canon_stage"] = 2
+    out["canon_listing_type"] = "product"
+    out["canon_brand"] = g1
+    out["group_l1"] = g1
+    out["group_label"] = product_name
+    out["group_l2"] = build_group_l2_key(g1, product_name)
     out["canon_source"] = "llm"
     out["canon_updated_at"] = updated_at or utc_now_iso()
-
-    g1 = str(out.get("group_l1") or "").strip()
-    if groupable and product_name and g1:
-        out["canon_listing_type"] = "groupable"
-        out["group_label"] = product_name
-        out["group_l2"] = build_group_l2_key(g1, product_name)
-    else:
-        # Stage 2 否决：退回为不可合并独品，保留已有标签与搜索属性
-        out["canon_listing_type"] = "standalone"
-        out["group_l1"] = ""
-        out["group_l2"] = ""
-        out["group_label"] = ""
     return out
 
 
@@ -257,15 +321,20 @@ def _call_gateway_batch(
     *,
     prompt_filename: str,
     variables: dict[str, Any],
-    expected_ids: set[str],
+    expected_ids: Optional[set[str]],
     required_keys: tuple[str, ...],
+    expected_type: type,
     preset_model_group: str,
     timeout: int,
     task_label: str,
-) -> tuple[Optional[list[dict[str, Any]]], dict[str, Any]]:
+) -> tuple[Optional[Any], dict[str, Any]]:
     rendered, p_meta = render_prompt_template(prompt_filename, variables)
 
     def _validate(data: Any) -> Optional[str]:
+        if expected_type is dict:
+            if not isinstance(data, dict):
+                return "必须返回 JSON 对象"
+            return None
         if not isinstance(data, list) or not data:
             return "必须返回非空 JSON 数组"
         matched = 0
@@ -273,14 +342,15 @@ def _call_gateway_batch(
             if not isinstance(row, dict):
                 return "数组元素必须是 JSON 对象"
             rid = str(row.get("id") or "").strip()
-            if rid in expected_ids:
+            if expected_ids is not None and rid in expected_ids:
                 matched += 1
             for rk in required_keys:
                 if rk not in row:
                     return f"缺少必选字段 {rk}"
-        min_match = max(1, int(len(expected_ids) * 0.8))
-        if matched < min_match:
-            return f"返回 id 覆盖不足 ({matched}/{len(expected_ids)})"
+        if expected_ids is not None:
+            min_match = max(1, int(len(expected_ids) * 0.8))
+            if matched < min_match:
+                return f"返回 id 覆盖不足 ({matched}/{len(expected_ids)})"
         return None
 
     return call_llm_json(
@@ -289,7 +359,7 @@ def _call_gateway_batch(
         model=None,
         preset_model_group=preset_model_group,
         validator=_validate,
-        expected_type=list,
+        expected_type=expected_type,
         schema_retries=2,
         retry_times=2,
         timeout=timeout,
@@ -301,14 +371,14 @@ def _call_gateway_batch(
 def classify_stage1_batch(
     batch_items: list[dict[str, Any]],
     *,
+    existing_lines: Iterable[str] = (),
     existing_categories: Iterable[str] = (),
-    existing_brands: Iterable[str] = (),
     existing_delivery_forms: Iterable[str] = (),
-    preset_model_group: str = "low",
+    preset_model_group: str = "medium",
     timeout: int = 180,
     llm_caller: Optional[Callable[[list[dict[str, Any]], dict[str, Any]], tuple[Optional[list[dict[str, Any]]], dict[str, Any]]]] = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """Stage 1：仅基于纯净 title 与动态词表进行通用初步打标、准入分诊与粗分组。"""
+    """Stage 1：仅基于纯净 title 与成熟产品线参考词表做黑话破译、单轴归线与白话摘要。"""
     if not batch_items:
         return ({}, {"ok": True, "matched": 0, "error": "", "fatal": False, "model_used": ""})
 
@@ -319,23 +389,27 @@ def classify_stage1_batch(
         id_to_key[lid] = item["canon_key"]
         payload.append({"id": lid, "title": str(item.get("title") or "")[:240]})
 
+    lines = list(dict.fromkeys(str(x).strip() for x in existing_lines if str(x).strip()))[:150]
     cats = list(dict.fromkeys(str(c).strip() for c in existing_categories if str(c).strip()))
-    brands = list(dict.fromkeys(str(b).strip() for b in existing_brands if str(b).strip()))[:150]
     forms = list(dict.fromkeys(str(d).strip() for d in existing_delivery_forms if str(d).strip()))
 
     if llm_caller is not None:
-        raw_list, trace = llm_caller(payload, {"categories": cats, "brands": brands, "delivery_forms": forms})
+        raw_list, trace = llm_caller(
+            payload,
+            {"product_lines": lines, "categories": cats, "delivery_forms": forms},
+        )
     else:
         raw_list, trace = _call_gateway_batch(
             prompt_filename=STAGE1_PROMPT_FILENAME,
             variables={
+                "EXISTING_LINES_JSON": json.dumps(lines, ensure_ascii=False),
                 "EXISTING_CATEGORIES_JSON": json.dumps(cats, ensure_ascii=False),
-                "EXISTING_BRANDS_JSON": json.dumps(brands, ensure_ascii=False),
                 "EXISTING_DELIVERY_FORMS_JSON": json.dumps(forms, ensure_ascii=False),
                 "ITEMS_JSON": json.dumps(payload, ensure_ascii=False),
             },
             expected_ids=set(id_to_key.keys()),
-            required_keys=("id", "eligibility", "category", "brand", "delivery_form"),
+            required_keys=("id", "category", "product_line", "delivery_form", "clean_desc"),
+            expected_type=list,
             preset_model_group=preset_model_group,
             timeout=timeout,
             task_label="supply_stage1_tag",
@@ -377,16 +451,70 @@ def classify_stage1_batch(
     )
 
 
+def consolidate_product_lines(
+    lines_summary: Mapping[str, list[str]],
+    *,
+    preset_model_group: str = "medium",
+    timeout: int = 180,
+    llm_caller: Optional[Callable[[dict[str, list[str]]], tuple[Optional[dict[str, str]], dict[str, Any]]]] = None,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Stage 2A 一级自愈：全局俯瞰所有产品线，合并别名/拼音/母子重名映射表。"""
+    clean_summary = {
+        _slugify(k, default=""): [str(s).strip()[:120] for s in (v or []) if str(s).strip()][:4]
+        for k, v in (lines_summary or {}).items()
+        if _slugify(k, default="")
+    }
+    if len(clean_summary) < 2:
+        return ({}, {"ok": True, "error": "", "fatal": False, "model_used": ""})
+
+    if llm_caller is not None:
+        raw_map, trace = llm_caller(clean_summary)
+    else:
+        raw_map, trace = _call_gateway_batch(
+            prompt_filename=STAGE2_CONSOLIDATE_LINES_PROMPT_FILENAME,
+            variables={"LINES_SUMMARY_JSON": json.dumps(clean_summary, ensure_ascii=False)},
+            expected_ids=None,
+            required_keys=(),
+            expected_type=dict,
+            preset_model_group=preset_model_group,
+            timeout=timeout,
+            task_label="supply_stage2a_consolidate_lines",
+        )
+
+    err_txt = str((trace or {}).get("error") or "").strip()
+    if not (trace or {}).get("ok") or not isinstance(raw_map, Mapping):
+        return (
+            {},
+            {
+                "ok": False,
+                "error": err_txt or "Stage2A 产品线归并失败",
+                "fatal": _is_fatal_ai_config_error(err_txt),
+                "model_used": str((trace or {}).get("model_used") or ""),
+            },
+        )
+
+    alias_map = _flatten_alias_map(raw_map, valid_keys=set(clean_summary.keys()), slug_normalize=True)
+    return (
+        alias_map,
+        {
+            "ok": True,
+            "error": "",
+            "fatal": False,
+            "model_used": str((trace or {}).get("model_used") or ""),
+        },
+    )
+
+
 def classify_stage2_batch(
-    bucket_label: str,
+    product_line: str,
     batch_items: list[dict[str, Any]],
     *,
     existing_products: Iterable[str] = (),
-    preset_model_group: str = "low",
+    preset_model_group: str = "medium",
     timeout: int = 180,
     llm_caller: Optional[Callable[[list[dict[str, Any]], dict[str, Any]], tuple[Optional[list[dict[str, Any]]], dict[str, Any]]]] = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """Stage 2：在同一个 group_l1 粗组内对纯 title 做精细同物对比，并动态传承已有标准商品名。"""
+    """Stage 2B：在归并后的单一产品线内进行线内精细认亲，映射唯一标准商品名。"""
     if not batch_items:
         return ({}, {"ok": True, "matched": 0, "error": "", "fatal": False, "model_used": ""})
 
@@ -395,25 +523,32 @@ def classify_stage2_batch(
     for idx, item in enumerate(batch_items):
         lid = str(idx)
         id_to_key[lid] = item["canon_key"]
-        payload.append({"id": lid, "title": str(item.get("title") or "")[:240]})
+        s1 = item.get("stage1_fields") or {}
+        clean_desc = str(item.get("clean_desc") or s1.get("canon_clean_desc") or "")[:240]
+        payload.append({"id": lid, "title": str(item.get("title") or "")[:240], "clean_desc": clean_desc})
 
-    prod_list = list(dict.fromkeys(str(p).strip() for p in existing_products if str(p).strip()))[:200]
+    all_prods = list(dict.fromkeys(str(p).strip() for p in existing_products if str(p).strip()))
+    selected_prods = _select_relevant_existing_products(all_prods, payload, max_candidates=60)
 
     if llm_caller is not None:
-        raw_list, trace = llm_caller(payload, {"bucket_label": bucket_label, "existing_products": prod_list})
+        raw_list, trace = llm_caller(
+            payload,
+            {"product_line": product_line, "existing_products": selected_prods},
+        )
     else:
         raw_list, trace = _call_gateway_batch(
             prompt_filename=STAGE2_PROMPT_FILENAME,
             variables={
-                "BUCKET_LABEL": bucket_label,
-                "EXISTING_PRODUCTS_JSON": json.dumps(prod_list, ensure_ascii=False),
+                "PRODUCT_LINE": product_line,
+                "EXISTING_PRODUCTS_JSON": json.dumps(selected_prods, ensure_ascii=False),
                 "ITEMS_JSON": json.dumps(payload, ensure_ascii=False),
             },
             expected_ids=set(id_to_key.keys()),
-            required_keys=("id", "groupable", "product_name"),
+            required_keys=("id", "product_name"),
+            expected_type=list,
             preset_model_group=preset_model_group,
             timeout=timeout,
-            task_label="supply_stage2_group",
+            task_label="supply_stage2b_group",
         )
 
     err_txt = str((trace or {}).get("error") or "").strip()
@@ -423,7 +558,7 @@ def classify_stage2_batch(
             {
                 "ok": False,
                 "matched": 0,
-                "error": err_txt or "Stage2 模型未返回有效列表",
+                "error": err_txt or "Stage2B 模型未返回有效列表",
                 "fatal": _is_fatal_ai_config_error(err_txt),
                 "model_used": str((trace or {}).get("model_used") or ""),
             },
@@ -447,7 +582,68 @@ def classify_stage2_batch(
         {
             "ok": bool(rows_by_key),
             "matched": len(rows_by_key),
-            "error": "" if rows_by_key else "Stage2 返回未能匹配请求 ID",
+            "error": "" if rows_by_key else "Stage2B 返回未能匹配请求 ID",
+            "fatal": False,
+            "model_used": str((trace or {}).get("model_used") or ""),
+        },
+    )
+
+
+def consolidate_line_products(
+    product_line: str,
+    name_counts: Mapping[str, int],
+    *,
+    preset_model_group: str = "medium",
+    timeout: int = 180,
+    llm_caller: Optional[Callable[[str, dict[str, int]], tuple[Optional[dict[str, str]], dict[str, Any]]]] = None,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Stage 3 二级自愈：全局审视同一产品线下的所有标准商品名，仅合并纯措辞/等价单位重名。"""
+    clean_counts = {
+        _WS_RE.sub(" ", str(k or "").strip()): int(v)
+        for k, v in (name_counts or {}).items()
+        if str(k or "").strip() and int(v or 0) > 0
+    }
+    if len(clean_counts) < 2:
+        return ({}, {"ok": True, "error": "", "fatal": False, "model_used": ""})
+
+    # 超大产品线取频次前 150 个名称做全局终审（控制单次提示词体积与稳定性）
+    top_counts = dict(sorted(clean_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:150])
+
+    if llm_caller is not None:
+        raw_map, trace = llm_caller(product_line, top_counts)
+    else:
+        raw_map, trace = _call_gateway_batch(
+            prompt_filename=STAGE3_CONSOLIDATE_PRODUCTS_PROMPT_FILENAME,
+            variables={
+                "PRODUCT_LINE": product_line,
+                "NAMES_JSON": json.dumps(top_counts, ensure_ascii=False),
+            },
+            expected_ids=None,
+            required_keys=(),
+            expected_type=dict,
+            preset_model_group=preset_model_group,
+            timeout=timeout,
+            task_label="supply_stage3_consolidate_products",
+        )
+
+    err_txt = str((trace or {}).get("error") or "").strip()
+    if not (trace or {}).get("ok") or not isinstance(raw_map, Mapping):
+        return (
+            {},
+            {
+                "ok": False,
+                "error": err_txt or "Stage3 商品名自愈归并失败",
+                "fatal": _is_fatal_ai_config_error(err_txt),
+                "model_used": str((trace or {}).get("model_used") or ""),
+            },
+        )
+
+    name_map = _flatten_alias_map(raw_map, valid_keys=set(top_counts.keys()), slug_normalize=False)
+    return (
+        name_map,
+        {
+            "ok": True,
+            "error": "",
             "fatal": False,
             "model_used": str((trace or {}).get("model_used") or ""),
         },
@@ -470,12 +666,13 @@ def _write_classify_audit(summary: Mapping[str, Any]) -> None:
     cl_logger = _get_classify_logger()
     cov = summary.get("coverage_pct", 0.0)
     header = (
-        f"[CLASSIFY {summary['run_id']}] 完成 | 触发={summary['trigger']} | 模型组={summary.get('model_group', 'low')} | "
-        f"状态={summary['status']} | 耗时={summary['duration_ms']}ms | 本轮完成更新={summary['offers_updated']}条 "
-        f"(缓存复用={summary['cache_applied']}, S1批={summary['stage1_batches_ok']}/{summary['stage1_batches_total']}, "
-        f"S2批={summary['stage2_batches_ok']}/{summary['stage2_batches_total']}) | "
+        f"[CLASSIFY {summary['run_id']}] 完成 | 触发={summary['trigger']} | 模型组={summary.get('model_group', 'medium')} | "
+        f"状态={summary['status']} | 耗时={summary['duration_ms']}ms | 本轮更新={summary['offers_updated']}条 "
+        f"(缓存={summary['cache_applied']}, S1批={summary['stage1_batches_ok']}/{summary['stage1_batches_total']}, "
+        f"S2批={summary['stage2_batches_ok']}/{summary['stage2_batches_total']}, "
+        f"自愈线={summary.get('lines_merged_count', 0)} / 自愈品={summary.get('products_merged_count', 0)}) | "
         f"覆盖={summary['active_offers_tagged']}/{summary['active_offers_total']} ({cov}%) | "
-        f"分组L1={summary['groups_l1_count']} / L2={summary['groups_l2_count']}"
+        f"产品线={summary['groups_l1_count']} / 标准商品={summary['groups_l2_count']}"
     )
     if summary["status"] in ("ok", "idle"):
         cl_logger.info(header)
@@ -512,25 +709,29 @@ def run_canonicalize_pass(
     workers: int = 2,
     max_batches: int = 0,
     retag: bool = False,
-    preset_model_group: str = "low",
+    preset_model_group: str = "medium",
     timeout: int = 180,
     stage1_caller: Optional[Callable[[list[dict[str, Any]], dict[str, Any]], tuple[Optional[list[dict[str, Any]]], dict[str, Any]]]] = None,
     stage2_caller: Optional[Callable[[list[dict[str, Any]], dict[str, Any]], tuple[Optional[list[dict[str, Any]]], dict[str, Any]]]] = None,
+    line_consolidator_caller: Optional[Callable[[dict[str, list[str]]], tuple[Optional[dict[str, str]], dict[str, Any]]]] = None,
+    product_consolidator_caller: Optional[Callable[[str, dict[str, int]], tuple[Optional[dict[str, str]], dict[str, Any]]]] = None,
     stop_event: Optional[threading.Event] = None,
 ) -> dict[str, Any]:
     """
-    执行一轮全量/增量统一两阶段清洗与精细分组：
-    - 阶段 0：按纯净 title 生成 canon_key，命中缓存直填（stage=2 直接完成，stage=1 直送阶段 2）；
-    - 阶段 1：携带动态生长的类别/品牌/交付词表，打标与准入分诊（groupable / standalone / excluded）；
-    - 阶段 2：按 group_l1 分桶（跨桶并发、桶内逐批串行传入已有标准商品名），完成精细同物合并与二次否决。
+    执行一轮全量/增量「零过滤 · 单主线 · 两级自愈」统一清洗与分组：
+    - 阶段 0：按纯净 title 生成 canon_key，命中缓存直填（stage=2 直接完成，stage=1 直送阶段 2B）；
+    - 阶段 1：黑话破译 + 单轴 product_line 归拢（成熟词 >=2 次才入公共参考词表防污染）；
+    - 阶段 2A：Stage 1 全部结束后执行一次全局产品线自愈归并（合并别名/拼音/母子重名）；
+    - 阶段 2B：在各统一产品线内逐批认亲映射最终标准商品名（超大线自动按相关性召回候选）；
+    - 阶段 3：按产品线全局自愈合并纯措辞/等价单位重名商品名。
     """
     started_iso = utc_now_iso()
     t0 = time.perf_counter()
     run_id = uuid.uuid4().hex[:12]
     prompt_sha1 = get_canonical_prompt_sha1()
-    norm_group = (preset_model_group or "low").strip().lower()
+    norm_group = (preset_model_group or "medium").strip().lower()
     if norm_group not in ("low", "medium", "high"):
-        norm_group = "low"
+        norm_group = "medium"
 
     store.ping()
     store.ensure_indexes()
@@ -567,15 +768,16 @@ def run_canonicalize_pass(
     stage2_batches_ok = 0
     stage2_batches_failed = 0
     stage2_batches_total = 0
+    lines_merged_count = 0
+    products_merged_count = 0
     llm_keys_tagged = 0
     llm_offers_applied = 0
     warning_notes: list[str] = []
     fatal_error = ""
 
-    # Stage 2 候选池：{canon_key: {"canon_key", "title", "count", "has_instock", "stage1_fields"}}
+    # Stage 2B 候选池：{canon_key: {"canon_key", "title", "count", "has_instock", "stage1_fields"}}
     stage2_pool: dict[str, dict[str, Any]] = {}
 
-    # 查询持久化缓存
     pending_keys = list(pending_by_key.keys())
     if pending_keys and not retag:
         cached_map = store.get_canonical_cache_map(pending_keys)
@@ -586,11 +788,14 @@ def run_canonicalize_pass(
             if c_stage >= 2:
                 stage2_cache[ck] = entry
                 pending_by_key.pop(ck, None)
-            elif c_stage == 1 and entry.get("canon_listing_type") == "groupable" and entry.get("group_l1"):
-                stage1_cache[ck] = entry
+            elif c_stage == 1 and (entry.get("group_l1") or entry.get("canon_brand")):
+                norm_entry = dict(entry)
+                if not norm_entry.get("group_l1"):
+                    norm_entry["group_l1"] = build_group_l1_key(str(norm_entry.get("canon_brand") or "misc"))
+                stage1_cache[ck] = norm_entry
                 item_meta = pending_by_key.pop(ck, None)
                 if item_meta is not None:
-                    stage2_pool[ck] = {**item_meta, "stage1_fields": dict(entry)}
+                    stage2_pool[ck] = {**item_meta, "stage1_fields": norm_entry}
         if stage2_cache:
             cache_applied += store.apply_canonical_cache_to_offers(stage2_cache, only_untagged=True)
         if stage1_cache:
@@ -619,16 +824,29 @@ def run_canonicalize_pass(
     stage1_batches_total = len(stage1_batches)
     budget_left = max(0, budget_left - stage1_batches_total)
 
+    line_freq: Counter[str] = Counter()
     if retag:
         live_cats = list(SEED_CATEGORIES)
-        live_brands: list[str] = []
         live_forms = list(SEED_DELIVERY_FORMS)
     else:
-        db_tax = store.get_stage1_taxonomy(brand_limit=150) if hasattr(store, "get_stage1_taxonomy") else {}
+        db_tax = (
+            store.get_stage1_taxonomy(line_limit=200, min_line_count=1)
+            if hasattr(store, "get_stage1_taxonomy")
+            else {}
+        )
+        raw_counts = db_tax.get("product_line_counts")
+        if isinstance(raw_counts, Mapping) and raw_counts:
+            for lk, lv in raw_counts.items():
+                clean_lk = _slugify(lk, default="")
+                if clean_lk and int(lv or 0) > 0:
+                    line_freq[clean_lk] += int(lv)
+        else:
+            for lk in (db_tax.get("product_lines") or db_tax.get("brands") or []):
+                clean_lk = _slugify(lk, default="")
+                if clean_lk:
+                    line_freq[clean_lk] = max(line_freq[clean_lk], 2)
         live_cats = list(SEED_CATEGORIES)
         _merge_vocab(live_cats, db_tax.get("categories") or [], cap=60)
-        live_brands = []
-        _merge_vocab(live_brands, db_tax.get("brands") or [], cap=150)
         live_forms = list(SEED_DELIVERY_FORMS)
         _merge_vocab(live_forms, db_tax.get("delivery_forms") or [], cap=40)
 
@@ -644,15 +862,15 @@ def run_canonicalize_pass(
             cache_applied,
         )
 
-    # 第 1 波先单批热身建立初始新词表，再以 safe_workers 并发推进剩余批次
+    # 第 1 波单批热身后再并发推进，防污染护栏：只把累计 >=2 条确认的成熟产品线喂给后续批次
     s1_idx = 0
     s1_done = 0
     s1_last_log = time.perf_counter()
     while s1_idx < stage1_batches_total and not _should_stop():
         wave_width = 1 if s1_idx == 0 else safe_workers
         wave = stage1_batches[s1_idx : s1_idx + wave_width]
+        mature_lines_snap = [k for k, v in line_freq.most_common(150) if v >= 2 and k != "misc"]
         cats_snap = list(live_cats)
-        brands_snap = list(live_brands)
         forms_snap = list(live_forms)
 
         if len(wave) == 1:
@@ -662,8 +880,8 @@ def run_canonicalize_pass(
                     wave[0],
                     classify_stage1_batch(
                         wave[0],
+                        existing_lines=mature_lines_snap,
                         existing_categories=cats_snap,
-                        existing_brands=brands_snap,
                         existing_delivery_forms=forms_snap,
                         preset_model_group=norm_group,
                         timeout=timeout,
@@ -678,8 +896,8 @@ def run_canonicalize_pass(
                     pool.submit(
                         classify_stage1_batch,
                         b,
+                        existing_lines=mature_lines_snap,
                         existing_categories=cats_snap,
-                        existing_brands=brands_snap,
                         existing_delivery_forms=forms_snap,
                         preset_model_group=norm_group,
                         timeout=timeout,
@@ -697,16 +915,13 @@ def run_canonicalize_pass(
         s1_idx += len(wave)
         cache_docs_s1: dict[str, dict[str, Any]] = {}
         new_cats: list[str] = []
-        new_brands: list[str] = []
         new_forms: list[str] = []
-        wave_models: set[str] = set()
 
         for b_idx, b_items, (fields_map, meta) in wave_res:
             s1_done += 1
             m_used = str(meta.get("model_used") or "").strip()
             if m_used:
                 used_models.add(m_used)
-                wave_models.add(m_used)
             if meta.get("ok") and fields_map:
                 stage1_batches_ok += 1
                 sample_lookup = {it["canon_key"]: it for it in b_items}
@@ -717,10 +932,12 @@ def run_canonicalize_pass(
                         "prompt_sha1": prompt_sha1,
                         "sample_title": smp.get("title", ""),
                     }
+                    pline = str(fields.get("group_l1") or "").strip()
+                    if pline:
+                        line_freq[pline] += 1
                     new_cats.append(fields.get("canon_category", ""))
-                    new_brands.append(fields.get("canon_brand", ""))
                     new_forms.append(fields.get("canon_delivery_form", ""))
-                    if fields.get("canon_stage") == 1 and fields.get("group_l1") and smp:
+                    if smp:
                         stage2_pool[ck] = {**smp, "stage1_fields": fields}
             else:
                 stage1_batches_failed += 1
@@ -735,7 +952,6 @@ def run_canonicalize_pass(
                     cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, wt)
 
         _merge_vocab(live_cats, new_cats, cap=60)
-        _merge_vocab(live_brands, new_brands, cap=150)
         _merge_vocab(live_forms, new_forms, cap=40)
 
         if cache_docs_s1:
@@ -748,28 +964,77 @@ def run_canonicalize_pass(
         if not _should_stop() and (s1_done == 1 or (now_p - s1_last_log) >= 20.0) and s1_done < stage1_batches_total:
             s1_last_log = now_p
             pct = round(s1_done * 100.0 / stage1_batches_total, 1)
+            mature_cnt = sum(1 for k, v in line_freq.items() if v >= 2 and k != "misc")
             cl_logger.info(
-                "[CLASSIFY %s] 阶段1进度 | 批=%d/%d (%.1f%%) | 已发现品牌词=%d | 累计写入=%d条 | 待入阶段2=%d唯一标题",
+                "[CLASSIFY %s] 阶段1进度 | 批=%d/%d (%.1f%%) | 产品线(全部/成熟)=%d/%d | 累计写入=%d条 | 待入阶段2=%d唯一标题",
                 run_id,
                 s1_done,
                 stage1_batches_total,
                 pct,
-                len(live_brands),
+                len(line_freq),
+                mature_cnt,
                 llm_offers_applied,
                 len(stage2_pool),
             )
 
-    # ---------------- STAGE 2 ----------------
-    buckets_by_g1: dict[str, list[dict[str, Any]]] = {}
-    for item in stage2_pool.values():
-        g1 = str(item["stage1_fields"].get("group_l1") or "").strip()
-        if g1:
-            buckets_by_g1.setdefault(g1, []).append(item)
+    # ---------------- STAGE 2A: 全局产品线自愈归并 ----------------
+    affected_lines: set[str] = set()
+    if (stage1_batches_ok > 0 or stage2_pool) and not _should_stop():
+        if hasattr(store, "get_product_lines_summary"):
+            lines_summary = store.get_product_lines_summary(limit=300, samples_per_line=4)
+        else:
+            lines_summary = {}
+        if not lines_summary and stage2_pool:
+            for item in stage2_pool.values():
+                s1f = item["stage1_fields"]
+                pl = str(s1f.get("group_l1") or "").strip()
+                desc = str(s1f.get("canon_clean_desc") or item.get("title") or "").strip()
+                if pl and desc:
+                    arr = lines_summary.setdefault(pl, [])
+                    if len(arr) < 4 and desc not in arr:
+                        arr.append(desc)
 
-    # 高体量粗组优先处理；受 max_batches 总预算约束
-    ordered_buckets: list[tuple[str, list[list[dict[str, Any]]]]] = []
+        if len(lines_summary) >= 2:
+            alias_map, meta2a = consolidate_product_lines(
+                lines_summary,
+                preset_model_group=norm_group,
+                timeout=timeout,
+                llm_caller=line_consolidator_caller,
+            )
+            m_used = str(meta2a.get("model_used") or "").strip()
+            if m_used:
+                used_models.add(m_used)
+            if meta2a.get("fatal"):
+                fatal_error = fatal_error or str(meta2a.get("error") or "Stage2A fatal")
+                abort_event.set()
+            elif not meta2a.get("ok"):
+                wt = f"S2A 失败: {str(meta2a.get('error') or '')[:140]}"
+                if len(warning_notes) < 8:
+                    warning_notes.append(wt)
+                cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, wt)
+            elif alias_map:
+                lines_merged_count = len(alias_map)
+                if hasattr(store, "merge_product_lines"):
+                    store.merge_product_lines(alias_map)
+                for item in stage2_pool.values():
+                    s1f = item["stage1_fields"]
+                    old_pl = str(s1f.get("group_l1") or "").strip()
+                    if old_pl in alias_map:
+                        new_pl = alias_map[old_pl]
+                        s1f["group_l1"] = new_pl
+                        s1f["canon_brand"] = new_pl
+                affected_lines.update(alias_map.values())
+                cl_logger.info("[CLASSIFY %s] 阶段2A产品线自愈 | 归并别名=%d项 (%s)", run_id, lines_merged_count, alias_map)
+
+    # ---------------- STAGE 2B: 产品线内精细认亲 ----------------
+    buckets_by_line: dict[str, list[dict[str, Any]]] = {}
+    for item in stage2_pool.values():
+        g1 = str(item["stage1_fields"].get("group_l1") or "misc").strip() or "misc"
+        buckets_by_line.setdefault(g1, []).append(item)
+
+    ordered_lines: list[tuple[str, list[list[dict[str, Any]]]]] = []
     for g1, b_items in sorted(
-        buckets_by_g1.items(),
+        buckets_by_line.items(),
         key=lambda kv: (-sum(int(x.get("count") or 1) for x in kv[1]), -len(kv[1]), kv[0]),
     ):
         if budget_left <= 0:
@@ -779,14 +1044,17 @@ def run_canonicalize_pass(
         if b_chunks:
             budget_left -= len(b_chunks)
             stage2_batches_total += len(b_chunks)
-            ordered_buckets.append((g1, b_chunks))
+            ordered_lines.append((g1, b_chunks))
 
-    def _process_bucket(g1: str, b_chunks: list[list[dict[str, Any]]]) -> None:
+    touched_lines: set[str] = set()
+    stage2_lock = threading.Lock()
+
+    def _process_line(g1: str, b_chunks: list[list[dict[str, Any]]]) -> None:
         nonlocal stage2_batches_ok, stage2_batches_failed, llm_keys_tagged, llm_offers_applied, fatal_error
         if retag or not hasattr(store, "get_stage2_bucket_products"):
             existing_prods: list[str] = []
         else:
-            existing_prods = list(store.get_stage2_bucket_products(g1, limit=150))
+            existing_prods = list(store.get_stage2_bucket_products(g1, limit=300))
 
         for chunk_idx, chunk in enumerate(b_chunks):
             if _should_stop():
@@ -805,6 +1073,7 @@ def run_canonicalize_pass(
                     used_models.add(m_used)
                 if meta.get("ok") and fields_map:
                     stage2_batches_ok += 1
+                    touched_lines.add(g1)
                     cache_docs_s2: dict[str, dict[str, Any]] = {}
                     sample_lookup = {it["canon_key"]: it for it in chunk}
                     for ck, fields in fields_map.items():
@@ -815,7 +1084,7 @@ def run_canonicalize_pass(
                             "sample_title": smp.get("title", ""),
                         }
                         pname = str(fields.get("group_label") or "").strip()
-                        if pname and pname not in existing_prods and len(existing_prods) < 200:
+                        if pname and pname not in existing_prods and len(existing_prods) < 400:
                             existing_prods.append(pname)
                     store.upsert_canonical_cache_batch(list(cache_docs_s2.values()))
                     applied = store.apply_canonical_cache_to_offers(cache_docs_s2, only_untagged=False)
@@ -833,40 +1102,75 @@ def run_canonicalize_pass(
                         warning_notes.append(wt)
                         cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, wt)
 
-    stage2_lock = threading.Lock()
-    if ordered_buckets and not _should_stop():
+    if ordered_lines and not _should_stop():
         s2_last_log = time.perf_counter()
-        if safe_workers == 1 or len(ordered_buckets) == 1:
-            for b_i, (g1, chunks) in enumerate(ordered_buckets, 1):
+        if safe_workers == 1 or len(ordered_lines) == 1:
+            for b_i, (g1, chunks) in enumerate(ordered_lines, 1):
                 if _should_stop():
                     break
-                _process_bucket(g1, chunks)
+                _process_line(g1, chunks)
                 now_p = time.perf_counter()
-                if not _should_stop() and b_i < len(ordered_buckets) and (b_i == 1 or (now_p - s2_last_log) >= 20.0):
+                if not _should_stop() and b_i < len(ordered_lines) and (b_i == 1 or (now_p - s2_last_log) >= 20.0):
                     s2_last_log = now_p
                     cl_logger.info(
-                        "[CLASSIFY %s] 阶段2进度 | 桶=%d/%d | S2批=%d/%d | 累计更新=%d条",
-                        run_id, b_i, len(ordered_buckets), stage2_batches_ok, stage2_batches_total, llm_offers_applied,
+                        "[CLASSIFY %s] 阶段2B进度 | 产品线=%d/%d | S2批=%d/%d | 累计更新=%d条",
+                        run_id, b_i, len(ordered_lines), stage2_batches_ok, stage2_batches_total, llm_offers_applied,
                     )
         else:
             with ThreadPoolExecutor(max_workers=safe_workers) as pool:
-                futs = [pool.submit(_process_bucket, g1, chunks) for g1, chunks in ordered_buckets]
-                done_buckets = 0
+                futs = [pool.submit(_process_line, g1, chunks) for g1, chunks in ordered_lines]
+                done_lines = 0
                 for fut in as_completed(futs):
-                    done_buckets += 1
+                    done_lines += 1
                     try:
                         fut.result()
                     except Exception as exc:
                         with stage2_lock:
                             if len(warning_notes) < 8:
-                                warning_notes.append(f"S2 桶执行异常: {format_exc_summary(exc)}")
+                                warning_notes.append(f"S2 线执行异常: {format_exc_summary(exc)}")
                     now_p = time.perf_counter()
-                    if not _should_stop() and done_buckets < len(ordered_buckets) and (done_buckets == 1 or (now_p - s2_last_log) >= 20.0):
+                    if not _should_stop() and done_lines < len(ordered_lines) and (done_lines == 1 or (now_p - s2_last_log) >= 20.0):
                         s2_last_log = now_p
                         cl_logger.info(
-                            "[CLASSIFY %s] 阶段2进度 | 桶=%d/%d | S2批=%d/%d | 累计更新=%d条",
-                            run_id, done_buckets, len(ordered_buckets), stage2_batches_ok, stage2_batches_total, llm_offers_applied,
+                            "[CLASSIFY %s] 阶段2B进度 | 产品线=%d/%d | S2批=%d/%d | 累计更新=%d条",
+                            run_id, done_lines, len(ordered_lines), stage2_batches_ok, stage2_batches_total, llm_offers_applied,
                         )
+
+    # ---------------- STAGE 3: 线内标准商品名全局自愈 ----------------
+    lines_to_audit = sorted((touched_lines | affected_lines) - {""})
+    if lines_to_audit and not _should_stop() and hasattr(store, "get_line_product_counts"):
+        line_count_jobs: list[tuple[str, dict[str, int]]] = []
+        for g1 in lines_to_audit:
+            counts = store.get_line_product_counts(g1, limit=200)
+            if len(counts) >= 2:
+                line_count_jobs.append((g1, counts))
+
+        def _audit_line_products(g1: str, counts: dict[str, int]) -> tuple[str, dict[str, str], dict[str, Any]]:
+            nmap, m3 = consolidate_line_products(
+                g1,
+                counts,
+                preset_model_group=norm_group,
+                timeout=timeout,
+                llm_caller=product_consolidator_caller,
+            )
+            return g1, nmap, m3
+
+        if line_count_jobs:
+            with ThreadPoolExecutor(max_workers=min(safe_workers, len(line_count_jobs))) as pool:
+                futs3 = [pool.submit(_audit_line_products, g1, cnts) for g1, cnts in line_count_jobs]
+                for fut in as_completed(futs3):
+                    g1, nmap, m3 = fut.result()
+                    m_used = str(m3.get("model_used") or "").strip()
+                    if m_used:
+                        used_models.add(m_used)
+                    if m3.get("fatal"):
+                        fatal_error = fatal_error or str(m3.get("error") or "Stage3 fatal")
+                        abort_event.set()
+                    elif nmap and hasattr(store, "merge_product_names"):
+                        store.merge_product_names(g1, nmap)
+                        products_merged_count += len(nmap)
+            if products_merged_count > 0:
+                cl_logger.info("[CLASSIFY %s] 阶段3商品自愈 | 合并纯措辞重名=%d组", run_id, products_merged_count)
 
     stats_after = store.get_canonical_stats()
     active_tagged = int(stats_after.get("active_tagged") or 0)
@@ -909,6 +1213,8 @@ def run_canonicalize_pass(
         "stage2_batches_total": stage2_batches_total,
         "stage2_batches_ok": stage2_batches_ok,
         "stage2_batches_failed": stage2_batches_failed,
+        "lines_merged_count": lines_merged_count,
+        "products_merged_count": products_merged_count,
         "llm_batches_total": total_batches_planned,
         "llm_batches_ok": total_batches_ok,
         "llm_batches_failed": total_batches_failed,

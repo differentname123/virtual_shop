@@ -17,6 +17,7 @@ from core.config_loader import get_config
 from supply.canonicalizer import (
     CANON_FIELD_KEYS,
     apply_canonical_fields,
+    build_group_l2_key,
     compute_canon_key,
 )
 from supply.origin import FAKA_DOCK_ORIGIN_PLATFORMS
@@ -823,27 +824,25 @@ class SupplyStore:
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB list_recent_classify_runs failed: {exc}") from exc
 
-    def get_stage1_taxonomy(self, *, brand_limit: int = 150) -> dict[str, list[str]]:
-        """从持久化缓存表聚合当前已有动态词表（按频次降序，供 Stage 1 复用并生长）。"""
-        safe_limit = min(max(10, int(brand_limit)), 300)
+    def get_stage1_taxonomy(self, *, line_limit: int = 200, min_line_count: int = 2) -> dict[str, Any]:
+        """从持久化缓存表聚合当前已有的动态词表与频次（供 Stage 1 防污染复用并生长）。"""
+        safe_limit = min(max(10, int(line_limit)), 300)
         try:
+            line_docs = list(self._canon_cache.aggregate([
+                {"$match": {"group_l1": {"$nin": ["", None, "misc"]}}},
+                {"$group": {"_id": "$group_l1", "n": {"$sum": 1}}},
+                {"$sort": {"n": -1, "_id": 1}},
+                {"$limit": safe_limit},
+            ]))
+            line_counts = {str(d["_id"]).strip(): int(d["n"]) for d in line_docs if d.get("_id")}
+            mature_lines = [k for k, n in line_counts.items() if n >= min_line_count]
             cats = [
                 str(d["_id"]).strip()
                 for d in self._canon_cache.aggregate([
-                    {"$match": {"canon_category": {"$nin": ["", None, "unknown", "excluded"]}}},
+                    {"$match": {"canon_category": {"$nin": ["", None, "unknown"]}}},
                     {"$group": {"_id": "$canon_category", "n": {"$sum": 1}}},
                     {"$sort": {"n": -1, "_id": 1}},
                     {"$limit": 60},
-                ])
-                if d.get("_id")
-            ]
-            brands = [
-                str(d["_id"]).strip()
-                for d in self._canon_cache.aggregate([
-                    {"$match": {"canon_brand": {"$nin": ["", None, "unknown"]}}},
-                    {"$group": {"_id": "$canon_brand", "n": {"$sum": 1}}},
-                    {"$sort": {"n": -1, "_id": 1}},
-                    {"$limit": safe_limit},
                 ])
                 if d.get("_id")
             ]
@@ -857,19 +856,121 @@ class SupplyStore:
                 ])
                 if d.get("_id")
             ]
-            return {"categories": cats, "brands": brands, "delivery_forms": forms}
+            return {
+                "product_lines": mature_lines,
+                "product_line_counts": line_counts,
+                "brands": mature_lines,
+                "categories": cats,
+                "delivery_forms": forms,
+            }
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB get_stage1_taxonomy failed: {exc}") from exc
 
-    def get_stage2_bucket_products(self, group_l1: str, *, limit: int = 150) -> list[str]:
-        """从缓存表读取指定 Stage 1 粗组下已建立的唯一标准商品名（供 Stage 2 桶内复用）。"""
+    def get_product_lines_summary(
+        self,
+        *,
+        limit: int = 300,
+        samples_per_line: int = 4,
+    ) -> dict[str, list[str]]:
+        """聚合全库全部主产品线及其白话样本，供 Stage 2A 全局自愈归并别名。"""
+        safe_limit = min(max(10, int(limit)), 500)
+        safe_samples = max(1, min(int(samples_per_line), 8))
+        try:
+            docs = self._canon_cache.aggregate([
+                {"$match": {"group_l1": {"$nin": ["", None]}}},
+                {
+                    "$group": {
+                        "_id": "$group_l1",
+                        "samples": {
+                            "$push": {
+                                "$cond": [
+                                    {"$gt": [{"$strLenCP": {"$ifNull": ["$canon_clean_desc", ""]}}, 0]},
+                                    "$canon_clean_desc",
+                                    "$sample_title",
+                                ]
+                            }
+                        },
+                        "n": {"$sum": 1},
+                    }
+                },
+                {"$sort": {"n": -1, "_id": 1}},
+                {"$limit": safe_limit},
+            ])
+            out: dict[str, list[str]] = {}
+            for d in docs:
+                pl = str(d.get("_id") or "").strip()
+                if not pl:
+                    continue
+                uniq: list[str] = []
+                for s in d.get("samples") or []:
+                    txt = str(s or "").strip()[:120]
+                    if txt and txt not in uniq:
+                        uniq.append(txt)
+                        if len(uniq) >= safe_samples:
+                            break
+                out[pl] = uniq
+            return out
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB get_product_lines_summary failed: {exc}") from exc
+
+    def merge_product_lines(self, alias_map: Mapping[str, str]) -> int:
+        """Stage 2A 落库：将别名产品线批量归并到标准产品线，并同步重算缓存与在库报价的 group_l2。"""
+        clean_map = {
+            str(k).strip(): str(v).strip()
+            for k, v in (alias_map or {}).items()
+            if str(k).strip() and str(v).strip() and str(k).strip() != str(v).strip()
+        }
+        if not clean_map:
+            return 0
+        try:
+            touched = 0
+            for old_line, new_line in clean_map.items():
+                cache_ops = []
+                for doc in self._canon_cache.find({"group_l1": old_line}, {"_id": 0, "canon_key": 1, "group_label": 1}):
+                    ck = str(doc.get("canon_key") or "").strip()
+                    lbl = str(doc.get("group_label") or "").strip()
+                    patch: dict[str, Any] = {"canon_brand": new_line, "group_l1": new_line}
+                    if lbl:
+                        patch["group_l2"] = build_group_l2_key(new_line, lbl)
+                    if ck:
+                        cache_ops.append(UpdateOne({"canon_key": ck}, {"$set": patch}))
+                for start in range(0, len(cache_ops), _BULK_BATCH_SIZE):
+                    self._canon_cache.bulk_write(cache_ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+
+                distinct_labels = [
+                    str(x or "").strip()
+                    for x in self._offers.distinct("group_label", {"group_l1": old_line})
+                    if str(x or "").strip()
+                ]
+                offer_ops = [
+                    UpdateMany(
+                        {"group_l1": old_line, "group_label": lbl},
+                        {"$set": {"canon_brand": new_line, "group_l1": new_line, "group_l2": build_group_l2_key(new_line, lbl)}},
+                    )
+                    for lbl in distinct_labels
+                ]
+                offer_ops.append(
+                    UpdateMany(
+                        {"group_l1": old_line, "group_label": {"$in": ["", None]}},
+                        {"$set": {"canon_brand": new_line, "group_l1": new_line}},
+                    )
+                )
+                for start in range(0, len(offer_ops), _BULK_BATCH_SIZE):
+                    res = self._offers.bulk_write(offer_ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+                    touched += int(res.modified_count)
+            return touched
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB merge_product_lines failed: {exc}") from exc
+
+    def get_stage2_bucket_products(self, group_l1: str, *, limit: int = 300) -> list[str]:
+        """从缓存表读取指定产品线下已建立的唯一标准商品名（供 Stage 2B 线内复用）。"""
         clean_g1 = str(group_l1 or "").strip()
         if not clean_g1:
             return []
-        safe_limit = min(max(10, int(limit)), 300)
+        safe_limit = min(max(10, int(limit)), 500)
         try:
             docs = self._canon_cache.aggregate([
-                {"$match": {"group_l1": clean_g1, "canon_stage": 2, "canon_listing_type": "groupable", "group_label": {"$nin": ["", None]}}},
+                {"$match": {"group_l1": clean_g1, "canon_stage": 2, "group_label": {"$nin": ["", None]}}},
                 {"$group": {"_id": "$group_label", "n": {"$sum": 1}}},
                 {"$sort": {"n": -1, "_id": 1}},
                 {"$limit": safe_limit},
@@ -877,6 +978,53 @@ class SupplyStore:
             return [str(d["_id"]).strip() for d in docs if d.get("_id")]
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB get_stage2_bucket_products failed: {exc}") from exc
+
+    def get_line_product_counts(self, group_l1: str, *, limit: int = 200) -> dict[str, int]:
+        """读取同一产品线下所有已建立标准商品名的频次分布，供 Stage 3 终审自愈。"""
+        clean_g1 = str(group_l1 or "").strip()
+        if not clean_g1:
+            return {}
+        safe_limit = min(max(10, int(limit)), 400)
+        try:
+            docs = self._canon_cache.aggregate([
+                {"$match": {"group_l1": clean_g1, "canon_stage": 2, "group_label": {"$nin": ["", None]}}},
+                {"$group": {"_id": "$group_label", "n": {"$sum": 1}}},
+                {"$sort": {"n": -1, "_id": 1}},
+                {"$limit": safe_limit},
+            ])
+            return {str(d["_id"]).strip(): int(d["n"]) for d in docs if d.get("_id")}
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB get_line_product_counts failed: {exc}") from exc
+
+    def merge_product_names(self, group_l1: str, name_map: Mapping[str, str]) -> int:
+        """Stage 3 落库：将纯措辞重名标准商品合并到统一名，并同步刷新缓存与在库报价 group_l2。"""
+        clean_g1 = str(group_l1 or "").strip()
+        clean_map = {
+            str(k).strip(): str(v).strip()
+            for k, v in (name_map or {}).items()
+            if str(k).strip() and str(v).strip() and str(k).strip() != str(v).strip()
+        }
+        if not clean_g1 or not clean_map:
+            return 0
+        try:
+            cache_ops = []
+            offer_ops = []
+            for old_name, new_name in clean_map.items():
+                new_g2 = build_group_l2_key(clean_g1, new_name)
+                if not new_g2:
+                    continue
+                patch = {"group_label": new_name, "group_l2": new_g2}
+                cache_ops.append(UpdateMany({"group_l1": clean_g1, "group_label": old_name}, {"$set": patch}))
+                offer_ops.append(UpdateMany({"group_l1": clean_g1, "group_label": old_name}, {"$set": patch}))
+            for start in range(0, len(cache_ops), _BULK_BATCH_SIZE):
+                self._canon_cache.bulk_write(cache_ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+            touched = 0
+            for start in range(0, len(offer_ops), _BULK_BATCH_SIZE):
+                res = self._offers.bulk_write(offer_ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+                touched += int(res.modified_count)
+            return touched
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB merge_product_names failed: {exc}") from exc
 
     def list_canonical_filter_options(self) -> dict[str, list[str]]:
         """读取全库当前活跃商品中动态生成的分类与交付形态清单，供工作台下拉框筛选。"""
@@ -927,14 +1075,14 @@ class SupplyStore:
             )
             l1_res = list(
                 self._offers.aggregate([
-                    {"$match": {"active": True, "canon_listing_type": "groupable", "group_l1": {"$nin": ["", None]}}},
+                    {"$match": {"active": True, "group_l1": {"$nin": ["", None]}}},
                     {"$group": {"_id": "$group_l1"}},
                     {"$count": "n"},
                 ])
             )
             l2_res = list(
                 self._offers.aggregate([
-                    {"$match": {"active": True, "canon_listing_type": "groupable", "group_l2": {"$nin": ["", None]}}},
+                    {"$match": {"active": True, "group_l2": {"$nin": ["", None]}}},
                     {"$group": {"_id": "$group_l2"}},
                     {"$count": "n"},
                 ])
@@ -972,7 +1120,6 @@ class SupplyStore:
 
         match_q: dict[str, Any] = {
             "active": True,
-            "canon_listing_type": "groupable",
             group_field: {"$nin": [None, ""]},
         }
         if category and category.strip():
@@ -1097,7 +1244,7 @@ class SupplyStore:
                 br_s = str(g.get("brand") or "")
                 df_s = str(g.get("delivery_form") or "unknown")
                 if group_field == "group_l1":
-                    lbl = f"{br_s or cat_s} · {df_s}"
+                    lbl = br_s or g_key
                 else:
                     lbl = str(g.get("group_label") or g_key)
                 groups.append({
@@ -1148,7 +1295,6 @@ class SupplyStore:
         safe_limit = min(max(1, int(limit)), 200)
         match_q: dict[str, Any] = {
             "active": True,
-            "canon_listing_type": "groupable",
             field: key,
         }
         if in_stock_only:

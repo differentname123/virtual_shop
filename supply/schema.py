@@ -171,6 +171,7 @@ class SupplyOffer(BaseModel):
     canon_category: str = ""
     canon_brand: str = ""
     canon_delivery_form: str = ""
+    canon_clean_desc: str = ""
     group_l1: str = ""
     group_l2: str = ""
     group_label: str = ""
@@ -214,6 +215,7 @@ class SupplyOffer(BaseModel):
         "canon_category",
         "canon_brand",
         "canon_delivery_form",
+        "canon_clean_desc",
         "group_l1",
         "group_l2",
         "group_label",
