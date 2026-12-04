@@ -12,6 +12,7 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup, NavigableString, Tag
 
 from supply.http_client import HttpResponse, SupplyHttpClient
+from supply.origin import resolve_offer_origin
 from supply.schema import FetchStatus, SourceFetchResult, SourceMeta, SupplyOffer
 
 _WS_RE = re.compile(r"\s+")
@@ -412,6 +413,7 @@ class BaseSourceAdapter(ABC):
     """所有上游数据源适配器的统一抽象基类。"""
 
     meta: SourceMeta
+    default_origin_platform: str = ""
 
     @abstractmethod
     def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
@@ -443,14 +445,22 @@ class BaseSourceAdapter(ABC):
         tags: Optional[list[str]] = None,
         specs: Optional[dict[str, Any]] = None,
         source_updated_at: str = "",
+        origin_platform: str = "",
+        origin_domain: str = "",
     ) -> SupplyOffer:
-        """构造自动补齐 source_id / monetization_mode / compliance_zone / fetched_at 的标准条目。"""
+        """构造自动补齐 source_id / monetization_mode / compliance_zone / origin_platform / fetched_at 的标准条目。"""
         clean_url = (url or "").strip()
         if clean_url and not clean_url.startswith(("http://", "https://")):
             clean_url = ""
         clean_cover = (cover or "").strip()
         if clean_cover and clean_cover.startswith("//"):
             clean_cover = "https:" + clean_cover
+        resolved_plat, resolved_dom = resolve_offer_origin(
+            source_id=self.meta.source_id,
+            url=clean_url,
+            specs=specs,
+            default_origin_platform=(origin_platform or self.default_origin_platform),
+        )
         return SupplyOffer(
             source_id=self.meta.source_id,
             external_id=str(external_id).strip(),
@@ -478,6 +488,8 @@ class BaseSourceAdapter(ABC):
             tags=list(tags or []),
             specs=dict(specs or {}),
             source_updated_at=clean_text(source_updated_at, max_len=60),
+            origin_platform=resolved_plat,
+            origin_domain=(origin_domain or resolved_dom),
             active=True,
         )
 

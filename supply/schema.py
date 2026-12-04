@@ -6,7 +6,9 @@ import re
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from supply.origin import ALLOWED_ORIGIN_PLATFORMS, resolve_offer_origin
 
 _SOURCE_ID_RE = re.compile(r"^[a-z0-9_]+$")
 
@@ -161,6 +163,8 @@ class SupplyOffer(BaseModel):
     tags: list[str] = Field(default_factory=list)
     specs: dict[str, Any] = Field(default_factory=dict)
     source_updated_at: str = ""
+    origin_platform: str = ""
+    origin_domain: str = ""
     active: bool = True
 
     @field_validator("source_id", mode="before")
@@ -191,6 +195,8 @@ class SupplyOffer(BaseModel):
         "shop_name",
         "warranty",
         "source_updated_at",
+        "origin_platform",
+        "origin_domain",
         mode="before",
     )
     @classmethod
@@ -246,6 +252,27 @@ class SupplyOffer(BaseModel):
                 seen.add(s)
                 out.append(s)
         return out
+
+    @field_validator("origin_platform", mode="before")
+    @classmethod
+    def _validate_origin_platform(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip().lower()
+        if text and text not in ALLOWED_ORIGIN_PLATFORMS:
+            raise ValueError(f"不支持的 origin_platform: {text}")
+        return text
+
+    @model_validator(mode="after")
+    def _ensure_origin_fields(self) -> SupplyOffer:
+        if not self.origin_platform:
+            plat, dom = resolve_offer_origin(
+                source_id=self.source_id,
+                url=self.url,
+                specs=self.specs,
+            )
+            self.origin_platform = plat
+            if not self.origin_domain:
+                self.origin_domain = dom
+        return self
 
 
 class SourceFetchResult(BaseModel):

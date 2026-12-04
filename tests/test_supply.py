@@ -2130,8 +2130,8 @@ def test_new_auto_api_providers_and_channel_guides() -> None:
     assert classify_offer_automation(source_id="aiapiprice", url="https://pay.ldxp.cn/x") == ("faka_dock", "发卡一键对接 · 链动小铺")
     assert classify_offer_automation(source_id="cardnav", url="https://s.16688.store/i/1") == ("faka_dock", "发卡一键对接 · 16688卡网")
     assert classify_offer_automation(source_id="cardnav", url="https://www.catfk.com/links/X") == ("faka_dock", "发卡一键对接 · 云猫寄售")
-    assert classify_offer_automation(source_id="kelie_faka", url="https://123456787kelie.top") == ("faka_dock", "发卡一键对接 · ACG-Faka")
-    assert classify_offer_automation(source_id="qifeng_ai", url="https://shop.qifeng-ai.com") == ("faka_dock", "发卡一键对接 · Dujiao-Next")
+    assert classify_offer_automation(source_id="kelie_faka", url="https://123456787kelie.top") == ("faka_dock", "发卡一键对接 · 异次元发卡 (ACG-Faka)")
+    assert classify_offer_automation(source_id="qifeng_ai", url="https://shop.qifeng-ai.com") == ("faka_dock", "发卡一键对接 · 独角数卡 (Dujiao-Next)")
     assert classify_offer_automation(source_id="fivesim", url="https://5sim.net/free") == ("api_auto", "全自动采购API")
     assert classify_offer_automation(source_id="nf_video", url="https://nf.video/product/1") == ("cps_redirect", "一次配码CPS")
     assert classify_offer_automation(source_id="wmcentre", url="https://wmcentre.net/en/") == ("cps_redirect", "一次配码CPS")
@@ -2234,5 +2234,93 @@ def test_new_auto_api_providers_and_channel_guides() -> None:
     px_bal = px.check_balance(px_stub, {"api_key": "ps-key"})  # type: ignore[arg-type]
     assert px_bal.ok is True and "25.5" in px_bal.balance_text
     assert px.execute(px_stub, {"api_key": "ps-key"}, target="ipv4", dry_run=False).ok is False  # type: ignore[arg-type]
+
+
+def test_origin_platform_resolution_and_false_positive_guards() -> None:
+    """SSOT origin_platform / origin_domain 精确归类、防误判护栏与协议适配器默认平台验证。"""
+    from supply.fulfillment import classify_offer_automation
+    from supply.origin import ALLOWED_ORIGIN_PLATFORMS, resolve_offer_origin
+
+    cases = [
+        ("openprice", "https://shop.wzyp.cn/a", {}, "ldxp", "shop.wzyp.cn"),
+        ("aiapiprice", "https://pay.ldxp.cn/shop/1", {}, "ldxp", "pay.ldxp.cn"),
+        ("cardnav", "https://www.16688.store/goods/G1", {}, "faka_16688", "16688.store"),
+        ("cardnav", "https://catfk.com/item/x", {}, "catfk", "catfk.com"),
+        ("openprice", "https://sub.1pvf.com/item/1", {}, "qingzhou", "sub.1pvf.com"),
+        ("cardnav", "https://aixuvo.top/products/p1", {"platform": "自建站"}, "dujiao", "aixuvo.top"),
+        ("aiapiprice", "https://123456787kelie.top/?cid=1", {}, "acg_faka", "123456787kelie.top"),
+        ("plati_market", "https://plati.market/itm/1", {}, "digiseller", "plati.market"),
+        ("openprice", "https://www.kmdian.com/item/KM1", {"platform": "卡密小店"}, "kmdian", "kmdian.com"),
+        ("openprice", "https://goodyhop.com/products/1", {"platform": "自建站"}, "independent", "goodyhop.com"),
+        ("fivesim", "https://5sim.net/free", {}, "direct", "5sim.net"),
+        ("aiguangchang", "https://www.aiguangchang.cn/site/20", {"system_name": "独角兽", "system_key": "aiaimallss"}, "dujiao", ""),
+        ("aiguangchang", "https://www.aiguangchang.cn/site/99", {"system_name": "AI 站点通用", "system_key": "ai_shop"}, "unknown", ""),
+        ("aiapiprice", "https://aiapiprice.com/api-transit/00ccc-cn", {"domain": "00ccc.cn"}, "unknown", ""),
+        # 防误判护栏：不能读非聚合站 specs.platform，也不能用 16688/cat 子串匹配
+        ("driffle", "https://driffle.com/p/1", {"platform": "Steam"}, "direct", "driffle.com"),
+        ("quanqusou", "https://jzai1688.com/products/gpt", {"data_platform": "ChatGPT"}, "independent", "jzai1688.com"),
+        ("quanqusou", "https://catcard.uk/products/91/", {"data_platform": "Gemini"}, "independent", "catcard.uk"),
+    ]
+    for sid, url, specs, exp_plat, exp_dom in cases:
+        plat, dom = resolve_offer_origin(source_id=sid, url=url, specs=specs)
+        assert plat == exp_plat and plat in ALLOWED_ORIGIN_PLATFORMS, f"failed plat for {sid} {url}: got {plat}"
+        assert dom == exp_dom, f"failed dom for {sid} {url}: got {dom}"
+
+        # 直接构造 SupplyOffer 也应自动补全相同值
+        off = SupplyOffer(
+            source_id=sid,
+            external_id="id-1",
+            title="Test",
+            fetched_at="2026-12-04T00:00:00+00:00",
+            url=url,
+            specs=specs,
+        )
+        assert off.origin_platform == exp_plat
+        assert off.origin_domain == exp_dom
+
+    # 卡密小店仍保持 manual_only（未验证对接接口前默认保守）
+    assert classify_offer_automation(source_id="openprice", url="https://www.kmdian.com/item/KM1", origin_platform="kmdian") == ("manual_only", "需人工下单")
+    # AI广场识别出的独角兽站归入发卡对接，AI 站点通用归入纯比价参照
+    assert classify_offer_automation(source_id="aiguangchang", url="https://www.aiguangchang.cn/site/20", origin_platform="dujiao") == ("faka_dock", "发卡一键对接 · 独角数卡 (Dujiao-Next)")
+    assert classify_offer_automation(source_id="aiguangchang", url="https://www.aiguangchang.cn/site/99", origin_platform="unknown") == ("radar_ref", "纯比价参照")
+
+    with pytest.raises(ValidationError):
+        SupplyOffer(
+            source_id="openprice",
+            external_id="bad-origin",
+            title="X",
+            fetched_at="2026-12-04T00:00:00+00:00",
+            origin_platform="nonexistent_platform",
+        )
+
+    # 协议级基类默认底层平台：即便部署在测试自定义域名也能自动标出 acg_faka / dujiao
+    acg = AcgFakaAdapter(
+        SourceMeta(
+            source_id="custom_acg",
+            display_name="Custom ACG",
+            section=1,
+            section_name="S1",
+            homepage="https://acg.example",
+        ),
+        base_url="https://acg.example",
+    )
+    acg_offer = acg.make_offer(external_id="1", title="ACG Item", url="https://acg.example/item/1")
+    assert acg_offer.origin_platform == "acg_faka"
+    assert acg_offer.origin_domain == "acg.example"
+
+    dj = DujiaoNextAdapter(
+        SourceMeta(
+            source_id="custom_dujiao",
+            display_name="Custom Dujiao",
+            section=1,
+            section_name="S1",
+            homepage="https://dj.example",
+        ),
+        base_url="https://dj.example",
+    )
+    dj_offer = dj.make_offer(external_id="2", title="DJ Item", url="https://dj.example/products/2")
+    assert dj_offer.origin_platform == "dujiao"
+    assert dj_offer.origin_domain == "dj.example"
+
 
 

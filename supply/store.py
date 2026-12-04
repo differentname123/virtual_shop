@@ -228,6 +228,8 @@ class SupplyStore:
             self._offers.create_index([("active", 1), ("fetched_at", -1)])
             self._offers.create_index([("category", 1), ("active", 1)])
             self._offers.create_index([("active", 1), ("source_id", 1), ("category", 1)])
+            self._offers.create_index([("origin_platform", 1), ("active", 1)])
+            self._offers.create_index([("origin_domain", 1), ("active", 1)])
             self._offers.create_index([("compliance_zone", 1)])
 
             self._sources.create_index("source_id", unique=True)
@@ -407,6 +409,13 @@ class SupplyStore:
                     {"$sort": {"count": -1, "_id": 1}},
                 ])
             )
+            by_origin_platform = list(
+                self._offers.aggregate([
+                    {"$match": match_stage},
+                    {"$group": {"_id": "$origin_platform", "count": {"$sum": 1}}},
+                    {"$sort": {"count": -1, "_id": 1}},
+                ])
+            )
             return {
                 "total_active": total_active,
                 "total_all": total_all,
@@ -424,6 +433,9 @@ class SupplyStore:
                 ],
                 "by_zone": [
                     {"compliance_zone": d["_id"] or "compliant", "count": d["count"]} for d in by_zone
+                ],
+                "by_origin_platform": [
+                    {"origin_platform": d["_id"] or "unknown", "count": d["count"]} for d in by_origin_platform
                 ],
             }
         except PyMongoError as exc:
@@ -446,12 +458,13 @@ class SupplyStore:
         q: Optional[str] = None,
         source_id: Optional[str] = None,
         category: Optional[str] = None,
+        origin_platform: Optional[str] = None,
         in_stock_only: bool = False,
         sort: str = "price_asc",
         page: int = 1,
         page_size: int = 30,
     ) -> dict[str, Any]:
-        """按关键词、来源、分类、库存与真实原币种分组价格分页检索 supply_offers（供内部工作台使用）。"""
+        """按关键词、来源、分类、真实平台、库存与真实原币种分组价格分页检索 supply_offers（供内部工作台使用）。"""
         safe_size = min(max(1, int(page_size)), _MAX_QUERY_PAGE_SIZE)
         safe_page = max(1, int(page))
         query: dict[str, Any] = {"active": True}
@@ -459,6 +472,8 @@ class SupplyStore:
             query["source_id"] = source_id.strip()
         if category and category.strip():
             query["category"] = category.strip()
+        if origin_platform and origin_platform.strip():
+            query["origin_platform"] = origin_platform.strip()
         if in_stock_only:
             query["in_stock"] = True
 
@@ -475,6 +490,7 @@ class SupplyStore:
                         {"raw_category": rx},
                         {"external_id": rx},
                         {"shop_name": rx},
+                        {"origin_domain": rx},
                     ]
                 })
             if len(clauses) == 1:

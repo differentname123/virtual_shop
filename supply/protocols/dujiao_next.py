@@ -67,6 +67,8 @@ def _compute_sku_stock(sku: dict[str, Any]) -> tuple[Optional[bool], Optional[in
 class DujiaoNextAdapter(BaseSourceAdapter):
     """通用 `/api/v1/public/products` + `/api/v1/public/config` 采集适配器。"""
 
+    default_origin_platform = "dujiao"
+
     def __init__(
         self,
         meta: SourceMeta,

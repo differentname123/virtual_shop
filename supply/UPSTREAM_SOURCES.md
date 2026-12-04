@@ -353,3 +353,7 @@
        4. **`buyout_plr` 一次买断自动发卡（`428` 条）**：`resellready`（213）、`systemdigitalstudio`（200）、`idplr`（11）、`plr_me`（4）；
      - **非自动化 / 纯参照（`9,790` 条，占比 `25.5%`）**：`manual_only` 需人工去上游下单小店（`6,605` 条）+ `radar_ref` 纯价格参照（`3,185` 条）。
    - **工作台联动落地**：`/` 原始报价池支持下拉按全部 6 类自动化/可对接模式筛选并带彩色角标；`/automation` 同屏集中展示 **18 个一次配码 CPS**、**6 个全自动采购 API** 与 **发卡生态一键对接平台现货看板**，推广码保存至 `config.local.json` 后前台 `/go/{slug}` 实时热生效。
+9. **2026-12-04 真实底层平台（`origin_platform` + `origin_domain`）SSOT 入库前归一化落地（[`origin.py`](origin.py) + [`schema.py`](schema.py) + [`base.py`](base.py) + [`store.py`](store.py)）**：
+   - 将“抓取入口（`source_id`）”、“底层平台系统（`origin_platform`，11 个受控枚举）”与“真实卖家主域名（`origin_domain`）”彻底解耦并建双索引；对聚合内链（如 `aiguangchang.cn/site/20`、`aiapiprice.com/api-transit/...`、`esims.io`）严格将 `origin_domain` 置空不伪造，同时防止对 `driffle`（`specs.platform=Steam`）、`jzai1688.com` / `catcard.uk` 等误判。
+   - **38,054 条实盘历史数据全量审计结论**：`host vs specs` 冲突 `0` 条、`unknown` 非空域名 `0` 条、Python vs MongoDB 7 种自动化查询模式 `0` 差异；成功挽回此前漏掉的 **`dujiao` 独角数卡（15 -> 377，含 AI广场 146 + 卡网聚合 216）** 与 **`acg_faka` 异次元发卡（197 -> 324，含聚合池 127）**，并单独识别 `kmdian`（62）；工作台 `/` 与 `/automation` 已消除 URL 正则重复，改为直接按 `origin_platform` 索引查询筛选。
+   - 已清空历史 `supply_offers`（39,243）、`supply_sources`（73）、`supply_runs`（5）、`supply_events`（1,026）并重建全套索引（含 `(origin_platform, active)` 与 `(origin_domain, active)`），保持 `products` 与 `config.local.json` 零影响，待用户重启 `run_sync.py` 即可全量带新字段入库。

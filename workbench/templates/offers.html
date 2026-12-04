@@ -15,6 +15,12 @@
       <option value="{{ ck }}" {% if category == ck %}selected{% endif %}>{{ cl }}</option>
       {% endfor %}
     </select>
+    <select name="origin_platform">
+      <option value="">全部真实平台</option>
+      {% for ok, ol in origin_platform_labels.items() %}
+      <option value="{{ ok }}" {% if origin_platform == ok %}selected{% endif %}>{{ ol }}</option>
+      {% endfor %}
+    </select>
     <select name="automation">
       <option value="">全部自动化/对接类型</option>
       {% for ak, al in automation_labels.items() %}
@@ -39,7 +45,7 @@
   <table>
     <thead>
       <tr>
-        <th>来源 / 编号</th>
+        <th>抓取来源 / 真实平台</th>
         <th>原始商品名称与摘要</th>
         <th>原始分类</th>
         <th>进货底价</th>
@@ -54,7 +60,9 @@
       <tr>
         <td class="mono">
           <div><strong>{{ o.source_id }}</strong></div>
-          <div class="muted">{{ o.external_id[:28] }}</div>
+          <div style="margin-top:3px;"><span class="badge badge-info">{{ row.origin_label }}</span></div>
+          {% if o.origin_domain %}<div class="muted" style="margin-top:2px;">{{ o.origin_domain }}</div>{% endif %}
+          <div class="muted">{{ o.external_id[:24] }}</div>
         </td>
         <td style="max-width:420px;">
           <div><strong>{{ o.title }}</strong></div>
@@ -97,11 +105,11 @@
   {% if result.total_pages > 1 %}
   <div class="pager">
     {% if result.page > 1 %}
-    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&automation={{ automation | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
+    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&origin_platform={{ origin_platform | urlencode }}&automation={{ automation | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
     {% endif %}
     <span class="muted">第 {{ result.page }} / {{ result.total_pages }} 页</span>
     {% if result.page < result.total_pages %}
-    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&automation={{ automation | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
+    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&origin_platform={{ origin_platform | urlencode }}&automation={{ automation | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
     {% endif %}
   </div>
   {% endif %}

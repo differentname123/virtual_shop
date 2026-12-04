@@ -22,7 +22,12 @@ class _FakeSupplyStore:
 
     def query_offers(self, **kwargs: Any) -> dict[str, Any]:
         q = (kwargs.get("q") or "").strip().lower()
-        items = [o for o in self._offers_list if (not q or q in o.title.lower())]
+        op = (kwargs.get("origin_platform") or "").strip().lower()
+        items = [
+            o
+            for o in self._offers_list
+            if (not q or q in o.title.lower()) and (not op or o.origin_platform == op)
+        ]
         return {"items": items, "total": len(items), "page": 1, "page_size": 30, "total_pages": 1}
 
     def list_source_statuses(self) -> list[SourceStatusRecord]:
@@ -405,6 +410,19 @@ def test_workbench_automation_panel_and_endpoints(tmp_path: Any, monkeypatch: An
             fetched_at=now,
         ),
         SupplyOffer(
+            source_id="aiguangchang",
+            external_id="ag-dujiao-1",
+            title="独角店铺 Claude Pro",
+            category="ai_subscription",
+            price=95.0,
+            currency="CNY",
+            in_stock=True,
+            delivery_mode="auto_card",
+            url="https://www.aiguangchang.cn/site/20",
+            specs={"system_name": "独角兽", "system_key": "aiaimallss"},
+            fetched_at=now,
+        ),
+        SupplyOffer(
             source_id="funpay",
             external_id="fp-1",
             title="FunPay 手工聊天代办",
@@ -461,11 +479,22 @@ def test_workbench_automation_panel_and_endpoints(tmp_path: Any, monkeypatch: An
     assert "银河录像局" in r_auto.text and "WMCentre" in r_auto.text and "5sim 接码 API" in r_auto.text
     assert "路线 C · 发卡生态一键货源对接" in r_auto.text and "链动小铺" in r_auto.text
 
-    # 1b. 报价池 / 下游按自动化/对接类型筛选与标签展现
+    # 1b. 报价池按自动化类型 + origin_platform 真实底层平台筛选与标签展现
     r_faka = client.get("/?automation=faka_dock")
     assert r_faka.status_code == 200
     assert "链动店铺 GPT Plus" in r_faka.text and "发卡一键对接 · 链动小铺" in r_faka.text
+    assert "独角店铺 Claude Pro" in r_faka.text and "独角数卡 (Dujiao-Next)" in r_faka.text
     assert "FunPay 手工聊天代办" not in r_faka.text
+
+    r_ldxp = client.get("/?origin_platform=ldxp")
+    assert r_ldxp.status_code == 200
+    assert "链动店铺 GPT Plus" in r_ldxp.text and "s1.wzyp.cn" in r_ldxp.text
+    assert "独角店铺 Claude Pro" not in r_ldxp.text and "FunPay 手工聊天代办" not in r_ldxp.text
+
+    r_dujiao = client.get("/?origin_platform=dujiao")
+    assert r_dujiao.status_code == 200
+    assert "独角店铺 Claude Pro" in r_dujiao.text and "独角数卡 (Dujiao-Next)" in r_dujiao.text
+    assert "/?origin_platform=ldxp" in r_auto.text
 
     r_auto_all = client.get("/?automation=auto_all")
     assert r_auto_all.status_code == 200

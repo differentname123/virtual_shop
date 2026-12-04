@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urlsplit
 
 from supply.base import clean_text, parse_html_soup
 from supply.http_client import SupplyHttpClient
+from supply.origin import FAKA_DOCK_ORIGIN_PLATFORMS, ORIGIN_PLATFORM_LABELS, resolve_offer_origin
 from supply.registry import AdapterRegistry
 
 # 第一批精选高信息差国外 AI + 海外高毛利 + 全自动基建源头（经实测稳态，同步自 settings.ENABLED_SOURCES）
@@ -68,20 +69,6 @@ AUTOMATION_FILTER_LABELS: dict[str, str] = {
     "manual_only": "需人工去上游下单 / 独立小店",
     "radar_ref": "纯价格参照雷达（只比价不直接成交）",
 }
-
-# 发卡生态“一键货源对接 / 共享店铺”识别规则（SSOT：Python 分类与 MongoDB 查询共用）
-FAKA_DOCK_HOST_PLATFORMS: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("wzyp.cn", "ldxp.cn"), "链动小铺"),
-    (("16688.store", "16688.com.cn"), "16688卡网"),
-    (("catfk.com",), "云猫寄售"),
-    (("1pvf.com",), "轻舟寄售"),
-)
-FAKA_DOCK_HOST_REGEX: str = r"^https?://(?:[^/]+\.)?(?:wzyp\.cn|ldxp\.cn|16688\.store|16688\.com\.cn|catfk\.com|1pvf\.com)(?:[:/]|$)"
-FAKA_DOCK_SOURCE_PLATFORMS: dict[str, str] = {
-    "kelie_faka": "ACG-Faka",
-    "qifeng_ai": "Dujiao-Next",
-}
-FAKA_DOCK_SOURCE_IDS: frozenset[str] = frozenset(FAKA_DOCK_SOURCE_PLATFORMS.keys())
 
 API_AUTO_SOURCE_IDS: frozenset[str] = frozenset({
     "fivesim",
@@ -153,43 +140,23 @@ RADAR_ONLY_SOURCE_IDS: frozenset[str] = frozenset({
     "aiguangchang",
 })
 
-AGGREGATOR_DOCK_SOURCE_IDS: frozenset[str] = frozenset({
-    "openprice",
-    "cardnav",
-    "aiapiprice",
-    "quanqusou",
-})
-
-AGGREGATOR_SELF_HOSTS: frozenset[str] = frozenset({
-    "openprice.club",
-    "cardnav.xyz",
-    "aiapiprice.com",
-    "quanqusou.com",
-    "aiguangchang.cn",
-})
-
-
-def _host_matches_suffix(host: str, suffix: str) -> bool:
-    return host == suffix or host.endswith(f".{suffix}")
-
-
 def classify_offer_automation(
     *,
     source_id: str,
     url: str = "",
     delivery_mode: str = "",
     monetization_mode: str = "",
+    origin_platform: str = "",
+    specs: Optional[dict[str, Any]] = None,
 ) -> tuple[str, str]:
-    """判定单条上游报价属于哪类可自动化/可对接模式 -> (code, concise_badge_label)。"""
+    """基于 SSOT 真实底层平台与渠道商业模式判定自动化对接路径 -> (code, concise_badge_label)。"""
     sid = (source_id or "").strip().lower()
-    host = (urlsplit((url or "").strip()).hostname or "").lower().removeprefix("www.")
-    if host:
-        for suffixes, label in FAKA_DOCK_HOST_PLATFORMS:
-            if any(_host_matches_suffix(host, sfx) for sfx in suffixes):
-                return ("faka_dock", f"发卡一键对接 · {label}")
+    op = (origin_platform or "").strip().lower()
+    if not op:
+        op, _ = resolve_offer_origin(source_id=sid, url=url, specs=specs)
 
-    if sid in FAKA_DOCK_SOURCE_PLATFORMS:
-        return ("faka_dock", f"发卡一键对接 · {FAKA_DOCK_SOURCE_PLATFORMS[sid]}")
+    if op in FAKA_DOCK_ORIGIN_PLATFORMS:
+        return ("faka_dock", f"发卡一键对接 · {ORIGIN_PLATFORM_LABELS[op]}")
 
     if sid in API_AUTO_SOURCE_IDS:
         return ("api_auto", "全自动采购API")
@@ -203,7 +170,7 @@ def classify_offer_automation(
     if sid in BUYOUT_PLR_SOURCE_IDS or mode == "buyout_plr":
         return ("buyout_plr", "买断自动发卡")
 
-    if sid in RADAR_ONLY_SOURCE_IDS or (sid in AGGREGATOR_DOCK_SOURCE_IDS and host in AGGREGATOR_SELF_HOSTS):
+    if op == "unknown" or sid in RADAR_ONLY_SOURCE_IDS:
         return ("radar_ref", "纯比价参照")
 
     return ("manual_only", "需人工下单")

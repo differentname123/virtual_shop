@@ -34,8 +34,6 @@ from core.config_loader import (
     save_supply_source_credentials,
 )
 from supply.fulfillment import (
-    AGGREGATOR_DOCK_SOURCE_IDS,
-    AGGREGATOR_SELF_HOSTS,
     API_AUTO_SOURCE_IDS,
     API_CHANNEL_GUIDES,
     AUTOMATION_FILTER_LABELS,
@@ -44,15 +42,16 @@ from supply.fulfillment import (
     CPS_CHANNEL_GUIDES,
     CPS_SOURCE_IDS,
     DeliveryRequest,
-    FAKA_DOCK_HOST_PLATFORMS,
-    FAKA_DOCK_HOST_REGEX,
-    FAKA_DOCK_SOURCE_IDS,
-    FAKA_DOCK_SOURCE_PLATFORMS,
     RADAR_ONLY_SOURCE_IDS,
     classify_offer_automation,
     get_auto_provider,
 )
 from supply.http_client import SupplyHttpClient
+from supply.origin import (
+    FAKA_DOCK_ORIGIN_PLATFORMS,
+    FAKA_DOCK_PLATFORM_HINTS,
+    ORIGIN_PLATFORM_LABELS,
+)
 from supply.schema import SupplyOffer
 from supply.store import SupplyStore, SupplyStoreError
 from telemetry.store import TelemetryStore, TelemetryStoreProtocol
@@ -106,13 +105,8 @@ def _preview_cps_url(raw_url: str, params: Mapping[str, str]) -> str:
 
 
 def _build_automation_mongo_filter(automation: str) -> Optional[dict[str, Any]]:
-    """根据 fulfillment SSOT 常量构建与 classify_offer_automation 完全一致的 MongoDB 查询条件。"""
-    faka_cond: dict[str, Any] = {
-        "$or": [
-            {"url": {"$regex": FAKA_DOCK_HOST_REGEX, "$options": "i"}},
-            {"source_id": {"$in": sorted(FAKA_DOCK_SOURCE_IDS)}},
-        ]
-    }
+    """根据 SSOT origin_platform 与渠道常量构建与 classify_offer_automation 完全一致的 MongoDB 查询条件。"""
+    faka_cond: dict[str, Any] = {"origin_platform": {"$in": sorted(FAKA_DOCK_ORIGIN_PLATFORMS)}}
     cps_raw: dict[str, Any] = {
         "$or": [
             {"source_id": {"$in": sorted(CPS_SOURCE_IDS)}},
@@ -134,20 +128,10 @@ def _build_automation_mongo_filter(automation: str) -> Optional[dict[str, Any]]:
             {"delivery_mode": "cps_redirect"},
         ]
     }
-    self_hosts_rx = (
-        r"^https?://(?:[^/]+\.)?(?:"
-        + "|".join(re.escape(h) for h in sorted(AGGREGATOR_SELF_HOSTS))
-        + r")(?:[:/]|$)"
-    )
     radar_raw: dict[str, Any] = {
         "$or": [
+            {"origin_platform": "unknown"},
             {"source_id": {"$in": sorted(RADAR_ONLY_SOURCE_IDS)}},
-            {
-                "$and": [
-                    {"source_id": {"$in": sorted(AGGREGATOR_DOCK_SOURCE_IDS)}},
-                    {"url": {"$regex": self_hosts_rx, "$options": "i"}},
-                ]
-            },
         ]
     }
 
@@ -182,19 +166,21 @@ def _query_offers_filtered(
     q: str,
     source_id: str,
     category: str,
+    origin_platform: str,
     in_stock_only: bool,
     automation: str,
     sort: str,
     page: int,
     page_size: int = 30,
 ) -> dict[str, Any]:
-    """支持按自动化/可货源对接类型精确筛选（MongoDB 直查 + 内存替身回退）。"""
+    """支持按自动化/可货源对接类型与真实底层平台精确筛选（MongoDB 直查 + 内存替身回退）。"""
     auto_filter = _build_automation_mongo_filter(automation)
     if auto_filter is None:
         return supply_store.query_offers(
             q=q or None,
             source_id=source_id or None,
             category=category or None,
+            origin_platform=origin_platform or None,
             in_stock_only=in_stock_only,
             sort=sort,
             page=page,
@@ -207,6 +193,7 @@ def _query_offers_filtered(
             q=q or None,
             source_id=source_id or None,
             category=category or None,
+            origin_platform=origin_platform or None,
             in_stock_only=in_stock_only,
             sort=sort,
             page=1,
@@ -214,11 +201,15 @@ def _query_offers_filtered(
         )
         matched = []
         for off in raw_res.get("items") or []:
+            if origin_platform and off.origin_platform != origin_platform:
+                continue
             code, _ = classify_offer_automation(
                 source_id=off.source_id,
                 url=off.url,
                 delivery_mode=off.delivery_mode,
                 monetization_mode=off.monetization_mode,
+                origin_platform=off.origin_platform,
+                specs=off.specs,
             )
             if (automation == "auto_all" and code in ("faka_dock", "api_auto", "cps_redirect", "buyout_plr")) or code == automation:
                 matched.append(off)
@@ -233,12 +224,14 @@ def _query_offers_filtered(
         clauses.append({"source_id": source_id})
     if category:
         clauses.append({"category": category})
+    if origin_platform:
+        clauses.append({"origin_platform": origin_platform})
     if in_stock_only:
         clauses.append({"in_stock": True})
     if q:
         for tok in q[:100].split()[:5]:
             rx = {"$regex": re.escape(tok), "$options": "i"}
-            clauses.append({"$or": [{"title": rx}, {"summary": rx}, {"raw_category": rx}, {"external_id": rx}, {"shop_name": rx}]})
+            clauses.append({"$or": [{"title": rx}, {"summary": rx}, {"raw_category": rx}, {"external_id": rx}, {"shop_name": rx}, {"origin_domain": rx}]})
 
     mongo_q: dict[str, Any] = {"$and": clauses} if len(clauses) > 1 else clauses[0]
     total = int(coll.count_documents(mongo_q))
@@ -291,36 +284,43 @@ def _query_offers_filtered(
 
 
 def _compute_faka_dock_stats(supply_store: Any) -> list[dict[str, Any]]:
-    """统计库内可直接进发卡平台一键铺货/共享对接的平台现货数。"""
+    """基于索引化 origin_platform 统计可直接一键对接/共享店铺的发卡底座现货数。"""
+    ordered_plats = [p for p in ORIGIN_PLATFORM_LABELS if p in FAKA_DOCK_ORIGIN_PLATFORMS]
+    counts: dict[str, int] = {}
     coll = getattr(supply_store, "_offers", None)
     if coll is not None:
-        out: list[dict[str, Any]] = []
-        for suffixes, label in FAKA_DOCK_HOST_PLATFORMS:
-            rx = r"^https?://(?:[^/]+\.)?(?:" + "|".join(re.escape(s) for s in suffixes) + r")(?:[:/]|$)"
-            cnt = int(coll.count_documents({"active": True, "url": {"$regex": rx, "$options": "i"}}))
-            out.append({"platform": label, "hint": " / ".join(suffixes), "count": cnt, "filter_url": "/?automation=faka_dock"})
-        for sid, label in FAKA_DOCK_SOURCE_PLATFORMS.items():
-            cnt = int(coll.count_documents({"active": True, "source_id": sid}))
-            out.append({"platform": f"{label} ({sid})", "hint": "共享店铺 / API 对接", "count": cnt, "filter_url": f"/?automation=faka_dock&source_id={sid}"})
-        return out
+        agg = coll.aggregate([
+            {"$match": {"active": True, "origin_platform": {"$in": ordered_plats}}},
+            {"$group": {"_id": "$origin_platform", "count": {"$sum": 1}}},
+        ])
+        for row in agg:
+            counts[str(row.get("_id") or "")] = int(row.get("count") or 0)
+        return [
+            {
+                "platform": ORIGIN_PLATFORM_LABELS[p],
+                "hint": FAKA_DOCK_PLATFORM_HINTS.get(p, p),
+                "count": counts.get(p, 0),
+                "filter_url": f"/?origin_platform={p}",
+            }
+            for p in ordered_plats
+        ]
 
-    counts: dict[str, int] = {}
     try:
         items = (supply_store.query_offers(page=1, page_size=60) or {}).get("items") or []
         for off in items:
-            code, badge = classify_offer_automation(
-                source_id=off.source_id,
-                url=off.url,
-                delivery_mode=off.delivery_mode,
-                monetization_mode=off.monetization_mode,
-            )
-            if code == "faka_dock":
-                counts[badge] = counts.get(badge, 0) + 1
+            if off.origin_platform in FAKA_DOCK_ORIGIN_PLATFORMS:
+                counts[off.origin_platform] = counts.get(off.origin_platform, 0) + 1
     except Exception:
         pass
     return [
-        {"platform": k.replace("发卡一键对接 · ", ""), "hint": "测试样本", "count": v, "filter_url": "/?automation=faka_dock"}
-        for k, v in counts.items()
+        {
+            "platform": ORIGIN_PLATFORM_LABELS[p],
+            "hint": FAKA_DOCK_PLATFORM_HINTS.get(p, p),
+            "count": counts.get(p, 0),
+            "filter_url": f"/?origin_platform={p}",
+        }
+        for p in ordered_plats
+        if counts.get(p, 0) > 0
     ]
 
 
@@ -525,6 +525,7 @@ def create_workbench_app(
         q: str = "",
         source_id: str = "",
         category: str = "",
+        origin_platform: str = "",
         automation: str = "",
         in_stock: str = "",
         sort: str = "newest",
@@ -532,6 +533,9 @@ def create_workbench_app(
     ) -> HTMLResponse:
         ctx = _ctx_base("offers")
         only_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
+        norm_origin = origin_platform.strip().lower()
+        if norm_origin not in ORIGIN_PLATFORM_LABELS:
+            norm_origin = ""
         norm_auto = automation.strip().lower()
         if norm_auto not in AUTOMATION_FILTER_LABELS:
             norm_auto = ""
@@ -545,6 +549,7 @@ def create_workbench_app(
                 q=q.strip(),
                 source_id=source_id.strip(),
                 category=category.strip(),
+                origin_platform=norm_origin,
                 in_stock_only=only_stock,
                 automation=norm_auto,
                 sort=sort.strip() or "newest",
@@ -565,10 +570,13 @@ def create_workbench_app(
                 url=offer.url,
                 delivery_mode=offer.delivery_mode,
                 monetization_mode=offer.monetization_mode,
+                origin_platform=offer.origin_platform,
+                specs=offer.specs,
             )
             rows.append({
                 "offer": offer,
                 "cat_label": CATEGORY_LABELS.get(offer.category, offer.category),
+                "origin_label": ORIGIN_PLATFORM_LABELS.get(offer.origin_platform, offer.origin_platform or "-"),
                 "auto_code": auto_code,
                 "auto_label": auto_label,
                 "prefill": _build_offer_prefill(offer),
@@ -578,6 +586,8 @@ def create_workbench_app(
             "q": q.strip(),
             "source_id": source_id.strip(),
             "category": category.strip(),
+            "origin_platform": norm_origin,
+            "origin_platform_labels": ORIGIN_PLATFORM_LABELS,
             "automation": norm_auto,
             "automation_labels": AUTOMATION_FILTER_LABELS,
             "in_stock_only": only_stock,

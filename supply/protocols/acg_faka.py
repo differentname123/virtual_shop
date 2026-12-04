@@ -110,6 +110,8 @@ def _extract_detail_sections(ddata: dict[str, Any], base_url: str) -> tuple[str,
 class AcgFakaAdapter(BaseSourceAdapter):
     """通用 ACG-Faka `/user/api/index/data` + `/user/api/index/commodity` + `commodityDetail` 采集适配器。"""
 
+    default_origin_platform = "acg_faka"
+
     def __init__(
         self,
         meta: SourceMeta,
