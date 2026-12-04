@@ -806,3 +806,88 @@ def test_run_sync_classify_only_and_lock(tmp_path: Path, monkeypatch: Any) -> No
     with held:
         skipped_res = run_sync.run_once_classify(trigger="lock_test")
     assert skipped_res["skipped"] is True and skipped_res["status"] == "skipped_busy"
+
+
+def test_stage1_sliding_window_honors_high_workers_and_never_stalls_on_straggler() -> None:
+    """验证 Stage 1 放行高并发（>6 路）且滑动窗口绝不因单个慢批阻塞其他快批落库与续发。"""
+    import threading
+
+    now = "2026-12-05T00:00:00+00:00"
+    offers = [
+        SupplyOffer(
+            source_id="cardnav",
+            external_id=f"sw-{idx:02d}",
+            title=f"ChatGPT Plus 并发测试套餐 #{idx:02d}",
+            category="ai_subscription",
+            price=100.0 + idx,
+            currency="CNY",
+            in_stock=True,
+            fetched_at=now,
+        )
+        for idx in range(15)
+    ]
+    store = _InMemoryCanonicalSupplyStore(offers)
+
+    lock = threading.Lock()
+    call_seq = 0
+    active_cnt = 0
+    peak_active = 0
+    fast_done_cnt = 0
+    window_ready = threading.Event()
+    release_straggler = threading.Event()
+    all_fast_finished = threading.Event()
+
+    def _s1_caller(batch: list[dict[str, Any]], ctx: dict[str, Any]):
+        nonlocal call_seq, active_cnt, peak_active, fast_done_cnt
+        with lock:
+            call_seq += 1
+            my_seq = call_seq
+            active_cnt += 1
+            if active_cnt > peak_active:
+                peak_active = active_cnt
+            if active_cnt >= 8:
+                window_ready.set()
+        try:
+            title = batch[0]["title"]
+            if my_seq >= 2:
+                window_ready.wait(timeout=2.0)
+            # 第 1 个并发任务模拟慢节点阻塞，必须等其余 13 个快批全部完成才释放
+            if my_seq == 2:
+                assert release_straggler.wait(timeout=5.0), "快批未能绕过慢批继续推进导致超时"
+            res = [{
+                "id": batch[0]["id"],
+                "category": "subscription",
+                "product_line": "chatgpt",
+                "delivery_form": "recharge",
+                "clean_desc": title,
+                "tags": ["Plus"],
+            }]
+            with lock:
+                if my_seq >= 3:
+                    fast_done_cnt += 1
+                    if fast_done_cnt >= 13:
+                        all_fast_finished.set()
+                        release_straggler.set()
+            return res, {"ok": True, "model_used": "stub-fast"}
+        finally:
+            with lock:
+                active_cnt -= 1
+
+    def _s2_caller(batch: list[dict[str, Any]], ctx: dict[str, Any]):
+        return (
+            [{"id": it["id"], "product_name": "ChatGPT Plus｜并发测试", "extra_tags": []} for it in batch],
+            {"ok": True, "model_used": "stub-fast"},
+        )
+
+    res = run_canonicalize_pass(
+        store,
+        trigger="test_sliding_window",
+        batch_size=1,
+        workers=12,
+        preset_model_group="medium",
+        stage1_caller=_s1_caller,
+        stage2_caller=_s2_caller,
+    )
+    assert res["status"] == "ok" and res["stage1_batches_ok"] == 15
+    assert all_fast_finished.is_set()
+    assert peak_active > 6  # 验证不再被 6 路硬上限卡死

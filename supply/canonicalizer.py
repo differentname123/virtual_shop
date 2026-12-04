@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 from core.ai.llm_gateway import call_llm_json, render_prompt_template
@@ -802,7 +802,8 @@ def run_canonicalize_pass(
             store.apply_canonical_cache_to_offers(stage1_cache, only_untagged=True)
 
     safe_batch = max(1, min(int(batch_size), 50))
-    safe_workers = max(1, min(int(workers), 6))
+    # 上限 32 并发既放行高并发（如 20 路）消除慢节点拖累，又避免打穿本地网关与 Mongo 连接池
+    safe_workers = max(1, min(int(workers), 32))
     abort_event = threading.Event()
     used_models: set[str] = set()
     cl_logger = _get_classify_logger()
@@ -862,106 +863,67 @@ def run_canonicalize_pass(
             cache_applied,
         )
 
-    # 第 1 波单批热身后再并发推进，防污染护栏：只把累计 >=2 条确认的成熟产品线喂给后续批次
-    s1_idx = 0
+    # 第 1 批先单批热身建立初始成熟词表并验证密钥可用，随后按滑动窗口持续并发推进
     s1_done = 0
     s1_last_log = time.perf_counter()
-    while s1_idx < stage1_batches_total and not _should_stop():
-        wave_width = 1 if s1_idx == 0 else safe_workers
-        wave = stage1_batches[s1_idx : s1_idx + wave_width]
-        mature_lines_snap = [k for k, v in line_freq.most_common(150) if v >= 2 and k != "misc"]
-        cats_snap = list(live_cats)
-        forms_snap = list(live_forms)
 
-        if len(wave) == 1:
-            wave_res = [
-                (
-                    s1_idx,
-                    wave[0],
-                    classify_stage1_batch(
-                        wave[0],
-                        existing_lines=mature_lines_snap,
-                        existing_categories=cats_snap,
-                        existing_delivery_forms=forms_snap,
-                        preset_model_group=norm_group,
-                        timeout=timeout,
-                        llm_caller=stage1_caller,
-                    ),
-                )
-            ]
-        else:
-            wave_res = []
-            with ThreadPoolExecutor(max_workers=len(wave)) as pool:
-                fmap = {
-                    pool.submit(
-                        classify_stage1_batch,
-                        b,
-                        existing_lines=mature_lines_snap,
-                        existing_categories=cats_snap,
-                        existing_delivery_forms=forms_snap,
-                        preset_model_group=norm_group,
-                        timeout=timeout,
-                        llm_caller=stage1_caller,
-                    ): (s1_idx + off, b)
-                    for off, b in enumerate(wave)
+    def _s1_vocab_snapshot() -> tuple[list[str], list[str], list[str]]:
+        mature = [k for k, v in line_freq.most_common(150) if v >= 2 and k != "misc"]
+        return mature, list(live_cats), list(live_forms)
+
+    def _apply_stage1_result(
+        b_idx: int,
+        b_items: list[dict[str, Any]],
+        res_pair: tuple[dict[str, dict[str, Any]], dict[str, Any]],
+    ) -> None:
+        nonlocal s1_done, s1_last_log, stage1_batches_ok, stage1_batches_failed
+        nonlocal llm_keys_tagged, llm_offers_applied, fatal_error
+        s1_done += 1
+        fields_map, meta = res_pair
+        m_used = str(meta.get("model_used") or "").strip()
+        if m_used:
+            used_models.add(m_used)
+        if meta.get("ok") and fields_map:
+            stage1_batches_ok += 1
+            sample_lookup = {it["canon_key"]: it for it in b_items}
+            cache_docs_s1: dict[str, dict[str, Any]] = {}
+            new_cats: list[str] = []
+            new_forms: list[str] = []
+            for ck, fields in fields_map.items():
+                smp = sample_lookup.get(ck) or {}
+                cache_docs_s1[ck] = {
+                    **fields,
+                    "prompt_sha1": prompt_sha1,
+                    "sample_title": smp.get("title", ""),
                 }
-                for fut in as_completed(fmap):
-                    bi, bitems = fmap[fut]
-                    try:
-                        wave_res.append((bi, bitems, fut.result()))
-                    except Exception as exc:
-                        wave_res.append((bi, bitems, ({}, {"ok": False, "error": format_exc_summary(exc), "fatal": False})))
-
-        s1_idx += len(wave)
-        cache_docs_s1: dict[str, dict[str, Any]] = {}
-        new_cats: list[str] = []
-        new_forms: list[str] = []
-
-        for b_idx, b_items, (fields_map, meta) in wave_res:
-            s1_done += 1
-            m_used = str(meta.get("model_used") or "").strip()
-            if m_used:
-                used_models.add(m_used)
-            if meta.get("ok") and fields_map:
-                stage1_batches_ok += 1
-                sample_lookup = {it["canon_key"]: it for it in b_items}
-                for ck, fields in fields_map.items():
-                    smp = sample_lookup.get(ck) or {}
-                    cache_docs_s1[ck] = {
-                        **fields,
-                        "prompt_sha1": prompt_sha1,
-                        "sample_title": smp.get("title", ""),
-                    }
-                    pline = str(fields.get("group_l1") or "").strip()
-                    if pline:
-                        line_freq[pline] += 1
-                    new_cats.append(fields.get("canon_category", ""))
-                    new_forms.append(fields.get("canon_delivery_form", ""))
-                    if smp:
-                        stage2_pool[ck] = {**smp, "stage1_fields": fields}
-            else:
-                stage1_batches_failed += 1
-                err_msg = str(meta.get("error") or "未知错误")
-                if meta.get("fatal"):
-                    if not fatal_error:
-                        fatal_error = err_msg
-                        abort_event.set()
-                elif len(warning_notes) < 8:
-                    wt = f"S1-batch#{b_idx + 1} 失败: {err_msg[:140]}"
-                    warning_notes.append(wt)
-                    cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, wt)
-
-        _merge_vocab(live_cats, new_cats, cap=60)
-        _merge_vocab(live_forms, new_forms, cap=40)
-
-        if cache_docs_s1:
-            store.upsert_canonical_cache_batch(list(cache_docs_s1.values()))
-            applied = store.apply_canonical_cache_to_offers(cache_docs_s1, only_untagged=(not retag))
-            llm_keys_tagged += len(cache_docs_s1)
-            llm_offers_applied += applied
+                pline = str(fields.get("group_l1") or "").strip()
+                if pline:
+                    line_freq[pline] += 1
+                new_cats.append(fields.get("canon_category", ""))
+                new_forms.append(fields.get("canon_delivery_form", ""))
+                if smp:
+                    stage2_pool[ck] = {**smp, "stage1_fields": fields}
+            _merge_vocab(live_cats, new_cats, cap=60)
+            _merge_vocab(live_forms, new_forms, cap=40)
+            if cache_docs_s1:
+                store.upsert_canonical_cache_batch(list(cache_docs_s1.values()))
+                applied = store.apply_canonical_cache_to_offers(cache_docs_s1, only_untagged=(not retag))
+                llm_keys_tagged += len(cache_docs_s1)
+                llm_offers_applied += applied
+        else:
+            stage1_batches_failed += 1
+            err_msg = str(meta.get("error") or "未知错误")
+            if meta.get("fatal"):
+                if not fatal_error:
+                    fatal_error = err_msg
+                    abort_event.set()
+            elif len(warning_notes) < 8:
+                wt = f"S1-batch#{b_idx + 1} 失败: {err_msg[:140]}"
+                warning_notes.append(wt)
+                cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, wt)
 
         now_p = time.perf_counter()
-        if not _should_stop() and (s1_done == 1 or (now_p - s1_last_log) >= 20.0) and s1_done < stage1_batches_total:
+        if not _should_stop() and (s1_done == 1 or (now_p - s1_last_log) >= 15.0) and s1_done < stage1_batches_total:
             s1_last_log = now_p
             pct = round(s1_done * 100.0 / stage1_batches_total, 1)
             mature_cnt = sum(1 for k, v in line_freq.items() if v >= 2 and k != "misc")
@@ -976,6 +938,71 @@ def run_canonicalize_pass(
                 llm_offers_applied,
                 len(stage2_pool),
             )
+
+    if stage1_batches_total > 0 and not _should_stop():
+        mature_0, cats_0, forms_0 = _s1_vocab_snapshot()
+        res_0 = classify_stage1_batch(
+            stage1_batches[0],
+            existing_lines=mature_0,
+            existing_categories=cats_0,
+            existing_delivery_forms=forms_0,
+            preset_model_group=norm_group,
+            timeout=timeout,
+            llm_caller=stage1_caller,
+        )
+        _apply_stage1_result(0, stage1_batches[0], res_0)
+
+    remaining_s1 = list(enumerate(stage1_batches[1:], 1))
+    if remaining_s1 and not _should_stop():
+        if safe_workers == 1:
+            for b_idx, b_items in remaining_s1:
+                if _should_stop():
+                    break
+                m_snap, c_snap, f_snap = _s1_vocab_snapshot()
+                res_b = classify_stage1_batch(
+                    b_items,
+                    existing_lines=m_snap,
+                    existing_categories=c_snap,
+                    existing_delivery_forms=f_snap,
+                    preset_model_group=norm_group,
+                    timeout=timeout,
+                    llm_caller=stage1_caller,
+                )
+                _apply_stage1_result(b_idx, b_items, res_b)
+        else:
+            with ThreadPoolExecutor(max_workers=safe_workers) as pool:
+                in_flight: dict[Any, tuple[int, list[dict[str, Any]]]] = {}
+                next_pos = 0
+
+                def _fill_s1_window() -> None:
+                    nonlocal next_pos
+                    while len(in_flight) < safe_workers and next_pos < len(remaining_s1) and not _should_stop():
+                        b_idx, b_items = remaining_s1[next_pos]
+                        next_pos += 1
+                        m_snap, c_snap, f_snap = _s1_vocab_snapshot()
+                        fut = pool.submit(
+                            classify_stage1_batch,
+                            b_items,
+                            existing_lines=m_snap,
+                            existing_categories=c_snap,
+                            existing_delivery_forms=f_snap,
+                            preset_model_group=norm_group,
+                            timeout=timeout,
+                            llm_caller=stage1_caller,
+                        )
+                        in_flight[fut] = (b_idx, b_items)
+
+                _fill_s1_window()
+                while in_flight:
+                    done_futs, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                    for fut in done_futs:
+                        b_idx, b_items = in_flight.pop(fut)
+                        try:
+                            res_b = fut.result()
+                        except Exception as exc:
+                            res_b = ({}, {"ok": False, "error": format_exc_summary(exc), "fatal": False})
+                        _apply_stage1_result(b_idx, b_items, res_b)
+                    _fill_s1_window()
 
     # ---------------- STAGE 2A: 全局产品线自愈归并 ----------------
     affected_lines: set[str] = set()
