@@ -1859,13 +1859,20 @@ def test_new_and_upgraded_aggregators() -> None:
             "https://quanqusou.com/channels/chatgpt-plus": HttpResponse(
                 url="https://quanqusou.com/channels/chatgpt-plus",
                 status_code=200,
-                text='<table><tr id="raw_123" data-platform="ChatGPT" data-category="订阅"><td class="inventory-column"><span class="available">有货 · 库存 23</span></td><td><div class="merchantcell"><span>AIMart</span></div></td><td><span class="product-title"><b>GPT Plus</b></span><small class="source-sales-text">Plus 独享成品</small><small class="source-sales-text">12人付款</small></td><td><span class="price">¥9.71</span></td><td class="warranty-column"><span class="warrantybadge">仅首登质保</span></td><td><span class="updated">2026-12-01</span></td><td><a class="open" href="https://www.16688.store/goods/G36">购买</a></td></tr></table>',
+                text=(
+                    '<table>'
+                    '<tr id="raw_123" data-platform="ChatGPT" data-category="订阅"><td class="inventory-column"><span class="available">有货 · 库存 23</span></td><td><div class="merchantcell"><span>AIMart</span></div></td><td><span class="product-title"><b>GPT Plus</b></span><small class="source-sales-text">Plus 独享成品</small><small class="source-sales-text">12人付款</small></td><td><span class="price">¥9.71</span></td><td class="warranty-column"><span class="warrantybadge">仅首登质保</span></td><td><span class="updated">2026-12-01</span></td><td><a class="open" href="https://www.16688.store/goods/G36">购买</a></td></tr>'
+                    '<tr id="raw_124" data-platform="ChatGPT" data-category="成品账号"><td class="inventory-column"><span class="available">有货</span></td><td><div class="merchantcell"><span>U7Y</span></div></td><td><span class="product-title"><b>ChatGPT Plus 成品号</b></span><small class="source-sales-text">128人付款</small></td><td><span class="price">¥10</span></td><td class="warranty-column"><span class="warrantybadge">首登</span></td><td><span class="updated">2026-12-01</span></td><td><a class="open" href="https://www.16688.store/goods/G48">购买</a></td></tr>'
+                    '</table>'
+                ),
             ),
         }),  # type: ignore[arg-type]
         {},
     )
-    assert qq_res.status == FetchStatus.OK and len(qq_res.offers) == 1
+    assert qq_res.status == FetchStatus.OK and len(qq_res.offers) == 2
     assert qq_res.offers[0].external_id == "raw_123" and qq_res.offers[0].price == 9.71 and qq_res.offers[0].stock_count == 23
+    assert qq_res.offers[0].title == "GPT Plus | Plus 独享成品" and qq_res.offers[0].specs["sales_hint"] == "12人付款"
+    assert qq_res.offers[1].title == "ChatGPT Plus 成品号" and qq_res.offers[1].specs["sales_hint"] == "128人付款"
 
     # 4. AiBiJia offer cards
     ab_res = AiBiJiaAdapter().fetch(

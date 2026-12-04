@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid-4">
+  <div class="stat-box">
+    <div class="muted">已清洗打标覆盖率</div>
+    <div class="stat-num">{{ canon_stats.coverage_pct or 0 }}%</div>
+    <div class="muted">{{ canon_stats.active_tagged or 0 }} / {{ canon_stats.total_active or 0 }} 条（待标 {{ canon_stats.pending_count or 0 }}）</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">一级大类组 (`L1`)</div>
+    <div class="stat-num">{{ canon_stats.groups_l1_count or 0 }}</div>
+    <div class="muted">按 类别 + 品牌 + 档位 + 交付方式 合并</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">精准同口径比价组 (`L2`)</div>
+    <div class="stat-num">{{ canon_stats.groups_l2_count or 0 }}</div>
+    <div class="muted">再按 地区 + 有效期 + 面额/批量 拆齐</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">清洗日志与后台触发</div>
+    <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <button id="btn-classify" class="btn btn-primary btn-sm" onclick="triggerClassify()" {% if not classify_enabled or classify_state.running %}disabled{% endif %}>
+        {% if classify_state.running %}清洗打标运行中...{% else %}立即清洗打标{% endif %}
+      </button>
+      <a class="btn btn-sm" href="/stats">看日志复盘 →</a>
+    </div>
+    <div id="classify-status-msg" class="muted" style="margin-top:6px;">
+      {% if classify_state.last_result %}
+        上次: {{ classify_state.last_result.get('status') }} · 更新 {{ classify_state.last_result.get('offers_updated', 0) }} 条
+      {% else %}
+        日志: <code>logs/supply_classify.log</code>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="panel">
+  <form class="filters" method="get" action="/groups">
+    <input type="text" name="q" value="{{ q }}" placeholder="搜品牌 / 组名 / 标签 / 标题..." style="min-width:230px;">
+    <select name="level">
+      <option value="l2" {% if level == 'l2' %}selected{% endif %}>精准同口径组 (L2 含地区/时长/额度)</option>
+      <option value="l1" {% if level == 'l1' %}selected{% endif %}>大类合并组 (L1 品牌+档位+交付)</option>
+    </select>
+    <select name="category">
+      <option value="">全部清洗大类</option>
+      {% for ck, cl in canon_category_labels.items() %}
+      {% if ck != 'unknown' %}
+      <option value="{{ ck }}" {% if category == ck %}selected{% endif %}>{{ cl }}</option>
+      {% endif %}
+      {% endfor %}
+    </select>
+    <select name="delivery_form">
+      <option value="">全部交付形态</option>
+      {% for dk, dl in canon_delivery_labels.items() %}
+      {% if dk != 'unknown' %}
+      <option value="{{ dk }}" {% if delivery_form == dk %}selected{% endif %}>{{ dl }}</option>
+      {% endif %}
+      {% endfor %}
+    </select>
+    <select name="sort">
+      <option value="count_desc" {% if sort == 'count_desc' %}selected{% endif %}>按报价条数降序</option>
+      <option value="sources_desc" {% if sort == 'sources_desc' %}selected{% endif %}>按覆盖渠道数降序</option>
+      <option value="min_cny_asc" {% if sort == 'min_cny_asc' %}selected{% endif %}>按最低人民币价升序</option>
+      <option value="min_usd_asc" {% if sort == 'min_usd_asc' %}selected{% endif %}>按最低美元价升序</option>
+    </select>
+    <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;">
+      <input type="checkbox" name="in_stock" value="1" {% if in_stock_only %}checked{% endif %} style="height:auto;"> 仅看有货
+    </label>
+    <button class="btn btn-primary" type="submit">筛选</button>
+    <a class="btn" href="/groups">重置</a>
+    <span class="muted">共 <strong>{{ result.total }}</strong> 个标准商品组</span>
+  </form>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
+  <table>
+    <thead>
+      <tr>
+        <th>标准商品组 &amp; 标签</th>
+        <th>同口径跨源最低价</th>
+        <th>供给规模</th>
+        <th>低价现货候选（点击「上架」直填选品表）</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for g in groups %}
+      <tr>
+        <td style="min-width:250px;max-width:340px;">
+          <div><strong>{{ g.group_label }}</strong></div>
+          <div style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap;">
+            {% for tg in g.tags %}
+            <span class="badge {% if tg.startswith('限制:') %}badge-warn{% elif tg.startswith('分类:') %}badge-info{% endif %}">{{ tg }}</span>
+            {% endfor %}
+          </div>
+          <div class="mono muted" style="margin-top:5px;font-size:11px;">{{ g.group_key }}</div>
+          <div style="margin-top:4px;"><a class="muted" href="{{ g.offers_url }}">查看组内全部 {{ g.offer_count }} 条报价 →</a></div>
+        </td>
+        <td class="mono" style="white-space:nowrap;">
+          {% if g.min_cny is not none %}
+          <div><strong>¥{{ '%g' % g.min_cny }}</strong> <span class="muted">CNY 起</span></div>
+          {% endif %}
+          {% if g.min_usd is not none %}
+          <div><strong>${{ '%g' % g.min_usd }}</strong> <span class="muted">USD 起</span></div>
+          {% endif %}
+          {% if g.min_cny is none and g.min_usd is none %}<span class="muted">-</span>{% endif %}
+        </td>
+        <td class="mono" style="white-space:nowrap;">
+          <div><strong>{{ g.offer_count }}</strong> 条 (有货 {{ g.in_stock_count }})</div>
+          <div class="muted">{{ g.source_count }} 渠道{% if g.faka_dock_count > 0 %} · <span style="color:var(--ok);">发卡对接 {{ g.faka_dock_count }}</span>{% endif %}</div>
+        </td>
+        <td style="min-width:440px;">
+          {% for o in g.top_offers %}
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;{% if not loop.last %}border-bottom:1px dashed var(--border);{% endif %}">
+            <div style="min-width:0;flex:1;">
+              <span class="mono"><strong>{% if o.price is not none %}{{ o.currency }} {{ '%g' % o.price }}{% else %}-{% endif %}</strong></span>
+              <span class="badge">{{ o.source_id }}</span>
+              {% if o.origin_label and o.origin_label != '-' %}<span class="badge badge-info">{{ o.origin_label }}</span>{% endif %}
+              {% if o.restriction_label %}<span class="badge badge-warn">{{ o.restriction_label }}</span>{% endif %}
+              {% if o.in_stock is sameas false %}<span class="badge badge-err">缺货</span>{% endif %}
+              <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:460px;" title="{{ o.title }}">{{ o.title }}</div>
+            </div>
+            <div style="white-space:nowrap;display:flex;gap:4px;">
+              {% if o.url %}<a class="btn btn-sm" href="{{ o.url }}" target="_blank" rel="noopener">原链</a>{% endif %}
+              <button type="button" class="btn btn-primary btn-sm"
+                      data-prefill="{{ o.prefill | tojson | forceescape }}"
+                      onclick="openStorefrontModal(JSON.parse(this.getAttribute('data-prefill')))">上架</button>
+            </div>
+          </div>
+          {% endfor %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="muted" style="text-align:center;padding:24px;">暂无已分组记录；运行 <code>python run_sync.py</code> 或 <code>python -m supply.cli classify</code> 后即可在此按同品比低价。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% if result.total_pages > 1 %}
+  <div class="pager">
+    {% if result.page > 1 %}
+    <a class="btn btn-sm" href="/groups?q={{ q | urlencode }}&level={{ level }}&category={{ category | urlencode }}&delivery_form={{ delivery_form | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
+    {% endif %}
+    <span class="muted">第 {{ result.page }} / {{ result.total_pages }} 页</span>
+    {% if result.page < result.total_pages %}
+    <a class="btn btn-sm" href="/groups?q={{ q | urlencode }}&level={{ level }}&category={{ category | urlencode }}&delivery_form={{ delivery_form | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+<script>
+async function triggerClassify() {
+  const btn = document.getElementById('btn-classify');
+  const msgEl = document.getElementById('classify-status-msg');
+  if (btn) btn.disabled = true;
+  if (msgEl) msgEl.textContent = '已触发清洗打标，后台运行中...';
+  try {
+    const r = await fetch('/api/classify', { method: 'POST' });
+    const data = await r.json();
+    if (msgEl) msgEl.textContent = data.message || '执行中...';
+  } catch (e) {
+    if (msgEl) msgEl.textContent = '触发失败: ' + e;
+    if (btn) btn.disabled = false;
+  }
+}
+</script>
+{% endblock %}

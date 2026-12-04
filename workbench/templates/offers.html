@@ -39,6 +39,13 @@
     <a class="btn" href="/">重置</a>
     <span class="muted">共 <strong>{{ result.total }}</strong> 条原始拉取记录</span>
   </form>
+  {% if group_l2 or group_l1 or canon_category %}
+  <div class="pills">
+    <span class="badge badge-info">当前分组过滤：{{ group_l2 or group_l1 or canon_category }}</span>
+    <a class="pill" href="/groups">返回同品分组比价</a>
+    <a class="pill" href="/">清除分组筛选 ✕</a>
+  </div>
+  {% endif %}
 </div>
 
 <div class="panel" style="overflow-x:auto;">
@@ -66,6 +73,18 @@
         </td>
         <td style="max-width:420px;">
           <div><strong>{{ o.title }}</strong></div>
+          {% if o.group_label %}
+          <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+            {% if o.group_l2 %}
+            <a class="badge badge-info" href="/?group_l2={{ o.group_l2 | urlencode }}" title="查看同口径分组比价">{{ o.group_label }}</a>
+            {% else %}
+            <span class="badge">{{ o.group_label }}</span>
+            {% endif %}
+            {% for tg in (o.canon_tags or [])[:4] %}
+            <span class="badge" style="font-weight:500;">{{ tg }}</span>
+            {% endfor %}
+          </div>
+          {% endif %}
           {% if o.summary %}<div class="muted">{{ o.summary }}</div>{% endif %}
           {% if o.shop_name %}<div class="muted">商家：{{ o.shop_name }}</div>{% endif %}
         </td>
@@ -105,11 +124,11 @@
   {% if result.total_pages > 1 %}
   <div class="pager">
     {% if result.page > 1 %}
-    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&origin_platform={{ origin_platform | urlencode }}&automation={{ automation | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
+    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&origin_platform={{ origin_platform | urlencode }}&automation={{ automation | urlencode }}&group_l1={{ group_l1 | urlencode }}&group_l2={{ group_l2 | urlencode }}&canon_category={{ canon_category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
     {% endif %}
     <span class="muted">第 {{ result.page }} / {{ result.total_pages }} 页</span>
     {% if result.page < result.total_pages %}
-    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&origin_platform={{ origin_platform | urlencode }}&automation={{ automation | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
+    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&origin_platform={{ origin_platform | urlencode }}&automation={{ automation | urlencode }}&group_l1={{ group_l1 | urlencode }}&group_l2={{ group_l2 | urlencode }}&canon_category={{ canon_category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
     {% endif %}
   </div>
   {% endif %}

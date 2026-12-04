@@ -9,6 +9,7 @@ from typing import Optional
 
 from core.logging_utils import configure_console_encoding
 from supply.adapters import build_default_registry
+from supply.canonicalizer import run_canonicalize_pass
 from supply.registry import AdapterRegistry, set_source_enabled
 from supply.runner import generate_markdown_report, run_ingestion
 from supply.schema import SourceFetchResult
@@ -126,8 +127,13 @@ def _cmd_stats(args: argparse.Namespace) -> int:
         store.ping()
         stats = store.get_offer_stats(source_id=args.source)
         statuses = store.list_source_statuses()
+        canon_stats = store.get_canonical_stats()
         print(f"MongoDB: {mask_mongo_uri(cfg.uri)} / {cfg.db}")
         print(f"活跃商品数: {stats['total_active']} (总记录含停用: {stats['total_all']}) | 已记录源状态数: {len(statuses)}")
+        print(
+            f"清洗打标进度: {canon_stats['active_tagged']}/{canon_stats['total_active']} ({canon_stats['coverage_pct']}%) | "
+            f"L1组={canon_stats['groups_l1_count']} | L2组={canon_stats['groups_l2_count']}"
+        )
         print("按合规域:", stats["by_zone"])
         print("按类目:", stats["by_category"])
         print("\nTop 数据源活跃条目数:")
@@ -136,6 +142,35 @@ def _cmd_stats(args: argparse.Namespace) -> int:
         return 0
     except SupplyStoreError as exc:
         print(f"[supply] 查询失败: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        store.close()
+
+
+def _cmd_classify(args: argparse.Namespace) -> int:
+    store = SupplyStore()
+    try:
+        res = run_canonicalize_pass(
+            store,
+            trigger="cli",
+            batch_size=args.batch_size,
+            workers=args.workers,
+            max_batches=args.max_batches,
+            retag=args.retag,
+            preset_model_group=args.model_group,
+        )
+        print(
+            f"清洗打标完成 [{res['run_id']}] 状态={res['status']} | 耗时={res['duration_ms']}ms | "
+            f"本轮更新={res['offers_updated']} (规则={res['structured_applied']}, 缓存={res['cache_applied']}, "
+            f"AI={res['llm_offers_applied']}) | AI批={res['llm_batches_ok']}/{res['llm_batches_total']} | "
+            f"覆盖={res['active_offers_tagged']}/{res['active_offers_total']} ({res['coverage_pct']}%) | "
+            f"分组 L1={res['groups_l1_count']} / L2={res['groups_l2_count']}"
+        )
+        if res.get("error_summary"):
+            print(f"提示: {res['error_summary']}")
+        return 0 if res["status"] != "error" else 1
+    except SupplyStoreError as exc:
+        print(f"[supply] 清洗失败: {exc}", file=sys.stderr)
         return 1
     finally:
         store.close()
@@ -195,6 +230,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_rep = sub.add_parser("report", help="从 MongoDB 生成全量实证报告")
     p_rep.add_argument("--output", default=str(DEFAULT_REPORT_PATH), help="输出 Markdown 路径")
 
+    p_cls = sub.add_parser("classify", help="对存量及未打标商品执行 9 维语义清洗打标与同品分组")
+    p_cls.add_argument("--batch-size", type=int, default=30, help="每批送大模型处理的唯一标题数（默认 30）")
+    p_cls.add_argument("--workers", type=int, default=2, help="并发批数（默认 2）")
+    p_cls.add_argument("--max-batches", type=int, default=0, help="最多执行多少批（0=全部处理，默认 0）")
+    p_cls.add_argument("--retag", action="store_true", help="忽略已有标签，全量重打")
+    p_cls.add_argument("--model-group", default="low", choices=["low", "medium", "high"], help="选用模型组，不指定具体模型（默认 low）")
+
     args = parser.parse_args(argv)
     if args.command == "list":
         return _cmd_list(args, registry)
@@ -208,6 +250,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return _cmd_stats(args)
     if args.command == "report":
         return _cmd_report(args, registry)
+    if args.command == "classify":
+        return _cmd_classify(args)
     return 1
 
 

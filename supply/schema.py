@@ -165,6 +165,22 @@ class SupplyOffer(BaseModel):
     source_updated_at: str = ""
     origin_platform: str = ""
     origin_domain: str = ""
+    canon_key: str = ""
+    canon_listing_type: str = ""
+    canon_category: str = ""
+    canon_brand: str = ""
+    canon_variant: str = ""
+    canon_delivery_form: str = ""
+    canon_region: str = ""
+    canon_duration: str = ""
+    canon_quota_or_qty: str = ""
+    canon_restriction: str = ""
+    group_l1: str = ""
+    group_l2: str = ""
+    group_label: str = ""
+    canon_tags: list[str] = Field(default_factory=list)
+    canon_source: str = ""
+    canon_updated_at: str = ""
     active: bool = True
 
     @field_validator("source_id", mode="before")
@@ -197,6 +213,21 @@ class SupplyOffer(BaseModel):
         "source_updated_at",
         "origin_platform",
         "origin_domain",
+        "canon_key",
+        "canon_listing_type",
+        "canon_category",
+        "canon_brand",
+        "canon_variant",
+        "canon_delivery_form",
+        "canon_region",
+        "canon_duration",
+        "canon_quota_or_qty",
+        "canon_restriction",
+        "group_l1",
+        "group_l2",
+        "group_label",
+        "canon_source",
+        "canon_updated_at",
         mode="before",
     )
     @classmethod
@@ -237,7 +268,7 @@ class SupplyOffer(BaseModel):
             raise ValueError("url 必须以 http:// 或 https:// 开头")
         return text
 
-    @field_validator("tags", mode="before")
+    @field_validator("tags", "canon_tags", mode="before")
     @classmethod
     def _clean_tags(cls, value: Any) -> list[str]:
         if value is None:

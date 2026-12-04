@@ -35,6 +35,14 @@ AUTO_SYNC_INTERVAL_MINUTES: int = 120     # 定时拉取间隔（分钟）
 AUTO_SYNC_WORKERS: int = 10               # 并发抓取线程数（无头浏览器仍由内部 Semaphore(2) 严格限流）
 AUTO_SYNC_TIMEOUT_SECONDS: float = 20.0   # 单请求超时（秒）
 
+# 并行清洗打标与同品分组定时任务（独立锁运行，不阻塞上方采集循环；启动即处理库内历史数据，拉取后自动唤醒）
+AUTO_CLASSIFY_ENABLED: bool = True        # 是否开启自动清洗打标分组定时任务
+AUTO_CLASSIFY_INTERVAL_MINUTES: int = 15  # 定时巡检未打标数据的间隔（分钟）
+AUTO_CLASSIFY_BATCH_SIZE: int = 30        # 单次发给大模型的去重标题数（建议 25~40）
+AUTO_CLASSIFY_WORKERS: int = 2            # 大模型批量清洗并发批数
+AUTO_CLASSIFY_MODEL_GROUP: str = "low"    # 默认模型组（仅传 low/medium/high 由网关调度，不指定具体模型）
+AUTO_CLASSIFY_TIMEOUT_SECONDS: int = 180  # 单批大模型请求超时（秒）
+
 # 当前启用的供货源头（73 个全量高价值/低价差/未完全重复货源；上游全量拉取不过滤，下游可在工作台按“自动化/可货源对接类型”筛选）
 # 说明：其余 193 个已 100% 确认淘汰、纯官网原价及用户明确排除的中转站写入下方 EXCLUDED_SOURCES；遇盾/未配密钥源保持启用并如实落盘。
 ENABLED_SOURCES: list[str] = [

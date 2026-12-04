@@ -19,7 +19,7 @@ import uvicorn
 
 import settings as app_settings
 from core.logging_utils import configure_console_encoding
-from run_sync import run_once_sync
+from run_sync import run_once_classify, run_once_sync
 from workbench.app import create_workbench_app
 
 
@@ -46,7 +46,7 @@ def _start_workbench_thread(*, wb_host: str, wb_port: int) -> Optional[threading
     if not getattr(app_settings, "WORKBENCH_ENABLED", True):
         return None
 
-    wb_app = create_workbench_app(refresh_fn=run_once_sync)
+    wb_app = create_workbench_app(refresh_fn=run_once_sync, classify_fn=run_once_classify)
     config = uvicorn.Config(wb_app, host=wb_host, port=wb_port, log_level="warning")
     server = uvicorn.Server(config)
     # 非主线程启动 Uvicorn 必须置空信号处理器，否则会触发 ValueError: signal only works in main thread

@@ -261,6 +261,9 @@ class CardNavAdapter(BaseSourceAdapter):
         )
 
 
+_QUANQUSOU_SALES_RE = re.compile(r"^\s*[\d.]+\s*万?\+?\s*人?付款\s*$")
+
+
 class QuanQuSouAdapter(BaseSourceAdapter):
     """全渠搜（quanqusou.com）：抓取 llms.txt 全部 54 个细类目 SSR 报价表及原店铺外链。"""
 
@@ -324,14 +327,35 @@ class QuanQuSouAdapter(BaseSourceAdapter):
                     if pv is None:
                         continue
 
-                    sales_nodes = tr.select(".source-sales-text")
-                    orig_title = clean_text(sales_nodes[0].get_text(" ", strip=True)) if sales_nodes else ""
+                    sales_nodes = [
+                        clean_text(n.get_text(" ", strip=True))
+                        for n in tr.select(".source-sales-text")
+                    ]
+                    sales_parts: list[str] = []
+                    detail_parts: list[str] = []
+                    for node_txt in sales_nodes:
+                        if not node_txt:
+                            continue
+                        if _QUANQUSOU_SALES_RE.match(node_txt):
+                            sales_parts.append(node_txt)
+                        else:
+                            detail_parts.append(node_txt)
+                    orig_title = detail_parts[0] if detail_parts else ""
                     prod_title_el = tr.select_one(".product-title")
                     short_title = clean_text(prod_title_el.get_text(" ", strip=True)) if prod_title_el else ""
-                    title = orig_title or short_title
+                    if short_title and orig_title:
+                        sl, ol = short_title.lower(), orig_title.lower()
+                        if sl in ol:
+                            title = orig_title
+                        elif ol in sl:
+                            title = short_title
+                        else:
+                            title = f"{short_title} | {orig_title}"
+                    else:
+                        title = short_title or orig_title
                     if not title:
                         continue
-                    sales_hint = clean_text(sales_nodes[1].get_text(" ", strip=True)) if len(sales_nodes) > 1 else ""
+                    sales_hint = sales_parts[-1] if sales_parts else ""
 
                     inv_el = tr.select_one(".inventory-column")
                     inv_txt = clean_text(inv_el.get_text(" ", strip=True)) if inv_el else ""

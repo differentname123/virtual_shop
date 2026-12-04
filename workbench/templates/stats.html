@@ -104,6 +104,38 @@
 </div>
 
 <div class="panel" style="overflow-x:auto;">
+  <h3 style="margin-top:0;">并行清洗打标分组与近期运行日志 (`supply_classify_runs`)</h3>
+  <p class="muted" style="margin-top:0;">
+    精简汇总日志：<code>logs/supply_classify.log</code> ｜ 结构化历史：<code>logs/supply_classify_runs.jsonl</code>
+    {% if canon_stats and canon_stats.total_active %}
+    ｜ 当前全库覆盖：<strong>{{ canon_stats.active_tagged }} / {{ canon_stats.total_active }} ({{ canon_stats.coverage_pct }}%)</strong> · L1 组 {{ canon_stats.groups_l1_count }} / L2 组 {{ canon_stats.groups_l2_count }}
+    {% endif %}
+  </p>
+  <table>
+    <thead><tr><th>Run ID</th><th>触发方式</th><th>开始时间</th><th>状态</th><th>本轮更新 (规则/缓存/AI)</th><th>AI批成功/总</th><th>全库覆盖率</th><th>耗时</th><th>异常/备注</th></tr></thead>
+    <tbody>
+      {% for r in recent_classify_runs or [] %}
+      <tr>
+        <td class="mono">{{ r.run_id }}</td>
+        <td class="mono">{{ r.trigger }}</td>
+        <td class="mono muted">{{ (r.started_at or '')[:19] }}</td>
+        <td>
+          <span class="badge {% if r.status in ('ok','idle') %}badge-ok{% elif r.status == 'partial' %}badge-warn{% else %}badge-err{% endif %}">{{ r.status }}</span>
+        </td>
+        <td class="mono">{{ r.offers_updated }} ({{ r.structured_applied }}/{{ r.cache_applied }}/{{ r.llm_offers_applied }})</td>
+        <td class="mono">{{ r.llm_batches_ok }} / {{ r.llm_batches_total }}</td>
+        <td class="mono">{{ r.coverage_pct }}% ({{ r.groups_l2_count }}组)</td>
+        <td class="mono muted">{{ r.duration_ms }}ms</td>
+        <td class="muted">{{ r.error_summary or '-' }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="9" class="muted" style="text-align:center;padding:20px;">尚无清洗打标记录，启动 <code>python run_sync.py</code> 后会自动并行运行</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
   <h3 style="margin-top:0;">近 {{ days }} 天热门外跳排行 Top 20</h3>
   <table>
     <thead><tr><th>Slug / 商品</th><th>变现路径</th><th>目标域名</th><th>外跳次数</th></tr></thead>

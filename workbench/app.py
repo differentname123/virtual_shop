@@ -33,6 +33,12 @@ from core.config_loader import (
     save_cps_source,
     save_supply_source_credentials,
 )
+from supply.canonicalizer import (
+    CANON_CATEGORY_LABELS,
+    CANON_DELIVERY_LABELS,
+    CANON_DURATION_LABELS,
+    CANON_RESTRICTION_LABELS,
+)
 from supply.fulfillment import (
     API_AUTO_SOURCE_IDS,
     API_CHANNEL_GUIDES,
@@ -172,10 +178,20 @@ def _query_offers_filtered(
     sort: str,
     page: int,
     page_size: int = 30,
+    group_l1: str = "",
+    group_l2: str = "",
+    canon_category: str = "",
 ) -> dict[str, Any]:
-    """支持按自动化/可货源对接类型与真实底层平台精确筛选（MongoDB 直查 + 内存替身回退）。"""
+    """支持按自动化/可货源对接类型、真实底层平台与标准分组键精确筛选（MongoDB 直查 + 内存替身回退）。"""
     auto_filter = _build_automation_mongo_filter(automation)
     if auto_filter is None:
+        extra_kw: dict[str, Any] = {}
+        if group_l1:
+            extra_kw["group_l1"] = group_l1
+        if group_l2:
+            extra_kw["group_l2"] = group_l2
+        if canon_category:
+            extra_kw["canon_category"] = canon_category
         return supply_store.query_offers(
             q=q or None,
             source_id=source_id or None,
@@ -185,6 +201,7 @@ def _query_offers_filtered(
             sort=sort,
             page=page,
             page_size=page_size,
+            **extra_kw,
         )
 
     coll = getattr(supply_store, "_offers", None)
@@ -226,6 +243,12 @@ def _query_offers_filtered(
         clauses.append({"category": category})
     if origin_platform:
         clauses.append({"origin_platform": origin_platform})
+    if group_l1:
+        clauses.append({"group_l1": group_l1})
+    if group_l2:
+        clauses.append({"group_l2": group_l2})
+    if canon_category:
+        clauses.append({"canon_category": canon_category})
     if in_stock_only:
         clauses.append({"in_stock": True})
     if q:
@@ -456,6 +479,7 @@ def create_workbench_app(
     item_store: Optional[Any] = None,
     telemetry_store: Optional[TelemetryStoreProtocol] = None,
     refresh_fn: Optional[Callable[[], dict[str, Any]]] = None,
+    classify_fn: Optional[Callable[[], dict[str, Any]]] = None,
     sync_catalog_fn: Optional[Callable[[], dict[str, Any]]] = None,
     http_client_factory: Optional[Callable[[], Any]] = None,
     settings_module: Any = None,
@@ -508,6 +532,49 @@ def create_workbench_app(
         "last_result": None,
         "last_error": "",
     }
+    classify_lock = threading.Lock()
+    classify_state: dict[str, Any] = {
+        "running": False,
+        "started_at": "",
+        "finished_at": "",
+        "last_result": None,
+        "last_error": "",
+    }
+
+    def _start_bg_job(
+        fn: Optional[Callable[[], dict[str, Any]]],
+        lock: threading.Lock,
+        state: dict[str, Any],
+        *,
+        thread_name: str,
+        unavailable_msg: str,
+        busy_msg: str,
+        started_msg: str,
+    ) -> JSONResponse:
+        if fn is None:
+            return JSONResponse({"started": False, "status": "unavailable", "message": unavailable_msg}, status_code=501)
+        with lock:
+            if state["running"]:
+                return JSONResponse({"started": False, "status": "running", "message": busy_msg})
+            state["running"] = True
+            state["started_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            state["last_error"] = ""
+
+        def _bg() -> None:
+            try:
+                res = fn()
+                with lock:
+                    state["last_result"] = res
+            except Exception as exc:
+                with lock:
+                    state["last_error"] = str(exc)
+            finally:
+                with lock:
+                    state["running"] = False
+                    state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        threading.Thread(target=_bg, name=thread_name, daemon=True).start()
+        return JSONResponse({"started": True, "status": "running", "message": started_msg})
 
     def _ctx_base(active_tab: str) -> dict[str, Any]:
         cfg = _safe_settings_snapshot(_resolve_settings_obj(settings_module))
@@ -516,6 +583,7 @@ def create_workbench_app(
             "site_title": cfg["site_title"],
             "publish_mode": cfg["publish_mode"],
             "refresh_state": dict(refresh_state),
+            "classify_state": dict(classify_state),
             "cfg": cfg,
         }
 
@@ -527,6 +595,9 @@ def create_workbench_app(
         category: str = "",
         origin_platform: str = "",
         automation: str = "",
+        group_l1: str = "",
+        group_l2: str = "",
+        canon_category: str = "",
         in_stock: str = "",
         sort: str = "newest",
         page: int = 1,
@@ -539,6 +610,11 @@ def create_workbench_app(
         norm_auto = automation.strip().lower()
         if norm_auto not in AUTOMATION_FILTER_LABELS:
             norm_auto = ""
+        norm_g1 = group_l1.strip()
+        norm_g2 = group_l2.strip()
+        norm_cc = canon_category.strip().lower()
+        if norm_cc not in CANON_CATEGORY_LABELS:
+            norm_cc = ""
         error_msg = ""
         res = {"items": [], "total": 0, "page": 1, "page_size": 30, "total_pages": 1}
         source_options: list[str] = list(ctx["cfg"]["enabled_sources"])
@@ -555,6 +631,9 @@ def create_workbench_app(
                 sort=sort.strip() or "newest",
                 page=page,
                 page_size=30,
+                group_l1=norm_g1,
+                group_l2=norm_g2,
+                canon_category=norm_cc,
             )
             statuses = active_supply.list_source_statuses()
             for rec in statuses:
@@ -590,6 +669,9 @@ def create_workbench_app(
             "origin_platform_labels": ORIGIN_PLATFORM_LABELS,
             "automation": norm_auto,
             "automation_labels": AUTOMATION_FILTER_LABELS,
+            "group_l1": norm_g1,
+            "group_l2": norm_g2,
+            "canon_category": norm_cc,
             "in_stock_only": only_stock,
             "sort": sort.strip() or "newest",
             "rows": rows,
@@ -598,6 +680,113 @@ def create_workbench_app(
             "error_msg": error_msg,
         })
         return templates.TemplateResponse(request=request, name="offers.html", context=ctx)
+
+    @app.get("/groups", response_class=HTMLResponse)
+    async def groups_page(
+        request: Request,
+        q: str = "",
+        category: str = "",
+        delivery_form: str = "",
+        level: str = "l2",
+        in_stock: str = "",
+        sort: str = "count_desc",
+        page: int = 1,
+    ) -> HTMLResponse:
+        ctx = _ctx_base("groups")
+        norm_cat = category.strip().lower()
+        if norm_cat not in CANON_CATEGORY_LABELS:
+            norm_cat = ""
+        norm_form = delivery_form.strip().lower()
+        if norm_form not in CANON_DELIVERY_LABELS:
+            norm_form = ""
+        norm_level = "l1" if level.strip().lower() == "l1" else "l2"
+        only_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
+        norm_sort = sort.strip().lower()
+        if norm_sort not in ("count_desc", "sources_desc", "min_cny_asc", "min_usd_asc"):
+            norm_sort = "count_desc"
+
+        error_msg = ""
+        canon_stats: dict[str, Any] = {
+            "total_active": 0,
+            "active_tagged": 0,
+            "pending_count": 0,
+            "coverage_pct": 0.0,
+            "groups_l1_count": 0,
+            "groups_l2_count": 0,
+            "by_category": [],
+        }
+        res: dict[str, Any] = {"items": [], "total": 0, "page": 1, "page_size": 24, "total_pages": 1, "level": norm_level}
+        try:
+            if hasattr(active_supply, "get_canonical_stats"):
+                canon_stats = active_supply.get_canonical_stats()
+            if hasattr(active_supply, "query_offer_groups"):
+                res = active_supply.query_offer_groups(
+                    q=q.strip() or None,
+                    category=norm_cat or None,
+                    delivery_form=norm_form or None,
+                    level=norm_level,
+                    in_stock_only=only_stock,
+                    sort=norm_sort,
+                    page=page,
+                    page_size=24,
+                )
+        except Exception as exc:
+            error_msg = str(exc)
+
+        groups = []
+        for g in res.get("items") or []:
+            top_enriched = []
+            for raw_o in g.get("top_offers") or []:
+                prefill_obj = SupplyOffer.model_validate({
+                    "source_id": raw_o.get("source_id") or "unknown",
+                    "external_id": raw_o.get("external_id") or "unknown",
+                    "title": raw_o.get("title") or g.get("group_label") or "商品",
+                    "fetched_at": "2026-12-04T00:00:00+00:00",
+                    "price": raw_o.get("price"),
+                    "currency": raw_o.get("currency") or "CNY",
+                    "summary": raw_o.get("summary") or "",
+                    "cover": raw_o.get("cover") or "",
+                    "url": raw_o.get("url") or "",
+                    "delivery_mode": raw_o.get("delivery_mode") or "",
+                    "category": raw_o.get("category") or "digital_goods",
+                    "detail_markdown": raw_o.get("detail_markdown") or "",
+                    "origin_platform": raw_o.get("origin_platform") or "",
+                    "origin_domain": raw_o.get("origin_domain") or "",
+                })
+                top_enriched.append({
+                    **raw_o,
+                    "origin_label": ORIGIN_PLATFORM_LABELS.get(raw_o.get("origin_platform") or "", raw_o.get("origin_platform") or "-"),
+                    "restriction_label": CANON_RESTRICTION_LABELS.get(raw_o.get("canon_restriction") or "", ""),
+                    "prefill": _build_offer_prefill(prefill_obj),
+                })
+            dur_lbl = CANON_DURATION_LABELS.get(g.get("duration") or "", "")
+            filter_param = "group_l1" if norm_level == "l1" else "group_l2"
+            groups.append({
+                **g,
+                "cat_label": CANON_CATEGORY_LABELS.get(g.get("category") or "", g.get("category") or ""),
+                "delivery_label": CANON_DELIVERY_LABELS.get(g.get("delivery_form") or "", g.get("delivery_form") or ""),
+                "duration_label": dur_lbl,
+                "top_offers": top_enriched,
+                "offers_url": f"/?{filter_param}={g['group_key']}",
+            })
+
+        ctx.update({
+            "page_title": "同品分组比价",
+            "q": q.strip(),
+            "category": norm_cat,
+            "delivery_form": norm_form,
+            "level": norm_level,
+            "in_stock_only": only_stock,
+            "sort": norm_sort,
+            "canon_category_labels": CANON_CATEGORY_LABELS,
+            "canon_delivery_labels": CANON_DELIVERY_LABELS,
+            "canon_stats": canon_stats,
+            "groups": groups,
+            "result": res,
+            "classify_enabled": classify_fn is not None,
+            "error_msg": error_msg,
+        })
+        return templates.TemplateResponse(request=request, name="groups.html", context=ctx)
 
     @app.get("/storefront", response_class=HTMLResponse)
     async def storefront_page(request: Request, show: str = "managed") -> HTMLResponse:
@@ -701,6 +890,8 @@ def create_workbench_app(
         enabled_set = set(ctx["cfg"]["enabled_sources"])
         all_source_statuses = []
         recent_runs = []
+        recent_classify_runs = []
+        canon_stats: dict[str, Any] = {}
         supply_stats: dict[str, Any] = {}
         error_msg = ""
         try:
@@ -713,6 +904,10 @@ def create_workbench_app(
             supply_stats = active_supply.get_offer_stats()
             if hasattr(active_supply, "list_recent_runs"):
                 recent_runs = active_supply.list_recent_runs(limit=12)
+            if hasattr(active_supply, "get_canonical_stats"):
+                canon_stats = active_supply.get_canonical_stats()
+            if hasattr(active_supply, "list_recent_classify_runs"):
+                recent_classify_runs = active_supply.list_recent_classify_runs(limit=10)
         except Exception as exc:
             error_msg = str(exc)
 
@@ -757,6 +952,8 @@ def create_workbench_app(
             "ok_count": ok_count,
             "source_statuses": source_statuses,
             "recent_runs": recent_runs,
+            "recent_classify_runs": recent_classify_runs,
+            "canon_stats": canon_stats,
             "supply_stats": supply_stats,
             "telemetry": telemetry_summary,
             "error_msg": error_msg,
@@ -1147,35 +1344,36 @@ def create_workbench_app(
 
     @app.post("/api/refresh")
     async def trigger_refresh() -> JSONResponse:
-        if refresh_fn is None:
-            return JSONResponse({"started": False, "status": "unavailable", "message": "未绑定刷新执行器"}, status_code=501)
-
-        with refresh_lock:
-            if refresh_state["running"]:
-                return JSONResponse({"started": False, "status": "running", "message": "后台正在刷新中，请稍候查看结果"})
-            refresh_state["running"] = True
-            refresh_state["started_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-            refresh_state["last_error"] = ""
-
-        def _bg() -> None:
-            try:
-                res = refresh_fn()
-                with refresh_lock:
-                    refresh_state["last_result"] = res
-            except Exception as exc:
-                with refresh_lock:
-                    refresh_state["last_error"] = str(exc)
-            finally:
-                with refresh_lock:
-                    refresh_state["running"] = False
-                    refresh_state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-        threading.Thread(target=_bg, name="workbench-manual-refresh", daemon=True).start()
-        return JSONResponse({"started": True, "status": "running", "message": "已启动后台拉取与同步"})
+        return _start_bg_job(
+            refresh_fn,
+            refresh_lock,
+            refresh_state,
+            thread_name="workbench-manual-refresh",
+            unavailable_msg="未绑定刷新执行器",
+            busy_msg="后台正在刷新中，请稍候查看结果",
+            started_msg="已启动后台拉取与同步",
+        )
 
     @app.get("/api/refresh-status")
     async def get_refresh_status() -> JSONResponse:
         with refresh_lock:
             return JSONResponse(dict(refresh_state))
+
+    @app.post("/api/classify")
+    async def trigger_classify() -> JSONResponse:
+        return _start_bg_job(
+            classify_fn,
+            classify_lock,
+            classify_state,
+            thread_name="workbench-manual-classify",
+            unavailable_msg="未绑定清洗打标执行器",
+            busy_msg="后台正在清洗打标中，请稍候查看结果",
+            started_msg="已启动存量商品清洗打标与分组",
+        )
+
+    @app.get("/api/classify-status")
+    async def get_classify_status() -> JSONResponse:
+        with classify_lock:
+            return JSONResponse(dict(classify_state))
 
     return app
