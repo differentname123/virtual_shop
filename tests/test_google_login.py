@@ -1230,6 +1230,13 @@ class TestKeyStore(unittest.TestCase):
             logs = store.list_recent_logs(limit=10)
             self.assertEqual(len(logs), 3)
 
+            self.assertEqual(_key_store_mod.DEFAULT_MAX_ATTEMPTS, 5)
+            default_keys = store.create_keys(count=1)
+            self.assertEqual(len(default_keys), 1)
+            default_info = store.inspect_key(default_keys[0])
+            self.assertIsNotNone(default_info)
+            self.assertEqual(default_info["max_attempts"], 5)
+
     def test_disabled_account_exhausts_immediately_and_crash_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = KeyStore(Path(tmp) / "audit.db")

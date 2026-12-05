@@ -29,6 +29,7 @@ audit_logger = setup_logger(app_name="google_login_audit")
 
 TZ_CN = timezone(timedelta(hours=8))
 DEFAULT_KEY_DB_PATH = DEFAULT_LOG_DIR / "google_verify_audit.db"
+DEFAULT_MAX_ATTEMPTS = 5
 _KEY_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 
 
@@ -75,11 +76,11 @@ class KeyStore:
         with self._lock:
             with self._connect() as conn:
                 conn.execute(
-                    """
+                    f"""
                     CREATE TABLE IF NOT EXISTS access_keys (
                         access_key TEXT PRIMARY KEY,
                         bound_email TEXT NOT NULL DEFAULT '',
-                        max_attempts INTEGER NOT NULL DEFAULT 3,
+                        max_attempts INTEGER NOT NULL DEFAULT {DEFAULT_MAX_ATTEMPTS},
                         used_attempts INTEGER NOT NULL DEFAULT 0,
                         status TEXT NOT NULL DEFAULT 'unused',
                         active_task_id TEXT NOT NULL DEFAULT '',
@@ -203,12 +204,12 @@ class KeyStore:
         self,
         count: int = 10,
         *,
-        max_attempts: int = 3,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         note: str = "",
         prefix: str = "GV",
         custom_keys: Optional[Sequence[str]] = None,
     ) -> List[str]:
-        """批量生成或录入密钥（默认每个密钥最多尝试 3 次、仅可成功 1 次、仅绑 1 个账号）。"""
+        """批量生成或录入密钥（默认每个密钥最多尝试 5 次、仅可成功 1 次、仅绑 1 个账号）。"""
         now = _now_iso()
         limit_attempts = max(1, int(max_attempts))
         created: List[str] = []
@@ -691,7 +692,6 @@ if __name__ == "__main__":
     # ==========================================================================
     ACTION = "status"
     GENERATE_COUNT = 10
-    DEFAULT_MAX_ATTEMPTS = 3
     KEY_NOTE = "常规卡密"
     TARGET_KEY = ""
     TARGET_EMAIL = ""
