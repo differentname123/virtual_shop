@@ -85,8 +85,14 @@ _SMS_SELECTION_INCLUDE_RE = re.compile(
 )
 _SMS_SELECTION_EXCLUDE_RE = re.compile(
     r"(?:接听来电|来电|致电|接聽來電|來電|二维码|二維碼|身份验证器|身份驗證器|安全码|安全碼"
+    r"|备用验证码|備用驗證碼|backup code|一次性安全码|一次性安全碼|one-time"
     r"|确认您的辅助电话号码|確認您的備援電話號碼|confirm your recovery phone"
     r"|authenticator|security code|\bcall\b|\bvoice\b|\bqr\b|tap yes)",
+    re.IGNORECASE,
+)
+_TOTP_SELECTION_RE = re.compile(r"(?:身份验证器|身份驗證器|authenticator)", re.IGNORECASE)
+_DISABLED_OPTION_RE = re.compile(
+    r"(?:暂时无法访问|暫時無法存取|找不到符合要求|不可用|暂不可用|unavailable|can't be reached|cannot be reached|not available|no eligible)",
     re.IGNORECASE,
 )
 _SMS_SUBMIT_RE = re.compile(
@@ -180,14 +186,22 @@ _CODE_RETRYABLE_HINTS = (
 _KNOWN_ERROR_HINTS = (
     *_PHONE_RETRYABLE_HINTS,
     *_CODE_RETRYABLE_HINTS,
+    *_WRONG_PASSWORD_HINTS,
+    "找不到",
+    "couldn't find",
     "暂不可用",
+    "暂时无法",
     "无法完成",
+    "无法",
     "出错",
     "失败",
+    "问题",
     "unavailable",
     "something went wrong",
     "error",
     "couldn't",
+    "problem",
+    "blocked",
 )
 _GENERIC_NOTICE_PREFIXES = (
     "验证身份",
@@ -943,28 +957,31 @@ def _snapshot_alert_texts(page: Any) -> Set[str]:
 
 
 def _extract_google_error_text(page: Any, *, ignore_texts: Optional[Set[str]] = None) -> str:
-    """读取页面字段级内联错误提示（过滤左侧静态标题及提交前已存在的说明文案）。"""
+    """读取页面字段级内联错误提示（strict 错误容器优先；通用 ARIA 播报区仅采信含明确错误信号的内容，杜绝把 SPA 新页标题误判为报错）。"""
     ignored = ignore_texts or set()
     strict_selectors = (".Ekjuhf", '[jsname="B34EJ"]', '[id$="-error"]', ".o6cuMc")
     fallback_selectors = ('[role="alert"]', '[aria-live="assertive"]')
-    for sel in (*strict_selectors, *fallback_selectors):
-        try:
-            nodes = page.locator(sel)
-            for idx in range(min(nodes.count(), 4)):
-                item = nodes.nth(idx)
-                if item.is_visible(timeout=150):
-                    txt = re.sub(r"\s+", " ", str(item.inner_text(timeout=500) or "")).strip()
-                    if not txt:
-                        continue
-                    low_txt = _normalize_text(txt)
-                    has_known_err = any(h in low_txt for h in _KNOWN_ERROR_HINTS)
-                    if low_txt.startswith(_GENERIC_NOTICE_PREFIXES) and not has_known_err:
-                        continue
-                    if low_txt in ignored and not has_known_err:
-                        continue
-                    return txt[:150]
-        except Exception:
-            continue
+    for selectors, require_error_hint in ((strict_selectors, False), (fallback_selectors, True)):
+        for sel in selectors:
+            try:
+                nodes = page.locator(sel)
+                for idx in range(min(nodes.count(), 4)):
+                    item = nodes.nth(idx)
+                    if item.is_visible(timeout=150):
+                        txt = re.sub(r"\s+", " ", str(item.inner_text(timeout=500) or "")).strip()
+                        if not txt:
+                            continue
+                        low_txt = _normalize_text(txt)
+                        has_known_err = any(h in low_txt for h in _KNOWN_ERROR_HINTS)
+                        if require_error_hint and not has_known_err:
+                            continue
+                        if low_txt.startswith(_GENERIC_NOTICE_PREFIXES) and not has_known_err:
+                            continue
+                        if low_txt in ignored and not has_known_err:
+                            continue
+                        return txt[:150]
+            except Exception:
+                continue
 
     low_body = _normalize_text(_body_text(page))
     for phrase in (
@@ -1065,23 +1082,31 @@ def _is_selection_menu_page(low_url: str, low_body: str) -> bool:
     )
 
 
-def _find_sms_selection_choice(page: Any) -> Optional[Any]:
-    """在登录方式选择页中优先匹配“通过 ••• 接收验证码”等短信验证码入口（排除来电/扫码/安全码/手输号码）。"""
+def _is_choice_disabled(cand: Any, txt: str = "") -> bool:
     try:
-        sms_attrs = page.locator('[data-sendmethod="SMS"]')
-        for idx in range(min(sms_attrs.count(), 6)):
-            cand = sms_attrs.nth(idx)
-            if not cand.is_visible(timeout=150):
-                continue
-            txt = re.sub(r"\s+", " ", str(cand.inner_text(timeout=200) or "")).strip()
-            if not _SMS_SELECTION_EXCLUDE_RE.search(txt):
-                return cand
+        if str(cand.get_attribute("aria-disabled") or "").lower() == "true":
+            return True
+        if cand.get_attribute("disabled") is not None:
+            return True
+        # 若外层容器（如 <li>）包着 aria-disabled="true" 的子按钮，也视为不可用项
+        sub_loc = getattr(cand, "locator", None)
+        if callable(sub_loc) and sub_loc('[aria-disabled="true"], [disabled]').count() > 0:
+            return True
     except Exception:
         pass
+    return bool(txt and _DISABLED_OPTION_RE.search(txt))
 
+
+def _find_selection_choice(
+    page: Any,
+    include_re: re.Pattern,
+    *,
+    exclude_re: Optional[re.Pattern] = None,
+) -> Optional[Any]:
+    """在登录方式选择页中按交互优先级匹配首个启用且符合规则的选项行。"""
     for maker, allow_empty_text in (
-        (lambda: page.get_by_role("link", name=_SMS_SELECTION_INCLUDE_RE), True),
-        (lambda: page.get_by_role("button", name=_SMS_SELECTION_INCLUDE_RE), True),
+        (lambda: page.get_by_role("link", name=include_re), True),
+        (lambda: page.get_by_role("button", name=include_re), True),
         (lambda: page.locator('[data-challengetype], [role="link"], [role="button"], button, li'), False),
     ):
         try:
@@ -1094,16 +1119,59 @@ def _find_sms_selection_choice(page: Any) -> Optional[Any]:
                 if txt:
                     if len(txt) > 180:
                         continue
-                    if not _SMS_SELECTION_INCLUDE_RE.search(txt):
+                    if _is_choice_disabled(cand, txt):
                         continue
-                    if _SMS_SELECTION_EXCLUDE_RE.search(txt):
+                    if not include_re.search(txt):
+                        continue
+                    if exclude_re is not None and exclude_re.search(txt):
                         continue
                     return cand
-                if allow_empty_text:
+                if allow_empty_text and not _is_choice_disabled(cand, ""):
                     return cand
         except Exception:
             continue
     return None
+
+
+def _find_totp_selection_choice(page: Any, *, selection_mode: bool = False) -> Optional[Any]:
+    """优先匹配可用的 Google 身份验证器 (2FA) 入口；在选择页兼容无固定 data-challengetype 的文案兜底。"""
+    try:
+        tiles = page.locator('[data-challengetype="6"]')
+        for idx in range(min(tiles.count(), 4)):
+            cand = tiles.nth(idx)
+            if not cand.is_visible(timeout=150):
+                continue
+            txt = re.sub(r"\s+", " ", str(cand.inner_text(timeout=200) or "")).strip()
+            if not _is_choice_disabled(cand, txt):
+                return cand
+    except Exception:
+        pass
+
+    if not selection_mode:
+        return None
+    return _find_selection_choice(page, _TOTP_SELECTION_RE)
+
+
+def _find_sms_selection_choice(page: Any) -> Optional[Any]:
+    """在登录方式选择页中优先匹配“通过 ••• 接收验证码”等短信验证码入口（排除来电/扫码/安全码/备用码/不可用项）。"""
+    try:
+        sms_attrs = page.locator('[data-sendmethod="SMS"]')
+        for idx in range(min(sms_attrs.count(), 6)):
+            cand = sms_attrs.nth(idx)
+            if not cand.is_visible(timeout=150):
+                continue
+            txt = re.sub(r"\s+", " ", str(cand.inner_text(timeout=200) or "")).strip()
+            if not _is_choice_disabled(cand, txt) and not _SMS_SELECTION_EXCLUDE_RE.search(txt):
+                return cand
+    except Exception:
+        pass
+
+    return _find_selection_choice(page, _SMS_SELECTION_INCLUDE_RE, exclude_re=_SMS_SELECTION_EXCLUDE_RE)
+
+
+def _is_web_security_code_page(low_body: str) -> bool:
+    """识别 Google 跨设备网页安全码挑战（前往 g.co/sc 获取验证码）。"""
+    return "g.co/sc" in low_body
 
 
 def _is_qr_verify_page(low_url: str, low_body: str) -> bool:
@@ -1313,7 +1381,7 @@ def _classify_page(
 
     # 先探测登录方式选择页的 TOTP/接收验证码入口，防止列表里带有一条“扫描二维码”选项就被提前误杀为 qr_verify
     selection_mode = _is_selection_menu_page(low_url, low_body)
-    auth_tile = _first_visible(page, ('[data-challengetype="6"]',))
+    auth_tile = _find_totp_selection_choice(page, selection_mode=selection_mode)
     sms_selection_el = (
         _find_sms_selection_choice(page)
         if (selection_mode and auth_tile is None)
@@ -1391,9 +1459,14 @@ def _classify_page(
 
     sms_loc = _detect_sms_code_input(page, low_body=low_body, low_url=low_url)
     if sms_loc is not None:
+        if _is_web_security_code_page(low_body):
+            return "web_security_code", sms_loc
         if _is_device_security_code_page(low_url, low_body):
             return "device_security_code", sms_loc
         return "sms_code_input", sms_loc
+
+    if _is_web_security_code_page(low_body):
+        return "web_security_code", None
 
     if sms_selection_el is not None:
         return "phone_send_choice", sms_selection_el
@@ -1424,7 +1497,7 @@ def _detect_blocker(page: Any) -> Optional[Tuple[str, str]]:
     kind, payload = _classify_page(page)
     if kind in ("account_disabled", "browser_rejected", "account_not_found", "wrong_password", "invalid_totp", "captcha", "qr_verify"):
         return kind, str(payload)
-    if kind in ("phone_input", "phone_send_choice", "sms_code_input", "device_security_code", "phone_unknown"):
+    if kind in ("phone_input", "phone_send_choice", "sms_code_input", "device_security_code", "web_security_code", "phone_unknown"):
         return "phone_verify", "需要完成手机验证"
     return None
 
@@ -1879,9 +1952,16 @@ def _mask_phone_tail(phone: str) -> str:
     return f"尾号{digits[-4:]}" if len(digits) >= 4 else "未知号码"
 
 
-def _format_code_retry_prompt(err_txt: str, *, is_device_security_code: bool) -> str:
+def _format_code_retry_prompt(
+    err_txt: str,
+    *,
+    is_device_security_code: bool,
+    is_web_security_code: bool = False,
+) -> str:
+    prefix = f"{err_txt} — " if err_txt else ""
+    if is_web_security_code:
+        return f"{prefix}请核对 g.co/sc 页面显示的验证码后重新输入"
     if is_device_security_code:
-        prefix = f"{err_txt} — " if err_txt else ""
         return f"{prefix}请核对手机上的 10 位安全码后重新输入（注意区分数字 0 与字母 O）"
     if err_txt:
         return f"{err_txt} — 请核对短信验证码后重新输入"
@@ -2013,17 +2093,24 @@ def _interact_code_input(
     controller: LoginInteractionController,
     *,
     is_device_security_code: bool = False,
+    is_web_security_code: bool = False,
     context_screenshot_bytes: bytes = b"",
     fallback_phone_tail: str = "",
     timeout_sec: float = 300.0,
     task_deadline: Optional[float] = None,
     timeout_msg: str = "本次验证已超过 5 分钟总时限，已自动停止",
 ) -> Optional[Tuple[str, str]]:
-    """白名单 3：输入短信验证码或设备 10 位安全码（支持尾号与参考截图展示、去空格清理及有限次原地重输）。"""
+    """白名单 3：输入短信验证码、设备 10 位安全码或 g.co/sc 一次性验证码（支持尾号与参考截图展示、去空格清理及有限次原地重输）。"""
     body_text = _body_text(page)
     page_tail = ""
     shot_bytes = b""
-    if is_device_security_code:
+    if is_web_security_code:
+        prompt_msg = "当前需要一次性验证码：请按下方截图提示，在另一台已登录设备或新窗口打开 g.co/sc 获取验证码后输入"
+        running_msg = "正在校验一次性验证码，请稍候..."
+        fail_prefix = "验证码校验失败"
+        expected_kind = "web_security_code"
+        shot_bytes = _capture_screenshot_bytes(page)
+    elif is_device_security_code:
         dev = _extract_device_name(body_text)
         dev_hint = f"「{dev}」" if dev else "已绑定手机"
         prompt_msg = (
@@ -2067,14 +2154,14 @@ def _interact_code_input(
         sms_loc = _detect_sms_code_input(page)
         if sms_loc is None:
             cur_kind, _ = _classify_page(page, context, email)
-            if cur_kind not in ("sms_code_input", "device_security_code", "loading"):
+            if cur_kind not in ("sms_code_input", "device_security_code", "web_security_code", "loading"):
                 return None
             return "sms_input_missing", "未能识别验证码输入框，请查看下方截图"
 
         if attempt > 1:
             refreshed_body = _body_text(page)
             refreshed_tail = _extract_masked_phone_tail(refreshed_body)
-            if is_device_security_code or refreshed_tail or not context_screenshot_bytes:
+            if is_device_security_code or is_web_security_code or refreshed_tail or not context_screenshot_bytes:
                 shot_bytes = _capture_screenshot_bytes(page) or shot_bytes
             else:
                 shot_bytes = context_screenshot_bytes
@@ -2124,7 +2211,7 @@ def _interact_code_input(
             return "task_timeout", timeout_msg
         if new_kind == "cancelled":
             return "cancelled", "验证已取消"
-        if new_kind not in ("sms_code_input", "device_security_code", "loading", "phone_unknown") and not err_txt:
+        if new_kind not in ("sms_code_input", "device_security_code", "web_security_code", "loading", "phone_unknown") and not err_txt:
             return None
 
         if controller.is_timed_out() or _is_deadline_exceeded(task_deadline):
@@ -2138,7 +2225,11 @@ def _interact_code_input(
             and _detect_sms_code_input(page) is not None
         )
         if can_retry_code:
-            prompt_msg = _format_code_retry_prompt(err_txt, is_device_security_code=is_device_security_code)
+            prompt_msg = _format_code_retry_prompt(
+                err_txt,
+                is_device_security_code=is_device_security_code,
+                is_web_security_code=is_web_security_code,
+            )
             controller.record_audit("code_rejected", f"第{attempt}次验证码被拒: {err_txt}")
             continue
 
@@ -2537,6 +2628,28 @@ def login_google_account(
             intro_clicks = 0
             pending_since: Optional[float] = None
             pending_kind = ""
+
+            def _try_switch_challenge(from_kind: str, running_tip: str = "") -> Tuple[str, Optional[GoogleLoginResult]]:
+                """统一封装“试试其他方式”切换，避免在多个挑战分支里重复抄写超时/取消与状态判断。"""
+                nonlocal try_another_way_clicks
+                try_another_way_clicks += 1
+                if running_tip:
+                    _notify_controller(controller, "running", running_tip)
+                switched_kind, _np, _err = _click_try_another_way(
+                    page,
+                    context,
+                    clean_email,
+                    from_kind,
+                    controller=controller,
+                    task_deadline=task_deadline,
+                )
+                if switched_kind == "task_timeout":
+                    return "abort", _finish_timeout()
+                if switched_kind == "cancelled":
+                    return "abort", _fail_with_shot("cancelled", "页面已关闭或已取消验证")
+                if switched_kind not in (from_kind, "not_found", "click_failed", "loading", "phone_unknown"):
+                    return "switched", None
+                return "stayed", None
 
             for _step in range(50):
                 if timeout_triggered.is_set() or _is_deadline_exceeded(task_deadline):
@@ -3034,7 +3147,23 @@ def login_google_account(
                         return _finish_timeout()
                     return _fail_with_shot(r_tag, r_msg)
 
-                if kind in ("sms_code_input", "device_security_code"):
+                if kind in ("sms_code_input", "device_security_code", "web_security_code"):
+                    should_auto_switch = try_another_way_clicks < 1 and (
+                        kind == "web_security_code"
+                        or (kind == "device_security_code" and bool(str(totp_secret or "").strip()))
+                    )
+                    if should_auto_switch:
+                        sw_status, sw_res = _try_switch_challenge(
+                            kind,
+                            "正在切换至两步验证或其他验证方式...",
+                        )
+                        if sw_res is not None:
+                            return sw_res
+                        if sw_status == "switched":
+                            pending_kind = ""
+                            continue
+                    if payload is None:
+                        return _fail_with_shot("unsupported_challenge", "当前账号触发暂不支持的验证方式，请查看下方截图或联系售后协助")
                     if controller is None:
                         if keep_open_on_captcha:
                             shot = _save_screenshot(page, clean_email, "phone_verify")
@@ -3052,6 +3181,7 @@ def login_google_account(
                         clean_email,
                         controller,
                         is_device_security_code=(kind == "device_security_code"),
+                        is_web_security_code=(kind == "web_security_code"),
                         context_screenshot_bytes=pending_sms_context_shot,
                         fallback_phone_tail=pending_sms_context_tail,
                         timeout_sec=interaction_timeout_sec,
@@ -3070,20 +3200,10 @@ def login_google_account(
 
                 if kind == "device_prompt":
                     if str(totp_secret or "").strip() and try_another_way_clicks < 1:
-                        try_another_way_clicks += 1
-                        new_kind, _np, _err = _click_try_another_way(
-                            page,
-                            context,
-                            clean_email,
-                            "device_prompt",
-                            controller=controller,
-                            task_deadline=task_deadline,
-                        )
-                        if new_kind == "task_timeout":
-                            return _finish_timeout()
-                        if new_kind == "cancelled":
-                            return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
-                        if new_kind not in ("device_prompt", "not_found", "click_failed", "loading", "phone_unknown"):
+                        sw_status, sw_res = _try_switch_challenge("device_prompt", "正在切换至两步验证...")
+                        if sw_res is not None:
+                            return sw_res
+                        if sw_status == "switched":
                             pending_kind = ""
                             continue
                     if controller is None:
@@ -3116,19 +3236,10 @@ def login_google_account(
                     if r_tag == "task_timeout":
                         return _finish_timeout()
                     if r_tag == "switch_method":
-                        new_kind, _np, _err = _click_try_another_way(
-                            page,
-                            context,
-                            clean_email,
-                            "device_prompt",
-                            controller=controller,
-                            task_deadline=task_deadline,
-                        )
-                        if new_kind == "task_timeout":
-                            return _finish_timeout()
-                        if new_kind == "cancelled":
-                            return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
-                        if new_kind not in ("device_prompt", "not_found", "click_failed", "loading", "phone_unknown"):
+                        sw_status, sw_res = _try_switch_challenge("device_prompt")
+                        if sw_res is not None:
+                            return sw_res
+                        if sw_status == "switched":
                             pending_kind = ""
                             continue
                         return _fail_with_shot("unsupported_challenge", "当前账号未提供可用的其他验证方式，请查看下方截图或联系售后协助")
@@ -3136,20 +3247,10 @@ def login_google_account(
 
                 if kind == "other_challenge":
                     if str(totp_secret or "").strip() and try_another_way_clicks < 1:
-                        try_another_way_clicks += 1
-                        new_kind, _np, _err = _click_try_another_way(
-                            page,
-                            context,
-                            clean_email,
-                            "other_challenge",
-                            controller=controller,
-                            task_deadline=task_deadline,
-                        )
-                        if new_kind == "task_timeout":
-                            return _finish_timeout()
-                        if new_kind == "cancelled":
-                            return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
-                        if new_kind not in ("other_challenge", "not_found", "click_failed", "loading", "phone_unknown"):
+                        sw_status, sw_res = _try_switch_challenge("other_challenge", "正在切换其他验证方式...")
+                        if sw_res is not None:
+                            return sw_res
+                        if sw_status == "switched":
                             pending_kind = ""
                             continue
                     if pending_since is not None and (time.monotonic() - pending_since) >= 4.0:

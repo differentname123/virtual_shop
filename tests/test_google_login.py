@@ -3678,6 +3678,157 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
         page_qr.visible_buttons = {"试试其他方式": True}
         self.assertEqual(_classify_page(page_qr)[0], "qr_verify")
 
+    def test_web_security_code_gcosc_ignores_spa_heading_alerts_and_auto_switches_to_totp(self):
+        secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+
+        # 1. 带 2FA 密钥（含真实线上遇到的 [aria-live="assertive"] 误报标题“欢迎”及“获取验证码以进行登录...”）：
+        #    邮箱 -> 密码 -> g.co/sc -> 自动点击“试试其他方式” -> 选择页“从 Google 身份验证器应用获取验证码” -> 自动填 TOTP -> 成功
+        ctx1 = _FakeContext()
+
+        def h1(p: _FakePage, event: str, target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/identifier"
+                p.visible_selectors = {"input#identifierId", "#identifierNext button"}
+                p.body_text = "登录 Google 账号"
+            elif event == "click" and "#identifierNext" in target:
+                p.url = "https://accounts.google.com/v3/signin/challenge/pwd"
+                p.visible_selectors = {'input[name="Passwd"]', "#passwordNext button", '[aria-live="assertive"]'}
+                p._texts['[aria-live="assertive"]'] = "欢迎"
+                p.body_text = "欢迎 输入您的密码"
+            elif event == "click" and "#passwordNext" in target:
+                p.url = "https://accounts.google.com/v3/signin/challenge/ootp"
+                p.visible_selectors = {'input[type="text"]', '[aria-live="assertive"]'}
+                p.visible_buttons = {"试试其他方式": True, "下一步": True}
+                p._texts['[aria-live="assertive"]'] = "获取验证码以进行登录 这一额外步骤可帮助 Google 确定是您本人在登录"
+                p.body_text = "获取验证码以进行登录 要获取您的验证码，请在新的浏览器窗口中前往 g.co/sc 输入验证码"
+            elif event == "click" and "试试其他方式" in target:
+                p.url = "https://accounts.google.com/v3/signin/challenge/selection"
+                p.visible_selectors = {'[data-challengetype="6"]'}
+                p.visible_buttons = {"试试其他方式": True}
+                p._texts.clear()
+                p.body_text = (
+                    "两步验证 选择您想要使用的登录方式：\n"
+                    "获取一次性安全码\n"
+                    "点按手机或平板电脑上的是 暂时无法访问设备\n"
+                    "从 Google 身份验证器应用获取验证码\n"
+                    "请输入您的其中一个 8 位数备用验证码"
+                )
+            elif event == "click" and "challengetype" in target:
+                p.url = "https://accounts.google.com/v3/signin/challenge/totp"
+                p.visible_selectors = {"input#totpPin", "#totpNext button"}
+                p.visible_buttons = {}
+                p.body_text = "从 Google 身份验证器应用获取验证码 输入验证码"
+            elif event == "click" and "#totpNext" in target:
+                ctx1.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "gorsuchastrologo@gmail.com"
+
+        p1 = _FakePage(ctx1, step_handler=h1)
+        ctrl1 = LoginInteractionController("gorsuchastrologo@gmail.com")
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx1, p1)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            res1 = login_google_account("gorsuchastrologo@gmail.com", "pw", secret, profile_base_dir=tmp, controller=ctrl1)
+        self.assertTrue(res1.success)
+        self.assertEqual(p1._input_values.get("input#totpPin"), get_totp_code(secret))
+
+        # 2. 未填 2FA 密钥（artonoederataartell 场景）：g.co/sc -> 自动点“试试其他方式” -> 选择 2FA -> 弹出 need_totp 让用户输入 -> 成功
+        ctx2 = _FakeContext()
+
+        def h2(p: _FakePage, event: str, target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/ootp"
+                p.visible_selectors = {'input[type="text"]'}
+                p.visible_buttons = {"试试其他方式": True}
+                p.body_text = "获取验证码以进行登录 要获取您的验证码，请在新的浏览器窗口中前往 g.co/sc"
+            elif event == "click" and "试试其他方式" in target:
+                p.url = "https://accounts.google.com/v3/signin/challenge/selection"
+                p.visible_selectors = set()
+                p.visible_buttons = {"身份验证器": True}
+                p.body_text = "两步验证 选择您想要使用的登录方式： 从 Google 身份验证器应用获取验证码"
+            elif event == "click" and "身份验证器" in target:
+                p.url = "https://accounts.google.com/v3/signin/challenge/totp"
+                p.visible_selectors = {"input#totpPin", "#totpNext button"}
+                p.visible_buttons = {}
+                p.body_text = "输入验证码"
+            elif event == "click" and "#totpNext" in target:
+                ctx2.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "artonoederataartell@gmail.com"
+
+        p2 = _FakePage(ctx2, step_handler=h2)
+        ctrl2 = LoginInteractionController("artonoederataartell@gmail.com")
+
+        def sim2():
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if ctrl2.snapshot()["state"] == "need_totp":
+                    ctrl2.push_input("need_totp", "totp_code", "654321")
+                    return
+                time.sleep(0.01)
+
+        t2 = threading.Thread(target=sim2, daemon=True)
+        t2.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx2, p2)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)), patch(
+            "tools.google_login.login.SCREENSHOT_DIR", Path(tmp) / "shots"
+        ):
+            res2 = login_google_account("artonoederataartell@gmail.com", "pw", "", profile_base_dir=tmp, controller=ctrl2)
+        t2.join(timeout=2.0)
+        self.assertTrue(res2.success)
+        self.assertEqual(p2._input_values.get("input#totpPin"), "654321")
+
+        # 3. 兜底：若 g.co/sc 页面没有“试试其他方式”可切，不直接判死，展示 g.co/sc 截图并通过 need_sms_code 收集一次性验证码
+        ctx3 = _FakeContext()
+
+        def h3(p: _FakePage, event: str, target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/ootp"
+                p.visible_selectors = {'input[type="text"]', "#idvanyphoneverifyNext button"}
+                p.body_text = "获取验证码以进行登录 要获取您的验证码，请在新的浏览器窗口中前往 g.co/sc"
+            elif event == "click" and "#idvanyphoneverifyNext" in target:
+                ctx3.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "gorsuchastrologo@gmail.com"
+
+        p3 = _FakePage(ctx3, step_handler=h3)
+        ctrl3 = LoginInteractionController("gorsuchastrologo@gmail.com")
+        seen_sc_prompt = []
+
+        def sim3():
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                snap = ctrl3.snapshot()
+                if snap["state"] == "need_sms_code":
+                    seen_sc_prompt.append((snap["message"], snap["has_screenshot"]))
+                    ctrl3.push_input("need_sms_code", "sms_code", "481516")
+                    return
+                time.sleep(0.01)
+
+        t3 = threading.Thread(target=sim3, daemon=True)
+        t3.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx3, p3)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            res3 = login_google_account("gorsuchastrologo@gmail.com", "pw", "", profile_base_dir=tmp, controller=ctrl3)
+        t3.join(timeout=2.0)
+        self.assertTrue(res3.success)
+        self.assertTrue(seen_sc_prompt and "g.co/sc" in seen_sc_prompt[0][0] and seen_sc_prompt[0][1])
+        self.assertEqual(p3._input_values.get('input[type="text"]'), "481516")
+
+        # 4. 若 [data-challengetype="6"] 被标记 aria-disabled="true"，绝不能误点禁用的 TOTP 入口
+        ctx_dis = _FakeContext()
+        page_dis = _FakePage(ctx_dis)
+        page_dis.url = "https://accounts.google.com/v3/signin/challenge/selection"
+        page_dis._attributes['[data-challengetype="6"]'] = [{"aria-disabled": "true"}]
+        page_dis._texts['[data-challengetype="6"]'] = "从 Google 身份验证器应用获取验证码 不可用"
+        page_dis.body_text = "选择您想要使用的登录方式： 暂时无法访问设备 不可用"
+        self.assertEqual(_classify_page(page_dis)[0], "other_challenge")
+
 
 if __name__ == "__main__":
     unittest.main()

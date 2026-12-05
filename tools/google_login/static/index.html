@@ -1561,10 +1561,13 @@
       } else if (st === "need_sms_code") {
         stopFramePolling();
         const sMsg = data.message || "请输入收到的短信验证码";
-        const isSecCode = /安全码/.test(sMsg);
+        const isWebSecCode = /g\.co\/sc/i.test(sMsg);
+        const isSecCode = !isWebSecCode && /安全码/.test(sMsg);
         const smsTitleEl = document.getElementById("sms-title");
-        if (smsTitleEl) smsTitleEl.textContent = isSecCode ? "请输入设备安全码" : "请输入短信验证码";
-        smsInput.placeholder = isSecCode ? "请输入 10 位设备安全码" : "请输入短信验证码";
+        if (smsTitleEl) {
+          smsTitleEl.textContent = isWebSecCode ? "请输入一次性验证码" : (isSecCode ? "请输入设备安全码" : "请输入短信验证码");
+        }
+        smsInput.placeholder = isWebSecCode ? "请输入 g.co/sc 获取的验证码" : (isSecCode ? "请输入 10 位设备安全码" : "请输入短信验证码");
         const smsMsgEl = document.getElementById("sms-msg");
         smsMsgEl.textContent = sMsg;
         const isSmsWarn = /错误|有误|不正确|位数|未通过|重新输入/.test(sMsg);
