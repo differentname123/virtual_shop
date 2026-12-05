@@ -532,3 +532,71 @@ def test_workbench_automation_panel_and_endpoints(tmp_path: Any, monkeypatch: An
     assert r_dry.status_code == 200 and r_dry.json()["ok"] is True and r_dry.json()["dry_run"] is True
     assert "[DRY-RUN]" in r_dry.json()["delivered_items"][0]
 
+
+def test_workbench_storefront_links_follow_lan_request_host() -> None:
+    def _build_app(host_val: str) -> Any:
+        fake_settings = types.SimpleNamespace(
+            SITE_TITLE="LanDemo",
+            PUBLISH_MODE="preview_all",
+            HOST=host_val,
+            PORT=8888,
+            ENABLED_SOURCES=[],
+            SHOP_LISTINGS=[],
+            CPS_SOURCES={},
+            AFFILIATE_QUERY_PARAMS={},
+        )
+        return create_workbench_app(
+            supply_store=_FakeSupplyStore(offers=[], events=[], statuses=[]),
+            item_store=_FakeItemStore(initial_items=[]),
+            telemetry_store=_FakeTelemetryStore(),
+            settings_module=fake_settings,
+        )
+
+    save_payload = {
+        "slug": "lan-item",
+        "title": "局域网测试商品",
+        "sell_price": 19.9,
+        "enabled": True,
+        "url": "https://example.com/item",
+    }
+
+    # 1. HOST="0.0.0.0" + 局域网 IP 访问：页面与 API 返回均跟随 192.168.0.102
+    app_lan = _build_app("0.0.0.0")
+    lan_client = TestClient(app_lan, base_url="http://192.168.0.102:8889")
+    r_lan_home = lan_client.get("/")
+    assert r_lan_home.status_code == 200
+    assert 'href="http://192.168.0.102:8888"' in r_lan_home.text
+    r_lan_save = lan_client.post("/api/storefront/save", json=save_payload)
+    assert r_lan_save.status_code == 200
+    assert r_lan_save.json()["public_url"] == "http://192.168.0.102:8888/p/lan-item"
+
+    # 2. HOST="0.0.0.0" + 本机 127.0.0.1 访问：仍指向 127.0.0.1:8888
+    local_client = TestClient(app_lan, base_url="http://127.0.0.1:8889")
+    r_local_home = local_client.get("/")
+    assert r_local_home.status_code == 200
+    assert 'href="http://127.0.0.1:8888"' in r_local_home.text
+    r_local_save = local_client.post("/api/storefront/save", json=save_payload)
+    assert r_local_save.status_code == 200
+    assert r_local_save.json()["public_url"] == "http://127.0.0.1:8888/p/lan-item"
+
+    # 3. HOST="127.0.0.1"（未放开局域网）：即使通过 192.168.0.102 访问也不暴露局域网链接
+    app_local_only = _build_app("127.0.0.1")
+    strict_client = TestClient(app_local_only, base_url="http://192.168.0.102:8889")
+    r_strict_home = strict_client.get("/")
+    assert r_strict_home.status_code == 200
+    assert 'href="http://127.0.0.1:8888"' in r_strict_home.text
+    r_strict_save = strict_client.post("/api/storefront/save", json=save_payload)
+    assert r_strict_save.status_code == 200
+    assert r_strict_save.json()["public_url"] == "http://127.0.0.1:8888/p/lan-item"
+
+    # 4. 默认 testserver 与非法 Host 头均保守回落到 127.0.0.1
+    default_client = TestClient(app_lan)
+    r_def = default_client.get("/")
+    assert r_def.status_code == 200
+    assert 'href="http://127.0.0.1:8888"' in r_def.text
+
+    r_bad = default_client.get("/", headers={"Host": "192.168.0.102/evil"})
+    assert r_bad.status_code == 200
+    assert 'href="http://127.0.0.1:8888"' in r_bad.text
+
+

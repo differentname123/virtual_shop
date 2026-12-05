@@ -59,6 +59,8 @@ from telemetry.store import TelemetryStore, TelemetryStoreProtocol
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
 _PARAM_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+_SAFE_REQ_HOST_RE = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")
+_SAFE_HOST_HEADER_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]{1,260}$")
 _ALLOWED_ROUTE_TYPES = ("markup", "cps", "direct")
 _CPS_GUIDES_BY_ID = {g["source_id"]: g for g in CPS_CHANNEL_GUIDES}
 _API_GUIDES_BY_ID = {g["source_id"]: g for g in API_CHANNEL_GUIDES}
@@ -341,7 +343,7 @@ def _compute_faka_dock_stats(supply_store: Any) -> list[dict[str, Any]]:
     ]
 
 
-def _safe_settings_snapshot(settings_module: Any) -> dict[str, Any]:
+def _safe_settings_snapshot(settings_module: Any, request: Optional[Request] = None) -> dict[str, Any]:
     raw_listings = getattr(settings_module, "SHOP_LISTINGS", [])
     listings = [x for x in raw_listings if isinstance(x, Mapping)] if isinstance(raw_listings, (list, tuple)) else []
 
@@ -350,7 +352,20 @@ def _safe_settings_snapshot(settings_module: Any) -> dict[str, Any]:
     publish_mode = str(getattr(settings_module, "PUBLISH_MODE", "preview_all") or "preview_all").strip()
     raw_host = str(getattr(settings_module, "HOST", "127.0.0.1") or "127.0.0.1").strip()
     raw_port = int(getattr(settings_module, "PORT", 8888) or 8888)
-    public_host = "127.0.0.1" if raw_host in ("0.0.0.0", "::", "") else raw_host
+    if raw_host in ("0.0.0.0", "::", ""):
+        public_host = "127.0.0.1"
+        if request is not None:
+            raw_host_header = (request.headers.get("host") or "").strip()
+            req_host = (request.url.hostname or "").strip()
+            if (
+                (not raw_host_header or _SAFE_HOST_HEADER_RE.match(raw_host_header))
+                and req_host
+                and req_host.lower() not in ("testserver", "0.0.0.0", "::")
+                and _SAFE_REQ_HOST_RE.match(req_host)
+            ):
+                public_host = f"[{req_host}]" if ":" in req_host and not req_host.startswith("[") else req_host
+    else:
+        public_host = raw_host
     return {
         "site_title": str(getattr(settings_module, "SITE_TITLE", "Virtual Shop") or "Virtual Shop"),
         "publish_mode": publish_mode,
@@ -570,8 +585,8 @@ def create_workbench_app(
         threading.Thread(target=_bg, name=thread_name, daemon=True).start()
         return JSONResponse({"started": True, "status": "running", "message": started_msg})
 
-    def _ctx_base(active_tab: str) -> dict[str, Any]:
-        cfg = _safe_settings_snapshot(_resolve_settings_obj(settings_module))
+    def _ctx_base(active_tab: str, request: Optional[Request] = None) -> dict[str, Any]:
+        cfg = _safe_settings_snapshot(_resolve_settings_obj(settings_module), request=request)
         return {
             "active_tab": active_tab,
             "site_title": cfg["site_title"],
@@ -596,7 +611,7 @@ def create_workbench_app(
         sort: str = "newest",
         page: int = 1,
     ) -> HTMLResponse:
-        ctx = _ctx_base("offers")
+        ctx = _ctx_base("offers", request)
         only_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
         norm_origin = origin_platform.strip().lower()
         if norm_origin not in ORIGIN_PLATFORM_LABELS:
@@ -688,7 +703,7 @@ def create_workbench_app(
         sort: str = "count_desc",
         page: int = 1,
     ) -> HTMLResponse:
-        ctx = _ctx_base("groups")
+        ctx = _ctx_base("groups", request)
         norm_cat = category.strip().lower()
         norm_form = delivery_form.strip().lower()
         norm_level = "l1" if level.strip().lower() == "l1" else "l2"
@@ -783,7 +798,7 @@ def create_workbench_app(
 
     @app.get("/storefront", response_class=HTMLResponse)
     async def storefront_page(request: Request, show: str = "managed") -> HTMLResponse:
-        ctx = _ctx_base("storefront")
+        ctx = _ctx_base("storefront", request)
         show_mode = "all" if show.strip().lower() == "all" else "managed"
         items: list[Item] = []
         buckets = {"manual_total": 0, "manual_enabled": 0, "self_enabled": 0, "raw_enabled": 0}
@@ -808,7 +823,7 @@ def create_workbench_app(
 
     @app.get("/listings", response_class=HTMLResponse)
     async def listings_page(request: Request) -> HTMLResponse:
-        ctx = _ctx_base("listings")
+        ctx = _ctx_base("listings", request)
         listings = ctx["cfg"]["shop_listings"]
         keys: list[tuple[str, str]] = []
         for entry in listings:
@@ -846,7 +861,7 @@ def create_workbench_app(
         event_type: str = "",
         source_id: str = "",
     ) -> HTMLResponse:
-        ctx = _ctx_base("alerts")
+        ctx = _ctx_base("alerts", request)
         bound_keys: set[tuple[str, str]] = set()
         for entry in ctx["cfg"]["shop_listings"]:
             bound_keys.update(normalize_upstream_keys(entry.get("upstream")))
@@ -879,7 +894,7 @@ def create_workbench_app(
 
     @app.get("/stats", response_class=HTMLResponse)
     async def stats_page(request: Request, days: int = 7, status_filter: str = "all") -> HTMLResponse:
-        ctx = _ctx_base("stats")
+        ctx = _ctx_base("stats", request)
         enabled_set = set(ctx["cfg"]["enabled_sources"])
         all_source_statuses = []
         recent_runs = []
@@ -1011,7 +1026,7 @@ def create_workbench_app(
         except Exception as exc:
             return JSONResponse({"ok": False, "error": f"写入数据库失败: {exc}"}, status_code=500)
 
-        cfg = _safe_settings_snapshot(_resolve_settings_obj(settings_module))
+        cfg = _safe_settings_snapshot(_resolve_settings_obj(settings_module), request=request)
         return JSONResponse({
             "ok": True,
             "slug": item.slug,
@@ -1145,7 +1160,7 @@ def create_workbench_app(
 
     @app.get("/automation", response_class=HTMLResponse)
     async def automation_page(request: Request) -> HTMLResponse:
-        ctx = _ctx_base("automation")
+        ctx = _ctx_base("automation", request)
         cps_map = ctx["cfg"]["cps_sources"]
         cfg_dict = load_config_dict()
         supply_sources_cfg = ((cfg_dict.get("supply") or {}).get("sources") or {}) if isinstance(cfg_dict.get("supply"), dict) else {}
