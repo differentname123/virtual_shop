@@ -14,6 +14,7 @@ if __package__ in (None, ""):
         sys.path.insert(0, str(_ROOT))
 
 from core.config_loader import get_proxy_url
+from tools.ios_webkit.open_browser import DEFAULT_ENGINE
 from tools.ios_webkit.runner import (
     IOSClickConfig,
     VALID_ENGINES,
@@ -63,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--engine",
         choices=VALID_ENGINES,
-        default="chrome",
+        default=DEFAULT_ENGINE,
         help="浏览器内核：chrome（默认，Patchright 本机 Chrome iPhone 模式）或 webkit",
     )
     parser.add_argument("--raw-env", action="store_true", help="关闭 iOS 环境一致性加固，使用 Playwright 原始预设")

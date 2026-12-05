@@ -20,6 +20,18 @@ from tools.ios_webkit.runner import (
     open_interactive_browser,
 )
 
+# ===================== 快速切换方案（注释掉一个，保留另一个） =====================
+# 方案 1（当前启用）：本机正版 Chrome + CDP 模拟 iPhone 15（自带原生地址栏/标签页，登 Google/YouTube 更稳）
+DEFAULT_ENGINE = "chrome"
+
+# 方案 2（备选）：Windows 版 Playwright WebKit 内核模拟 iPhone 15（真 WebKit 渲染内核，但窗口无原生地址栏）
+# DEFAULT_ENGINE = "webkit"
+
+# 启动时默认打开的网址（方案 1 留空即可在地址栏自己输入；若切换到方案 2 webkit，建议取消注释并填写目标网址）
+DEFAULT_URL: Optional[str] = None
+# DEFAULT_URL = "https://accounts.google.com"
+# ==============================================================================
+
 
 def _resolve_proxy(
     proxy_arg: Optional[str],
@@ -47,11 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python tools/ios_webkit/open_browser.py",
         description="打开模拟 iPhone 的可视浏览器窗口，供手动查看网页及登录账号（自动启用代理并保存登录态）。",
     )
-    parser.add_argument("url", nargs="?", default=None, help="可选：启动后直接打开的网址（不填则打开空白浏览器自行输入）")
+    parser.add_argument("url", nargs="?", default=DEFAULT_URL, help="可选：启动后直接打开的网址（不填则打开空白浏览器自行输入）")
     parser.add_argument(
         "--engine",
         choices=VALID_ENGINES,
-        default="chrome",
+        default=DEFAULT_ENGINE,
         help="浏览器内核：chrome（默认，本机 Chrome 反检测 iPhone 模式，带原生地址栏）或 webkit",
     )
     parser.add_argument("--device", default="iPhone 15", help="模拟机型预设，默认 'iPhone 15'")
