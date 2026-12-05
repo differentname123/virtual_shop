@@ -36,22 +36,10 @@
 
 <div class="panel">
   <form class="filters" method="get" action="/groups">
-    <input type="text" name="q" value="{{ q }}" placeholder="搜品牌 / 组名 / 标签 / 标题..." style="min-width:230px;">
+    <input type="text" name="q" value="{{ q }}" placeholder="搜产品线 / 标准商品名 / 标题..." style="min-width:230px;">
     <select name="level">
       <option value="l2" {% if level == 'l2' %}selected{% endif %}>最终标准商品 (L2 同体验可比价)</option>
       <option value="l1" {% if level == 'l1' %}selected{% endif %}>主产品线 (L1 产品线汇总)</option>
-    </select>
-    <select name="category">
-      <option value="">全部AI动态大类</option>
-      {% for ck in canon_categories %}
-      <option value="{{ ck }}" {% if category == ck %}selected{% endif %}>{{ ck }}</option>
-      {% endfor %}
-    </select>
-    <select name="delivery_form">
-      <option value="">全部交付形态</option>
-      {% for dk in canon_delivery_forms %}
-      <option value="{{ dk }}" {% if delivery_form == dk %}selected{% endif %}>{{ dk }}</option>
-      {% endfor %}
     </select>
     <select name="sort">
       <option value="count_desc" {% if sort == 'count_desc' %}selected{% endif %}>按报价条数降序</option>
@@ -73,7 +61,7 @@
   <table>
     <thead>
       <tr>
-        <th>合并商品组 &amp; 标签</th>
+        <th>合并商品组</th>
         <th>同口径跨源最低价</th>
         <th>供给规模</th>
         <th>最优低价预览 &amp; 点击展开全部</th>
@@ -86,11 +74,6 @@
         <td style="min-width:250px;max-width:340px;">
           <div style="cursor:pointer;" onclick="toggleGroupOffers({{ idx }})">
             <strong style="color:var(--accent);">{{ g.group_label }}</strong>
-          </div>
-          <div style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap;">
-            {% for tg in g.tags %}
-            <span class="badge {% if tg.startswith('⚠️') or tg.startswith('限制:') %}badge-warn{% else %}badge-info{% endif %}">{{ tg }}</span>
-            {% endfor %}
           </div>
           <div class="mono muted" style="margin-top:5px;font-size:11px;">{{ g.group_key }}</div>
         </td>
@@ -114,7 +97,6 @@
               <span class="mono"><strong>{% if o.price is not none %}{{ o.currency }} {{ '%g' % o.price }}{% else %}-{% endif %}</strong></span>
               <span class="badge">{{ o.source_id }}</span>
               {% if o.origin_label and o.origin_label != '-' %}<span class="badge badge-info">{{ o.origin_label }}</span>{% endif %}
-              {% for wt in o.warn_tags or [] %}<span class="badge badge-warn">{{ wt }}</span>{% endfor %}
               {% if o.in_stock is sameas false %}<span class="badge badge-err">缺货</span>{% endif %}
               <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:440px;" title="{{ o.title }}">{{ o.title }}</div>
             </div>
@@ -165,11 +147,11 @@
   {% if result.total_pages > 1 %}
   <div class="pager">
     {% if result.page > 1 %}
-    <a class="btn btn-sm" href="/groups?q={{ q | urlencode }}&level={{ level }}&category={{ category | urlencode }}&delivery_form={{ delivery_form | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
+    <a class="btn btn-sm" href="/groups?q={{ q | urlencode }}&level={{ level }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
     {% endif %}
     <span class="muted">第 {{ result.page }} / {{ result.total_pages }} 页</span>
     {% if result.page < result.total_pages %}
-    <a class="btn btn-sm" href="/groups?q={{ q | urlencode }}&level={{ level }}&category={{ category | urlencode }}&delivery_form={{ delivery_form | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
+    <a class="btn btn-sm" href="/groups?q={{ q | urlencode }}&level={{ level }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
     {% endif %}
   </div>
   {% endif %}
@@ -242,7 +224,7 @@ async function _loadAndRenderGroup(idx) {
   }
 
   let html = '<div style="overflow-x:auto;background:#fff;border:1px solid var(--border);border-radius:8px;"><table><thead><tr>' +
-    '<th>价格</th><th>来源 / 底层平台 / 商家</th><th>完整商品标题与限制</th><th>对接与质保</th><th>库存</th><th>操作</th>' +
+    '<th>价格</th><th>来源 / 底层平台 / 商家</th><th>完整商品标题</th><th>对接与质保</th><th>库存</th><th>操作</th>' +
     '</tr></thead><tbody>';
 
   items.forEach(function(o) {
@@ -250,7 +232,6 @@ async function _loadAndRenderGroup(idx) {
     const autoCls = ['faka_dock', 'api_auto', 'cps_redirect'].includes(o.auto_code) ? 'badge-ok' : (o.auto_code === 'buyout_plr' ? 'badge-info' : 'badge-warn');
     const originBadge = (o.origin_label && o.origin_label !== '-') ? ` <span class="badge badge-info">${_escHtml(o.origin_label)}</span>` : '';
     const shopHtml = o.shop_name ? `<div class="muted">商家：${_escHtml(o.shop_name)}${o.origin_domain ? ' · ' + _escHtml(o.origin_domain) : ''}</div>` : (o.origin_domain ? `<div class="muted">${_escHtml(o.origin_domain)}</div>` : '');
-    const restBadges = (o.warn_tags || []).map(wt => ` <span class="badge badge-warn">${_escHtml(wt)}</span>`).join('');
     const warHtml = o.warranty ? `<div class="muted">质保：${_escHtml(String(o.warranty).slice(0, 36))}</div>` : '';
     const linkBtn = o.url ? `<a class="btn btn-sm" href="${_escHtml(o.url)}" target="_blank" rel="noopener">原链</a> ` : '';
     const prefillJson = _escHtml(JSON.stringify(o.prefill || {}));
@@ -258,7 +239,7 @@ async function _loadAndRenderGroup(idx) {
     html += '<tr>' +
       `<td class="mono" style="white-space:nowrap;"><strong>${priceStr}</strong></td>` +
       `<td style="white-space:nowrap;"><span class="badge">${_escHtml(o.source_id)}</span>${originBadge}${shopHtml}</td>` +
-      `<td style="min-width:260px;max-width:460px;"><div>${_escHtml(o.title)}${restBadges}</div>${o.summary ? `<div class="muted">${_escHtml(o.summary)}</div>` : ''}</td>` +
+      `<td style="min-width:260px;max-width:460px;"><div>${_escHtml(o.title)}</div>${o.summary ? `<div class="muted">${_escHtml(o.summary)}</div>` : ''}</td>` +
       `<td><span class="badge ${autoCls}">${_escHtml(o.auto_label || '')}</span>${warHtml}</td>` +
       `<td style="white-space:nowrap;">${_renderOfferStockBadge(o)}</td>` +
       `<td style="white-space:nowrap;">${linkBtn}<button type="button" class="btn btn-primary btn-sm" data-prefill="${prefillJson}" onclick="openStorefrontModal(JSON.parse(this.getAttribute('data-prefill')))">上架</button></td>` +

@@ -167,15 +167,10 @@ class SupplyOffer(BaseModel):
     origin_domain: str = ""
     canon_key: str = ""
     canon_stage: int = 0
-    canon_listing_type: str = ""
-    canon_category: str = ""
-    canon_brand: str = ""
-    canon_delivery_form: str = ""
     canon_clean_desc: str = ""
     group_l1: str = ""
     group_l2: str = ""
     group_label: str = ""
-    canon_tags: list[str] = Field(default_factory=list)
     canon_source: str = ""
     canon_updated_at: str = ""
     active: bool = True
@@ -211,10 +206,6 @@ class SupplyOffer(BaseModel):
         "origin_platform",
         "origin_domain",
         "canon_key",
-        "canon_listing_type",
-        "canon_category",
-        "canon_brand",
-        "canon_delivery_form",
         "canon_clean_desc",
         "group_l1",
         "group_l2",
@@ -261,7 +252,7 @@ class SupplyOffer(BaseModel):
             raise ValueError("url 必须以 http:// 或 https:// 开头")
         return text
 
-    @field_validator("tags", "canon_tags", mode="before")
+    @field_validator("tags", mode="before")
     @classmethod
     def _clean_tags(cls, value: Any) -> list[str]:
         if value is None:

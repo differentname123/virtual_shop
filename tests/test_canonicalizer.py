@@ -13,8 +13,7 @@ from fastapi.testclient import TestClient
 from core.ai.llm_gateway import render_prompt_template
 from core.search_utils import matches_search_tokens
 from supply.canonicalizer import (
-    SEED_CATEGORIES,
-    SEED_DELIVERY_FORMS,
+    _extract_short_title_snippet,
     _flatten_alias_map,
     _select_relevant_existing_products,
     build_group_l1_key,
@@ -100,31 +99,31 @@ class _InMemoryCanonicalSupplyStore:
                 touched += 1
         return touched
 
+    def get_informative_category_sources(self) -> set[str]:
+        cats_by_src: dict[str, set[str]] = {}
+        for d in self._docs.values():
+            if not d.get("active", True):
+                continue
+            sid = str(d.get("source_id") or "").strip()
+            rc = str(d.get("raw_category") or "").strip()
+            if sid and rc:
+                cats_by_src.setdefault(sid, set()).add(rc)
+        return {sid for sid, cs in cats_by_src.items() if len(cs) > 1}
+
     def get_stage1_taxonomy(self, *, line_limit: int = 200, min_line_count: int = 2) -> dict[str, Any]:
         line_cnt: Counter[str] = Counter()
-        cats: list[str] = []
-        forms: list[str] = []
         for entry in self._cache.values():
             pl = str(entry.get("group_l1") or "").strip()
-            c = str(entry.get("canon_category") or "").strip()
-            f = str(entry.get("canon_delivery_form") or "").strip()
             if pl and pl != "misc":
                 line_cnt[pl] += 1
-            if c and c != "unknown" and c not in cats:
-                cats.append(c)
-            if f and f != "unknown" and f not in forms:
-                forms.append(f)
         top_lines = dict(line_cnt.most_common(line_limit))
         mature = [k for k, n in top_lines.items() if n >= min_line_count]
         return {
             "product_lines": mature,
             "product_line_counts": top_lines,
-            "brands": mature,
-            "categories": cats[:60],
-            "delivery_forms": forms[:40],
         }
 
-    def get_product_lines_summary(self, *, limit: int = 300, samples_per_line: int = 4) -> dict[str, list[str]]:
+    def get_product_lines_summary(self, *, limit: int = 2000, samples_per_line: int = 4) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {}
         for entry in self._cache.values():
             pl = str(entry.get("group_l1") or "").strip()
@@ -142,14 +141,12 @@ class _InMemoryCanonicalSupplyStore:
         for old_line, new_line in alias_map.items():
             for entry in self._cache.values():
                 if entry.get("group_l1") == old_line:
-                    entry["canon_brand"] = new_line
                     entry["group_l1"] = new_line
                     lbl = str(entry.get("group_label") or "").strip()
                     if lbl:
                         entry["group_l2"] = build_group_l2_key(new_line, lbl)
             for doc in self._docs.values():
                 if doc.get("group_l1") == old_line:
-                    doc["canon_brand"] = new_line
                     doc["group_l1"] = new_line
                     lbl = str(doc.get("group_label") or "").strip()
                     if lbl:
@@ -157,7 +154,7 @@ class _InMemoryCanonicalSupplyStore:
                     touched += 1
         return touched
 
-    def get_stage2_bucket_products(self, group_l1: str, *, limit: int = 300) -> list[str]:
+    def get_stage2_bucket_products(self, group_l1: str, *, limit: int = 1000) -> list[str]:
         prods: list[str] = []
         for entry in self._cache.values():
             if entry.get("group_l1") == group_l1 and int(entry.get("canon_stage") or 0) == 2:
@@ -166,7 +163,7 @@ class _InMemoryCanonicalSupplyStore:
                     prods.append(lbl)
         return prods[:limit]
 
-    def get_line_product_counts(self, group_l1: str, *, limit: int = 200) -> dict[str, int]:
+    def get_line_product_counts(self, group_l1: str, *, limit: int = 2000) -> dict[str, int]:
         cnt: Counter[str] = Counter()
         for entry in self._cache.values():
             if entry.get("group_l1") == group_l1 and int(entry.get("canon_stage") or 0) == 2:
@@ -190,20 +187,6 @@ class _InMemoryCanonicalSupplyStore:
                     touched += 1
         return touched
 
-    def list_canonical_filter_options(self) -> dict[str, list[str]]:
-        cats: list[str] = []
-        forms: list[str] = []
-        for d in self._docs.values():
-            if not d.get("active", True):
-                continue
-            c = str(d.get("canon_category") or "").strip()
-            f = str(d.get("canon_delivery_form") or "").strip()
-            if c and c not in cats:
-                cats.append(c)
-            if f and f not in forms:
-                forms.append(f)
-        return {"categories": cats, "delivery_forms": forms}
-
     def save_classify_run_summary(self, summary: Mapping[str, Any]) -> None:
         self._classify_runs.insert(0, dict(summary))
 
@@ -224,8 +207,6 @@ class _InMemoryCanonicalSupplyStore:
             "coverage_pct": round(len(tagged) * 100.0 / len(active), 1) if active else 100.0,
             "groups_l1_count": len(l1),
             "groups_l2_count": len(l2),
-            "by_category": [],
-            "by_listing_type": [],
         }
 
     def query_offers(self, **kwargs: Any) -> dict[str, Any]:
@@ -249,9 +230,6 @@ class _InMemoryCanonicalSupplyStore:
                     d.get("shop_name"),
                     d.get("origin_domain"),
                     d.get("group_label"),
-                    d.get("canon_brand"),
-                    d.get("canon_tags"),
-                    d.get("canon_category"),
                     d.get("group_l1"),
                     d.get("group_l2"),
                     d.get("source_id"),
@@ -274,11 +252,7 @@ class _InMemoryCanonicalSupplyStore:
             if q and not matches_search_tokens(
                 (
                     d.get("group_label"),
-                    d.get("canon_brand"),
-                    d.get("canon_category"),
-                    d.get("canon_delivery_form"),
                     d.get("title"),
-                    d.get("canon_tags"),
                     d.get("group_l1"),
                     d.get("group_l2"),
                     d.get("summary"),
@@ -299,16 +273,12 @@ class _InMemoryCanonicalSupplyStore:
             first = arr_sorted[0]
             cny_prices = [x["price"] for x in arr_sorted if x.get("currency") == "CNY" and x.get("price")]
             usd_prices = [x["price"] for x in arr_sorted if x.get("currency") == "USD" and x.get("price")]
-            lbl = (first.get("canon_brand") or gk) if level == "l1" else (first.get("group_label") or gk)
+            lbl = gk if level == "l1" else (first.get("group_label") or gk)
             groups.append({
                 "group_key": gk,
                 "group_field": gfield,
                 "group_l1": first.get("group_l1", ""),
                 "group_label": lbl,
-                "category": first.get("canon_category", "unknown"),
-                "brand": first.get("canon_brand", ""),
-                "delivery_form": first.get("canon_delivery_form", "unknown"),
-                "tags": list(first.get("canon_tags") or []),
                 "offer_count": len(arr_sorted),
                 "in_stock_count": sum(1 for x in arr_sorted if x.get("in_stock") is True),
                 "source_count": len({x["source_id"] for x in arr_sorted}),
@@ -364,8 +334,6 @@ def test_prompts_rendering_and_pure_title_canon_key() -> None:
         "offer_stage1_tag.md",
         {
             "EXISTING_LINES_JSON": '["chatgpt","grok"]',
-            "EXISTING_CATEGORIES_JSON": '["subscription","account"]',
-            "EXISTING_DELIVERY_FORMS_JSON": '["recharge","private_account"]',
             "ITEMS_JSON": '[{"id":"0","title":"GPT Plus 月卡"}]',
         },
     )
@@ -423,31 +391,27 @@ def test_prompts_rendering_and_pure_title_canon_key() -> None:
 
 
 def test_helpers_builders_zero_filter_and_candidate_recall() -> None:
-    """验证零过滤单轴字段构造、传递别名链展平与超大产品线相似候选召回。"""
+    """验证极简字段构造（零额外标签/大类）、传递别名链展平、混合召回与短标题摘录。"""
     s1 = build_stage1_fields(
         {
-            "category": "credits",
             "product_line": "Muse AI",
-            "delivery_form": "private_account",
             "clean_desc": "Muse AI 10亿 Token 成品账号",
-            "tags": ["10亿Token", "成品号", "10亿Token"],
+            "tags": ["10亿Token"],
         },
         canon_key="ck-muse-1",
         updated_at="2026-12-05T00:00:00+00:00",
     )
+    assert set(s1.keys()) == {"canon_key", "canon_stage", "canon_clean_desc", "group_l1", "group_l2", "group_label", "canon_source", "canon_updated_at"}
     assert s1["canon_stage"] == 1
-    assert s1["canon_listing_type"] == "product"
     assert s1["group_l1"] == build_group_l1_key("muse_ai") == "muse_ai"
     assert s1["canon_clean_desc"] == "Muse AI 10亿 Token 成品账号"
-    assert s1["canon_tags"] == ["10亿Token", "成品号"]
 
-    # Stage 2B 零过滤：即便空 product_name 也安全兜底为 clean_desc，绝不丢弃任何商品
+    # Stage 2B 零过滤：即便空 product_name 也安全兜底为 clean_desc，且绝不再附带废弃旧字段
     s2_ok = build_stage2_fields(s1, {"product_name": "Muse AI｜成品号｜10亿 Token", "extra_tags": ["⚠️首登质保"]})
+    assert set(s2_ok.keys()) == {"canon_key", "canon_stage", "canon_clean_desc", "group_l1", "group_l2", "group_label", "canon_source", "canon_updated_at"}
     assert s2_ok["canon_stage"] == 2
-    assert s2_ok["canon_listing_type"] == "product"
     assert s2_ok["group_label"] == "Muse AI｜成品号｜10亿 Token"
     assert s2_ok["group_l2"] == build_group_l2_key("muse_ai", "Muse AI｜成品号｜10亿 Token")
-    assert "⚠️首登质保" in s2_ok["canon_tags"]
 
     s2_fb = build_stage2_fields(s1, {"product_name": ""})
     assert s2_fb["group_label"] == "Muse AI 10亿 Token 成品账号"
@@ -461,15 +425,23 @@ def test_helpers_builders_zero_filter_and_candidate_recall() -> None:
     assert flat["a"] == "c" and flat["b"] == "c"
     assert flat.get("y") == "x" and "x" not in flat and "unknown_k" not in flat
 
-    # 超大列表召回最相关候选
-    pool = [f"无关历史产品_{i}" for i in range(80)] + ["ChatGPT Plus｜半价资格代充｜1个月"]
+    # 混合召回：同时保留高频核心 Top 25 骨架 + 召回长尾末尾匹配的偏门规格
+    pool = [f"高频核心品_{i:02d}" for i in range(30)] + [f"无关长尾品_{i}" for i in range(85)] + ["ChatGPT Plus｜半价资格代充｜1个月"]
     recalled = _select_relevant_existing_products(
         pool,
         [{"title": "GPT PLUS 单月半价号代充", "clean_desc": "ChatGPT Plus 半价资格代充 1个月"}],
-        max_candidates=20,
+        max_candidates=80,
+        core_top=25,
     )
-    assert len(recalled) == 20
+    assert len(recalled) == 80
+    for core_i in range(25):
+        assert f"高频核心品_{core_i:02d}" in recalled
     assert "ChatGPT Plus｜半价资格代充｜1个月" in recalled
+
+    # 短标题不变量（<16 字非冗余摘要才附带，>=16 字不附带）
+    assert _extract_short_title_snippet("环球巴士 - 爆米花", "AI 大模型会员合租 1个月") == "AI 大模型会员合租 1个月"
+    assert _extract_short_title_snippet("100刀余额", "100刀余额") == ""
+    assert _extract_short_title_snippet("ChatGPT Plus 官方直充 1个月稳定版", "附带长篇宣传介绍") == ""
 
 
 def test_four_step_self_healing_pipeline_and_workbench() -> None:
@@ -507,17 +479,16 @@ def test_four_step_self_healing_pipeline_and_workbench() -> None:
             t = it["title"]
             assert set(it.keys()) == {"id", "title"}
             if "Muse" in t:
-                cat = "credits" if "额度" in t else "account"
-                rows.append({"id": it["id"], "category": cat, "product_line": "muse_ai", "delivery_form": "private_account", "clean_desc": "Muse AI 10亿 Token 成品号", "tags": ["Muse AI", "10亿Token"]})
+                rows.append({"id": it["id"], "product_line": "muse_ai", "clean_desc": "Muse AI 10亿 Token 成品号"})
             elif "xAI" in t:
                 # 故意制造 1 个单条别名裂口 xai，测试词表门槛防污染 + Stage 2A 自愈合并进 grok
-                rows.append({"id": it["id"], "category": "subscription", "product_line": "xai", "delivery_form": "recharge", "clean_desc": "Grok Plus 8美元官方月卡订阅", "tags": ["Grok"]})
+                rows.append({"id": it["id"], "product_line": "xai", "clean_desc": "Grok Plus 8美元官方月卡订阅"})
             elif "Gro" in t:
-                rows.append({"id": it["id"], "category": "subscription", "product_line": "grok", "delivery_form": "recharge", "clean_desc": "Grok Plus 8美元官方月卡订阅", "tags": ["Grok"]})
+                rows.append({"id": it["id"], "product_line": "grok", "clean_desc": "Grok Plus 8美元官方月卡订阅"})
             elif "接码" in t:
-                rows.append({"id": it["id"], "category": "sms_verify", "product_line": "sms_verification", "delivery_form": "service", "clean_desc": "OpenAI Codex 美国实卡一次性短信接码", "tags": ["短信接码"]})
+                rows.append({"id": it["id"], "product_line": "sms_verification", "clean_desc": "OpenAI Codex 美国实卡一次性短信接码"})
             else:
-                rows.append({"id": it["id"], "category": "subscription", "product_line": "chatgpt", "delivery_form": "recharge", "clean_desc": t, "tags": ["ChatGPT Plus"]})
+                rows.append({"id": it["id"], "product_line": "chatgpt", "clean_desc": t})
         return rows, {"ok": True, "model_used": "group-medium-stub"}
 
     def _stub_s2a(lines_summary: dict[str, list[str]]):
@@ -532,18 +503,18 @@ def test_four_step_self_healing_pipeline_and_workbench() -> None:
             assert set(it.keys()) == {"id", "title", "clean_desc"}
             t = it["title"]
             if "Muse" in t:
-                rows.append({"id": it["id"], "product_name": "Muse AI｜成品号｜10亿 Token", "extra_tags": []})
+                rows.append({"id": it["id"], "product_name": "Muse AI｜成品号｜10亿 Token"})
             elif "Gro" in t:
-                rows.append({"id": it["id"], "product_name": "Grok Plus｜代充｜1个月", "extra_tags": []})
+                rows.append({"id": it["id"], "product_name": "Grok Plus｜代充｜1个月"})
             elif "接码" in t:
-                rows.append({"id": it["id"], "product_name": "OpenAI/Codex接码｜代接｜单次｜美国实卡", "extra_tags": []})
+                rows.append({"id": it["id"], "product_name": "OpenAI/Codex接码｜代接｜单次｜美国实卡"})
             elif "半价" in t:
-                rows.append({"id": it["id"], "product_name": "ChatGPT Plus｜代充｜1个月｜⚠️需半价资格", "extra_tags": ["⚠️需半价资格"]})
+                rows.append({"id": it["id"], "product_name": "ChatGPT Plus｜代充｜1个月｜半价资格"})
             elif "30天" in t:
                 # 故意制造纯措辞等价重名，交由 Stage 3 终审合并
-                rows.append({"id": it["id"], "product_name": "ChatGPT Plus｜官方直充｜30天", "extra_tags": []})
+                rows.append({"id": it["id"], "product_name": "ChatGPT Plus｜官方直充｜30天"})
             else:
-                rows.append({"id": it["id"], "product_name": "ChatGPT Plus｜官方代充｜1个月", "extra_tags": []})
+                rows.append({"id": it["id"], "product_name": "ChatGPT Plus｜官方代充｜1个月"})
         return rows, {"ok": True, "model_used": "group-medium-stub"}
 
     def _stub_s3(product_line: str, name_counts: dict[str, int]):
@@ -639,12 +610,12 @@ def test_default_uses_model_group_medium_and_emits_live_logs(monkeypatch: Any) -
         tl = kwargs.get("task_label")
         if tl == "supply_stage1_tag":
             return (
-                [{"id": "0", "category": "subscription", "product_line": "chatgpt", "delivery_form": "recharge", "clean_desc": "ChatGPT Plus 1个月", "tags": ["月卡"]}],
+                [{"id": "0", "product_line": "chatgpt", "clean_desc": "ChatGPT Plus 1个月"}],
                 {"ok": True, "model_used": "group-medium-auto"},
             )
         if tl == "supply_stage2b_group":
             return (
-                [{"id": "0", "product_name": "ChatGPT Plus｜官方代充｜1个月", "extra_tags": []}],
+                [{"id": "0", "product_name": "ChatGPT Plus｜官方代充｜1个月"}],
                 {"ok": True, "model_used": "group-medium-auto"},
             )
         return ({}, {"ok": True, "model_used": "group-medium-auto"})
@@ -652,8 +623,6 @@ def test_default_uses_model_group_medium_and_emits_live_logs(monkeypatch: Any) -
     monkeypatch.setattr(canon_mod, "call_llm_json", _fake_call_llm_json)
     s1_map, s1_meta = classify_stage1_batch(
         [{"canon_key": "k-med-1", "title": "ChatGPT Plus 月卡直充"}],
-        existing_categories=SEED_CATEGORIES,
-        existing_delivery_forms=SEED_DELIVERY_FORMS,
     )
     assert s1_meta["ok"] is True and "k-med-1" in s1_map
     assert captured[0]["model"] is None and captured[0]["preset_model_group"] == "medium"
@@ -777,11 +746,11 @@ def test_supply_store_upsert_groups_and_merges() -> None:
     assert written_docs[0]["group_l1"] == "chatgpt"
     assert written_docs[0]["group_l2"] == cached_fields["group_l2"]
 
-    grp_res = store.query_offer_groups(q="chatgpt", category="subscription", level="l2", sort="min_cny_asc")
+    grp_res = store.query_offer_groups(q="chatgpt", level="l2", sort="min_cny_asc")
     assert grp_res == {"items": [], "total": 0, "page": 1, "page_size": 24, "total_pages": 1, "level": "l2"}
     pipe = recorded_pipelines[0]
-    assert "canon_listing_type" not in pipe[0]["$match"]  # 零过滤：不排除任何商品
-    assert pipe[0]["$match"]["canon_category"] == "subscription"
+    assert "canon_listing_type" not in pipe[0]["$match"]
+    assert "canon_category" not in pipe[0]["$match"]
 
     class _CountingOffersColl(_FakeOffersColl):
         def count_documents(self, filt: dict[str, Any]):
@@ -894,11 +863,8 @@ def test_stage1_sliding_window_honors_high_workers_and_never_stalls_on_straggler
                 assert release_straggler.wait(timeout=5.0), "快批未能绕过慢批继续推进导致超时"
             res = [{
                 "id": batch[0]["id"],
-                "category": "subscription",
                 "product_line": "chatgpt",
-                "delivery_form": "recharge",
                 "clean_desc": title,
-                "tags": ["Plus"],
             }]
             with lock:
                 if my_seq >= 3:
@@ -913,7 +879,7 @@ def test_stage1_sliding_window_honors_high_workers_and_never_stalls_on_straggler
 
     def _s2_caller(batch: list[dict[str, Any]], ctx: dict[str, Any]):
         return (
-            [{"id": it["id"], "product_name": "ChatGPT Plus｜并发测试", "extra_tags": []} for it in batch],
+            [{"id": it["id"], "product_name": "ChatGPT Plus｜并发测试"} for it in batch],
             {"ok": True, "model_used": "stub-fast"},
         )
 
@@ -955,9 +921,6 @@ def test_resume_with_mature_lines_skips_warmup_and_emits_stage_progress_logs() -
     store._cache["seed-chatgpt-1"] = {
         "canon_key": "seed-chatgpt-1",
         "group_l1": "chatgpt",
-        "canon_brand": "chatgpt",
-        "canon_category": "subscription",
-        "canon_delivery_form": "recharge",
         "canon_clean_desc": "ChatGPT Plus 官方代充月卡",
         "canon_stage": 1,
         "sample_title": "历史 ChatGPT Plus 月卡",
@@ -965,9 +928,6 @@ def test_resume_with_mature_lines_skips_warmup_and_emits_stage_progress_logs() -
     store._cache["seed-chatgpt-2"] = {
         "canon_key": "seed-chatgpt-2",
         "group_l1": "chatgpt",
-        "canon_brand": "chatgpt",
-        "canon_category": "subscription",
-        "canon_delivery_form": "private_account",
         "canon_clean_desc": "ChatGPT Pro 独享成品号月卡",
         "canon_stage": 1,
         "sample_title": "历史 ChatGPT Pro 独享号",
@@ -996,11 +956,8 @@ def test_resume_with_mature_lines_skips_warmup_and_emits_stage_progress_logs() -
             return (
                 [{
                     "id": batch[0]["id"],
-                    "category": "subscription",
                     "product_line": line,
-                    "delivery_form": "recharge",
                     "clean_desc": title,
-                    "tags": [line.upper()],
                 }],
                 {"ok": True, "model_used": "stub-resume"},
             )
@@ -1016,7 +973,7 @@ def test_resume_with_mature_lines_skips_warmup_and_emits_stage_progress_logs() -
             pname = "ChatGPT Plus｜月卡" if (line == "chatgpt" and idx_num % 2 == 0) else (
                 "ChatGPT Pro｜月卡" if line == "chatgpt" else "Claude Pro｜月卡"
             )
-            rows.append({"id": it["id"], "product_name": pname, "extra_tags": []})
+            rows.append({"id": it["id"], "product_name": pname})
         return rows, {"ok": True, "model_used": "stub-resume"}
 
     class _ListHandler(logging.Handler):
@@ -1064,3 +1021,151 @@ def test_resume_with_mature_lines_skips_warmup_and_emits_stage_progress_logs() -
         "完成 |",
     ):
         assert marker in joined, f"缺少日志里程碑: {marker}\n实际日志:\n{joined}"
+
+
+def test_entropy_hints_short_snippet_chunking_and_smart_incremental_skip() -> None:
+    """全面验证新机制：
+    1) 全库单类目源（信息熵=0）不传 category_hints，全库多类目源即使增量只含 1 条未标仍附带 category_hints；
+    2) 仅 <16 字短标题附带 short_title_snippet，长标题与冗余摘要不附带；
+    3) Stage 2A (>180 线) 与 Stage 3 (>150 名) 分片全覆盖尾部扫尾不漏长尾；
+    4) 增量更新命中已有产品线与已有标准商品名时，智能跳过 Stage 2A 与 Stage 3；仅当真正诞生新标准商品名时只终审该产品线。
+    """
+    now = "2026-12-05T00:00:00+00:00"
+    offers = [
+        # single_src 全库只有唯一 raw_category="Digital Goods" -> 信息熵=0 -> 不附带 category_hints
+        SupplyOffer(source_id="single_src", external_id="s1", title="Plus 20$ 月卡代充全网通用", raw_category="Digital Goods", summary="超长介绍不需要拼进短摘要", price=120.0, currency="CNY", in_stock=True, fetched_at=now),
+        # multi_src 全库存在 2 个 raw_category（其中第 1 条已标 canon_stage=2）-> 增量只扫第 2 条仍必须识别为多类目源并传入 category_hints
+        SupplyOffer(source_id="multi_src", external_id="m_old", title="Claude Pro 已标商品占位条目", raw_category="Claude", canon_stage=2, group_l1="claude", group_l2="claude::done", group_label="Claude Pro｜代充｜1个月", price=140.0, currency="CNY", in_stock=True, fetched_at=now),
+        SupplyOffer(source_id="multi_src", external_id="m_new", title="环球巴士 - 爆米花", raw_category="ChatGPT", summary="OpenAI GPT Plus 合租拼车 1个月", price=35.0, currency="CNY", in_stock=True, fetched_at=now),
+    ]
+    store = _InMemoryCanonicalSupplyStore(offers)
+    # 预置成熟 chatgpt / claude 缓存，避免增量同步触发无关热身或误当新产品线
+    for idx in range(2):
+        ck_c = f"seed-cg-{idx}"
+        store._cache[ck_c] = {"canon_key": ck_c, "group_l1": "chatgpt", "canon_stage": 2, "group_label": "ChatGPT Plus｜代充｜1个月"}
+        ck_l = f"seed-cl-{idx}"
+        store._cache[ck_l] = {"canon_key": ck_l, "group_l1": "claude", "canon_stage": 2, "group_label": "Claude Pro｜代充｜1个月"}
+
+    observed_payloads: dict[str, dict[str, Any]] = {}
+    s2a_count = 0
+    s3_count = 0
+
+    def _s1(batch: list[dict[str, Any]], ctx: dict[str, Any]):
+        rows = []
+        for it in batch:
+            observed_payloads[it["title"]] = dict(it)
+            rows.append({"id": it["id"], "product_line": "chatgpt", "clean_desc": "ChatGPT Plus 月卡"})
+        return rows, {"ok": True, "model_used": "stub"}
+
+    def _s2a(summary: dict[str, list[str]]):
+        nonlocal s2a_count
+        s2a_count += 1
+        return {}, {"ok": True, "model_used": "stub"}
+
+    def _s2b(batch: list[dict[str, Any]], ctx: dict[str, Any]):
+        # 两件全部映射到已存在的 "ChatGPT Plus｜代充｜1个月"
+        return (
+            [{"id": it["id"], "product_name": "ChatGPT Plus｜代充｜1个月"} for it in batch],
+            {"ok": True, "model_used": "stub"},
+        )
+
+    def _s3(pl: str, cnts: dict[str, int]):
+        nonlocal s3_count
+        s3_count += 1
+        return {}, {"ok": True, "model_used": "stub"}
+
+    res = run_canonicalize_pass(
+        store,
+        trigger="test_incremental_smart",
+        batch_size=10,
+        workers=1,
+        stage1_caller=_s1,
+        line_consolidator_caller=_s2a,
+        stage2_caller=_s2b,
+        product_consolidator_caller=_s3,
+    )
+    assert res["status"] == "ok"
+    assert "category_hints" not in observed_payloads["Plus 20$ 月卡代充全网通用"]
+    assert "short_title_snippet" not in observed_payloads["Plus 20$ 月卡代充全网通用"]
+    assert observed_payloads["环球巴士 - 爆米花"]["category_hints"] == ["ChatGPT"]
+    assert observed_payloads["环球巴士 - 爆米花"]["short_title_snippet"] == "OpenAI GPT Plus 合租拼车 1个月"
+    # 全部归入已有产品线与已有商品名 -> Stage 2A 与 Stage 3 均智能跳过
+    assert s2a_count == 0
+    assert s3_count == 0
+
+    # 再投入 1 条确实创造新商品名的新品 -> 仅触发 Stage 3（不触发 Stage 2A），且只终审 chatgpt 一条线
+    store._docs[("multi_src", "m_new2")] = SupplyOffer(
+        source_id="multi_src",
+        external_id="m_new2",
+        title="ChatGPT Pro 200刀独享号 1个月",
+        raw_category="ChatGPT",
+        price=1400.0,
+        currency="CNY",
+        in_stock=True,
+        fetched_at=now,
+    ).model_dump(mode="python")
+    s3_lines_audited: list[str] = []
+
+    def _s2b_new(batch: list[dict[str, Any]], ctx: dict[str, Any]):
+        return (
+            [{"id": it["id"], "product_name": "ChatGPT Pro｜成品号｜1个月"} for it in batch],
+            {"ok": True, "model_used": "stub"},
+        )
+
+    def _s3_track(pl: str, cnts: dict[str, int]):
+        s3_lines_audited.append(pl)
+        return {}, {"ok": True, "model_used": "stub"}
+
+    res2 = run_canonicalize_pass(
+        store,
+        trigger="test_incremental_new_product",
+        batch_size=10,
+        workers=1,
+        stage1_caller=_s1,
+        line_consolidator_caller=_s2a,
+        stage2_caller=_s2b_new,
+        product_consolidator_caller=_s3_track,
+    )
+    assert res2["status"] == "ok"
+    assert s2a_count == 0
+    assert s3_lines_audited == ["chatgpt"]
+
+    # 验证 Stage 2A (>180 线) 与 Stage 3 (>150 名) 分片全覆盖尾部扫尾
+    big_lines = {f"line_{i:03d}": [f"sample {i}"] for i in range(250)}
+    big_lines["openai_codex_tail"] = ["Codex CLI 订阅"]
+    big_lines["line_000"] = ["ChatGPT 主线"]
+    s2a_chunk_sizes: list[int] = []
+
+    def _chunked_2a(payload: dict[str, list[str]]):
+        s2a_chunk_sizes.append(len(payload))
+        out: dict[str, str] = {}
+        if "line_001" in payload:
+            out["line_001"] = "line_000"  # 骨干归并
+        if "openai_codex_tail" in payload:
+            out["openai_codex_tail"] = "line_000"  # 尾部第 >250 号成功映射回骨干
+        return out, {"ok": True, "model_used": "stub-2a"}
+
+    m2a, meta2a = consolidate_product_lines(big_lines, llm_caller=_chunked_2a)
+    assert meta2a["ok"] is True
+    assert len(s2a_chunk_sizes) >= 2
+    assert m2a["line_001"] == "line_000"
+    assert m2a["openai_codex_tail"] == "line_000"
+
+    big_names = {f"标准品_{i:03d}": 300 - i for i in range(220)}
+    big_names["ChatGPT Plus｜30天代充"] = 1
+    s3_chunk_sizes: list[int] = []
+
+    def _chunked_3(pl: str, cnts: dict[str, int]):
+        s3_chunk_sizes.append(len(cnts))
+        out: dict[str, str] = {}
+        if "标准品_001" in cnts:
+            out["标准品_001"] = "标准品_000"
+        if "ChatGPT Plus｜30天代充" in cnts:
+            out["ChatGPT Plus｜30天代充"] = "标准品_000"
+        return out, {"ok": True, "model_used": "stub-3"}
+
+    m3, meta3 = consolidate_line_products("chatgpt", big_names, llm_caller=_chunked_3)
+    assert meta3["ok"] is True
+    assert len(s3_chunk_sizes) >= 2
+    assert m3["标准品_001"] == "标准品_000"
+    assert m3["ChatGPT Plus｜30天代充"] == "标准品_000"

@@ -177,7 +177,6 @@ def _query_offers_filtered(
     page_size: int = 30,
     group_l1: str = "",
     group_l2: str = "",
-    canon_category: str = "",
 ) -> dict[str, Any]:
     """支持按自动化/可货源对接类型、真实底层平台与标准分组键精确筛选（MongoDB 直查 + 内存替身回退）。"""
     auto_filter = _build_automation_mongo_filter(automation)
@@ -187,8 +186,6 @@ def _query_offers_filtered(
             extra_kw["group_l1"] = group_l1
         if group_l2:
             extra_kw["group_l2"] = group_l2
-        if canon_category:
-            extra_kw["canon_category"] = canon_category
         return supply_store.query_offers(
             q=q or None,
             source_id=source_id or None,
@@ -244,8 +241,6 @@ def _query_offers_filtered(
         clauses.append({"group_l1": group_l1})
     if group_l2:
         clauses.append({"group_l2": group_l2})
-    if canon_category:
-        clauses.append({"canon_category": canon_category})
     if in_stock_only:
         clauses.append({"in_stock": True})
     if q:
@@ -605,7 +600,6 @@ def create_workbench_app(
         automation: str = "",
         group_l1: str = "",
         group_l2: str = "",
-        canon_category: str = "",
         in_stock: str = "",
         sort: str = "newest",
         page: int = 1,
@@ -620,15 +614,11 @@ def create_workbench_app(
             norm_auto = ""
         norm_g1 = group_l1.strip()
         norm_g2 = group_l2.strip()
-        norm_cc = canon_category.strip().lower()
         error_msg = ""
         res = {"items": [], "total": 0, "page": 1, "page_size": 30, "total_pages": 1}
         source_options: list[str] = list(ctx["cfg"]["enabled_sources"])
-        filter_opts: dict[str, list[str]] = {"categories": [], "delivery_forms": []}
 
         try:
-            if hasattr(active_supply, "list_canonical_filter_options"):
-                filter_opts = active_supply.list_canonical_filter_options()
             res = _query_offers_filtered(
                 active_supply,
                 q=q.strip(),
@@ -642,7 +632,6 @@ def create_workbench_app(
                 page_size=30,
                 group_l1=norm_g1,
                 group_l2=norm_g2,
-                canon_category=norm_cc,
             )
             statuses = active_supply.list_source_statuses()
             for rec in statuses:
@@ -680,8 +669,6 @@ def create_workbench_app(
             "automation_labels": AUTOMATION_FILTER_LABELS,
             "group_l1": norm_g1,
             "group_l2": norm_g2,
-            "canon_category": norm_cc,
-            "canon_categories": filter_opts.get("categories") or [],
             "in_stock_only": only_stock,
             "sort": sort.strip() or "newest",
             "rows": rows,
@@ -695,16 +682,12 @@ def create_workbench_app(
     async def groups_page(
         request: Request,
         q: str = "",
-        category: str = "",
-        delivery_form: str = "",
         level: str = "l2",
         in_stock: str = "",
         sort: str = "count_desc",
         page: int = 1,
     ) -> HTMLResponse:
         ctx = _ctx_base("groups", request)
-        norm_cat = category.strip().lower()
-        norm_form = delivery_form.strip().lower()
         norm_level = "l1" if level.strip().lower() == "l1" else "l2"
         only_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
         norm_sort = sort.strip().lower()
@@ -719,20 +702,14 @@ def create_workbench_app(
             "coverage_pct": 0.0,
             "groups_l1_count": 0,
             "groups_l2_count": 0,
-            "by_category": [],
         }
-        filter_opts: dict[str, list[str]] = {"categories": [], "delivery_forms": []}
         res: dict[str, Any] = {"items": [], "total": 0, "page": 1, "page_size": 24, "total_pages": 1, "level": norm_level}
         try:
             if hasattr(active_supply, "get_canonical_stats"):
                 canon_stats = active_supply.get_canonical_stats()
-            if hasattr(active_supply, "list_canonical_filter_options"):
-                filter_opts = active_supply.list_canonical_filter_options()
             if hasattr(active_supply, "query_offer_groups"):
                 res = active_supply.query_offer_groups(
                     q=q.strip() or None,
-                    category=norm_cat or None,
-                    delivery_form=norm_form or None,
                     level=norm_level,
                     in_stock_only=only_stock,
                     sort=norm_sort,
@@ -762,12 +739,9 @@ def create_workbench_app(
                     "origin_platform": raw_o.get("origin_platform") or "",
                     "origin_domain": raw_o.get("origin_domain") or "",
                 })
-                raw_tags = list(raw_o.get("canon_tags") or [])
-                warn_tags = [str(t) for t in raw_tags if str(t).startswith("⚠️")]
                 top_enriched.append({
                     **raw_o,
                     "origin_label": ORIGIN_PLATFORM_LABELS.get(raw_o.get("origin_platform") or "", raw_o.get("origin_platform") or "-"),
-                    "warn_tags": warn_tags,
                     "prefill": _build_offer_prefill(prefill_obj),
                 })
             filter_param = "group_l1" if norm_level == "l1" else "group_l2"
@@ -780,13 +754,9 @@ def create_workbench_app(
         ctx.update({
             "page_title": "同品分组比价",
             "q": q.strip(),
-            "category": norm_cat,
-            "delivery_form": norm_form,
             "level": norm_level,
             "in_stock_only": only_stock,
             "sort": norm_sort,
-            "canon_categories": filter_opts.get("categories") or [],
-            "canon_delivery_forms": filter_opts.get("delivery_forms") or [],
             "canon_stats": canon_stats,
             "groups": groups,
             "result": res,
@@ -1142,8 +1112,6 @@ def create_workbench_app(
                 "in_stock": off.in_stock,
                 "stock_count": off.stock_count,
                 "warranty": off.warranty,
-                "canon_tags": list(off.canon_tags or []),
-                "warn_tags": [str(t) for t in (off.canon_tags or []) if str(t).startswith("⚠️")],
                 "delivery_mode": off.delivery_mode,
                 "url": off.url,
                 "summary": off.summary,

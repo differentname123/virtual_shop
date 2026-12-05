@@ -15,12 +15,6 @@
       <option value="{{ ck }}" {% if category == ck %}selected{% endif %}>{{ cl }}</option>
       {% endfor %}
     </select>
-    <select name="canon_category">
-      <option value="">全部AI清洗分类</option>
-      {% for ck in canon_categories or [] %}
-      <option value="{{ ck }}" {% if canon_category == ck %}selected{% endif %}>{{ ck }}</option>
-      {% endfor %}
-    </select>
     <select name="origin_platform">
       <option value="">全部真实平台</option>
       {% for ok, ol in origin_platform_labels.items() %}
@@ -46,9 +40,9 @@
     <span class="muted">共 <strong>{{ result.total }}</strong> 条原始拉取记录</span>
     <a class="btn btn-sm" href="/groups" style="margin-left:auto;">合并同品 &amp; 点击展开视图 →</a>
   </form>
-  {% if group_l2 or group_l1 or canon_category %}
+  {% if group_l2 or group_l1 %}
   <div class="pills">
-    <span class="badge badge-info">当前分组过滤：{{ group_l2 or group_l1 or canon_category }}</span>
+    <span class="badge badge-info">当前分组过滤：{{ group_l2 or group_l1 }}</span>
     <a class="pill" href="/groups">返回同品分组比价</a>
     <a class="pill" href="/">清除分组筛选 ✕</a>
   </div>
@@ -87,9 +81,6 @@
             {% else %}
             <span class="badge">{{ o.group_label }}</span>
             {% endif %}
-            {% for tg in (o.canon_tags or [])[:4] %}
-            <span class="badge" style="font-weight:500;">{{ tg }}</span>
-            {% endfor %}
           </div>
           {% endif %}
           {% if o.summary %}<div class="muted">{{ o.summary }}</div>{% endif %}
@@ -131,11 +122,11 @@
   {% if result.total_pages > 1 %}
   <div class="pager">
     {% if result.page > 1 %}
-    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&origin_platform={{ origin_platform | urlencode }}&automation={{ automation | urlencode }}&group_l1={{ group_l1 | urlencode }}&group_l2={{ group_l2 | urlencode }}&canon_category={{ canon_category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
+    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&origin_platform={{ origin_platform | urlencode }}&automation={{ automation | urlencode }}&group_l1={{ group_l1 | urlencode }}&group_l2={{ group_l2 | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page - 1 }}">上一页</a>
     {% endif %}
     <span class="muted">第 {{ result.page }} / {{ result.total_pages }} 页</span>
     {% if result.page < result.total_pages %}
-    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&origin_platform={{ origin_platform | urlencode }}&automation={{ automation | urlencode }}&group_l1={{ group_l1 | urlencode }}&group_l2={{ group_l2 | urlencode }}&canon_category={{ canon_category | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
+    <a class="btn btn-sm" href="/?q={{ q | urlencode }}&source_id={{ source_id | urlencode }}&category={{ category | urlencode }}&origin_platform={{ origin_platform | urlencode }}&automation={{ automation | urlencode }}&group_l1={{ group_l1 | urlencode }}&group_l2={{ group_l2 | urlencode }}&sort={{ sort }}&in_stock={{ '1' if in_stock_only else '' }}&page={{ result.page + 1 }}">下一页</a>
     {% endif %}
   </div>
   {% endif %}
