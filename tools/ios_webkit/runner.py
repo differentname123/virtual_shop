@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.metadata
 import json
 import math
 import os
@@ -18,6 +19,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 from core.paths import DEFAULT_SESSION_ROOT
+from core.runtime_io import atomic_write_json
 from tools._browser_lock import _user_data_dir_lock
 
 VALID_ACTIONS = ("tap", "click")
@@ -299,6 +301,47 @@ def _build_context_kwargs(
     )
 
 
+def _playwright_version_tuple() -> tuple[int, int]:
+    """返回已安装 playwright 的 (major, minor) 版本元组。"""
+    try:
+        raw = importlib.metadata.version("playwright")
+        parts = raw.split(".")
+        return (int(parts[0]), int(parts[1]))
+    except Exception:
+        return (0, 0)
+
+
+def _needs_webkit_storage_state_fallback(
+    engine: str,
+    proxy: Optional[str],
+    user_data_dir: Optional[str],
+) -> bool:
+    """
+    Playwright < 1.59（如 1.58.0 / webkit-2248）在 Windows 上调用
+    webkit.launch_persistent_context(..., proxy=...) 会触发上游缺陷
+    `URL using bad/illegal format or missing URL` 导致所有网页打不开；
+    在边界层自动回退为 webkit.launch(proxy=...) + storage_state.json 持久化。
+    """
+    if engine != "webkit" or not user_data_dir:
+        return False
+    if _playwright_version_tuple() >= (1, 59):
+        return False
+    if proxy and str(proxy).strip():
+        return True
+    return (Path(user_data_dir).expanduser().resolve() / "storage_state.json").exists()
+
+
+def _save_storage_state_atomic(context: Any, state_path: Optional[Path]) -> None:
+    """安全导出浏览器 Cookie/LocalStorage 并原子落盘。"""
+    if state_path is None or context is None:
+        return
+    try:
+        state = context.storage_state()
+        atomic_write_json(state_path, state, indent=2)
+    except Exception:
+        pass
+
+
 def _launch_browser_and_context(
     p: Any,
     *,
@@ -309,12 +352,26 @@ def _launch_browser_and_context(
     user_data_dir: Optional[str],
     harden_ios_env: bool,
     locale: str,
-) -> tuple[Any, Any, Any]:
+) -> tuple[Any, Any, Any, Optional[Path]]:
     """统一启动 WebKit 或 Chrome iOS 上下文并应用环境一致性加固。"""
     launch_proxy = {"server": proxy} if proxy else None
     browser = None
+    storage_state_path: Optional[Path] = None
 
-    if user_data_dir:
+    if _needs_webkit_storage_state_fallback(engine, proxy, user_data_dir):
+        ud_path = Path(str(user_data_dir)).expanduser().resolve()
+        ud_path.mkdir(parents=True, exist_ok=True)
+        storage_state_path = ud_path / "storage_state.json"
+        launch_kwargs: dict[str, Any] = {"headless": headless}
+        if launch_proxy is not None:
+            launch_kwargs["proxy"] = launch_proxy
+        browser = p.webkit.launch(**launch_kwargs)
+        ctx_kwargs = dict(context_kwargs)
+        if storage_state_path.exists():
+            ctx_kwargs["storage_state"] = str(storage_state_path)
+        context = browser.new_context(**ctx_kwargs)
+        page = context.new_page()
+    elif user_data_dir:
         ud_path = Path(user_data_dir).expanduser().resolve()
         ud_path.mkdir(parents=True, exist_ok=True)
         persistent_kwargs = dict(context_kwargs)
@@ -330,7 +387,7 @@ def _launch_browser_and_context(
             context = p.webkit.launch_persistent_context(str(ud_path), **persistent_kwargs)
         page = context.pages[0] if context.pages else context.new_page()
     else:
-        launch_kwargs: dict[str, Any] = {"headless": headless}
+        launch_kwargs = {"headless": headless}
         if launch_proxy is not None:
             launch_kwargs["proxy"] = launch_proxy
         if engine == "chrome":
@@ -351,7 +408,7 @@ def _launch_browser_and_context(
             _apply_chrome_ios_cdp(context, page, effective_ua, locale)
             context.on("page", lambda pg: _apply_chrome_ios_cdp(context, pg, effective_ua, locale))
 
-    return browser, context, page
+    return browser, context, page, storage_state_path
 
 
 def _describe_target(config: IOSClickConfig) -> str:
@@ -488,10 +545,11 @@ class IOSWebKitRunner:
             browser = None
             context = None
             page: Optional[Page] = None
+            storage_state_path: Optional[Path] = None
 
             with lock_ctx:
                 try:
-                    browser, context, page = _launch_browser_and_context(
+                    browser, context, page, storage_state_path = _launch_browser_and_context(
                         p,
                         engine=config.engine,
                         context_kwargs=context_kwargs,
@@ -584,6 +642,8 @@ class IOSWebKitRunner:
                         error=f"{type(exc).__name__}: {exc}",
                     )
                 finally:
+                    if storage_state_path is not None and context is not None:
+                        _save_storage_state_atomic(context, storage_state_path)
                     for p_obj in popup_pages:
                         try:
                             if not p_obj.is_closed():
@@ -775,7 +835,7 @@ def open_interactive_browser(
         )
 
         with _user_data_dir_lock(str(ud_path)):
-            _, context, page = _launch_browser_and_context(
+            browser, context, page, storage_state_path = _launch_browser_and_context(
                 p,
                 engine=engine,
                 context_kwargs=context_kwargs,
@@ -795,11 +855,14 @@ def open_interactive_browser(
             try:
                 if initial_url:
                     page.goto(initial_url, wait_until="domcontentloaded", timeout=30000)
+                    _save_storage_state_atomic(context, storage_state_path)
                 last_url = page.url or last_url
 
                 started = time.monotonic()
+                last_saved = started
                 while not context_closed:
-                    if max_idle_seconds is not None and (time.monotonic() - started) >= max_idle_seconds:
+                    now = time.monotonic()
+                    if max_idle_seconds is not None and (now - started) >= max_idle_seconds:
                         break
                     open_pages = [pg for pg in context.pages if not pg.is_closed()]
                     if not open_pages:
@@ -810,16 +873,25 @@ def open_interactive_browser(
                             last_url = active_page.url
                     except Exception:
                         break
+                    if storage_state_path is not None and (now - last_saved) >= 1.5:
+                        _save_storage_state_atomic(context, storage_state_path)
+                        last_saved = now
                     try:
                         active_page.wait_for_timeout(200)
                     except Exception:
                         break
             finally:
-                try:
-                    if not context_closed:
+                if not context_closed:
+                    _save_storage_state_atomic(context, storage_state_path)
+                    try:
                         context.close()
-                except Exception:
-                    pass
+                    except Exception:
+                        pass
+                if browser is not None:
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
 
     return {
         "ok": True,

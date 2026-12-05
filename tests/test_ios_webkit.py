@@ -23,7 +23,10 @@ from tools.ios_webkit import (
 )
 from tools.ios_webkit.cli import _parse_coords, build_parser, main as cli_main
 from tools.ios_webkit.open_browser import _resolve_proxy
-from tools.ios_webkit.runner import _build_context_kwargs
+from tools.ios_webkit.runner import (
+    _build_context_kwargs,
+    _needs_webkit_storage_state_fallback,
+)
 
 
 @contextmanager
@@ -527,3 +530,71 @@ def test_real_interactive_browser_persists_session(tmp_path) -> None:
         )
         assert res.ok is True
         assert res.page_title == "token=user_abc_123"
+
+
+def test_webkit_storage_state_fallback_detection(monkeypatch, tmp_path) -> None:
+    profile = tmp_path / "wk_prof"
+    profile.mkdir()
+
+    monkeypatch.setattr("tools.ios_webkit.runner._playwright_version_tuple", lambda: (1, 58))
+    assert _needs_webkit_storage_state_fallback("webkit", "http://127.0.0.1:7890", str(profile)) is True
+    assert _needs_webkit_storage_state_fallback("webkit", None, str(profile)) is False
+    assert _needs_webkit_storage_state_fallback("chrome", "http://127.0.0.1:7890", str(profile)) is False
+
+    (profile / "storage_state.json").write_text('{"cookies":[],"origins":[]}', encoding="utf-8")
+    assert _needs_webkit_storage_state_fallback("webkit", None, str(profile)) is True
+
+    monkeypatch.setattr("tools.ios_webkit.runner._playwright_version_tuple", lambda: (1, 65))
+    assert _needs_webkit_storage_state_fallback("webkit", "http://127.0.0.1:7890", str(profile)) is False
+
+
+def test_real_webkit_storage_state_fallback_persists_session(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("tools.ios_webkit.runner._playwright_version_tuple", lambda: (1, 58))
+    login_html = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+<body>
+  <script>localStorage.setItem('wk_token', 'wk_persisted_99');</script>
+</body>
+</html>"""
+    check_html = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+<body>
+  <script>document.title = 'wk=' + (localStorage.getItem('wk_token') || 'none');</script>
+</body>
+</html>"""
+    profile_dir = tmp_path / "wk_fallback_profile"
+    state_file = profile_dir / "storage_state.json"
+
+    with _local_test_server(
+        {
+            "/login": (200, "text/html; charset=utf-8", login_html),
+            "/check": (200, "text/html; charset=utf-8", check_html),
+        }
+    ) as (base_url, _):
+        # Force fallback activation during local server run via existing state file seed
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        state_file.write_text('{"cookies":[],"origins":[]}', encoding="utf-8")
+
+        info = open_interactive_browser(
+            f"{base_url}/login",
+            engine="webkit",
+            user_data_dir=str(profile_dir),
+            headless=True,
+            max_idle_seconds=0.8,
+        )
+        assert info["ok"] is True
+        assert state_file.exists()
+
+        res = run_ios_visit_and_click(
+            IOSClickConfig(
+                url=f"{base_url}/check",
+                engine="webkit",
+                probe_only=True,
+                user_data_dir=str(profile_dir),
+                post_click_wait_ms=100,
+            )
+        )
+        assert res.ok is True
+        assert res.page_title == "wk=wk_persisted_99"

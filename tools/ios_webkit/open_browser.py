@@ -25,7 +25,7 @@ from tools.ios_webkit.runner import (
 DEFAULT_ENGINE = "chrome"
 
 # 方案 2（备选）：Windows 版 Playwright WebKit 内核模拟 iPhone 15（真 WebKit 渲染内核，但窗口无原生地址栏）
-# DEFAULT_ENGINE = "webkit"
+DEFAULT_ENGINE = "webkit"
 
 # 启动时默认打开的网址（方案 1 留空即可在地址栏自己输入；若切换到方案 2 webkit，建议取消注释并填写目标网址）
 DEFAULT_URL: Optional[str] = None
