@@ -1431,6 +1431,8 @@ class TestWebServer(unittest.TestCase):
             self.assertIn("开始验证", home.text)
             self.assertIn("留在本页勿关闭", home.text)
             self.assertIn("自行登录", home.text)
+            self.assertIn('id="failed-tip"', home.text)
+            self.assertIn("可尝试重新提交 1 次", home.text)
             self.assertNotIn('id="password" type="password"', home.text)
             self.assertNotIn('id="access-key" type="password"', home.text)
             for forbidden in (

@@ -524,6 +524,16 @@
     .result-err .status-title, .result-err .status-msg {
       color: var(--err-text);
     }
+    .failed-tip {
+      margin-top: 12px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.78);
+      border: 1px solid #fecaca;
+      color: #475569;
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
     .shot-preview {
       margin-top: 14px;
       border-radius: 10px;
@@ -1174,6 +1184,7 @@
           <div class="status-title">验证未通过</div>
           <div id="failed-msg" class="status-msg"></div>
           <img id="failed-shot" class="shot-preview hidden" alt="验证结果截图" />
+          <div id="failed-tip" class="failed-tip">提示：如未显示账号停用/封号、强制扫码等明确无法通过的情况，可尝试重新提交 1 次；若仍未通过请勿反复重试，截图联系下方售后即可。</div>
           <div class="actions actions-left">
             <button id="reset-err-btn" type="button" class="btn btn-secondary">重新提交</button>
           </div>
