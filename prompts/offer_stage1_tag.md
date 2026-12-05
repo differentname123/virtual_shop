@@ -22,7 +22,8 @@ Output schema — one JSON object per input item with EXACTLY these 3 keys (comp
    - **Determine the true primary subject being sold before naming `product_line`**:
      - One-time SMS/phone/OTP verification code or service -> dedicated verification service line (NEVER the app being verified).
      - Virtual/prepaid payment card -> payment card network/line (NEVER the apps the card pays for).
-     - Standalone email account -> that email line (unless selling an AI/SaaS subscription/account that merely uses that email as its login container).
+     - Standalone email account -> that email line. However, email addresses are frequently just the login container for AI, software, or social-media accounts: whenever `title` explicitly indicates an AI, software, or social-media account, subscription tier, seat, or quota (even with slang), ALWAYS route to that service's `product_line` even if `category_hints` labels it as an email shelf.
+     - First-party official subscriptions and first-party official credit/top-up packs belong to that first-party `product_line`; only third-party multi-model or discounted API proxy/relay services belong to `api_relay`.
      - Generic multi-brand passes or small reseller store bundles -> a shared multi-brand bundle/utility line rather than inventing a separate line per small reseller shop.
    - **Shared-Subscription Ecosystem Unity vs Independent Consumer Products**:
      - Features, sub-modes, or companion developer tools bundled under the **same underlying user subscription or account ecosystem** MUST share ONE unified `product_line` so identical memberships always meet in the same bucket.

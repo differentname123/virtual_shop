@@ -123,18 +123,19 @@ class _InMemoryCanonicalSupplyStore:
             "product_line_counts": top_lines,
         }
 
-    def get_product_lines_summary(self, *, limit: int = 2000, samples_per_line: int = 4) -> dict[str, list[str]]:
-        out: dict[str, list[str]] = {}
+    def get_product_lines_summary(self, *, limit: int = 2000, samples_per_line: int = 4) -> dict[str, dict[str, Any]]:
+        grouped: dict[str, dict[str, Any]] = {}
         for entry in self._cache.values():
             pl = str(entry.get("group_l1") or "").strip()
             if not pl:
                 continue
+            ent = grouped.setdefault(pl, {"count": 0, "samples": []})
+            ent["count"] += 1
             txt = str(entry.get("canon_clean_desc") or entry.get("sample_title") or "").strip()[:120]
-            if txt:
-                arr = out.setdefault(pl, [])
-                if len(arr) < samples_per_line and txt not in arr:
-                    arr.append(txt)
-        return dict(list(out.items())[:limit])
+            if txt and len(ent["samples"]) < samples_per_line and txt not in ent["samples"]:
+                ent["samples"].append(txt)
+        ordered = sorted(grouped.items(), key=lambda kv: (-kv[1]["count"], kv[0]))[:limit]
+        return dict(ordered)
 
     def merge_product_lines(self, alias_map: Mapping[str, str]) -> int:
         touched = 0
@@ -696,6 +697,7 @@ def test_supply_store_upsert_groups_and_merges() -> None:
     recorded_pipelines: list[list[dict[str, Any]]] = []
     bulk_cache_ops: list[Any] = []
     bulk_offer_ops: list[Any] = []
+    existing_rows: list[dict[str, Any]] = []
 
     class _FakeCursor:
         def __init__(self, rows: list[dict[str, Any]]) -> None:
@@ -706,7 +708,7 @@ def test_supply_store_upsert_groups_and_merges() -> None:
 
     class _FakeOffersColl:
         def find(self, *args: Any, **kwargs: Any):
-            return _FakeCursor([])
+            return _FakeCursor(list(existing_rows))
 
         def distinct(self, field: str, filt: dict[str, Any]):
             return ["Grok Plus｜代充｜1个月"]
@@ -717,6 +719,9 @@ def test_supply_store_upsert_groups_and_merges() -> None:
                 if hasattr(op, "_doc"):
                     written_docs.append(dict(op._doc))
             return type("_BulkRes", (), {"matched_count": len(ops), "modified_count": len(ops)})()
+
+        def update_many(self, *args: Any, **kwargs: Any):
+            return type("_BulkRes", (), {"modified_count": 0})()
 
         def aggregate(self, pipeline: list[dict[str, Any]], **kwargs: Any):
             recorded_pipelines.append(pipeline)
@@ -740,17 +745,49 @@ def test_supply_store_upsert_groups_and_merges() -> None:
     store._events = type("_FakeEvents", (), {"insert_many": lambda self, *a, **k: None})()
     store._canon_cache = _FakeCacheColl()
 
+    # 1) 全新商品：通过 $setOnInsert 原子带入缓存清洗字段，不把清洗字段混入 $set
     upserted, deactivated = store.upsert_offers("cardnav", [free_offer])
     assert (upserted, deactivated) == (1, 0)
-    assert written_docs[0]["canon_stage"] == 2
-    assert written_docs[0]["group_l1"] == "chatgpt"
-    assert written_docs[0]["group_l2"] == cached_fields["group_l2"]
+    ins_doc = written_docs[0]
+    assert "$setOnInsert" in ins_doc
+    assert ins_doc["$setOnInsert"]["canon_stage"] == 2
+    assert ins_doc["$setOnInsert"]["group_l1"] == "chatgpt"
+    assert ins_doc["$setOnInsert"]["group_label"] == "ChatGPT Plus｜官方代充｜1个月"
+    assert "canon_stage" not in ins_doc["$set"] and "group_l2" not in ins_doc["$set"]
+
+    # 2) 已存在且标题未变（canon_key 一致）：绝不覆写任何清洗分组字段（消除与后台清洗竞态）
+    written_docs.clear()
+    existing_rows.append({
+        "external_id": "cn-upsert-1",
+        "title": free_offer.title,
+        "canon_key": ck_free,
+        "price": 120.0,
+        "currency": "CNY",
+        "in_stock": True,
+        "active": True,
+        "url": "",
+    })
+    store.upsert_offers("cardnav", [free_offer.model_copy(update={"price": 115.0})])
+    upd_same = written_docs[0]
+    assert "$setOnInsert" not in upd_same
+    assert upd_same["$set"]["price"] == 115.0
+    assert not any(k in upd_same["$set"] for k in ("canon_key", "canon_stage", "group_l1", "group_l2", "group_label"))
+
+    # 3) 已存在但标题改变：重置清洗进度与新 canon_key
+    written_docs.clear()
+    changed_offer = free_offer.model_copy(update={"title": "ChatGPT Pro 独享成品号"})
+    store.upsert_offers("cardnav", [changed_offer])
+    upd_chg = written_docs[0]
+    assert upd_chg["$set"]["canon_key"] == compute_canon_key(changed_offer)
+    assert upd_chg["$set"]["canon_stage"] == 0
 
     grp_res = store.query_offer_groups(q="chatgpt", level="l2", sort="min_cny_asc")
     assert grp_res == {"items": [], "total": 0, "page": 1, "page_size": 24, "total_pages": 1, "level": "l2"}
     pipe = recorded_pipelines[0]
     assert "canon_listing_type" not in pipe[0]["$match"]
     assert "canon_category" not in pipe[0]["$match"]
+    assert "_min_cny_stk" in pipe[2]["$group"]
+    assert "$ifNull" in str(pipe[3]["$addFields"]["min_cny"])
 
     class _CountingOffersColl(_FakeOffersColl):
         def count_documents(self, filt: dict[str, Any]):
@@ -1147,7 +1184,7 @@ def test_entropy_hints_short_snippet_chunking_and_smart_incremental_skip() -> No
 
     m2a, meta2a = consolidate_product_lines(big_lines, llm_caller=_chunked_2a)
     assert meta2a["ok"] is True
-    assert len(s2a_chunk_sizes) >= 2
+    assert len(s2a_chunk_sizes) >= 2 and max(s2a_chunk_sizes) <= 180
     assert m2a["line_001"] == "line_000"
     assert m2a["openai_codex_tail"] == "line_000"
 
@@ -1166,6 +1203,220 @@ def test_entropy_hints_short_snippet_chunking_and_smart_incremental_skip() -> No
 
     m3, meta3 = consolidate_line_products("chatgpt", big_names, llm_caller=_chunked_3)
     assert meta3["ok"] is True
-    assert len(s3_chunk_sizes) >= 2
+    assert len(s3_chunk_sizes) >= 2 and max(s3_chunk_sizes) <= 150
     assert m3["标准品_001"] == "标准品_000"
     assert m3["ChatGPT Plus｜30天代充"] == "标准品_000"
+
+
+def test_iterative_consolidation_parallel_s2b_and_stage_gates(monkeypatch: Any, caplog: Any) -> None:
+    """全面验证：
+    1) 不动点多轮迭代：大小方向自动纠偏、跨骨干变动保留、偶数轮字母相邻尾部相遇、达上限预警、单批失败原子中止；
+    2) Stage 2B 同一大产品线首批预热后全并发推进；
+    3) 统一阶段验收门禁（S1 >20% 阻断 S2A/S2B/S3；S2A 失败阻断 S2B/S3；S2B >20% 阻断 S3；S3 失败结转下轮自动补审）；
+    4) 批量 id 去重校验防重复编号绕过。
+    """
+    import threading
+    import time
+    import supply.canonicalizer as canon_mod
+
+    # A. 多轮迭代：自动纠偏方向（chatgpt=2000 vs codex=50）、保留骨干跨批合并、分片均 <= 180、第2轮字母分组遇合尾部对
+    lines_210 = {f"z_line_{i:03d}": {"count": 200 - (i % 100), "samples": [f"desc {i}"]} for i in range(206)}
+    lines_210["chatgpt"] = {"count": 2000, "samples": ["ChatGPT Plus"]}
+    lines_210["codex"] = {"count": 50, "samples": ["Codex CLI"]}
+    lines_210["icloud_plus"] = {"count": 11, "samples": ["iCloud+"]}
+    lines_210["icloud"] = {"count": 1, "samples": ["iCloud"]}
+    seen_payload_sizes: list[int] = []
+    call_idx = 0
+
+    def _iter_2a(payload: dict[str, Any]):
+        nonlocal call_idx
+        call_idx += 1
+        seen_payload_sizes.append(len(payload))
+        out: dict[str, str] = {}
+        # 第1轮第1片故意只返骨干内 1 条无关小合并；第2片返 codex->chatgpt（双方均骨干）+ icloud_plus->icloud（方向写反！）
+        if call_idx == 1 and "z_line_000" in payload and "z_line_001" in payload:
+            out["z_line_001"] = "z_line_000"
+        elif call_idx == 2:
+            if "codex" in payload and "chatgpt" in payload:
+                out["codex"] = "chatgpt"
+            if "icloud_plus" in payload and "icloud" in payload:
+                out["icloud_plus"] = "icloud"  # 大写指向小，应被自动翻转为 icloud -> icloud_plus！
+        return out, {"ok": True, "model_used": "stub-iter"}
+
+    res_map, res_meta = consolidate_product_lines(lines_210, llm_caller=_iter_2a)
+    assert res_meta["ok"] is True
+    assert max(seen_payload_sizes) <= 180
+    assert res_meta["rounds"] >= 2
+    assert res_meta["converged"] is True
+    assert res_map["codex"] == "chatgpt"  # 骨干级合并再不被尾片规矩扔掉！
+    assert res_map["icloud"] == "icloud_plus"  # 方向按数量纠偏为小并大！
+    assert "icloud_plus" not in res_map
+
+    # A2. 超过最大轮次(3)仍未收敛 -> 记录 CONVERGENCE_WARN
+    unstable_names = {f"商品_{i:02d}": 100 - i for i in range(60)}
+    round_counter = 0
+
+    def _never_converge(pl: str, cnts: dict[str, int]):
+        nonlocal round_counter
+        round_counter += 1
+        keys = sorted(cnts.keys())
+        # 每次故意合并前 6 个成第 0 个（> max(2, 2%)=2，永不触发收敛停机）
+        return {k: keys[0] for k in keys[1:7]}, {"ok": True, "model_used": "stub"}
+
+    with caplog.at_level(logging.WARNING, logger="virtual_shop.supply.canonicalizer"):
+        m_unconv, meta_unconv = consolidate_line_products("chatgpt", unstable_names, llm_caller=_never_converge)
+    assert meta_unconv["ok"] is True and meta_unconv["rounds"] == 3 and meta_unconv["converged"] is False
+    assert "CONVERGENCE_WARN" in caplog.text
+
+    # A3. 分片中任一片失败 -> 整体 fail-closed ok=False
+    chunk_num = 0
+
+    def _fail_chunk2(pl: str, cnts: dict[str, int]):
+        nonlocal chunk_num
+        chunk_num += 1
+        if chunk_num == 2:
+            return None, {"ok": False, "error": "timeout"}
+        return {}, {"ok": True, "model_used": "stub"}
+
+    big_180 = {f"item_{i:03d}": 200 - i for i in range(180)}
+    m_fail, meta_fail = consolidate_line_products("chatgpt", big_180, llm_caller=_fail_chunk2)
+    assert m_fail == {} and meta_fail["ok"] is False
+
+    # B. 单一大产品线 Stage 2B 首批预热后全并发（不再单路串行卡死）
+    now = "2026-12-05T00:00:00+00:00"
+    big_single_offers = [
+        SupplyOffer(source_id="cardnav", external_id=f"p2b-{i:02d}", title=f"ChatGPT Plus 并行商品 #{i:02d}", category="ai_subscription", price=100.0 + i, currency="CNY", in_stock=True, fetched_at=now)
+        for i in range(12)
+    ]
+    store_par = _InMemoryCanonicalSupplyStore(big_single_offers)
+    s2_lock = threading.Lock()
+    s2_active = 0
+    s2_peak = 0
+    s2_wave_ready = threading.Event()
+    s2_seen_batches = 0
+
+    def _par_s2(batch: list[dict[str, Any]], ctx: dict[str, Any]):
+        nonlocal s2_active, s2_peak, s2_seen_batches
+        with s2_lock:
+            s2_seen_batches += 1
+            seq = s2_seen_batches
+            s2_active += 1
+            if s2_active > s2_peak:
+                s2_peak = s2_active
+            if s2_active >= 4:
+                s2_wave_ready.set()
+        try:
+            # 首批 (seq==1) 立即完成以产生核心商品名；第2..12批共同等待并发汇聚
+            if seq >= 2:
+                s2_wave_ready.wait(timeout=1.5)
+            return (
+                [{"id": it["id"], "product_name": "ChatGPT Plus｜并行产品名"} for it in batch],
+                {"ok": True, "model_used": "stub"},
+            )
+        finally:
+            with s2_lock:
+                s2_active -= 1
+
+    res_par = run_canonicalize_pass(
+        store_par,
+        trigger="test_parallel_s2b",
+        batch_size=1,
+        workers=6,
+        stage1_caller=lambda b, c: ([{"id": it["id"], "product_line": "chatgpt", "clean_desc": it["title"]} for it in b], {"ok": True, "model_used": "stub"}),
+        line_consolidator_caller=lambda s: ({}, {"ok": True, "model_used": "stub"}),
+        stage2_caller=_par_s2,
+        product_consolidator_caller=lambda pl, cnt: ({}, {"ok": True, "model_used": "stub"}),
+    )
+    assert res_par["status"] == "ok" and res_par["stage2_batches_ok"] == 12
+    assert s2_peak >= 4
+
+    # C. 统一阶段验收门禁：
+    # C1) S1 失败率 > 20% 阻断 S2A/S2B/S3
+    gate_offers = [
+        SupplyOffer(source_id="cardnav", external_id=f"g-{i}", title=f"ChatGPT Gate Test #{i}", category="ai_subscription", price=10.0, currency="CNY", in_stock=True, fetched_at=now)
+        for i in range(4)
+    ]
+    store_g1 = _InMemoryCanonicalSupplyStore(gate_offers)
+    for k in range(2):
+        store_g1._cache[f"s-{k}"] = {"canon_key": f"s-{k}", "group_l1": "chatgpt", "canon_stage": 2, "group_label": "ChatGPT Plus｜代充｜1个月"}
+    s1_call_n = 0
+    s2b_called = False
+
+    def _s1_half_fail(b, c):
+        nonlocal s1_call_n
+        s1_call_n += 1
+        if s1_call_n <= 2:  # 2/4 = 50% 失败 > 20%
+            return None, {"ok": False, "error": "rate limit"}
+        return [{"id": it["id"], "product_line": "chatgpt", "clean_desc": it["title"]} for it in b], {"ok": True, "model_used": "stub"}
+
+    def _s2b_should_not_run(b, c):
+        nonlocal s2b_called
+        s2b_called = True
+        return [], {"ok": True}
+
+    res_g1 = run_canonicalize_pass(store_g1, trigger="test_gate_s1", batch_size=1, workers=1, stage1_caller=_s1_half_fail, stage2_caller=_s2b_should_not_run)
+    assert res_g1["status"] == "partial" and s2b_called is False and res_g1["stage2_batches_total"] == 0
+
+    # C2) Stage 2A 失败 -> 诚实阻断 S2B/S3，且 status != "ok"
+    store_g2a = _InMemoryCanonicalSupplyStore(gate_offers[:2])
+    res_g2a = run_canonicalize_pass(
+        store_g2a,
+        trigger="test_gate_s2a",
+        batch_size=2,
+        workers=1,
+        stage1_caller=lambda b, c: ([{"id": it["id"], "product_line": "chatgpt" if it["id"] == "0" else "claude", "clean_desc": it["title"]} for it in b], {"ok": True, "model_used": "stub"}),
+        line_consolidator_caller=lambda s: (None, {"ok": False, "error": "S2A network fail"}),
+        stage2_caller=_s2b_should_not_run,
+    )
+    assert res_g2a["status"] == "partial" and res_g2a["stage2a_failed"] == 1 and s2b_called is False
+
+    # C3) Stage 3 失败 -> 诚实标 partial 并结转到下一轮自动补审
+    store_s3 = _InMemoryCanonicalSupplyStore([
+        SupplyOffer(source_id="cardnav", external_id="s3-a", title="ChatGPT Plus Alpha", category="ai_subscription", price=10.0, currency="CNY", in_stock=True, fetched_at=now),
+        SupplyOffer(source_id="cardnav", external_id="s3-b", title="ChatGPT Plus Beta", category="ai_subscription", price=10.0, currency="CNY", in_stock=True, fetched_at=now),
+    ])
+    res_s3_fail = run_canonicalize_pass(
+        store_s3,
+        trigger="test_s3_fail",
+        batch_size=5,
+        workers=1,
+        stage1_caller=lambda b, c: ([{"id": it["id"], "product_line": "chatgpt", "clean_desc": it["title"]} for it in b], {"ok": True, "model_used": "stub"}),
+        line_consolidator_caller=lambda s: ({}, {"ok": True, "model_used": "stub"}),
+        stage2_caller=lambda b, c: ([{"id": it["id"], "product_name": f"ChatGPT Plus｜{it['title']}"} for it in b], {"ok": True, "model_used": "stub"}),
+        product_consolidator_caller=lambda pl, cnt: (None, {"ok": False, "error": "S3 timeout"}),
+    )
+    assert res_s3_fail["status"] == "partial"
+    assert res_s3_fail["stage3_batches_failed"] == 1
+    assert res_s3_fail["stage3_failed_lines"] == ["chatgpt"]
+
+    # 下一轮无任何新入库标题 -> 自动接续重审 chatgpt 并恢复 status="ok"
+    retried_s3_lines: list[str] = []
+
+    def _s3_recover(pl: str, cnt: dict[str, int]):
+        retried_s3_lines.append(pl)
+        return {"ChatGPT Plus｜ChatGPT Plus Beta": "ChatGPT Plus｜ChatGPT Plus Alpha"}, {"ok": True, "model_used": "stub"}
+
+    res_s3_ok = run_canonicalize_pass(
+        store_s3,
+        trigger="test_s3_carryover",
+        batch_size=5,
+        workers=1,
+        product_consolidator_caller=_s3_recover,
+    )
+    assert retried_s3_lines == ["chatgpt"]
+    assert res_s3_ok["status"] == "ok" and res_s3_ok["stage3_failed_lines"] == [] and res_s3_ok["products_merged_count"] == 1
+
+    # D. 批量重复 id 校验拦截（返回 5 个 id="0" 不能绕过 80% 覆盖门槛）
+    dup_captured_err: list[str] = []
+
+    def _fake_dup_llm(**kwargs: Any):
+        validator = kwargs["validator"]
+        err = validator([{"id": "0", "product_line": "chatgpt", "clean_desc": "x"} for _ in range(5)])
+        dup_captured_err.append(str(err or ""))
+        return None, {"ok": False, "error": str(err or "")}
+
+    monkeypatch.setattr(canon_mod, "call_llm_json", _fake_dup_llm)
+    s1_dup_map, s1_dup_meta = classify_stage1_batch(
+        [{"canon_key": f"k{i}", "title": f"ChatGPT Plus Item {i}"} for i in range(5)]
+    )
+    assert not s1_dup_meta["ok"] and "1/5" in dup_captured_err[0]

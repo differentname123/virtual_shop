@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -44,12 +45,19 @@ _SIM_TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
 # 标题字数 >=16 时自身已具备明确商品主体；仅对 <16 字极短无主体标题（如 "100刀余额"、"环球巴士 - 爆米花"）附带摘要片段消歧
 _SHORT_TITLE_LEN_THRESHOLD = 16
 
-# Stage 2A / Stage 3 分片全覆盖预算边界：单次过多条目会导致输出漏项或超时，超限自动切为“骨干初审 + 尾部按批扫尾”
+# Stage 2A / Stage 3 不动点迭代全局合并：
+# - _CONSOLIDATE_MAX_ROUNDS=3 防止提示词歧义下无限互合并失控，触发上限时明确打日志预警；
+# - _CONSOLIDATE_STOP_RATIO=0.02 当单轮新增合并 <= max(2, 2%) 时视为收敛；
+# - 每次分片总体积严格 <= SINGLE_CALL_MAX（Anchor + 尾片），奇数轮频次骨干锚定、偶数轮字母相邻分组。
+_CONSOLIDATE_MAX_ROUNDS = 3
+_CONSOLIDATE_STOP_RATIO = 0.02
 _STAGE2A_SINGLE_CALL_MAX = 180
-_STAGE2A_TAIL_CHUNK_SIZE = 100
+_STAGE2A_ANCHOR_SIZE = 100
 _STAGE3_SINGLE_CALL_MAX = 150
-_STAGE3_BACKBONE_SIZE = 100
-_STAGE3_TAIL_CHUNK_SIZE = 80
+_STAGE3_ANCHOR_SIZE = 80
+
+# 阶段出口验收阈值：Stage 1 或 Stage 2B 失败率超过 20% 时阻断不流入后续阶段，防止基于残缺数据做全局归并
+_STAGE_GATE_MAX_FAIL_RATIO = 0.20
 
 # 与 SupplyOffer / supply/store.py 共享的唯一权威清洗字段清单（SSOT）
 CANON_FIELD_KEYS: tuple[str, ...] = (
@@ -334,20 +342,20 @@ def _call_gateway_batch(
             return None
         if not isinstance(data, list) or not data:
             return "必须返回非空 JSON 数组"
-        matched = 0
+        matched_ids: set[str] = set()
         for row in data:
             if not isinstance(row, dict):
                 return "数组元素必须是 JSON 对象"
             rid = str(row.get("id") or "").strip()
             if expected_ids is not None and rid in expected_ids:
-                matched += 1
+                matched_ids.add(rid)
             for rk in required_keys:
                 if rk not in row:
                     return f"缺少必选字段 {rk}"
         if expected_ids is not None:
             min_match = max(1, int(len(expected_ids) * 0.8))
-            if matched < min_match:
-                return f"返回 id 覆盖不足 ({matched}/{len(expected_ids)})"
+            if len(matched_ids) < min_match:
+                return f"返回 id 覆盖不足 ({len(matched_ids)}/{len(expected_ids)})"
         return None
 
     return call_llm_json(
@@ -446,25 +454,198 @@ def classify_stage1_batch(
     )
 
 
+def _orient_alias_pair(src: str, dst: str, counts: Mapping[str, int]) -> tuple[str, str]:
+    """统一方向纠偏：双方均在库且左端商品数严格大于右端时自动翻转为“小并大”，绝不让大线/高频名被倒吸。"""
+    if src in counts and dst in counts and counts[src] > counts[dst]:
+        return dst, src
+    return src, dst
+
+
+def _run_iterative_consolidation(
+    items: Mapping[str, Mapping[str, Any]],
+    *,
+    invoke_fn: Callable[[dict[str, Any]], tuple[Optional[Mapping[Any, Any]], dict[str, Any]]],
+    build_chunk_payload: Callable[[list[str], set[str], Mapping[str, Mapping[str, Any]]], dict[str, Any]],
+    single_call_max: int,
+    anchor_size: int,
+    slug_normalize: bool,
+    task_name: str,
+    max_rounds: int = _CONSOLIDATE_MAX_ROUNDS,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """通用不动点迭代概念合并引擎：每轮合并结果喂入下一轮继续压缩，直至变化量收敛或触达最大轮次预警。"""
+    active: dict[str, dict[str, Any]] = {
+        k: {
+            "count": max(1, int(v.get("count") or 1)),
+            "samples": list(v.get("samples") or []),
+        }
+        for k, v in items.items()
+        if str(k or "").strip()
+    }
+    initial_keys = set(active.keys())
+    if len(active) < 2:
+        return (
+            {},
+            {
+                "ok": True,
+                "error": "",
+                "fatal": False,
+                "model_used": "",
+                "rounds": 0,
+                "converged": True,
+                "total_calls": 0,
+            },
+        )
+
+    cumulative_raw: dict[str, str] = {}
+    models_seen: list[str] = []
+    rounds_run = 0
+    total_calls = 0
+    converged = False
+    last_merged_cnt = 0
+    last_stop_delta = 2
+
+    for round_idx in range(1, max(1, int(max_rounds)) + 1):
+        before_count = len(active)
+        if before_count < 2:
+            converged = True
+            break
+        rounds_run = round_idx
+
+        if before_count <= single_call_max:
+            ordered_all = sorted(active.keys(), key=lambda k: (-active[k]["count"], k))
+            chunks: list[tuple[set[str], list[str]]] = [(set(), ordered_all)]
+        elif round_idx % 2 == 1:
+            # 奇数轮（第1/3轮）：高频骨干锚点 + 长尾顺序分片，确保每片总条目严格 <= single_call_max
+            sorted_keys = sorted(active.keys(), key=lambda k: (-active[k]["count"], k))
+            anchors = sorted_keys[:anchor_size]
+            anchor_set = set(anchors)
+            tail_keys = sorted_keys[anchor_size:]
+            tail_step = max(1, single_call_max - len(anchors))
+            chunks = [
+                (anchor_set, anchors + tail_keys[s : s + tail_step])
+                for s in range(0, len(tail_keys), tail_step)
+            ]
+        else:
+            # 偶数轮（第2轮）：按名称字典序切分均衡片，让前缀相近的长尾兄弟项自然相邻并在同片相遇
+            alpha_keys = sorted(active.keys(), key=lambda k: (k.lower(), k))
+            num_chunks = max(2, math.ceil(before_count / single_call_max))
+            step = max(2, math.ceil(before_count / num_chunks))
+            chunks = [(set(), alpha_keys[s : s + step]) for s in range(0, len(alpha_keys), step)]
+
+        round_raw: dict[str, str] = {}
+        active_counts = {ak: av["count"] for ak, av in active.items()}
+        for anchor_set, chunk_keys in chunks:
+            chunk_payload = build_chunk_payload(chunk_keys, anchor_set, active)
+            raw_chunk, trace = invoke_fn(chunk_payload)
+            total_calls += 1
+            mt = str((trace or {}).get("model_used") or "").strip()
+            if mt and mt not in models_seen:
+                models_seen.append(mt)
+            err_txt = str((trace or {}).get("error") or "").strip()
+            if not (trace or {}).get("ok") or not isinstance(raw_chunk, Mapping):
+                return (
+                    {},
+                    {
+                        "ok": False,
+                        "error": err_txt or f"{task_name} 第{round_idx}轮分片失败",
+                        "fatal": _is_fatal_ai_config_error(err_txt),
+                        "model_used": ",".join(models_seen),
+                        "rounds": round_idx,
+                        "converged": False,
+                        "total_calls": total_calls,
+                    },
+                )
+            for rk, rv in raw_chunk.items():
+                if slug_normalize:
+                    sk = _slugify(rk, default="")
+                    sv = _slugify(rv, default="")
+                else:
+                    sk = _WS_RE.sub(" ", str(rk or "").strip())
+                    sv = _WS_RE.sub(" ", str(rv or "").strip())
+                if not sk or not sv or sk == sv or sk not in active:
+                    continue
+                k2, v2 = _orient_alias_pair(sk, sv, active_counts)
+                if k2 != v2 and k2 not in round_raw:
+                    round_raw[k2] = v2
+
+        round_map = _flatten_alias_map(round_raw, valid_keys=set(active.keys()), slug_normalize=slug_normalize)
+        for src, dst in round_map.items():
+            cumulative_raw[src] = dst
+            src_info = active.pop(src, None)
+            if src_info is None:
+                continue
+            if dst in active:
+                active[dst]["count"] += src_info["count"]
+                existing_samples = active[dst]["samples"]
+                for smp in src_info["samples"]:
+                    if smp not in existing_samples and len(existing_samples) < 4:
+                        existing_samples.append(smp)
+            else:
+                active[dst] = src_info
+
+        last_merged_cnt = len(round_map)
+        last_stop_delta = max(2, int(before_count * _CONSOLIDATE_STOP_RATIO))
+        if last_merged_cnt == 0:
+            converged = True
+            break
+        if before_count <= single_call_max and last_merged_cnt <= last_stop_delta:
+            converged = True
+            break
+        if before_count > single_call_max and round_idx >= 2 and last_merged_cnt <= last_stop_delta:
+            converged = True
+            break
+
+    if not converged and last_merged_cnt > last_stop_delta:
+        warn_msg = (
+            f"[CONVERGENCE_WARN] {task_name} 达到最大迭代轮次({max_rounds})仍合并 {last_merged_cnt} 项"
+            f"（收敛阈值<={last_stop_delta}），提示词或命名标准可能存在歧义"
+        )
+        logger.warning(warn_msg)
+        _get_classify_logger().warning(warn_msg)
+
+    final_map = _flatten_alias_map(cumulative_raw, valid_keys=initial_keys, slug_normalize=slug_normalize)
+    return (
+        final_map,
+        {
+            "ok": True,
+            "error": "",
+            "fatal": False,
+            "model_used": ",".join(models_seen),
+            "rounds": rounds_run,
+            "converged": converged,
+            "total_calls": total_calls,
+        },
+    )
+
+
 def consolidate_product_lines(
-    lines_summary: Mapping[str, list[str]],
+    lines_summary: Mapping[str, Any],
     *,
     preset_model_group: str = "medium",
     timeout: int = 180,
-    llm_caller: Optional[Callable[[dict[str, list[str]]], tuple[Optional[dict[str, str]], dict[str, Any]]]] = None,
+    llm_caller: Optional[Callable[[dict[str, Any]], tuple[Optional[dict[str, str]], dict[str, Any]]]] = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
-    """Stage 2A 一级自愈：全局/分片全覆盖审视所有产品线，合并别名/拼音/共订阅生态与杂货铺别名。"""
-    clean_summary: dict[str, list[str]] = {}
+    """Stage 2A 一级自愈：基于计数锚定与不动点多轮迭代，全局彻底归并别名/共订阅生态线。"""
+    clean_items: dict[str, dict[str, Any]] = {}
     for k, v in (lines_summary or {}).items():
         sk = _slugify(k, default="")
-        if not sk or sk in clean_summary:
+        if not sk:
             continue
-        clean_summary[sk] = [str(s).strip()[:120] for s in (v or []) if str(s).strip()][:4]
+        if isinstance(v, Mapping):
+            cnt = max(1, int(v.get("count") or 1))
+            samples = [str(s).strip()[:120] for s in (v.get("samples") or []) if str(s).strip()][:4]
+        else:
+            samples = [str(s).strip()[:120] for s in (v or []) if str(s).strip()][:4]
+            cnt = max(1, len(samples))
+        if sk not in clean_items:
+            clean_items[sk] = {"count": cnt, "samples": samples}
+        else:
+            clean_items[sk]["count"] += cnt
+            for s in samples:
+                if s not in clean_items[sk]["samples"] and len(clean_items[sk]["samples"]) < 4:
+                    clean_items[sk]["samples"].append(s)
 
-    if len(clean_summary) < 2:
-        return ({}, {"ok": True, "error": "", "fatal": False, "model_used": ""})
-
-    def _invoke_2a(chunk_map: dict[str, list[str]]) -> tuple[Optional[dict[str, str]], dict[str, Any]]:
+    def _invoke_2a(chunk_map: dict[str, Any]) -> tuple[Optional[dict[str, str]], dict[str, Any]]:
         if llm_caller is not None:
             return llm_caller(chunk_map)
         return _call_gateway_batch(
@@ -478,98 +659,29 @@ def consolidate_product_lines(
             task_label="supply_stage2a_consolidate_lines",
         )
 
-    all_items = list(clean_summary.items())
-    if len(all_items) <= _STAGE2A_SINGLE_CALL_MAX:
-        raw_map, trace = _invoke_2a(clean_summary)
-        err_txt = str((trace or {}).get("error") or "").strip()
-        if not (trace or {}).get("ok") or not isinstance(raw_map, Mapping):
-            return (
-                {},
-                {
-                    "ok": False,
-                    "error": err_txt or "Stage2A 产品线归并失败",
-                    "fatal": _is_fatal_ai_config_error(err_txt),
-                    "model_used": str((trace or {}).get("model_used") or ""),
-                },
-            )
-        alias_map = _flatten_alias_map(raw_map, valid_keys=set(clean_summary.keys()), slug_normalize=True)
-        return (
-            alias_map,
-            {
-                "ok": True,
-                "error": "",
-                "fatal": False,
-                "model_used": str((trace or {}).get("model_used") or ""),
-            },
-        )
+    def _build_2a_payload(
+        chunk_keys: list[str],
+        anchor_set: set[str],
+        active_state: Mapping[str, Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        for k in chunk_keys:
+            info = active_state[k]
+            sample_lim = 1 if (anchor_set and k in anchor_set) else 3
+            payload[k] = {
+                "count": info["count"],
+                "samples": list(info["samples"][:sample_lim]),
+            }
+        return payload
 
-    # 超大目录（>180 条产品线）：第 1 轮先行归并高频骨干，再以单样本紧凑骨干锚点分片全覆盖扫描长尾
-    backbone_dict = dict(all_items[:_STAGE2A_SINGLE_CALL_MAX])
-    raw_p1, trace_p1 = _invoke_2a(backbone_dict)
-    err_p1 = str((trace_p1 or {}).get("error") or "").strip()
-    models_seen: list[str] = []
-    m1 = str((trace_p1 or {}).get("model_used") or "").strip()
-    if m1:
-        models_seen.append(m1)
-    if not (trace_p1 or {}).get("ok") or not isinstance(raw_p1, Mapping):
-        return (
-            {},
-            {
-                "ok": False,
-                "error": err_p1 or "Stage2A 骨干产品线归并失败",
-                "fatal": _is_fatal_ai_config_error(err_p1),
-                "model_used": m1,
-            },
-        )
-
-    pass1_map = _flatten_alias_map(raw_p1, valid_keys=set(backbone_dict.keys()), slug_normalize=True)
-    combined_raw: dict[str, str] = dict(pass1_map)
-
-    compact_backbone: dict[str, list[str]] = {}
-    for orig_k, samples in backbone_dict.items():
-        canon_k = pass1_map.get(orig_k, orig_k)
-        if canon_k not in compact_backbone:
-            compact_backbone[canon_k] = list(clean_summary.get(canon_k) or samples)[:1]
-
-    tail_items = all_items[_STAGE2A_SINGLE_CALL_MAX:]
-    tail_warnings: list[str] = []
-    for start in range(0, len(tail_items), _STAGE2A_TAIL_CHUNK_SIZE):
-        chunk_dict = dict(tail_items[start : start + _STAGE2A_TAIL_CHUNK_SIZE])
-        chunk_payload = {**compact_backbone, **chunk_dict}
-        raw_t, trace_t = _invoke_2a(chunk_payload)
-        mt = str((trace_t or {}).get("model_used") or "").strip()
-        if mt and mt not in models_seen:
-            models_seen.append(mt)
-        err_t = str((trace_t or {}).get("error") or "").strip()
-        if _is_fatal_ai_config_error(err_t):
-            return (
-                {},
-                {
-                    "ok": False,
-                    "error": err_t,
-                    "fatal": True,
-                    "model_used": ",".join(models_seen),
-                },
-            )
-        if not (trace_t or {}).get("ok") or not isinstance(raw_t, Mapping):
-            tail_warnings.append(err_t or "tail chunk failed")
-            continue
-        # 尾部扫描仅接收针对尾部键的归并指令，绝不反改已收敛的骨干线
-        for rk, rv in raw_t.items():
-            sk = _slugify(rk, default="")
-            sv = _slugify(rv, default="")
-            if sk in chunk_dict and sv and sv != sk:
-                combined_raw[sk] = sv
-
-    alias_map = _flatten_alias_map(combined_raw, valid_keys=set(clean_summary.keys()), slug_normalize=True)
-    return (
-        alias_map,
-        {
-            "ok": True,
-            "error": tail_warnings[0] if tail_warnings else "",
-            "fatal": False,
-            "model_used": ",".join(models_seen),
-        },
+    return _run_iterative_consolidation(
+        clean_items,
+        invoke_fn=_invoke_2a,
+        build_chunk_payload=_build_2a_payload,
+        single_call_max=_STAGE2A_SINGLE_CALL_MAX,
+        anchor_size=_STAGE2A_ANCHOR_SIZE,
+        slug_normalize=True,
+        task_name="Stage2A产品线自愈",
     )
 
 
@@ -665,14 +777,12 @@ def consolidate_line_products(
     timeout: int = 180,
     llm_caller: Optional[Callable[[str, dict[str, int]], tuple[Optional[dict[str, str]], dict[str, Any]]]] = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
-    """Stage 3 二级自愈：全覆盖审视同一产品线下的标准商品名，合并等价表达与纯卖方供货噪点命名。"""
-    clean_counts = {
-        _WS_RE.sub(" ", str(k or "").strip()): int(v)
+    """Stage 3 二级自愈：同一产品线内不动点迭代全局终审，直至标准商品名不再进一步合并或达到上限。"""
+    clean_items = {
+        _WS_RE.sub(" ", str(k or "").strip()): {"count": int(v), "samples": []}
         for k, v in (name_counts or {}).items()
         if str(k or "").strip() and int(v or 0) > 0
     }
-    if len(clean_counts) < 2:
-        return ({}, {"ok": True, "error": "", "fatal": False, "model_used": ""})
 
     def _invoke_s3(counts_arg: dict[str, int]) -> tuple[Optional[dict[str, str]], dict[str, Any]]:
         if llm_caller is not None:
@@ -691,100 +801,21 @@ def consolidate_line_products(
             task_label="supply_stage3_consolidate_products",
         )
 
-    sorted_items = sorted(clean_counts.items(), key=lambda kv: (-kv[1], kv[0]))
-    if len(sorted_items) <= _STAGE3_SINGLE_CALL_MAX:
-        top_counts = dict(sorted_items)
-        raw_map, trace = _invoke_s3(top_counts)
-        err_txt = str((trace or {}).get("error") or "").strip()
-        if not (trace or {}).get("ok") or not isinstance(raw_map, Mapping):
-            return (
-                {},
-                {
-                    "ok": False,
-                    "error": err_txt or "Stage3 商品名自愈归并失败",
-                    "fatal": _is_fatal_ai_config_error(err_txt),
-                    "model_used": str((trace or {}).get("model_used") or ""),
-                },
-            )
-        name_map = _flatten_alias_map(raw_map, valid_keys=set(top_counts.keys()), slug_normalize=False)
-        return (
-            name_map,
-            {
-                "ok": True,
-                "error": "",
-                "fatal": False,
-                "model_used": str((trace or {}).get("model_used") or ""),
-            },
-        )
+    def _build_s3_payload(
+        chunk_keys: list[str],
+        anchor_set: set[str],
+        active_state: Mapping[str, Mapping[str, Any]],
+    ) -> dict[str, int]:
+        return {k: active_state[k]["count"] for k in chunk_keys}
 
-    # 超大产品线（>150 个标准名）：先审高频前 150 个建立骨干，再锚定前 100 骨干逐片扫尾确保全覆盖
-    backbone_counts = dict(sorted_items[:_STAGE3_SINGLE_CALL_MAX])
-    raw_p1, trace_p1 = _invoke_s3(backbone_counts)
-    err_p1 = str((trace_p1 or {}).get("error") or "").strip()
-    models_seen: list[str] = []
-    m1 = str((trace_p1 or {}).get("model_used") or "").strip()
-    if m1:
-        models_seen.append(m1)
-    if not (trace_p1 or {}).get("ok") or not isinstance(raw_p1, Mapping):
-        return (
-            {},
-            {
-                "ok": False,
-                "error": err_p1 or "Stage3 骨干商品名归并失败",
-                "fatal": _is_fatal_ai_config_error(err_p1),
-                "model_used": m1,
-            },
-        )
-
-    pass1_map = _flatten_alias_map(raw_p1, valid_keys=set(backbone_counts.keys()), slug_normalize=False)
-    combined_raw: dict[str, str] = dict(pass1_map)
-
-    surviving_counts: dict[str, int] = {}
-    for orig_n, cnt in backbone_counts.items():
-        canon_n = pass1_map.get(orig_n, orig_n)
-        surviving_counts[canon_n] = surviving_counts.get(canon_n, 0) + cnt
-    anchor_backbone = dict(
-        sorted(surviving_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:_STAGE3_BACKBONE_SIZE]
-    )
-
-    tail_items = sorted_items[_STAGE3_SINGLE_CALL_MAX:]
-    tail_warnings: list[str] = []
-    for start in range(0, len(tail_items), _STAGE3_TAIL_CHUNK_SIZE):
-        chunk_dict = dict(tail_items[start : start + _STAGE3_TAIL_CHUNK_SIZE])
-        chunk_payload = {**anchor_backbone, **chunk_dict}
-        raw_t, trace_t = _invoke_s3(chunk_payload)
-        mt = str((trace_t or {}).get("model_used") or "").strip()
-        if mt and mt not in models_seen:
-            models_seen.append(mt)
-        err_t = str((trace_t or {}).get("error") or "").strip()
-        if _is_fatal_ai_config_error(err_t):
-            return (
-                {},
-                {
-                    "ok": False,
-                    "error": err_t,
-                    "fatal": True,
-                    "model_used": ",".join(models_seen),
-                },
-            )
-        if not (trace_t or {}).get("ok") or not isinstance(raw_t, Mapping):
-            tail_warnings.append(err_t or "tail chunk failed")
-            continue
-        for rk, rv in raw_t.items():
-            ck = _WS_RE.sub(" ", str(rk or "").strip())
-            cv = _WS_RE.sub(" ", str(rv or "").strip())
-            if ck in chunk_dict and cv and cv != ck:
-                combined_raw[ck] = cv
-
-    name_map = _flatten_alias_map(combined_raw, valid_keys=set(clean_counts.keys()), slug_normalize=False)
-    return (
-        name_map,
-        {
-            "ok": True,
-            "error": tail_warnings[0] if tail_warnings else "",
-            "fatal": False,
-            "model_used": ",".join(models_seen),
-        },
+    return _run_iterative_consolidation(
+        clean_items,
+        invoke_fn=_invoke_s3,
+        build_chunk_payload=_build_s3_payload,
+        single_call_max=_STAGE3_SINGLE_CALL_MAX,
+        anchor_size=_STAGE3_ANCHOR_SIZE,
+        slug_normalize=False,
+        task_name=f"Stage3[{product_line}]商品名终审",
     )
 
 
@@ -826,17 +857,6 @@ def _write_classify_audit(summary: Mapping[str, Any]) -> None:
         max_bytes=_CLASSIFY_LOG_MAX_BYTES,
         backup_count=2,
     )
-
-
-def _merge_vocab(target: list[str], additions: Iterable[str], *, cap: int = 300) -> None:
-    seen = set(target)
-    for item in additions:
-        clean = str(item or "").strip()
-        if clean and clean != "unknown" and clean not in seen:
-            seen.add(clean)
-            target.append(clean)
-            if len(target) >= cap:
-                break
 
 
 def _format_eta(remaining: int, done: int, elapsed_sec: float) -> str:
@@ -943,15 +963,30 @@ def run_canonicalize_pass(
     stage1_batches_ok = 0
     stage1_batches_failed = 0
     stage1_batches_total = 0
+    stage2a_failed = 0
+    stage2a_ran_ok = False
     stage2_batches_ok = 0
     stage2_batches_failed = 0
     stage2_batches_total = 0
+    stage3_batches_total = 0
+    stage3_batches_ok = 0
+    stage3_batches_failed = 0
+    stage3_failed_lines: list[str] = []
     lines_merged_count = 0
     products_merged_count = 0
     llm_keys_tagged = 0
     llm_offers_applied = 0
     warning_notes: list[str] = []
     fatal_error = ""
+
+    carryover_stage3_lines: set[str] = set()
+    if not retag and hasattr(store, "list_recent_classify_runs"):
+        recent_runs = store.list_recent_classify_runs(limit=1)
+        if recent_runs and isinstance(recent_runs[0], Mapping):
+            for prev_l in (recent_runs[0].get("stage3_failed_lines") or []):
+                clean_l = str(prev_l or "").strip()
+                if clean_l:
+                    carryover_stage3_lines.add(clean_l)
 
     # Stage 2B 候选池：{canon_key: {"canon_key", "title", "count", "has_instock", "stage1_fields"}}
     stage2_pool: dict[str, dict[str, Any]] = {}
@@ -1214,27 +1249,45 @@ def run_canonicalize_pass(
                         _apply_stage1_result(b_idx, b_items, res_b, in_flight_count=active_now)
                     _fill_s1_window()
 
-    # ---------------- STAGE 2A: 全局产品线分片全覆盖自愈归并 ----------------
+    # ---------------- STAGE 1 验收门禁 + STAGE 2A: 全局产品线不动点迭代自愈 ----------------
+    stage1_gate_blocked = (
+        stage1_batches_total > 0
+        and (
+            stage1_batches_ok == 0
+            or (stage1_batches_failed / stage1_batches_total) > _STAGE_GATE_MAX_FAIL_RATIO
+        )
+    )
+    if stage1_gate_blocked and not fatal_error:
+        gate_msg = f"S1 失败率过高({stage1_batches_failed}/{stage1_batches_total} > 20%)，已阻断流入阶段2A/2B/3"
+        if len(warning_notes) < 8:
+            warning_notes.append(gate_msg)
+        cl_logger.warning("[CLASSIFY %s] [STAGE_GATE] %s", run_id, gate_msg)
+
     affected_lines: set[str] = set()
+    stage2a_gate_blocked = False
     should_run_stage2a = (retag or has_new_line or had_stage1_resume) and (stage1_batches_ok > 0 or bool(stage2_pool))
-    if should_run_stage2a and not _should_stop():
+    if should_run_stage2a and not stage1_gate_blocked and not _should_stop():
         if hasattr(store, "get_product_lines_summary"):
             lines_summary = store.get_product_lines_summary(limit=2000, samples_per_line=4)
         else:
             lines_summary = {}
         if not lines_summary and stage2_pool:
+            tmp_lines: dict[str, dict[str, Any]] = {}
             for item in stage2_pool.values():
                 s1f = item["stage1_fields"]
                 pl = str(s1f.get("group_l1") or "").strip()
                 desc = str(s1f.get("canon_clean_desc") or item.get("title") or "").strip()
-                if pl and desc:
-                    arr = lines_summary.setdefault(pl, [])
-                    if len(arr) < 4 and desc not in arr:
-                        arr.append(desc)
+                if not pl:
+                    continue
+                ent = tmp_lines.setdefault(pl, {"count": 0, "samples": []})
+                ent["count"] += 1
+                if desc and len(ent["samples"]) < 4 and desc not in ent["samples"]:
+                    ent["samples"].append(desc)
+            lines_summary = tmp_lines
 
         if len(lines_summary) >= 2:
             cl_logger.info(
-                "[CLASSIFY %s] 阶段2A启动 | 正在全局/分片全覆盖审视 %d 条产品线并自愈合并...",
+                "[CLASSIFY %s] 阶段2A启动 | 正在对 %d 条产品线执行多轮不动点自愈合并...",
                 run_id,
                 len(lines_summary),
             )
@@ -1248,33 +1301,55 @@ def run_canonicalize_pass(
             if m_used:
                 used_models.add(m_used)
             if meta2a.get("fatal"):
+                stage2a_failed = 1
+                stage2a_gate_blocked = True
                 fatal_error = fatal_error or str(meta2a.get("error") or "Stage2A fatal")
                 abort_event.set()
             elif not meta2a.get("ok"):
-                wt = f"S2A 失败: {str(meta2a.get('error') or '')[:140]}"
+                stage2a_failed = 1
+                stage2a_gate_blocked = True
+                wt = f"S2A 失败({str(meta2a.get('error') or '')[:120]})，已阻断流入阶段2B/3"
                 if len(warning_notes) < 8:
                     warning_notes.append(wt)
-                cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, wt)
-            elif alias_map:
-                lines_merged_count = len(alias_map)
-                if hasattr(store, "merge_product_lines"):
-                    store.merge_product_lines(alias_map)
-                for item in stage2_pool.values():
-                    s1f = item["stage1_fields"]
-                    old_pl = str(s1f.get("group_l1") or "").strip()
-                    if old_pl in alias_map:
-                        new_pl = alias_map[old_pl]
-                        s1f["group_l1"] = new_pl
-                affected_lines.update(alias_map.values())
-                cl_logger.info("[CLASSIFY %s] 阶段2A产品线自愈 | 归并别名=%d项 (%s)", run_id, lines_merged_count, alias_map)
+                cl_logger.warning("[CLASSIFY %s] [STAGE_GATE] %s", run_id, wt)
             else:
-                cl_logger.info("[CLASSIFY %s] 阶段2A完成 | 审视 %d 条产品线，无需合并别名", run_id, len(lines_summary))
+                stage2a_ran_ok = True
+                rounds_2a = int(meta2a.get("rounds") or 1)
+                conv_2a = "已收敛" if meta2a.get("converged") else "达上限"
+                if alias_map:
+                    lines_merged_count = len(alias_map)
+                    if hasattr(store, "merge_product_lines"):
+                        store.merge_product_lines(alias_map)
+                    for item in stage2_pool.values():
+                        s1f = item["stage1_fields"]
+                        old_pl = str(s1f.get("group_l1") or "").strip()
+                        if old_pl in alias_map:
+                            new_pl = alias_map[old_pl]
+                            s1f["group_l1"] = new_pl
+                    affected_lines.update(alias_map.values())
+                    cl_logger.info(
+                        "[CLASSIFY %s] 阶段2A产品线自愈 | 轮次=%d(%s) | 归并别名=%d项 (%s)",
+                        run_id,
+                        rounds_2a,
+                        conv_2a,
+                        lines_merged_count,
+                        alias_map,
+                    )
+                else:
+                    cl_logger.info(
+                        "[CLASSIFY %s] 阶段2A完成 | 轮次=%d(%s) | 审视 %d 条产品线，无需合并别名",
+                        run_id,
+                        rounds_2a,
+                        conv_2a,
+                        len(lines_summary),
+                    )
 
-    # ---------------- STAGE 2B: 产品线内精细认亲 ----------------
+    # ---------------- STAGE 2B: 产品线内全并发认亲（Wave0每线第1批先热身，随后全量并发） ----------------
     buckets_by_line: dict[str, list[dict[str, Any]]] = {}
-    for item in stage2_pool.values():
-        g1 = str(item["stage1_fields"].get("group_l1") or "misc").strip() or "misc"
-        buckets_by_line.setdefault(g1, []).append(item)
+    if not stage1_gate_blocked and not stage2a_gate_blocked:
+        for item in stage2_pool.values():
+            g1 = str(item["stage1_fields"].get("group_l1") or "misc").strip() or "misc"
+            buckets_by_line.setdefault(g1, []).append(item)
 
     ordered_lines: list[tuple[str, list[list[dict[str, Any]]]]] = []
     for g1, b_items in sorted(
@@ -1296,142 +1371,215 @@ def run_canonicalize_pass(
     s2_last_log = s2_start_ts
     s2_lines_done = 0
 
-    def _process_line(g1: str, b_chunks: list[list[dict[str, Any]]]) -> None:
+    line_existing_prods: dict[str, list[str]] = {}
+    line_known_prods: dict[str, set[str]] = {}
+    line_total_chunks: dict[str, int] = {}
+    line_done_chunks: dict[str, int] = {}
+    warmup_jobs: list[tuple[str, int, list[dict[str, Any]]]] = []
+    parallel_jobs: list[tuple[str, int, list[dict[str, Any]]]] = []
+    max_chunk_depth = 0
+    for g1, b_chunks in ordered_lines:
+        if retag or not hasattr(store, "get_stage2_bucket_products"):
+            ex_prods: list[str] = []
+        else:
+            ex_prods = list(store.get_stage2_bucket_products(g1, limit=1000))
+        line_existing_prods[g1] = ex_prods
+        line_known_prods[g1] = set(ex_prods)
+        line_total_chunks[g1] = len(b_chunks)
+        line_done_chunks[g1] = 0
+        warmup_jobs.append((g1, 0, b_chunks[0]))
+        if len(b_chunks) > max_chunk_depth:
+            max_chunk_depth = len(b_chunks)
+    for c_idx in range(1, max_chunk_depth):
+        for g1, b_chunks in ordered_lines:
+            if c_idx < len(b_chunks):
+                parallel_jobs.append((g1, c_idx, b_chunks[c_idx]))
+
+    def _run_stage2_job(g1: str, chunk_idx: int, chunk: list[dict[str, Any]]) -> tuple[str, int, list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, Any]]:
+        with stage2_lock:
+            prods_snapshot = list(line_existing_prods[g1])
+        fields_map, meta = classify_stage2_batch(
+            g1,
+            chunk,
+            existing_products=prods_snapshot,
+            preset_model_group=norm_group,
+            timeout=timeout,
+            llm_caller=stage2_caller,
+        )
+        return g1, chunk_idx, chunk, fields_map, meta
+
+    def _apply_stage2_result(
+        g1: str,
+        chunk_idx: int,
+        chunk: list[dict[str, Any]],
+        fields_map: dict[str, dict[str, Any]],
+        meta: dict[str, Any],
+    ) -> None:
         nonlocal stage2_batches_ok, stage2_batches_failed, llm_keys_tagged, llm_offers_applied, fatal_error
         nonlocal s2_last_log, s2_lines_done
-        if retag or not hasattr(store, "get_stage2_bucket_products"):
-            existing_prods: list[str] = []
-        else:
-            existing_prods = list(store.get_stage2_bucket_products(g1, limit=1000))
-        known_prods = set(existing_prods)
+        m_used = str(meta.get("model_used") or "").strip()
+        with stage2_lock:
+            if m_used:
+                used_models.add(m_used)
+            if meta.get("ok") and fields_map:
+                stage2_batches_ok += 1
+                cache_docs_s2: dict[str, dict[str, Any]] = {}
+                sample_lookup = {it["canon_key"]: it for it in chunk}
+                ex_list = line_existing_prods[g1]
+                kn_set = line_known_prods[g1]
+                for ck, fields in fields_map.items():
+                    smp = sample_lookup.get(ck) or {}
+                    cache_docs_s2[ck] = {
+                        **fields,
+                        "prompt_sha1": prompt_sha1,
+                        "sample_title": smp.get("title", ""),
+                    }
+                    pname = str(fields.get("group_label") or "").strip()
+                    if pname and pname not in kn_set:
+                        kn_set.add(pname)
+                        lines_with_new_products.add(g1)
+                        if len(ex_list) < 1000:
+                            ex_list.append(pname)
+                store.upsert_canonical_cache_batch(list(cache_docs_s2.values()))
+                applied = store.apply_canonical_cache_to_offers(cache_docs_s2, only_untagged=False)
+                llm_offers_applied += applied
+                llm_keys_tagged += len(cache_docs_s2)
+            else:
+                stage2_batches_failed += 1
+                err_msg = str(meta.get("error") or "未知错误")
+                if meta.get("fatal"):
+                    if not fatal_error:
+                        fatal_error = err_msg
+                        abort_event.set()
+                elif len(warning_notes) < 8:
+                    wt = f"S2[{g1}]#{chunk_idx + 1} 失败: {err_msg[:140]}"
+                    warning_notes.append(wt)
+                    cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, wt)
 
-        for chunk_idx, chunk in enumerate(b_chunks):
-            if _should_stop():
-                break
-            fields_map, meta = classify_stage2_batch(
-                g1,
-                chunk,
-                existing_products=existing_prods,
-                preset_model_group=norm_group,
-                timeout=timeout,
-                llm_caller=stage2_caller,
-            )
-            m_used = str(meta.get("model_used") or "").strip()
-            with stage2_lock:
-                if m_used:
-                    used_models.add(m_used)
-                if meta.get("ok") and fields_map:
-                    stage2_batches_ok += 1
-                    cache_docs_s2: dict[str, dict[str, Any]] = {}
-                    sample_lookup = {it["canon_key"]: it for it in chunk}
-                    for ck, fields in fields_map.items():
-                        smp = sample_lookup.get(ck) or {}
-                        cache_docs_s2[ck] = {
-                            **fields,
-                            "prompt_sha1": prompt_sha1,
-                            "sample_title": smp.get("title", ""),
-                        }
-                        pname = str(fields.get("group_label") or "").strip()
-                        if pname and pname not in known_prods:
-                            known_prods.add(pname)
-                            lines_with_new_products.add(g1)
-                            if len(existing_prods) < 1000:
-                                existing_prods.append(pname)
-                    store.upsert_canonical_cache_batch(list(cache_docs_s2.values()))
-                    applied = store.apply_canonical_cache_to_offers(cache_docs_s2, only_untagged=False)
-                    llm_offers_applied += applied
-                    llm_keys_tagged += len(cache_docs_s2)
-                else:
-                    stage2_batches_failed += 1
-                    err_msg = str(meta.get("error") or "未知错误")
-                    if meta.get("fatal"):
-                        if not fatal_error:
-                            fatal_error = err_msg
-                            abort_event.set()
-                    elif len(warning_notes) < 8:
-                        wt = f"S2[{g1}]#{chunk_idx + 1} 失败: {err_msg[:140]}"
-                        warning_notes.append(wt)
-                        cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, wt)
+            line_done_chunks[g1] += 1
+            if line_done_chunks[g1] == line_total_chunks[g1]:
+                s2_lines_done += 1
+            s2_done_batches = stage2_batches_ok + stage2_batches_failed
+            now_p = time.perf_counter()
+            if (
+                not _should_stop()
+                and stage2_batches_total > 0
+                and (
+                    s2_done_batches == 1
+                    or s2_done_batches == stage2_batches_total
+                    or (now_p - s2_last_log) >= 5.0
+                )
+            ):
+                s2_last_log = now_p
+                pct2 = s2_done_batches * 100.0 / stage2_batches_total
+                elapsed_s2 = now_p - s2_start_ts
+                parts2 = [
+                    f"[CLASSIFY {run_id}] 阶段2B进度",
+                    f"S2批={s2_done_batches}/{stage2_batches_total} ({pct2:.1f}%)",
+                    f"产品线={s2_lines_done}/{len(ordered_lines)}",
+                    f"当前线={g1}",
+                ]
+                if elapsed_s2 >= 0.5:
+                    parts2.append(f"速度={s2_done_batches * 60.0 / elapsed_s2:.1f}批/分")
+                eta2 = _format_eta(stage2_batches_total - s2_done_batches, s2_done_batches, elapsed_s2)
+                if eta2:
+                    parts2.append(eta2)
+                parts2.append(f"累计更新={llm_offers_applied}条")
+                if stage2_batches_failed > 0:
+                    parts2.append(f"失败={stage2_batches_failed}批")
+                cl_logger.info(" | ".join(parts2))
 
-                if chunk_idx == len(b_chunks) - 1:
-                    s2_lines_done += 1
-                s2_done_batches = stage2_batches_ok + stage2_batches_failed
-                now_p = time.perf_counter()
-                if (
-                    not _should_stop()
-                    and stage2_batches_total > 0
-                    and (
-                        s2_done_batches == 1
-                        or s2_done_batches == stage2_batches_total
-                        or (now_p - s2_last_log) >= 5.0
-                    )
-                ):
-                    s2_last_log = now_p
-                    pct2 = s2_done_batches * 100.0 / stage2_batches_total
-                    elapsed_s2 = now_p - s2_start_ts
-                    parts2 = [
-                        f"[CLASSIFY {run_id}] 阶段2B进度",
-                        f"S2批={s2_done_batches}/{stage2_batches_total} ({pct2:.1f}%)",
-                        f"产品线={s2_lines_done}/{len(ordered_lines)}",
-                        f"当前线={g1}",
-                    ]
-                    if elapsed_s2 >= 0.5:
-                        parts2.append(f"速度={s2_done_batches * 60.0 / elapsed_s2:.1f}批/分")
-                    eta2 = _format_eta(stage2_batches_total - s2_done_batches, s2_done_batches, elapsed_s2)
-                    if eta2:
-                        parts2.append(eta2)
-                    parts2.append(f"累计更新={llm_offers_applied}条")
-                    if stage2_batches_failed > 0:
-                        parts2.append(f"失败={stage2_batches_failed}批")
-                    cl_logger.info(" | ".join(parts2))
+    def _run_s2_wave(jobs: list[tuple[str, int, list[dict[str, Any]]]], wave_workers: int) -> None:
+        if not jobs or _should_stop():
+            return
+        if wave_workers <= 1 or len(jobs) == 1:
+            for g1, chunk_idx, chunk in jobs:
+                if _should_stop():
+                    break
+                res_j = _run_stage2_job(g1, chunk_idx, chunk)
+                _apply_stage2_result(*res_j)
+            return
+        with ThreadPoolExecutor(max_workers=wave_workers) as pool:
+            in_flight2: dict[Any, tuple[str, int, list[dict[str, Any]]]] = {}
+            pos2 = 0
+
+            def _fill_s2_window() -> None:
+                nonlocal pos2
+                while len(in_flight2) < wave_workers and pos2 < len(jobs) and not _should_stop():
+                    g1_j, cidx_j, chk_j = jobs[pos2]
+                    pos2 += 1
+                    fut = pool.submit(_run_stage2_job, g1_j, cidx_j, chk_j)
+                    in_flight2[fut] = (g1_j, cidx_j, chk_j)
+
+            _fill_s2_window()
+            while in_flight2:
+                done_s2, _ = wait(in_flight2.keys(), timeout=15.0, return_when=FIRST_COMPLETED)
+                if not done_s2:
+                    if not _should_stop():
+                        with stage2_lock:
+                            s2_done_now = stage2_batches_ok + stage2_batches_failed
+                        pct2 = s2_done_now * 100.0 / stage2_batches_total if stage2_batches_total else 0.0
+                        cl_logger.info(
+                            "[CLASSIFY %s] 阶段2B等待返回 | 已完成批=%d/%d (%.1f%%) | 进行中=%d路 | 已运行=%.0f秒",
+                            run_id,
+                            s2_done_now,
+                            stage2_batches_total,
+                            pct2,
+                            len(in_flight2),
+                            time.perf_counter() - s2_start_ts,
+                        )
+                    continue
+                for fut in done_s2:
+                    g1_j, cidx_j, chk_j = in_flight2.pop(fut)
+                    try:
+                        res_j = fut.result()
+                    except Exception as exc:
+                        res_j = (
+                            g1_j,
+                            cidx_j,
+                            chk_j,
+                            {},
+                            {"ok": False, "error": format_exc_summary(exc), "fatal": False},
+                        )
+                    _apply_stage2_result(*res_j)
+                _fill_s2_window()
 
     if ordered_lines and not _should_stop():
-        s2_workers = min(safe_workers, len(ordered_lines))
         cl_logger.info(
-            "[CLASSIFY %s] 阶段2B启动 | 待归并产品线=%d条 (共%d批) | 并行=%d路",
+            "[CLASSIFY %s] 阶段2B启动 | 待归并产品线=%d条 (共%d批) | 并发=%d路 (首批并行预热 + 全线并行)",
             run_id,
             len(ordered_lines),
             stage2_batches_total,
-            s2_workers,
+            safe_workers,
         )
         s2_start_ts = time.perf_counter()
         s2_last_log = s2_start_ts
-        if s2_workers == 1 or len(ordered_lines) == 1:
-            for g1, chunks in ordered_lines:
-                if _should_stop():
-                    break
-                _process_line(g1, chunks)
-        else:
-            with ThreadPoolExecutor(max_workers=s2_workers) as pool:
-                pending_s2 = {pool.submit(_process_line, g1, chunks) for g1, chunks in ordered_lines}
-                while pending_s2:
-                    done_s2, pending_s2 = wait(pending_s2, timeout=15.0, return_when=FIRST_COMPLETED)
-                    if not done_s2:
-                        if not _should_stop():
-                            with stage2_lock:
-                                s2_done_now = stage2_batches_ok + stage2_batches_failed
-                            pct2 = s2_done_now * 100.0 / stage2_batches_total if stage2_batches_total else 0.0
-                            cl_logger.info(
-                                "[CLASSIFY %s] 阶段2B等待返回 | 已完成批=%d/%d (%.1f%%) | 剩余产品线=%d条 | 已运行=%.0f秒",
-                                run_id,
-                                s2_done_now,
-                                stage2_batches_total,
-                                pct2,
-                                len(pending_s2),
-                                time.perf_counter() - s2_start_ts,
-                            )
-                        continue
-                    for fut in done_s2:
-                        try:
-                            fut.result()
-                        except Exception as exc:
-                            with stage2_lock:
-                                if len(warning_notes) < 8:
-                                    warning_notes.append(f"S2 线执行异常: {format_exc_summary(exc)}")
+        _run_s2_wave(warmup_jobs, min(safe_workers, max(1, len(warmup_jobs))))
+        _run_s2_wave(parallel_jobs, min(safe_workers, max(1, len(parallel_jobs))))
 
-    # ---------------- STAGE 3: 线内标准商品名智能增量与分片全覆盖自愈 ----------------
-    lines_to_audit = sorted((lines_with_new_products | affected_lines) - {""})
-    if lines_to_audit and not _should_stop() and hasattr(store, "get_line_product_counts"):
+    # ---------------- STAGE 2B 验收门禁 + STAGE 3: 不动点迭代终审与失败结转 ----------------
+    stage2_gate_blocked = (
+        stage2_batches_total > 0
+        and (
+            stage2_batches_ok == 0
+            or (stage2_batches_failed / stage2_batches_total) > _STAGE_GATE_MAX_FAIL_RATIO
+        )
+    )
+    if stage2_gate_blocked and not fatal_error:
+        gate2_msg = f"S2B 失败率过高({stage2_batches_failed}/{stage2_batches_total} > 20%)，已阻断流入阶段3"
+        if len(warning_notes) < 8:
+            warning_notes.append(gate2_msg)
+        cl_logger.warning("[CLASSIFY %s] [STAGE_GATE] %s", run_id, gate2_msg)
+
+    lines_to_audit = sorted((lines_with_new_products | affected_lines | carryover_stage3_lines) - {""})
+    if (
+        lines_to_audit
+        and not stage1_gate_blocked
+        and not stage2a_gate_blocked
+        and not stage2_gate_blocked
+        and not _should_stop()
+        and hasattr(store, "get_line_product_counts")
+    ):
         line_count_jobs: list[tuple[str, dict[str, int]]] = []
         for g1 in lines_to_audit:
             counts = store.get_line_product_counts(g1, limit=2000)
@@ -1449,8 +1597,9 @@ def run_canonicalize_pass(
             return g1, nmap, m3
 
         if line_count_jobs:
+            stage3_batches_total = len(line_count_jobs)
             cl_logger.info(
-                "[CLASSIFY %s] 阶段3启动 | 正在终审 %d 条新增/变更产品线的标准商品名重名...",
+                "[CLASSIFY %s] 阶段3启动 | 正在对 %d 条新增/变更/待补审产品线执行多轮不动点终审...",
                 run_id,
                 len(line_count_jobs),
             )
@@ -1462,28 +1611,36 @@ def run_canonicalize_pass(
                     if m_used:
                         used_models.add(m_used)
                     if m3.get("fatal"):
+                        stage3_batches_failed += 1
+                        stage3_failed_lines.append(g1)
                         fatal_error = fatal_error or str(m3.get("error") or "Stage3 fatal")
                         abort_event.set()
                     elif not m3.get("ok"):
+                        stage3_batches_failed += 1
+                        stage3_failed_lines.append(g1)
                         wt = f"S3[{g1}] 失败: {str(m3.get('error') or '未知错误')[:120]}"
                         if len(warning_notes) < 8:
                             warning_notes.append(wt)
                         cl_logger.warning("[CLASSIFY %s] [BATCH_WARN] %s", run_id, wt)
-                    elif nmap and hasattr(store, "merge_product_names"):
-                        store.merge_product_names(g1, nmap)
-                        products_merged_count += len(nmap)
+                    else:
+                        stage3_batches_ok += 1
+                        if nmap and hasattr(store, "merge_product_names"):
+                            store.merge_product_names(g1, nmap)
+                            products_merged_count += len(nmap)
             if products_merged_count > 0:
                 cl_logger.info(
-                    "[CLASSIFY %s] 阶段3完成 | 终审 %d 条产品线 | 合并重名=%d组",
+                    "[CLASSIFY %s] 阶段3完成 | 终审成功 %d/%d 条产品线 | 合并重名=%d组",
                     run_id,
-                    len(line_count_jobs),
+                    stage3_batches_ok,
+                    stage3_batches_total,
                     products_merged_count,
                 )
             else:
                 cl_logger.info(
-                    "[CLASSIFY %s] 阶段3完成 | 终审 %d 条产品线 | 无需合并重名",
+                    "[CLASSIFY %s] 阶段3完成 | 终审成功 %d/%d 条产品线 | 无需合并重名",
                     run_id,
-                    len(line_count_jobs),
+                    stage3_batches_ok,
+                    stage3_batches_total,
                 )
 
     stats_after = store.get_canonical_stats()
@@ -1494,14 +1651,17 @@ def run_canonicalize_pass(
     total_batches_planned = stage1_batches_total + stage2_batches_total
     total_batches_ok = stage1_batches_ok + stage2_batches_ok
     total_batches_failed = stage1_batches_failed + stage2_batches_failed
+    all_stage_failures = total_batches_failed + stage2a_failed + stage3_batches_failed
+    all_stage_ok = total_batches_ok + (1 if stage2a_ran_ok else 0) + stage3_batches_ok
+    stopped_early = bool(stop_event is not None and stop_event.is_set() and total_batches_ok < total_batches_planned)
 
     if fatal_error:
         status = "skipped_no_key" if "密钥" in fatal_error else "auth_error"
-    elif total_batches_failed > 0 and total_batches_ok == 0 and total_batches_planned > 0:
+    elif all_stage_failures > 0 and all_stage_ok == 0:
         status = "error"
-    elif total_batches_failed > 0 or (stop_event is not None and stop_event.is_set() and total_batches_ok < total_batches_planned):
+    elif all_stage_failures > 0 or stage1_gate_blocked or stage2a_gate_blocked or stage2_gate_blocked or stopped_early:
         status = "partial"
-    elif cache_applied == 0 and llm_offers_applied == 0 and total_batches_planned == 0:
+    elif cache_applied == 0 and llm_offers_applied == 0 and total_batches_planned == 0 and stage3_batches_total == 0:
         status = "idle"
     else:
         status = "ok"
@@ -1524,9 +1684,14 @@ def run_canonicalize_pass(
         "stage1_batches_total": stage1_batches_total,
         "stage1_batches_ok": stage1_batches_ok,
         "stage1_batches_failed": stage1_batches_failed,
+        "stage2a_failed": stage2a_failed,
         "stage2_batches_total": stage2_batches_total,
         "stage2_batches_ok": stage2_batches_ok,
         "stage2_batches_failed": stage2_batches_failed,
+        "stage3_batches_total": stage3_batches_total,
+        "stage3_batches_ok": stage3_batches_ok,
+        "stage3_batches_failed": stage3_batches_failed,
+        "stage3_failed_lines": sorted(set(stage3_failed_lines)),
         "lines_merged_count": lines_merged_count,
         "products_merged_count": products_merged_count,
         "llm_batches_total": total_batches_planned,

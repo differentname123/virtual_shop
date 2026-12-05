@@ -336,7 +336,7 @@ class SupplyStore:
 
             old_cursor = self._offers.find(
                 {"source_id": source_id},
-                {"_id": 0, "external_id": 1, "title": 1, "price": 1, "currency": 1, "in_stock": 1, "active": 1, "url": 1},
+                {"_id": 0, "external_id": 1, "title": 1, "price": 1, "currency": 1, "in_stock": 1, "active": 1, "url": 1, "canon_key": 1},
             )
             old_docs = {str(d["external_id"]): d for d in old_cursor if d.get("external_id")}
             deactivated_docs = (
@@ -349,14 +349,23 @@ class SupplyStore:
                 else []
             )
 
-            ops = [
-                ReplaceOne(
-                    {"source_id": source_id, "external_id": offer.external_id},
-                    offer.model_dump(mode="python"),
-                    upsert=True,
-                )
-                for offer in enriched_offers
-            ]
+            # 读写隔离：已存在且标题未变的商品只更新采集字段（绝不触碰清洗分组字段），消除与后台清洗的并发覆写竞态；
+            # 仅在标题变更时重建 canon_key 与清洗状态，全新商品则在插入时附带初始缓存字段。
+            canon_keys_set = set(CANON_FIELD_KEYS)
+            ops = []
+            for offer in enriched_offers:
+                full_doc = offer.model_dump(mode="python")
+                scrape_doc = {k: v for k, v in full_doc.items() if k not in canon_keys_set}
+                canon_doc = {k: full_doc[k] for k in CANON_FIELD_KEYS if k in full_doc}
+                prev = old_docs.get(offer.external_id)
+                filt = {"source_id": source_id, "external_id": offer.external_id}
+                if prev is not None:
+                    if str(prev.get("canon_key") or "") == offer.canon_key:
+                        ops.append(UpdateOne(filt, {"$set": scrape_doc}))
+                    else:
+                        ops.append(UpdateOne(filt, {"$set": {**scrape_doc, **canon_doc}}))
+                else:
+                    ops.append(UpdateOne(filt, {"$set": scrape_doc, "$setOnInsert": canon_doc}, upsert=True))
             for start in range(0, len(ops), _BULK_BATCH_SIZE):
                 chunk = ops[start : start + _BULK_BATCH_SIZE]
                 self._offers.bulk_write(chunk, ordered=False)
@@ -863,8 +872,8 @@ class SupplyStore:
         *,
         limit: int = 2000,
         samples_per_line: int = 4,
-    ) -> dict[str, list[str]]:
-        """聚合全库全部主产品线及其白话样本，供 Stage 2A 分片全覆盖自愈归并别名。"""
+    ) -> dict[str, dict[str, Any]]:
+        """聚合全库全部主产品线的商品数与白话样本，供 Stage 2A 不动点迭代归并别名（大线优先锚定）。"""
         safe_limit = min(max(10, int(limit)), 3000)
         safe_samples = max(1, min(int(samples_per_line), 8))
         try:
@@ -888,7 +897,7 @@ class SupplyStore:
                 {"$sort": {"n": -1, "_id": 1}},
                 {"$limit": safe_limit},
             ])
-            out: dict[str, list[str]] = {}
+            out: dict[str, dict[str, Any]] = {}
             for d in docs:
                 pl = str(d.get("_id") or "").strip()
                 if not pl:
@@ -900,7 +909,7 @@ class SupplyStore:
                         uniq.append(txt)
                         if len(uniq) >= safe_samples:
                             break
-                out[pl] = uniq
+                out[pl] = {"count": int(d.get("n") or len(uniq) or 1), "samples": uniq}
             return out
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB get_product_lines_summary failed: {exc}") from exc
@@ -1099,8 +1108,10 @@ class SupplyStore:
                         "in_stock_count": {"$sum": {"$cond": [{"$eq": ["$in_stock", True]}, 1, 0]}},
                         "sources": {"$addToSet": "$source_id"},
                         "faka_dock_count": {"$sum": {"$cond": [{"$in": ["$origin_platform", faka_plats]}, 1, 0]}},
-                        "min_cny": {"$min": {"$cond": [{"$and": [{"$eq": ["$currency", "CNY"]}, {"$gt": ["$price", 0]}]}, "$price", None]}},
-                        "min_usd": {"$min": {"$cond": [{"$and": [{"$eq": ["$currency", "USD"]}, {"$gt": ["$price", 0]}]}, "$price", None]}},
+                        "_min_cny_stk": {"$min": {"$cond": [{"$and": [{"$eq": ["$in_stock", True]}, {"$eq": ["$currency", "CNY"]}, {"$gt": ["$price", 0]}]}, "$price", None]}},
+                        "_min_cny_all": {"$min": {"$cond": [{"$and": [{"$eq": ["$currency", "CNY"]}, {"$gt": ["$price", 0]}]}, "$price", None]}},
+                        "_min_usd_stk": {"$min": {"$cond": [{"$and": [{"$eq": ["$in_stock", True]}, {"$eq": ["$currency", "USD"]}, {"$gt": ["$price", 0]}]}, "$price", None]}},
+                        "_min_usd_all": {"$min": {"$cond": [{"$and": [{"$eq": ["$currency", "USD"]}, {"$gt": ["$price", 0]}]}, "$price", None]}},
                         "top_offers": {
                             "$topN": {
                                 "n": 5,
@@ -1130,8 +1141,10 @@ class SupplyStore:
                 {
                     "$addFields": {
                         "source_count": {"$size": "$sources"},
-                        "_cny_miss": {"$cond": [{"$eq": ["$min_cny", None]}, 1, 0]},
-                        "_usd_miss": {"$cond": [{"$eq": ["$min_usd", None]}, 1, 0]},
+                        "min_cny": {"$ifNull": ["$_min_cny_stk", "$_min_cny_all"]},
+                        "min_usd": {"$ifNull": ["$_min_usd_stk", "$_min_usd_all"]},
+                        "_cny_miss": {"$cond": [{"$eq": [{"$ifNull": ["$_min_cny_stk", "$_min_cny_all"]}, None]}, 1, 0]},
+                        "_usd_miss": {"$cond": [{"$eq": [{"$ifNull": ["$_min_usd_stk", "$_min_usd_all"]}, None]}, 1, 0]},
                     }
                 },
                 {
@@ -1141,7 +1154,7 @@ class SupplyStore:
                             {"$sort": sort_spec},
                             {"$skip": skip},
                             {"$limit": safe_size},
-                            {"$project": {"_cny_miss": 0, "_usd_miss": 0}},
+                            {"$project": {"_cny_miss": 0, "_usd_miss": 0, "_min_cny_stk": 0, "_min_cny_all": 0, "_min_usd_stk": 0, "_min_usd_all": 0}},
                         ],
                     }
                 },
