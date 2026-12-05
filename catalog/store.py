@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import os
-import re
 from dataclasses import dataclass
 from typing import Any, Optional, Protocol
 from urllib.parse import urlsplit, urlunsplit
@@ -14,12 +13,14 @@ from pymongo.errors import PyMongoError
 
 from catalog.schema import Item, item_from_doc, item_to_doc
 from core.config_loader import get_config
+from core.search_utils import apply_mongo_search_filter
 
 DEFAULT_MONGO_URI = "mongodb://127.0.0.1:27017"
 DEFAULT_MONGO_DB = "virtual_shop"
 DEFAULT_MONGO_COLLECTION = "products"
 
 ALLOWED_SORT_MODES: tuple[str, ...] = ("default", "recommended", "price_asc", "price_desc")
+CATALOG_SEARCH_FIELDS: tuple[str, ...] = ("title", "summary", "category", "tags", "source_label", "slug")
 _BULK_BATCH_SIZE = 500
 _MAX_PAGE_SIZE = 60
 
@@ -105,32 +106,11 @@ def resolve_mongo_config() -> MongoConfig:
 
 
 def build_search_query(category: Optional[str] = None, q: Optional[str] = None) -> dict[str, Any]:
-    """构建带分类过滤与多词正则检索的 MongoDB 查询条件。"""
+    """构建带分类过滤与多词空格分词检索的 MongoDB 查询条件（仅检索买家可见字段）。"""
     query: dict[str, Any] = {"enabled": True}
     if category and category.strip():
         query["category"] = category.strip()
-
-    cleaned_q = (q or "").strip()[:100]
-    if cleaned_q:
-        tokens = [tok for tok in cleaned_q.split() if tok][:5]
-        token_clauses = []
-        for tok in tokens:
-            pattern = re.escape(tok)
-            regex_cond = {"$regex": pattern, "$options": "i"}
-            token_clauses.append({
-                "$or": [
-                    {"title": regex_cond},
-                    {"summary": regex_cond},
-                    {"category": regex_cond},
-                    {"tags": regex_cond},
-                    {"source_label": regex_cond},
-                ]
-            })
-        if len(token_clauses) == 1:
-            query.update(token_clauses[0])
-        elif token_clauses:
-            query["$and"] = token_clauses
-    return query
+    return apply_mongo_search_filter(query, q, CATALOG_SEARCH_FIELDS)
 
 
 class ItemStore:

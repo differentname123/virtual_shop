@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import urlencode, urlsplit
 
+from core.search_utils import matches_search_tokens, split_search_tokens
 from supply.base import clean_text, parse_html_soup
 from supply.http_client import SupplyHttpClient
 from supply.origin import FAKA_DOCK_ORIGIN_PLATFORMS, ORIGIN_PLATFORM_LABELS, resolve_offer_origin
@@ -259,7 +260,8 @@ class FiveSimAutoProvider(AutoApiProvider):
     requires_proxy = True
 
     def probe_quote(self, client: SupplyHttpClient, *, query: str = "") -> ApiQuoteResult:
-        svc = (query or "openai").strip().lower()
+        tokens = split_search_tokens(query or "openai", lowercase=True)
+        svc = " ".join(tokens) if tokens else "openai"
         resp = client.get("https://5sim.net/v1/guest/prices", use_proxy=True, timeout=20.0)
         if not resp.ok:
             return ApiQuoteResult(self.source_id, False, f"请求失败 HTTP {resp.status_code}", error=resp.error or str(resp.status_code))
@@ -272,16 +274,25 @@ class FiveSimAutoProvider(AutoApiProvider):
         for country, svc_map in (data.items() if isinstance(data, dict) else []):
             if not isinstance(svc_map, dict):
                 continue
-            ops = svc_map.get(svc)
-            if not isinstance(ops, dict):
-                continue
-            for op, st in ops.items():
-                if not isinstance(st, dict):
-                    continue
-                cnt = int(st.get("count") or 0)
-                cost = st.get("cost")
-                if cnt > 0 and cost is not None:
-                    matches.append({"country": country, "service": svc, "operator": op, "cost_usd": float(cost), "stock": cnt})
+            if len(tokens) <= 1:
+                ops = svc_map.get(svc)
+                svc_entries = [(svc, ops)] if isinstance(ops, dict) else []
+            else:
+                svc_entries = [
+                    (str(svc_name), ops)
+                    for svc_name, ops in svc_map.items()
+                    if isinstance(ops, dict)
+                ]
+            for svc_name, ops in svc_entries:
+                for op, st in ops.items():
+                    if not isinstance(st, dict):
+                        continue
+                    if len(tokens) > 1 and not matches_search_tokens((country, svc_name, op), svc):
+                        continue
+                    cnt = int(st.get("count") or 0)
+                    cost = st.get("cost")
+                    if cnt > 0 and cost is not None:
+                        matches.append({"country": country, "service": svc_name, "operator": op, "cost_usd": float(cost), "stock": cnt})
         matches.sort(key=lambda x: (x["cost_usd"], -x["stock"]))
         top = matches[:5]
         summary = (
@@ -467,7 +478,7 @@ class ZhangHaoYaAutoProvider(AutoApiProvider):
         matches: list[dict[str, Any]] = []
         for a in soup.select("a.goods-link"):
             title = clean_text((a.select_one(".goods-title") or a).get_text(" "))
-            if kw and kw not in title.lower():
+            if kw and not matches_search_tokens(title, kw):
                 continue
             price_txt = clean_text((a.select_one(".goods-price") or a).get_text(" "))
             cnt_txt = clean_text((a.select_one(".goods-count") or a).get_text(" "))
@@ -572,7 +583,7 @@ class OpenAiCompatAutoProvider(AutoApiProvider):
             mid = str(row.get("id") or row.get("model_name") or "").strip()
             if not mid:
                 continue
-            if kw and kw not in mid.lower():
+            if kw and not matches_search_tokens(mid, kw):
                 continue
             items.append({"model": mid, "ratio": row.get("model_ratio"), "pricing": row.get("pricing")})
             if len(items) >= 5:
@@ -678,7 +689,7 @@ class OnlineSimAutoProvider(AutoApiProvider):
                 continue
             if cnt <= 0 or price_f <= 0:
                 continue
-            if kw and kw not in slug and kw not in name.lower():
+            if kw and not matches_search_tokens((slug, name), kw):
                 continue
             matches.append({"slug": slug, "service": name, "cost_usd": price_f, "stock": cnt})
         matches.sort(key=lambda x: (x["cost_usd"], -x["stock"]))

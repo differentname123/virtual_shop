@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from catalog.schema import Item
 from catalog.store import ItemStore, mask_mongo_uri
 from core.config_loader import load_cps_sources
+from core.search_utils import matches_search_tokens
 from supply.schema import SupplyOffer
 from supply.store import SupplyStore
 
@@ -345,19 +346,19 @@ def _offer_matches_rule(offer: SupplyOffer, rule: Mapping[str, Any], default_cur
     if max_price is not None and offer.price > float(max_price):
         return False
 
-    hay = f"{offer.title} {offer.raw_category}".lower()
+    hay = f"{offer.title} {offer.raw_category}"
     for term in rule.get("include_all") or ():
-        group = [alt.strip().lower() for alt in str(term).split("|") if alt.strip()]
-        if group and not any(alt in hay for alt in group):
+        group = [alt.strip() for alt in str(term).split("|") if alt.strip()]
+        if group and not any(matches_search_tokens(hay, alt) for alt in group):
             return False
 
-    any_terms = [str(t).strip().lower() for t in (rule.get("include_any") or ()) if str(t).strip()]
-    if any_terms and not any(t in hay for t in any_terms):
+    any_terms = [str(t).strip() for t in (rule.get("include_any") or ()) if str(t).strip()]
+    if any_terms and not any(matches_search_tokens(hay, t) for t in any_terms):
         return False
 
     for bad in rule.get("exclude") or ():
-        b = str(bad).strip().lower()
-        if b and b in hay:
+        b = str(bad).strip()
+        if b and matches_search_tokens(hay, b):
             return False
     return True
 

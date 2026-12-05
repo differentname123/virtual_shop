@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import os
-import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
@@ -14,6 +13,7 @@ from pymongo import MongoClient, ReplaceOne, UpdateMany, UpdateOne
 from pymongo.errors import PyMongoError
 
 from core.config_loader import get_config
+from core.search_utils import apply_mongo_search_filter
 from supply.canonicalizer import (
     CANON_FIELD_KEYS,
     apply_canonical_fields,
@@ -31,6 +31,38 @@ SUPPLY_RUNS_COLLECTION = "supply_runs"
 SUPPLY_EVENTS_COLLECTION = "supply_events"
 SUPPLY_CANONICAL_CACHE_COLLECTION = "supply_canonical_cache"
 SUPPLY_CLASSIFY_RUNS_COLLECTION = "supply_classify_runs"
+
+# 报价池与同品分组检索字段白名单（刻意排除长文本 detail_markdown，避免全表正则扫描过慢及正文噪音误命中）
+OFFER_SEARCH_FIELDS: tuple[str, ...] = (
+    "title",
+    "summary",
+    "raw_category",
+    "external_id",
+    "shop_name",
+    "origin_domain",
+    "group_label",
+    "canon_brand",
+    "canon_tags",
+    "canon_category",
+    "group_l1",
+    "group_l2",
+    "source_id",
+    "warranty",
+)
+GROUP_SEARCH_FIELDS: tuple[str, ...] = (
+    "group_label",
+    "canon_brand",
+    "canon_category",
+    "canon_delivery_form",
+    "title",
+    "canon_tags",
+    "group_l1",
+    "group_l2",
+    "summary",
+    "raw_category",
+    "shop_name",
+    "source_id",
+)
 
 _BULK_BATCH_SIZE = 500
 _OFFER_COMPARE_FIELDS: dict[str, Any] = {
@@ -539,28 +571,7 @@ class SupplyStore:
         if in_stock_only:
             query["in_stock"] = True
 
-        cleaned_q = (q or "").strip()[:100]
-        if cleaned_q:
-            tokens = [tok for tok in cleaned_q.split() if tok][:5]
-            clauses = []
-            for tok in tokens:
-                rx = {"$regex": re.escape(tok), "$options": "i"}
-                clauses.append({
-                    "$or": [
-                        {"title": rx},
-                        {"summary": rx},
-                        {"raw_category": rx},
-                        {"external_id": rx},
-                        {"shop_name": rx},
-                        {"origin_domain": rx},
-                        {"group_label": rx},
-                        {"canon_brand": rx},
-                    ]
-                })
-            if len(clauses) == 1:
-                query.update(clauses[0])
-            elif clauses:
-                query["$and"] = clauses
+        apply_mongo_search_filter(query, q, OFFER_SEARCH_FIELDS)
 
         try:
             total = int(self._offers.count_documents(query))
@@ -1129,24 +1140,7 @@ class SupplyStore:
         if in_stock_only:
             match_q["in_stock"] = True
 
-        cleaned_q = (q or "").strip()[:100]
-        if cleaned_q:
-            clauses = []
-            for tok in [t for t in cleaned_q.split() if t][:5]:
-                rx = {"$regex": re.escape(tok), "$options": "i"}
-                clauses.append({
-                    "$or": [
-                        {"group_label": rx},
-                        {"canon_brand": rx},
-                        {"canon_category": rx},
-                        {"title": rx},
-                        {"canon_tags": rx},
-                    ]
-                })
-            if len(clauses) == 1:
-                match_q.update(clauses[0])
-            elif clauses:
-                match_q["$and"] = clauses
+        apply_mongo_search_filter(match_q, q, GROUP_SEARCH_FIELDS)
 
         sort_spec: dict[str, int]
         if sort == "min_cny_asc":

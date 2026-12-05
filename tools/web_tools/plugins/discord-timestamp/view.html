@@ -222,12 +222,21 @@
 
   function populateTimezones(filterStr) {
     const prev = tzSelectEl.value || localTz;
-    const q = (filterStr || "").trim().toLowerCase();
+    const rawQ = String(filterStr || "").trim();
+    const fallbackTokens = rawQ.toLowerCase().split(/\s+/).filter(Boolean);
     const nowMs = Date.now();
     tzSelectEl.innerHTML = "";
-    const matched = mergedZones.filter((z) => !q || z.toLowerCase().includes(q));
-    matched.forEach((z) => {
+    const matched = [];
+    mergedZones.forEach((z) => {
       const off = formatTzOffsetLabel(nowMs, z);
+      const hay = `${z} ${off}`;
+      const ok = !rawQ || (
+        window.WT && typeof window.WT.matchesSearch === "function"
+          ? window.WT.matchesSearch(hay, rawQ)
+          : fallbackTokens.every((tok) => hay.toLowerCase().includes(tok))
+      );
+      if (!ok) return;
+      matched.push(z);
       const prefix = z === localTz ? `${window.WT.t("本机", "Local")} · ` : "";
       tzSelectEl.add(new Option(`${prefix}${z} (${off})`, z));
     });

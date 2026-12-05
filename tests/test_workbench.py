@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 from fastapi.testclient import TestClient
 
+from core.search_utils import matches_search_tokens
 from supply.schema import FetchStatus, SourceStatusRecord, SupplyOffer
 from workbench.app import create_workbench_app
 
@@ -21,12 +22,34 @@ class _FakeSupplyStore:
         self._statuses = statuses
 
     def query_offers(self, **kwargs: Any) -> dict[str, Any]:
-        q = (kwargs.get("q") or "").strip().lower()
+        q = (kwargs.get("q") or "").strip()
         op = (kwargs.get("origin_platform") or "").strip().lower()
         items = [
             o
             for o in self._offers_list
-            if (not q or q in o.title.lower()) and (not op or o.origin_platform == op)
+            if (
+                not q
+                or matches_search_tokens(
+                    (
+                        o.title,
+                        o.summary,
+                        o.raw_category,
+                        o.external_id,
+                        o.shop_name,
+                        o.origin_domain,
+                        o.group_label,
+                        o.canon_brand,
+                        o.canon_tags,
+                        o.canon_category,
+                        o.group_l1,
+                        o.group_l2,
+                        o.source_id,
+                        o.warranty,
+                    ),
+                    q,
+                )
+            )
+            and (not op or o.origin_platform == op)
         ]
         return {"items": items, "total": len(items), "page": 1, "page_size": 30, "total_pages": 1}
 
@@ -598,5 +621,75 @@ def test_workbench_storefront_links_follow_lan_request_host() -> None:
     r_bad = default_client.get("/", headers={"Host": "192.168.0.102/evil"})
     assert r_bad.status_code == 200
     assert 'href="http://127.0.0.1:8888"' in r_bad.text
+
+
+def test_workbench_multi_token_space_search_offers_and_automation() -> None:
+    now = "2026-12-05T00:00:00+00:00"
+    offers = [
+        SupplyOffer(
+            source_id="quanqusou",
+            external_id="gp-1",
+            title="Google Gemini 2.5 Pro 月卡",
+            summary="官网直冲 含独享账号",
+            category="ai_subscription",
+            origin_platform="ldxp",
+            price=68.0,
+            currency="CNY",
+            in_stock=True,
+            fetched_at=now,
+        ),
+        SupplyOffer(
+            source_id="quanqusou",
+            external_id="gp-2",
+            title="Pro 独享 Gemini 家庭组代开",
+            category="ai_subscription",
+            origin_platform="ldxp",
+            price=45.0,
+            currency="CNY",
+            in_stock=True,
+            fetched_at=now,
+        ),
+        SupplyOffer(
+            source_id="quanqusou",
+            external_id="g-only",
+            title="Google Gemini Flash 免费版",
+            category="ai_subscription",
+            origin_platform="ldxp",
+            price=5.0,
+            currency="CNY",
+            in_stock=True,
+            fetched_at=now,
+        ),
+    ]
+    fake_settings = types.SimpleNamespace(
+        SITE_TITLE="DemoShop",
+        PUBLISH_MODE="preview_all",
+        HOST="0.0.0.0",
+        PORT=8888,
+        ENABLED_SOURCES=["quanqusou"],
+        SHOP_LISTINGS=[],
+        CPS_SOURCES={},
+        AFFILIATE_QUERY_PARAMS={},
+    )
+    app = create_workbench_app(
+        supply_store=_FakeSupplyStore(offers=offers, events=[], statuses=[]),
+        item_store=_FakeItemStore(initial_items=[]),
+        telemetry_store=_FakeTelemetryStore(),
+        settings_module=fake_settings,
+    )
+    client = TestClient(app)
+
+    r_home = client.get("/?q=gemini pro")
+    assert r_home.status_code == 200
+    assert "Google Gemini 2.5 Pro 月卡" in r_home.text
+    assert "Pro 独享 Gemini 家庭组代开" in r_home.text
+    assert "Google Gemini Flash 免费版" not in r_home.text
+
+    r_auto = client.get("/?automation=faka_dock&q=gemini pro")
+    assert r_auto.status_code == 200
+    assert "Google Gemini 2.5 Pro 月卡" in r_auto.text
+    assert "Pro 独享 Gemini 家庭组代开" in r_auto.text
+    assert "Google Gemini Flash 免费版" not in r_auto.text
+
 
 

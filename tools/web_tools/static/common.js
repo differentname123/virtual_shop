@@ -103,6 +103,13 @@
     });
   }
 
+  function matchesSearch(haystack, query) {
+    const tokens = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return true;
+    const hay = String(haystack || "").toLowerCase();
+    return tokens.every((tok) => hay.includes(tok));
+  }
+
   function initSwitcher() {
     const switcher = document.getElementById("wt-switcher");
     if (!switcher) return;
@@ -111,10 +118,10 @@
     const groups = Array.from(switcher.querySelectorAll(".switcher-group"));
 
     function applyFilter() {
-      const q = (filterInput ? filterInput.value : "").trim().toLowerCase();
+      const q = filterInput ? filterInput.value : "";
       items.forEach((item) => {
-        const hay = (item.dataset.search || item.textContent || "").toLowerCase();
-        item.style.display = !q || hay.includes(q) ? "" : "none";
+        const hay = item.dataset.search || item.textContent || "";
+        item.style.display = matchesSearch(hay, q) ? "" : "none";
       });
       groups.forEach((grp) => {
         const hasVisible = Array.from(grp.querySelectorAll(".switcher-item")).some(
@@ -161,14 +168,14 @@
     if (!searchInput || !sections.length) return;
 
     function runFilter() {
-      const tokens = searchInput.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const rawQ = searchInput.value;
       let visibleTotal = 0;
       sections.forEach((sec) => {
         const cards = Array.from(sec.querySelectorAll(".tool-card"));
         let secVisible = 0;
         cards.forEach((card) => {
-          const hay = (card.dataset.search || card.textContent || "").toLowerCase();
-          const show = tokens.every((tok) => hay.includes(tok));
+          const hay = card.dataset.search || card.textContent || "";
+          const show = matchesSearch(hay, rawQ);
           card.style.display = show ? "" : "none";
           if (show) {
             secVisible += 1;
@@ -193,6 +200,7 @@
     toast: showToast,
     copyText,
     escapeHtml,
+    matchesSearch,
     refreshI18n: applyI18nNodes,
   };
 

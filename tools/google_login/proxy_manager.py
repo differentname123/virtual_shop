@@ -25,6 +25,12 @@ import urllib.parse
 import urllib.request
 import yaml
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from core.search_utils import matches_search_tokens
+
 if sys.platform == "win32":
     import winreg
 else:  # pragma: no cover - non-Windows fallback
@@ -137,9 +143,8 @@ def select_profile_proxies(
 
     queries = [str(q or "").strip() for q in (primary, *fallbacks) if str(q or "").strip()]
     for query in queries:
-        q_low = query.lower()
         exact = [p for p in proxies if str(p.get("name") or "").strip() == query]
-        candidates = exact if exact else [p for p in proxies if q_low in str(p.get("name") or "").lower()]
+        candidates = exact if exact else [p for p in proxies if matches_search_tokens(str(p.get("name") or ""), query)]
         for cand in candidates:
             actual_name = str(cand.get("name") or "").strip()
             if actual_name and actual_name not in seen_names:
@@ -555,7 +560,7 @@ def check_profile_nodes(
         raise FileNotFoundError(f"未找到 Clash 内核程序: {clash_exe}")
     proxies = load_profile_proxies(profile_path)
     targets = proxies if check_all else [
-        p for p in proxies if str(keyword or "").lower() in str(p.get("name") or "").lower()
+        p for p in proxies if matches_search_tokens(str(p.get("name") or ""), keyword)
     ]
     if not targets:
         print(f"未匹配到符合条件 ({'全部' if check_all else keyword}) 的节点。")

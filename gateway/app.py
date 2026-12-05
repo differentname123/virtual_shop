@@ -33,6 +33,7 @@ from catalog.store import (
     StoreError,
 )
 from core.config_loader import load_cps_sources
+from core.search_utils import MAX_SEARCH_QUERY_LEN
 from telemetry.store import TelemetryStore, TelemetryStoreProtocol
 
 logger = logging.getLogger(__name__)
@@ -349,7 +350,7 @@ def create_app(
         page: int = 1,
     ) -> HTMLResponse:
         selected_category = category.strip()
-        search_query = q.strip()[:100]
+        search_query = q.strip()[:MAX_SEARCH_QUERY_LEN]
         selected_sort = sort if sort in ALLOWED_SORT_MODES else "default"
         if selected_sort == "recommended":
             selected_sort = "default"

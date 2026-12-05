@@ -13,6 +13,7 @@ from typing import Any, Iterable, Optional
 
 from core.config_loader import get_config, load_config_dict, resolve_config_path
 from core.runtime_io import atomic_write_json
+from core.search_utils import matches_search_tokens
 from tools.web_tools.schema import (
     SLUG_RE,
     ComplianceZone,
@@ -209,7 +210,7 @@ class ToolRegistry:
     ) -> list[ToolPlugin]:
         cat_filter = (category or "").strip()
         grp_filter = (group or "").strip()
-        tokens = [t.lower() for t in (q or "").strip()[:100].split() if t][:5]
+        cleaned_q = (q or "").strip()
         result: list[ToolPlugin] = []
 
         for plugin in self.all_plugins():
@@ -235,24 +236,23 @@ class ToolRegistry:
                 }
                 if grp_filter not in matched_groups:
                     continue
-            if tokens:
-                haystack = " ".join(
-                    [
-                        m.slug,
-                        m.title,
-                        m.title_en,
-                        m.summary,
-                        m.summary_en,
-                        m.category,
-                        m.category_en,
-                        m.group,
-                        m.group_en,
-                        " ".join(m.tags),
-                        " ".join(m.tags_en),
-                    ]
-                ).lower()
-                if not all(tok in haystack for tok in tokens):
-                    continue
+            if cleaned_q and not matches_search_tokens(
+                (
+                    m.slug,
+                    m.title,
+                    m.title_en,
+                    m.summary,
+                    m.summary_en,
+                    m.category,
+                    m.category_en,
+                    m.group,
+                    m.group_en,
+                    m.tags,
+                    m.tags_en,
+                ),
+                cleaned_q,
+            ):
+                continue
             result.append(plugin)
         return result
 

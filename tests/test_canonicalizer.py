@@ -11,6 +11,7 @@ from typing import Any, Mapping
 from fastapi.testclient import TestClient
 
 from core.ai.llm_gateway import render_prompt_template
+from core.search_utils import matches_search_tokens
 from supply.canonicalizer import (
     SEED_CATEGORIES,
     SEED_DELIVERY_FORMS,
@@ -230,7 +231,7 @@ class _InMemoryCanonicalSupplyStore:
     def query_offers(self, **kwargs: Any) -> dict[str, Any]:
         g2 = (kwargs.get("group_l2") or "").strip()
         g1 = (kwargs.get("group_l1") or "").strip()
-        q = (kwargs.get("q") or "").strip().lower()
+        q = (kwargs.get("q") or "").strip()
         items = []
         for d in self._docs.values():
             if not d.get("active", True):
@@ -239,7 +240,25 @@ class _InMemoryCanonicalSupplyStore:
                 continue
             if g1 and d.get("group_l1") != g1:
                 continue
-            if q and q not in (d.get("title") or "").lower() and q not in (d.get("group_label") or "").lower():
+            if q and not matches_search_tokens(
+                (
+                    d.get("title"),
+                    d.get("summary"),
+                    d.get("raw_category"),
+                    d.get("external_id"),
+                    d.get("shop_name"),
+                    d.get("origin_domain"),
+                    d.get("group_label"),
+                    d.get("canon_brand"),
+                    d.get("canon_tags"),
+                    d.get("canon_category"),
+                    d.get("group_l1"),
+                    d.get("group_l2"),
+                    d.get("source_id"),
+                    d.get("warranty"),
+                ),
+                q,
+            ):
                 continue
             items.append(SupplyOffer.model_validate(d))
         return {"items": items, "total": len(items), "page": 1, "page_size": 30, "total_pages": 1}
@@ -247,9 +266,28 @@ class _InMemoryCanonicalSupplyStore:
     def query_offer_groups(self, **kwargs: Any) -> dict[str, Any]:
         level = "l1" if kwargs.get("level") == "l1" else "l2"
         gfield = "group_l1" if level == "l1" else "group_l2"
+        q = (kwargs.get("q") or "").strip()
         buckets: dict[str, list[dict[str, Any]]] = {}
         for d in self._docs.values():
             if not d.get("active", True):
+                continue
+            if q and not matches_search_tokens(
+                (
+                    d.get("group_label"),
+                    d.get("canon_brand"),
+                    d.get("canon_category"),
+                    d.get("canon_delivery_form"),
+                    d.get("title"),
+                    d.get("canon_tags"),
+                    d.get("group_l1"),
+                    d.get("group_l2"),
+                    d.get("summary"),
+                    d.get("raw_category"),
+                    d.get("shop_name"),
+                    d.get("source_id"),
+                ),
+                q,
+            ):
                 continue
             gk = d.get(gfield) or ""
             if not gk:

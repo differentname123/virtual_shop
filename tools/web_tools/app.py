@@ -24,6 +24,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 
 from core.config_loader import get_config
+from core.search_utils import MAX_SEARCH_QUERY_LEN
 from tools.web_tools.registry import ToolRegistry, resolve_group_label
 from tools.web_tools.schema import ToolPlugin, is_safe_href
 
@@ -299,7 +300,7 @@ def create_app(
         active_lang = resolve_lang(request, lang, path_lang=path_lang)
         selected_cat = category.strip()
         selected_group = group.strip()
-        search_q = q.strip()[:100]
+        search_q = q.strip()[:MAX_SEARCH_QUERY_LEN]
         plugins = active_registry.list_plugins(
             include_disabled=False,
             category=selected_cat or None,

@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from catalog.schema import Item, item_from_doc
 from catalog.seed import SAMPLE_ITEMS
 from catalog.store import CatalogPage, StoreError
+from core.search_utils import matches_search_tokens
 from gateway.app import create_app
 
 _CUR_RANK = {"CNY": 0, "RMB": 0, "": 0, "USD": 1, "EUR": 2, "GBP": 3}
@@ -63,19 +64,21 @@ class FakeItemStore:
         if category and category.strip():
             items = [i for i in items if i.category == category.strip()]
         if q and q.strip():
-            tokens = [tok.lower() for tok in q.strip()[:100].split() if tok][:5]
-            matched: list[Item] = []
-            for item in items:
-                haystack = " ".join([
-                    item.title,
-                    item.summary,
-                    item.category,
-                    " ".join(item.tags),
-                    item.source_label,
-                ]).lower()
-                if all(tok in haystack for tok in tokens):
-                    matched.append(item)
-            items = matched
+            items = [
+                item
+                for item in items
+                if matches_search_tokens(
+                    (
+                        item.title,
+                        item.summary,
+                        item.category,
+                        item.tags,
+                        item.source_label,
+                        item.slug,
+                    ),
+                    q,
+                )
+            ]
 
         if sort == "price_asc":
             items.sort(

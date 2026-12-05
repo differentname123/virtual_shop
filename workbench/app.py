@@ -33,6 +33,7 @@ from core.config_loader import (
     save_cps_source,
     save_supply_source_credentials,
 )
+from core.search_utils import build_mongo_token_clauses
 from supply.fulfillment import (
     API_AUTO_SOURCE_IDS,
     API_CHANNEL_GUIDES,
@@ -53,7 +54,7 @@ from supply.origin import (
     ORIGIN_PLATFORM_LABELS,
 )
 from supply.schema import SupplyOffer
-from supply.store import SupplyStore, SupplyStoreError
+from supply.store import OFFER_SEARCH_FIELDS, SupplyStore, SupplyStoreError
 from telemetry.store import TelemetryStore, TelemetryStoreProtocol
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -248,9 +249,7 @@ def _query_offers_filtered(
     if in_stock_only:
         clauses.append({"in_stock": True})
     if q:
-        for tok in q[:100].split()[:5]:
-            rx = {"$regex": re.escape(tok), "$options": "i"}
-            clauses.append({"$or": [{"title": rx}, {"summary": rx}, {"raw_category": rx}, {"external_id": rx}, {"shop_name": rx}, {"origin_domain": rx}]})
+        clauses.extend(build_mongo_token_clauses(q, OFFER_SEARCH_FIELDS))
 
     mongo_q: dict[str, Any] = {"$and": clauses} if len(clauses) > 1 else clauses[0]
     total = int(coll.count_documents(mongo_q))
