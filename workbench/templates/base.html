@@ -64,6 +64,7 @@
       <a href="/automation" class="{% if active_tab == 'automation' %}active{% endif %}">0. 自动化对接</a>
       <a href="/" class="{% if active_tab == 'offers' %}active{% endif %}">1. 上游原始报价</a>
       <a href="/groups" class="{% if active_tab == 'groups' %}active{% endif %}">1b. 同品分组比价</a>
+      <a href="/ldxp-square" class="{% if active_tab == 'ldxp_square' %}active{% endif %}">1c. 链动货源广场</a>
       <a href="/storefront" class="{% if active_tab == 'storefront' %}active{% endif %}">2. 前台独立商品库</a>
       <a href="/listings" class="{% if active_tab == 'listings' %}active{% endif %}">3. 规则与佣金巡检</a>
       <a href="/alerts" class="{% if active_tab == 'alerts' %}active{% endif %}">4. 涨跌与缺货告警</a>
@@ -278,6 +279,20 @@
         txt.textContent = '请求失败: ' + e;
       }
     }
+
+    // 所有筛选栏下拉框与复选框变更后自动生效，无需再多点一次「筛选」
+    document.addEventListener('change', (ev) => {
+      const target = ev.target;
+      if (!target || typeof target.matches !== 'function') return;
+      if (!target.matches('form.filters select, form.filters input[type="checkbox"]')) return;
+      const form = target.form || target.closest('form.filters');
+      if (!form || String(form.getAttribute('method') || 'get').toLowerCase() !== 'get') return;
+      if (typeof form.requestSubmit === 'function') {
+        form.requestSubmit();
+      } else {
+        form.submit();
+      }
+    });
   </script>
 </body>
 </html>

@@ -1634,24 +1634,9 @@ def register_section1(registry: AdapterRegistry) -> None:
         )
     )
     registry.register(ZhangHaoYaAdapter())
-    registry.register(
-        CredentialOrProbeAdapter(
-            SourceMeta(
-                source_id="ldxp",
-                display_name="链动小铺货源广场 (ldxp.cn)",
-                section=_SECTION,
-                section_name=_SECTION_NAME,
-                homepage="https://www.ldxp.cn",
-                monetization_mode="resale_api",
-                compliance_zone="isolated_grey",
-                default_enabled=False,
-                requires_auth=True,
-                auth_fields=["cookie"],
-                notes="前端受阿里云 WAF 保护且货源广场需商户登录，但后台支持免对接码一键对接进己方店铺。",
-            ),
-            requirements_to_unblock="需人工登录 https://www.ldxp.cn 商户后台并复制有效会话 cookie 至 config.local.json -> supply.sources.ldxp.cookie（或在后台直接操作一键对接）。",
-        )
-    )
+    from supply.ldxp_square import LdxpSourceSquareAdapter
+
+    registry.register(LdxpSourceSquareAdapter())
 
     registry.register(CatCardAdapter())
     registry.register(AppPriceLensAdapter())
@@ -1687,6 +1672,8 @@ def register_section1(registry: AdapterRegistry) -> None:
          "ACG-Faka 免登 JSON 接口；Grok Plus / 低价 Gmail 与普号源头站。"),
         ("tehuio", "特惠 AI (tehuio.com)", "https://tehuio.com",
          "ACG-Faka 免登 JSON 接口；虚拟卡 / Codex 号池 / Gemini Ultra 源头站。"),
+        ("yitai_ai", "以太 AI (google7676.top)", "https://google7676.top",
+         "ACG-Faka 免登 JSON 接口；Gemini Pro / Antigravity / ChatGPT / Claude 自助直充与成品号源头站（antigravityup.top 关联店铺）。"),
     ]:
         registry.register(
             AcgFakaAdapter(

@@ -385,3 +385,242 @@ class RunSummary(BaseModel):
     source_ids: list[str] = Field(default_factory=list)
     anomalies: list[dict[str, Any]] = Field(default_factory=list)
     source_snapshots: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class LdxpMerchant(BaseModel):
+    """链动小铺货源广场供货商档案与商品同步摘要（写入 `supply_ldxp_merchants`）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    agent_key: str
+    merchant_id: Optional[int] = None
+    nickname: str = ""
+    intro: str = ""
+    shop_url: str = ""
+    dock_page_url: str = ""
+    avatar: str = ""
+    tags: list[str] = Field(default_factory=list)
+    goods_count: int = 0
+    is_top: bool = False
+    status: int = 1
+    square_refresh_time: int = 0
+    square_create_time: int = 0
+    source: str = "square"
+    in_square: bool = True
+    square_fetched_at: str = ""
+
+    # 以下由单商家商品拉取回写，目录同步更新时禁止覆盖
+    goods_synced_at: str = ""
+    fetched_goods_count: int = 0
+    in_stock_goods_count: int = 0
+    connected_goods_count: int = 0
+    min_cost_price: Optional[float] = None
+    max_cost_price: Optional[float] = None
+    min_retail_price: Optional[float] = None
+    goods_types: list[str] = Field(default_factory=list)
+    categories: list[str] = Field(default_factory=list)
+    contact_qq: str = ""
+    contact_wechat: str = ""
+    last_goods_error: str = ""
+
+    @field_validator("agent_key", mode="before")
+    @classmethod
+    def _require_agent_key(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if not text:
+            raise ValueError("agent_key 不能为空")
+        return text
+
+    @field_validator(
+        "nickname",
+        "intro",
+        "square_fetched_at",
+        "goods_synced_at",
+        "contact_qq",
+        "contact_wechat",
+        "last_goods_error",
+        mode="before",
+    )
+    @classmethod
+    def _strip_merchant_text(cls, value: Any) -> str:
+        return "" if value is None else str(value).strip()
+
+    @field_validator("shop_url", "dock_page_url", "avatar", mode="before")
+    @classmethod
+    def _clean_merchant_url(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if text and not text.startswith(("http://", "https://")):
+            return ""
+        return text
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def _clean_merchant_source(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        return text if text in ("square", "manual_agent_key") else "square"
+
+    @field_validator(
+        "goods_count",
+        "fetched_goods_count",
+        "in_stock_goods_count",
+        "connected_goods_count",
+        "square_refresh_time",
+        "square_create_time",
+        mode="before",
+    )
+    @classmethod
+    def _clean_non_negative_int(cls, value: Any) -> int:
+        try:
+            num = int(value or 0)
+        except (TypeError, ValueError):
+            num = 0
+        return max(0, num)
+
+    @field_validator("tags", "goods_types", "categories", mode="before")
+    @classmethod
+    def _clean_merchant_str_list(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, (list, tuple)):
+            return []
+        seen: set[str] = set()
+        out: list[str] = []
+        for item in value:
+            s = str(item or "").strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+        return out
+
+
+ALLOWED_LDXP_SHOP_STATUSES = frozenset({"pending", "active", "not_found"})
+
+
+class LdxpShop(BaseModel):
+    """链动小铺全网商家店铺公开档案（写入 `supply_ldxp_shops`，一行一个独立店铺）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    shop_slug_key: str
+    shop_slug: str = ""
+    shop_url: str = ""
+
+    # 官方公开接口 Shop/info 返回的档案原文（不做任何正则拆码）
+    nickname: str = ""
+    description: str = ""
+    avatar: str = ""
+    contact_qq: str = ""
+    contact_wechat: str = ""
+    contact_mobile: str = ""
+    link_website: str = ""
+    login_province: str = ""
+    goods_count: int = 0
+    card_count: int = 0
+    resource_count: int = 0
+    equity_count: int = 0
+    article_count: int = 0
+    sell_count: int = 0
+    deposit_money: Optional[float] = None
+    auth_status: Optional[int] = None
+    shop_status: str = "pending"
+
+    # 站内货源广场与宽泛比价库线索关联
+    in_square: bool = False
+    agent_key: str = ""
+    discovered_sources: list[str] = Field(default_factory=list)
+    wide_shop_names: list[str] = Field(default_factory=list)
+    wide_offer_count: int = 0
+
+    # 增量同步元数据
+    seed_updated_at: str = ""
+    info_synced_at: str = ""
+    last_info_error: str = ""
+
+    @field_validator("shop_slug_key", mode="before")
+    @classmethod
+    def _require_shop_slug_key(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip().lower()
+        if not text:
+            raise ValueError("shop_slug_key 不能为空")
+        return text
+
+    @field_validator(
+        "shop_slug",
+        "nickname",
+        "contact_qq",
+        "contact_wechat",
+        "contact_mobile",
+        "login_province",
+        "agent_key",
+        "seed_updated_at",
+        "info_synced_at",
+        "last_info_error",
+        mode="before",
+    )
+    @classmethod
+    def _strip_shop_text(cls, value: Any) -> str:
+        return "" if value is None else str(value).strip()
+
+    @field_validator("description", mode="before")
+    @classmethod
+    def _clean_shop_description(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if len(text) > 16000:
+            return text[:15999].rstrip() + "…"
+        return text
+
+    @field_validator("shop_url", "avatar", "link_website", mode="before")
+    @classmethod
+    def _clean_shop_url(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        if text and not text.startswith(("http://", "https://")):
+            return ""
+        return text
+
+    @field_validator("shop_status", mode="before")
+    @classmethod
+    def _validate_shop_status(cls, value: Any) -> str:
+        text = "pending" if value is None or not str(value).strip() else str(value).strip().lower()
+        if text not in ALLOWED_LDXP_SHOP_STATUSES:
+            raise ValueError(f"不支持的 shop_status: {text}")
+        return text
+
+    @field_validator(
+        "goods_count",
+        "card_count",
+        "resource_count",
+        "equity_count",
+        "article_count",
+        "sell_count",
+        "wide_offer_count",
+        mode="before",
+    )
+    @classmethod
+    def _clean_shop_non_negative_int(cls, value: Any) -> int:
+        try:
+            num = int(value or 0)
+        except (TypeError, ValueError):
+            num = 0
+        return max(0, num)
+
+    @field_validator("discovered_sources", "wide_shop_names", mode="before")
+    @classmethod
+    def _clean_shop_str_list(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, (list, tuple)):
+            return []
+        seen: set[str] = set()
+        out: list[str] = []
+        for item in value:
+            s = str(item or "").strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+        return out
+
+    @model_validator(mode="after")
+    def _fill_shop_slug_default(self) -> LdxpShop:
+        if not self.shop_slug:
+            self.shop_slug = self.shop_slug_key
+        return self

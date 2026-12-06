@@ -1523,15 +1523,15 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
     assert parse_price_and_currency("$2,999.50")[0] == 2999.5
     assert isinstance(_BROWSER_SEMAPHORE, threading.Semaphore) and _BROWSER_SEMAPHORE._value == 2
 
-    # 2. settings.ENABLED_SOURCES (33 active) + PAUSED_SOURCES (40 paused) + EXCLUDED_SOURCES (193 filtered) strictly partition all 266 adapters
+    # 2. settings.ENABLED_SOURCES (37 active) + PAUSED_SOURCES (40 paused) + EXCLUDED_SOURCES (192 filtered) strictly partition all 269 adapters
     reg = build_default_registry()
     all_reg_ids = {a.meta.source_id for a in reg.all_adapters()}
-    assert len(reg.all_adapters()) == 266
-    assert len(app_settings.ENABLED_SOURCES) == 33
-    assert len(set(app_settings.ENABLED_SOURCES)) == 33
+    assert len(reg.all_adapters()) == 269
+    assert len(app_settings.ENABLED_SOURCES) == 37
+    assert len(set(app_settings.ENABLED_SOURCES)) == 37
     assert len(app_settings.PAUSED_SOURCES) == 40
     assert len(set(app_settings.PAUSED_SOURCES)) == 40
-    assert len(app_settings.EXCLUDED_SOURCES) == 193
+    assert len(app_settings.EXCLUDED_SOURCES) == 192
     assert set(app_settings.ENABLED_SOURCES).isdisjoint(set(app_settings.PAUSED_SOURCES))
     assert set(app_settings.ENABLED_SOURCES).isdisjoint(set(app_settings.EXCLUDED_SOURCES))
     assert set(app_settings.PAUSED_SOURCES).isdisjoint(set(app_settings.EXCLUDED_SOURCES))
@@ -1545,9 +1545,9 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
     for sid, reason in app_settings.EXCLUDED_SOURCES.items():
         assert isinstance(reason, str) and reason.strip(), f"empty exclusion reason for {sid}"
     for kept_id in (
-        "openprice", "cardnav", "aiapiprice", "accsmarket", "plati_market",
-        "stacksocial", "goingbus", "appsumo", "g2g", "zhanghaoya",
-        "kelie_faka", "qifeng_ai", "wmcentre", "ggsel",
+        "openprice", "aiprice_club", "nine_aipay", "cardnav", "aiapiprice",
+        "accsmarket", "plati_market", "z2u", "stacksocial", "goingbus", "appsumo", "g2g",
+        "zhanghaoya", "kelie_faka", "qifeng_ai", "yitai_ai", "wmcentre", "ggsel",
     ):
         assert kept_id in app_settings.ENABLED_SOURCES
     for paused_id in (
@@ -2339,6 +2339,136 @@ def test_origin_platform_resolution_and_false_positive_guards() -> None:
     dj_offer = dj.make_offer(external_id="2", title="DJ Item", url="https://dj.example/products/2")
     assert dj_offer.origin_platform == "dujiao"
     assert dj_offer.origin_domain == "dj.example"
+
+
+def test_new_2026_12_07_sources_and_origin_guards() -> None:
+    """Offline tests for aiprice_club, nine_aipay, yitai_ai, and upgraded AI z2u parser."""
+    from supply.adapters.aggregators_extra import (
+        AiPriceClubAdapter,
+        NineAiPayAdapter,
+    )
+    from supply.adapters.sec7_gaming_gift_apis import _parse_z2u_offers
+    from supply.fulfillment import classify_offer_automation
+
+    # 1. AiPriceClubAdapter compact JSON parsing + currency + origin normalization
+    ap_payload = {
+        "v": 1,
+        "s": [
+            ["h1", "源头店A", "https://wzyp.cn/shop/a1", 1796586249000, 51.0, 1, 0, 0, "链动小铺", "ldxp-a1", 0],
+            ["h2", "独立站B", "https://demoai.example", 1796586249000, 60.0, 1, 0, 0, "", "indep-b", 0],
+        ],
+        "c": ["Plus", "中转"],
+        "u": ["$"],
+        "p": [
+            [0, 0, "Gemini Pro 3M", 18.5, None, "https://wzyp.cn/item/g3m", 12, 1, 1796586249000, 75.2, "h1:g3m", "gemini-pro"],
+            [1, 1, "Relay Quota $10", 7.2, 0, "https://demoai.example/p/1", 0, 0, 1796586249000, 62.0, "h2:r1", "api-gateway"],
+        ],
+    }
+    ap_res = AiPriceClubAdapter().fetch(
+        _StubHttpClient({
+            "https://aiprice.club/api/shop-products.json": HttpResponse(
+                url="https://aiprice.club/api/shop-products.json",
+                status_code=200,
+                text=json.dumps(ap_payload),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert ap_res.status == FetchStatus.OK and len(ap_res.offers) == 2
+    o0, o1 = ap_res.offers
+    assert o0.price == 18.5 and o0.currency == "CNY" and o0.in_stock is True and o0.stock_count == 12
+    assert o0.origin_platform == "ldxp" and o0.origin_domain == "wzyp.cn"
+    assert o0.source_updated_at.startswith("2026-")
+    assert o1.price == 7.2 and o1.currency == "USD" and o1.in_stock is False and o1.category == "ai_api"
+    assert o1.origin_platform == "independent" and o1.origin_domain == "demoai.example"
+
+    # 2. NineAiPayAdapter storefront parsing (price vs retailPrice + origin_domain suppression)
+    nine_payload = {
+        "offers": [
+            {
+                "id": "101",
+                "supplierId": "7",
+                "name": "ChatGPT Plus 官方代充",
+                "category": "GPT",
+                "specs": "独享月卡",
+                "delivery": "<p>30天质保</p>",
+                "supplier": "词元连接",
+                "supplierMerchantId": "60282",
+                "supplierCertified": True,
+                "platform": "16688",
+                "price": 109.0,
+                "retailPrice": 128.0,
+                "coverUrl": "/uploads/c1.webp",
+                "stockStatus": "in_stock",
+                "stockQuantity": 20,
+                "status": "published",
+                "riskPaused": False,
+                "deletedAt": None,
+                "riskTags": ["官充"],
+                "syncedAt": "2026-12-06T19:00:00Z",
+            },
+            {
+                "id": "102",
+                "supplierId": "8",
+                "name": "Deleted Offer",
+                "platform": "链动小铺",
+                "price": 50.0,
+                "status": "published",
+                "deletedAt": "2026-12-06T00:00:00Z",
+            },
+        ]
+    }
+    nine_res = NineAiPayAdapter().fetch(
+        _StubHttpClient({
+            "https://9aipay.com/api/storefront": HttpResponse(
+                url="https://9aipay.com/api/storefront",
+                status_code=200,
+                text=json.dumps(nine_payload),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert nine_res.status == FetchStatus.OK and len(nine_res.offers) == 1
+    no = nine_res.offers[0]
+    assert no.price == 109.0 and no.original_price == 128.0 and no.currency == "CNY"
+    assert no.in_stock is True and no.stock_count == 20
+    assert no.url == "https://9aipay.com/offers/101"
+    assert no.origin_platform == "faka_16688" and no.origin_domain == ""
+    assert classify_offer_automation(source_id=no.source_id, url=no.url, origin_platform=no.origin_platform) == (
+        "faka_dock",
+        "发卡一键对接 · 16688卡网",
+    )
+
+    # 3. yitai_ai registered as AcgFakaAdapter with SSOT acg_faka origin
+    reg = build_default_registry()
+    yitai = reg.get("yitai_ai")
+    assert yitai is not None and isinstance(yitai, AcgFakaAdapter)
+    yt_offer = yitai.make_offer(external_id="9", title="Gemini Pro", url="https://google7676.top/?cid=9")
+    assert yt_offer.origin_platform == "acg_faka" and yt_offer.origin_domain == "google7676.top"
+
+    # 4. Upgraded Z2U AI parser on div.itemList card markup
+    z2u_html = (
+        '<div class="col-xs-12 col-md-3 itemList giftcard">'
+        '<a class="productCardStyle-3" href="/product-7942/CG-Plus-Account.html">'
+        '<div class="productPhoto"><img class="pcProductImg" lay-src="https://img.z2u.com/a.webp"/></div>'
+        '<div class="productName"><span class="title">ChatGPT Plus 1 Month Exclusive Account</span></div>'
+        '<h3 class="subtitle"><span class="fromCountry">Global</span> <span class="fromAttr">Account</span></h3>'
+        '<div class="priceBar"><div class="offerItem"><span class="numberTxt">19 Offers</span></div>'
+        '<div class="priceItem"><span class="smallTxt">from</span><span class="priceTxt">$6.8</span></div></div>'
+        '</a></div>'
+    )
+    z2u_adp = reg.get("z2u")
+    assert z2u_adp is not None
+    z2u_offers = _parse_z2u_offers(
+        z2u_adp,
+        HttpResponse(url="https://www.z2u.com/chatgpt/accounts-5-20670", status_code=200, text=z2u_html),
+        "2026-12-07T00:00:00+00:00",
+    )
+    assert len(z2u_offers) == 1
+    assert z2u_offers[0].price == 6.8 and z2u_offers[0].currency == "USD"
+    assert z2u_offers[0].category == "ai_subscription"
+    assert z2u_offers[0].url == "https://www.z2u.com/product-7942/CG-Plus-Account.html"
+    assert z2u_offers[0].specs["offers_hint"] == "19 Offers"
 
 
 

@@ -36,7 +36,7 @@ AUTO_SYNC_WORKERS: int = 10               # 并发抓取线程数（无头浏览
 AUTO_SYNC_TIMEOUT_SECONDS: float = 20.0   # 单请求超时（秒）
 
 # 并行清洗打标与同品分组定时任务（独立锁运行，不阻塞上方采集循环；启动即处理库内历史数据，拉取后自动唤醒）
-AUTO_CLASSIFY_ENABLED: bool = True        # 是否开启自动清洗打标分组定时任务
+AUTO_CLASSIFY_ENABLED: bool = False       # 已暂停自动清洗打标分组定时任务（run_sync.py 仅执行拉取；改回 True 或手动 --classify-only 可恢复）
 AUTO_CLASSIFY_INTERVAL_MINUTES: int = 15  # 定时巡检未打标数据的间隔（分钟）
 AUTO_CLASSIFY_BATCH_SIZE: int = 30        # 单次发给大模型的去重标题数（建议 25~40）
 AUTO_CLASSIFY_WORKERS: int = 20            # 大模型批量清洗并发批数
@@ -45,12 +45,14 @@ AUTO_CLASSIFY_TIMEOUT_SECONDS: int = 180  # 单批大模型请求超时（秒）
 
 # 当前启用的供货源头（73 个全量高价值/低价差/未完全重复货源；上游全量拉取不过滤，下游可在工作台按“自动化/可货源对接类型”筛选）
 # 说明：其余 193 个已 100% 确认淘汰、纯官网原价及用户明确排除的中转站写入下方 EXCLUDED_SOURCES；遇盾/未配密钥源保持启用并如实落盘。
-# 当前启用的核心供货源头（33 个聚焦 AI/SaaS 会员、账号邮箱、软件买断、礼品卡、合租与高信息差综合货源）
+# 当前启用的核心供货源头（37 个聚焦 AI/SaaS 会员、账号邮箱、软件买断、礼品卡、合租与高信息差综合货源）
 # 说明：非核心红海赛道（接码 API / GPU 算力 / 域名 SSL / 旅游 eSIM / 英文 PLR 电子书 / 海外纯游戏点卡）已移入下方 PAUSED_SOURCES 暂停拉取；
-# 其余 193 个永久淘汰源写入 EXCLUDED_SOURCES。
+# 其余 192 个永久淘汰源写入 EXCLUDED_SOURCES。
 ENABLED_SOURCES: list[str] = [
-    # --- 1. 核心聚合比价与卡网货源对接雷达（6 个）---
+    # --- 1. 核心聚合比价与卡网货源对接雷达（8 个）---
     "openprice",        # OpenPrice (openprice.club)
+    "aiprice_club",     # AI价网全库 (aiprice.club)
+    "nine_aipay",       # AI圈货源广场 (9aipay.com)
     "cardnav",          # 卡网大全 CardNav (cardnav.xyz)
     "aiapiprice",       # 别买贵 (aiapiprice.com)
     "quanqusou",        # 全渠搜 (quanqusou.com)
@@ -61,7 +63,7 @@ ENABLED_SOURCES: list[str] = [
     "darkstore",        # DarkStore (dark.shopping)
     "firstmail",        # FirstMail (firstmail.ltd)
     "zhanghaoya",       # 账号鸭 (zhanghaoya.com)
-    # --- 3. 全球数字礼品卡 / 多品类数字集市（7 个）---
+    # --- 3. 全球数字礼品卡 / 多品类数字集市（8 个）---
     "bitrefill",        # Bitrefill (bitrefill.com)
     "plati_market",     # Plati.market / Digiseller (plati.io)
     "wmcentre",         # WMCentre (wmcentre.net)
@@ -69,6 +71,7 @@ ENABLED_SOURCES: list[str] = [
     "g2g",              # G2G (g2g.com)
     "funpay",           # FunPay (funpay.com)
     "coinsbee",         # Coinsbee (coinsbee.com)
+    "z2u",              # Z2U AI账号集市 (z2u.com)
     # --- 4. 海外软件终身买断 / 商业源码 / 数字集市（8 个）---
     "stacksocial",      # StackSocial (stacksocial.com)
     "dealmirror",       # DealMirror (dealmirror.com)
@@ -78,7 +81,7 @@ ENABLED_SOURCES: list[str] = [
     "appsumo",          # AppSumo (appsumo.com)
     "whop",             # Whop Marketplace (whop.com)
     "apsdai",           # 软代 (apsdai.com)
-    # --- 5. AI 比价 / 合租 & 可对接发卡单站 & 出海联盟（8 个）---
+    # --- 5. AI 比价 / 合租 & 可对接发卡单站 & 出海联盟（9 个）---
     "geopriced",        # GeoPriced (geopriced.com)
     "goingbus",         # 环球巴士 (goingbus.com)
     "gamsgo",           # GamsGo (gamsgo.com)
@@ -86,6 +89,7 @@ ENABLED_SOURCES: list[str] = [
     "kelie_faka",       # 可列卡网 (123456787kelie.top)
     "tuzifaka",         # 兔子发卡 (tuzifaka.net)
     "qifeng_ai",        # 奇风 AI (shop.qifeng-ai.com)
+    "yitai_ai",         # 以太 AI (google7676.top)
     "partnershare",     # PartnerShare (partnershare.net)
 ]
 
@@ -222,7 +226,6 @@ EXCLUDED_SOURCES: dict[str, str] = {
     "fanatical": "欧美正版游戏捆绑包站（CF 403 且打不过国区）",
     "isthereanydeal": "欧美正版游戏全网打折雷达，无国区价格优势",
     "eldorado": "美欧服游戏代练账号市场（含分类错位且非通用高需虚拟品）",
-    "z2u": "当前公开接口仅抓到 Steam 主页随机打赏/等级提升，非高毛利核心货源",
     # --- 1D. 个人 100% 进不去的企业 KYB/VAT 硬墙 + 死站/SSL 损坏 + 纯联盟登录后台（23 个）---
     "codeswholesale": "强制海外/欧盟企业营业执照与 VAT 税号，个人 100% 无法通过",
     "ezpin": "强制企业商业执照 + 首次预存充值，个人 100% 无法开通",

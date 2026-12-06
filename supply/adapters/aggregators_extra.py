@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""扩展高覆盖聚合比价雷达适配器（卡网大全、全渠搜、Aibijia、TokenPrice、GPU价网、eSIMs.io）。"""
+"""扩展高覆盖聚合比价雷达适配器（卡网大全、全渠搜、Aibijia、AI价网全库、9aipay、TokenPrice、GPU价网、eSIMs.io）。"""
 from __future__ import annotations
 
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
@@ -1036,11 +1037,367 @@ class EsimsIoAdapter(BaseSourceAdapter):
         )
 
 
+class AiPriceClubAdapter(BaseSourceAdapter):
+    """AI价网全库（aiprice.club）：单次抓取 /api/shop-products.json 收录 1,800+ 店铺与 73,000+ 全量报价。"""
+
+    meta = SourceMeta(
+        source_id="aiprice_club",
+        display_name="AI价网全库 (aiprice.club)",
+        section=_SEC1,
+        section_name=_SEC1_NAME,
+        homepage="https://aiprice.club/market",
+        monetization_mode="radar_reference",
+        compliance_zone="isolated_grey",
+        notes="单次公开 JSON (/api/shop-products.json) 每小时同步 1,800+ 在线卡网店铺、73,000+ 全量 AI 订阅/CDK/反重力/接码直达报价。",
+    )
+
+    @staticmethod
+    def _resolve_currency(raw_unit: Any) -> tuple[str, str]:
+        u = clean_text(raw_unit).upper()
+        if u in ("$", "US$", "USD"):
+            return ("USD", "$")
+        if u in ("€", "EUR"):
+            return ("EUR", "€")
+        if u in ("£", "GBP"):
+            return ("GBP", "£")
+        return ("CNY", "¥")
+
+    @staticmethod
+    def _ms_to_iso(ts_ms: Any) -> str:
+        if isinstance(ts_ms, (int, float)) and not isinstance(ts_ms, bool) and ts_ms > 0:
+            try:
+                return datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=timezone.utc).replace(microsecond=0).isoformat()
+            except (OverflowError, OSError, ValueError):
+                return ""
+        return ""
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://aiprice.club/api/shop-products.json", auto_proxy_fallback=True, timeout=30.0)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="json_api")
+
+        try:
+            payload = json.loads(resp.text)
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"/api/shop-products.json 解析失败: {exc}",
+            )
+
+        if not isinstance(payload, dict):
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_payload",
+                blocker_detail="/api/shop-products.json 顶层结构非 JSON 对象",
+            )
+
+        shops = payload.get("s") if isinstance(payload.get("s"), list) else []
+        cats = payload.get("c") if isinstance(payload.get("c"), list) else []
+        units = payload.get("u") if isinstance(payload.get("u"), list) else []
+        products = payload.get("p") if isinstance(payload.get("p"), list) else []
+        if not products:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="empty_aiprice_catalog",
+                blocker_detail="/api/shop-products.json 商品列表为空",
+            )
+
+        offers: list[SupplyOffer] = []
+        seen_ids: set[str] = set()
+        for row in products:
+            if not isinstance(row, list) or len(row) < 6:
+                continue
+            title = clean_text(row[2])
+            if not title:
+                continue
+
+            raw_price = row[3]
+            if isinstance(raw_price, bool) or raw_price is None:
+                continue
+            try:
+                pv = float(raw_price)
+            except (TypeError, ValueError):
+                continue
+            if pv <= 0:
+                continue
+
+            unit_raw = units[row[4]] if (isinstance(row[4], int) and not isinstance(row[4], bool) and 0 <= row[4] < len(units)) else ""
+            ccy, sym = self._resolve_currency(unit_raw)
+            pt = f"{sym}{pv:g}"
+
+            shop_name = ""
+            shop_url = ""
+            platform_label = ""
+            shop_slug = ""
+            shop_idx = row[0]
+            if isinstance(shop_idx, int) and not isinstance(shop_idx, bool) and 0 <= shop_idx < len(shops):
+                sh = shops[shop_idx]
+                if isinstance(sh, list):
+                    shop_name = clean_text(sh[1]) if len(sh) > 1 else ""
+                    shop_url = clean_text(sh[2]) if len(sh) > 2 else ""
+                    platform_label = clean_text(sh[8]) if len(sh) > 8 else ""
+                    shop_slug = clean_text(sh[9]) if len(sh) > 9 else ""
+
+            buy_url = clean_text(row[5])
+            if not buy_url.startswith(("http://", "https://")):
+                buy_url = shop_url if shop_url.startswith(("http://", "https://")) else ""
+            if not buy_url:
+                continue
+
+            stk_raw = row[6] if len(row) > 6 else None
+            stock_count = int(stk_raw) if isinstance(stk_raw, int) and not isinstance(stk_raw, bool) and stk_raw >= 0 else None
+            flag_raw = row[7] if len(row) > 7 else None
+            in_stock = True if flag_raw == 1 else (False if flag_raw == 0 else None)
+            updated_at = self._ms_to_iso(row[8] if len(row) > 8 else None)
+            score_val = round(float(row[9]), 2) if len(row) > 9 and isinstance(row[9], (int, float)) and not isinstance(row[9], bool) else None
+            canon_slug = clean_text(row[11]) if len(row) > 11 else ""
+            cat_idx = row[1]
+            raw_cat = clean_text(cats[cat_idx]) if (isinstance(cat_idx, int) and not isinstance(cat_idx, bool) and 0 <= cat_idx < len(cats)) else ""
+            if not raw_cat:
+                raw_cat = canon_slug
+
+            category = "ai_api" if canon_slug == "api-gateway" else infer_digital_category(f"{canon_slug} {raw_cat} {title}", default="digital_goods")
+            shop_domain = _extract_domain(buy_url)
+            if shop_domain == "aiprice.club":
+                shop_domain = ""
+
+            ext_id = clean_text(row[10]) if len(row) > 10 and row[10] else stable_id(buy_url, title, shop_name)
+            if not ext_id or ext_id in seen_ids:
+                continue
+            seen_ids.add(ext_id)
+
+            tags = [t for t in (canon_slug, platform_label, shop_slug) if t]
+            offers.append(
+                self.make_offer(
+                    external_id=ext_id,
+                    title=title,
+                    fetched_at=now,
+                    summary=f"分类[{canon_slug or raw_cat or '-'}] | 店铺: {shop_name or '-'} ({platform_label or '-'}) | 报价 {pt}",
+                    raw_category=raw_cat or canon_slug,
+                    category=category,
+                    price=pv,
+                    price_text=pt,
+                    currency=ccy,
+                    in_stock=in_stock,
+                    stock_count=stock_count,
+                    url=buy_url,
+                    shop_name=shop_name,
+                    tags=tags,
+                    specs={
+                        "canonical_slug": canon_slug,
+                        "platform": platform_label,
+                        "shop_slug": shop_slug,
+                        "shop_url": shop_url,
+                        "shop_domain": shop_domain,
+                        "score": score_val,
+                    },
+                    source_updated_at=updated_at,
+                )
+            )
+
+        if not offers:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="empty_aiprice_offers",
+                blocker_detail="/api/shop-products.json 未提取到有效报价",
+            )
+
+        return self.make_result(
+            status=FetchStatus.OK,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="json_api",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"单次 JSON 拉取 {len(shops)} 家店铺，去重入库 {len(offers)} 条实时报价",
+            fetched_at=now,
+        )
+
+
+class NineAiPayAdapter(BaseSourceAdapter):
+    """AI圈货源广场（9aipay.com）：抓取 /api/storefront 获取 16688/链动小铺/云猫 供货底价与售价。"""
+
+    meta = SourceMeta(
+        source_id="nine_aipay",
+        display_name="AI圈货源广场 (9aipay.com)",
+        section=_SEC1,
+        section_name=_SEC1_NAME,
+        homepage="https://9aipay.com",
+        monetization_mode="radar_reference",
+        compliance_zone="isolated_grey",
+        notes="公开 /api/storefront JSON 直出 16688/链动小铺/云猫寄售 2,700+ AI 批发供货报价（同时含供货价、售价、商户对接ID与完整质保条款）。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://9aipay.com/api/storefront", auto_proxy_fallback=True, timeout=30.0)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="json_api")
+
+        try:
+            payload = json.loads(resp.text)
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"/api/storefront JSON 解析失败: {exc}",
+            )
+
+        offers_raw = payload.get("offers") if isinstance(payload, dict) else None
+        if not isinstance(offers_raw, list) or not offers_raw:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="empty_9aipay_offers",
+                blocker_detail="/api/storefront 中 offers 列表为空",
+            )
+
+        offers: list[SupplyOffer] = []
+        seen_ids: set[str] = set()
+        for item in offers_raw:
+            if not isinstance(item, dict):
+                continue
+            if item.get("deletedAt") or item.get("riskPaused"):
+                continue
+            status_val = str(item.get("status") or "published").strip().lower()
+            if status_val != "published":
+                continue
+
+            ext_id = clean_text(item.get("id") or "")
+            title = clean_text(item.get("name") or "")
+            if not ext_id or not title or ext_id in seen_ids:
+                continue
+
+            raw_price = item.get("price")
+            if isinstance(raw_price, bool) or raw_price is None:
+                continue
+            try:
+                pv = float(raw_price)
+            except (TypeError, ValueError):
+                continue
+            if pv <= 0:
+                continue
+
+            retail_price: Optional[float] = None
+            raw_retail = item.get("retailPrice")
+            if raw_retail is not None and not isinstance(raw_retail, bool):
+                try:
+                    rv = float(raw_retail)
+                    if rv > 0:
+                        retail_price = rv
+                except (TypeError, ValueError):
+                    pass
+
+            original_price = retail_price if (retail_price is not None and abs(retail_price - pv) > 1e-9) else None
+
+            stock_status = str(item.get("stockStatus") or item.get("stock") or "").strip().lower()
+            in_stock = True if stock_status == "in_stock" else (False if stock_status in ("out_of_stock", "sold_out") else None)
+            sq = item.get("stockQuantity")
+            stock_count = int(sq) if isinstance(sq, int) and not isinstance(sq, bool) and sq >= 0 else None
+
+            raw_cat = clean_text(item.get("category") or "")
+            platform = clean_text(item.get("platform") or "")
+            shop_name = clean_text(item.get("supplier") or "")
+            merchant_id = clean_text(item.get("supplierMerchantId") or "")
+            cover_raw = str(item.get("coverUrl") or "").strip()
+            cover = urljoin("https://9aipay.com", cover_raw) if cover_raw else ""
+
+            specs_text = str(item.get("specs") or "").strip()
+            delivery_text = str(item.get("delivery") or "").strip()
+            detail_parts = [p for p in (specs_text, delivery_text) if p]
+            detail_md = "\n\n".join(detail_parts)
+
+            source_updated_at = clean_text(item.get("syncedAt") or item.get("updated") or "")
+            risk_tags = [clean_text(t) for t in (item.get("riskTags") or []) if clean_text(t)][:5]
+            tags = [t for t in [raw_cat, platform, *risk_tags] if t]
+
+            summary = (
+                f"分类[{raw_cat or '-'}] | 供货商: {shop_name or '-'} ({platform or '-'}, ID:{merchant_id or '-'}) | 供货价 ¥{pv:g}"
+                + (f" / 售价 ¥{retail_price:g}" if retail_price is not None else "")
+            )
+
+            seen_ids.add(ext_id)
+            offers.append(
+                self.make_offer(
+                    external_id=ext_id,
+                    title=title,
+                    fetched_at=now,
+                    summary=summary,
+                    raw_category=raw_cat or "AI货源",
+                    category=infer_digital_category(f"{raw_cat} {title}", default="ai_subscription"),
+                    price=pv,
+                    price_text=f"¥{pv:g}",
+                    currency="CNY",
+                    original_price=original_price,
+                    in_stock=in_stock,
+                    stock_count=stock_count,
+                    url=f"https://9aipay.com/offers/{ext_id}",
+                    cover=cover,
+                    shop_name=shop_name,
+                    detail_markdown=detail_md,
+                    tags=tags,
+                    specs={
+                        "platform": platform,
+                        "merchant_id": merchant_id,
+                        "shop_id": item.get("shopId"),
+                        "supplier_id": item.get("supplierId"),
+                        "supplier_certified": bool(item.get("supplierCertified")),
+                        "retail_price": retail_price,
+                        "min_qty": item.get("minimumQuantity"),
+                        "stock_label": clean_text(item.get("stockLabel") or ""),
+                    },
+                    source_updated_at=source_updated_at,
+                )
+            )
+
+        if not offers:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="empty_9aipay_valid_offers",
+                blocker_detail="/api/storefront 未解析到有效发布报价",
+            )
+
+        return self.make_result(
+            status=FetchStatus.OK,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="json_api",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"通过 /api/storefront 拉取并去重入库 {len(offers)} 条 AI 批发/零售报价",
+            fetched_at=now,
+        )
+
+
 def register_extra_aggregators(registry: AdapterRegistry) -> None:
     """注册扩展聚合比价适配器。"""
     registry.register(CardNavAdapter())
     registry.register(QuanQuSouAdapter())
     registry.register(AiBiJiaAdapter())
+    registry.register(AiPriceClubAdapter())
+    registry.register(NineAiPayAdapter())
     registry.register(TokenPriceAdapter())
     registry.register(GpuPriceAdapter())
     registry.register(EsimsIoAdapter())

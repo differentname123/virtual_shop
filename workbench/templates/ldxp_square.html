@@ -1,0 +1,846 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid-4">
+  <div class="stat-box">
+    <div class="muted">货源广场供货商名录</div>
+    <div class="stat-num">{{ summary.merchants_total or 0 }} 家</div>
+    <div class="muted">有商品 {{ summary.merchants_with_goods or 0 }} 家 · 已拉明细 {{ summary.merchants_synced or 0 }} 家{% if summary.merchants_manual %} · 手工码 {{ summary.merchants_manual }}{% endif %}</div>
+    {% if shops_summary %}
+    <div class="muted" style="margin-top:2px;">全网店铺档案 {{ shops_summary.shops_total or 0 }} 家 · 缺对接码 {{ shops_summary.shops_without_agent_key or 0 }} 家</div>
+    {% endif %}
+  </div>
+  <div class="stat-box">
+    <div class="muted">已拉取可代理商品</div>
+    <div class="stat-num">{{ summary.offers_total or 0 }} 件</div>
+    <div class="muted">有货 {{ summary.offers_in_stock or 0 }} 件 · 未对接 <strong style="color:var(--accent);">{{ summary.offers_unconnected or 0 }}</strong> 件</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">商户凭证配置状态（脱敏）</div>
+    <div class="stat-num" id="ldxp-cred-badge">
+      {% if ldxp_cfg.configured %}<span style="color:var(--ok);">已配置</span>{% else %}<span style="color:var(--warn);">未配置</span>{% endif %}
+    </div>
+    <div class="muted mono" id="ldxp-cred-mask">
+      {% if ldxp_cfg.masked_token %}token={{ ldxp_cfg.masked_token }}{% endif %}
+      {% if ldxp_cfg.masked_cookie %} cookie={{ ldxp_cfg.masked_cookie }}{% endif %}
+      {% if not ldxp_cfg.configured %}请粘贴 F12 auth-token{% endif %}
+    </div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">当前拉取任务状态</div>
+    <div class="stat-num" id="ldxp-run-badge">{{ ldxp_state.status or 'idle' }}</div>
+    <div class="muted" id="ldxp-run-sub">
+      {% if summary.last_goods_sync_at %}最近商品同步: {{ summary.last_goods_sync_at }}{% elif summary.last_merchant_sync_at %}名录同步: {{ summary.last_merchant_sync_at }}{% else %}支持断点续拉与随时暂停{% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+    <div>
+      <h3 style="margin:0;">链动小铺货源广场（wzyp.cn）操作台</h3>
+      <div class="muted" style="margin-top:3px;">
+        <strong>① 打开浏览器登录</strong>（一次登录关闭窗口即保存）→ <strong>② 全量拉取入库</strong>（自动无头续签、跳过空店与近期已拉对接码）→ <strong>③ 补全店铺档案</strong>（汇总全网链动网址并拉取公开店名与公告原文，无需登录）。
+      </div>
+    </div>
+    <a class="btn btn-sm" href="{{ ldxp_base_url }}/merchant/my_parent/source_square" target="_blank" rel="noopener">打开官方面板 ↗</a>
+  </div>
+
+  <div class="filters" style="align-items:center;background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:12px;">
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+      <span class="muted">会话目录:</span>
+      <code class="mono">{{ ldxp_cfg.profile_dir }}</code>
+      <span id="ldxp-profile-badge" class="badge {% if ldxp_cfg.profile_exists %}badge-ok{% else %}badge-warn{% endif %}">
+        {% if ldxp_cfg.profile_exists %}本地会话已就绪{% else %}尚未登录{% endif %}
+      </span>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-left:auto;">
+      <button type="button" id="btn-ldxp-browser-login" class="btn" onclick="startLdxpBrowserLogin()" {% if ldxp_login_state.running %}disabled{% endif %}>1. 打开浏览器登录</button>
+      <button type="button" id="btn-ldxp-start" class="btn btn-primary" onclick="startLdxpSync()" {% if ldxp_state.running %}disabled{% endif %}>2. 全量拉取入库</button>
+      <button type="button" id="btn-ldxp-shops" class="btn" onclick="startLdxpShopsSync()" {% if ldxp_state.running %}disabled{% endif %}>3. 补全店铺档案</button>
+      <button type="button" id="btn-ldxp-stop" class="btn btn-danger" onclick="stopLdxpSync()" {% if not ldxp_state.running %}disabled{% endif %}>安全停止</button>
+      <a class="btn" href="{{ export_url }}">导出当前筛选 CSV ↓</a>
+    </div>
+  </div>
+  <div id="ldxp-login-msg" class="muted" style="margin-top:6px;">
+    {% if ldxp_login_state.message %}{{ ldxp_login_state.message }}{% endif %}
+  </div>
+
+  <div id="ldxp-progress-box" style="margin-top:10px;{% if not ldxp_state.running and not ldxp_state.last_result and not ldxp_state.error %}display:none;{% endif %}">
+    <div style="height:8px;background:#e5e7eb;border-radius:999px;overflow:hidden;">
+      <div id="ldxp-progress-bar" style="height:100%;width:0%;background:var(--accent);transition:width .25s;"></div>
+    </div>
+    <div id="ldxp-progress-text" class="muted mono" style="margin-top:6px;">
+      {% if ldxp_state.error %}<span style="color:var(--danger);">{{ ldxp_state.error }}</span>{% endif %}
+    </div>
+  </div>
+
+  <details style="margin-top:12px;">
+    <summary class="muted" style="cursor:pointer;font-weight:600;">可选设置：补充私人对接码 / 增量跳过时间 / 请求间隔 / 清除凭证</summary>
+    <div class="filters" style="margin-top:10px;align-items:flex-end;">
+      <div style="flex:1;min-width:240px;">
+        <div class="muted" style="margin-bottom:3px;">补充私人对接码（逗号分隔，含隐藏货源名片的商家，如 mouli, qingwaAA）</div>
+        <input id="ldxp-extra-keys" type="text" value="{{ ldxp_cfg.extra_agent_keys }}" style="width:100%;"
+               placeholder="如: mouli, qingwaAA">
+      </div>
+      <div style="width:140px;">
+        <div class="muted" style="margin-bottom:3px;">增量跳过冷却(分钟)</div>
+        <input id="ldxp-skip-minutes" type="number" step="1" min="0" max="1440" value="{{ ldxp_cfg.skip_recent_minutes if ldxp_cfg.skip_recent_minutes is defined else 30 }}" style="width:100%;">
+      </div>
+      <div style="width:110px;">
+        <div class="muted" style="margin-bottom:3px;">请求间隔(秒)</div>
+        <input id="ldxp-interval" type="number" step="0.1" min="0.15" max="10" value="{{ ldxp_cfg.interval }}" style="width:100%;">
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" onclick="saveLdxpConfig()">保存设置</button>
+        <button type="button" class="btn btn-danger" onclick="clearLdxpConfig()">清除凭证</button>
+      </div>
+    </div>
+    <div id="ldxp-cfg-msg" class="muted" style="margin-top:6px;"></div>
+  </details>
+</div>
+
+<div class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="btn {% if view == 'merchants' %}btn-primary{% endif %}" href="/ldxp-square?view=merchants{% if q %}&q={{ q | urlencode }}{% endif %}">
+        按商家选供货商 ({{ summary.merchants_total or 0 }})
+      </a>
+      <a class="btn {% if view == 'goods' %}btn-primary{% endif %}" href="/ldxp-square?view=goods{% if q %}&q={{ q | urlencode }}{% endif %}">
+        按商品选品决策 ({{ summary.offers_total or 0 }})
+      </a>
+      <a class="btn {% if view == 'shops' %}btn-primary{% endif %}" href="/ldxp-square?view=shops{% if q %}&q={{ q | urlencode }}{% endif %}">
+        全网店铺档案 ({{ shops_summary.shops_total or 0 if shops_summary else 0 }})
+      </a>
+    </div>
+    <div class="muted">
+      类型分布：
+      {% for gt, lbl in goods_type_labels.items() %}
+      <span class="badge">{{ lbl }} {{ summary.by_goods_type.get(gt, 0) }}</span>
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if view == 'merchants' %}
+  <form class="filters" method="get" action="/ldxp-square">
+    <input type="hidden" name="view" value="merchants">
+    <input type="text" name="q" value="{{ q }}" placeholder="搜商家名 / 对接码 / 简介 / 经营类目..." style="min-width:240px;">
+    <select name="source">
+      <option value="">全部来源</option>
+      <option value="square" {% if source == 'square' %}selected{% endif %}>货源广场公开名片</option>
+      <option value="manual_agent_key" {% if source == 'manual_agent_key' %}selected{% endif %}>手工补充对接码</option>
+    </select>
+    <select name="sort">
+      <option value="goods_desc" {% if sort == 'goods_desc' %}selected{% endif %}>按商品数降序</option>
+      <option value="in_stock_desc" {% if sort == 'in_stock_desc' %}selected{% endif %}>按有货数降序</option>
+      <option value="min_cost_asc" {% if sort == 'min_cost_asc' %}selected{% endif %}>按最低拿货价升序</option>
+      <option value="square_default" {% if sort == 'square_default' %}selected{% endif %}>广场置顶/刷新默认排序</option>
+      <option value="synced_desc" {% if sort == 'synced_desc' %}selected{% endif %}>按最近同步排序</option>
+    </select>
+    <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;">
+      <input type="checkbox" name="only_with_goods" value="1" {% if only_with_goods %}checked{% endif %} style="height:auto;"> 仅看有商品商家
+    </label>
+    <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;">
+      <input type="checkbox" name="only_synced" value="1" {% if only_synced %}checked{% endif %} style="height:auto;"> 仅看已拉明细
+    </label>
+    <button class="btn btn-primary" type="submit">筛选</button>
+    <a class="btn" href="/ldxp-square?view=merchants">重置</a>
+    <span class="muted">共 <strong>{{ result.total }}</strong> 家供货商</span>
+  </form>
+  {% elif view == 'shops' %}
+  <form class="filters" method="get" action="/ldxp-square">
+    <input type="hidden" name="view" value="shops">
+    <input type="text" name="q" value="{{ q }}" placeholder="搜官方店名 / 宽泛店名 / 公告简介 / 网址 / 对接码..." style="min-width:260px;">
+    <select name="filter_mode">
+      <option value="">全部全网店铺</option>
+      <option value="missing_agent_key" {% if filter_mode == 'missing_agent_key' %}selected{% endif %}>仅缺对接码(非广场)</option>
+      <option value="has_agent_key" {% if filter_mode == 'has_agent_key' %}selected{% endif %}>已有对接码</option>
+      <option value="non_square" {% if filter_mode == 'non_square' %}selected{% endif %}>非货源广场店铺</option>
+      <option value="in_square" {% if filter_mode == 'in_square' %}selected{% endif %}>货源广场店铺</option>
+    </select>
+    <select name="shop_status">
+      <option value="">全部状态</option>
+      <option value="active" {% if shop_status == 'active' %}selected{% endif %}>公开信息有效 (active)</option>
+      <option value="pending" {% if shop_status == 'pending' %}selected{% endif %}>待拉取 (pending)</option>
+      <option value="not_found" {% if shop_status == 'not_found' %}selected{% endif %}>已失效/不存在 (not_found)</option>
+    </select>
+    <select name="sort">
+      <option value="wide_offers_desc" {% if sort == 'wide_offers_desc' %}selected{% endif %}>按宽泛库商品数降序</option>
+      <option value="sell_desc" {% if sort == 'sell_desc' %}selected{% endif %}>按店铺销量降序</option>
+      <option value="deposit_desc" {% if sort == 'deposit_desc' %}selected{% endif %}>按保证金降序</option>
+      <option value="goods_desc" {% if sort == 'goods_desc' %}selected{% endif %}>按官方在售数降序</option>
+      <option value="synced_desc" {% if sort == 'synced_desc' %}selected{% endif %}>按最近同步排序</option>
+    </select>
+    <button class="btn btn-primary" type="submit">筛选</button>
+    <a class="btn" href="/ldxp-square?view=shops">重置</a>
+    <span class="muted">共 <strong>{{ result.total }}</strong> 家店铺（已有公告 {{ shops_summary.shops_with_description or 0 if shops_summary else 0 }} 家）</span>
+  </form>
+  {% else %}
+  <form class="filters" method="get" action="/ldxp-square">
+    <input type="hidden" name="view" value="goods">
+    <input type="text" name="q" value="{{ q }}" placeholder="搜商品名 / 详情正文 / 商家 / 分类..." style="min-width:240px;">
+    <input type="text" name="agent_key" value="{{ agent_key }}" placeholder="限定对接码 (agent_key)" style="width:160px;">
+    <select name="goods_type">
+      <option value="">全部商品类型</option>
+      {% for gt, lbl in goods_type_labels.items() %}
+      <option value="{{ gt }}" {% if goods_type == gt %}selected{% endif %}>{{ lbl }} ({{ gt }})</option>
+      {% endfor %}
+    </select>
+    <select name="category">
+      <option value="">全部标准分类</option>
+      {% for ck, cl in category_labels.items() %}
+      <option value="{{ ck }}" {% if category == ck %}selected{% endif %}>{{ cl }}</option>
+      {% endfor %}
+    </select>
+    <input type="number" step="0.01" min="0" name="max_cost" value="{{ max_cost }}" placeholder="拿货价 ≤ ¥" style="width:110px;">
+    <input type="number" step="1" min="0" max="100" name="min_margin_pct" value="{{ min_margin_pct }}" placeholder="毛利率 ≥ %" style="width:110px;">
+    <select name="sort">
+      <option value="cost_asc" {% if sort == 'cost_asc' %}selected{% endif %}>拿货价由低到高</option>
+      <option value="cost_desc" {% if sort == 'cost_desc' %}selected{% endif %}>拿货价由高到低</option>
+      <option value="margin_desc" {% if sort == 'margin_desc' %}selected{% endif %}>毛利率从高到低</option>
+      <option value="profit_desc" {% if sort == 'profit_desc' %}selected{% endif %}>单笔价差从高到低</option>
+      <option value="stock_desc" {% if sort == 'stock_desc' %}selected{% endif %}>库存从多到少</option>
+      <option value="latest" {% if sort == 'latest' %}selected{% endif %}>最近采集</option>
+    </select>
+    <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;">
+      <input type="checkbox" name="in_stock" value="1" {% if in_stock_only %}checked{% endif %} style="height:auto;"> 仅看有货
+    </label>
+    <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;">
+      <input type="checkbox" name="unconnected" value="1" {% if unconnected_only %}checked{% endif %} style="height:auto;"> 仅看未对接
+    </label>
+    <button class="btn btn-primary" type="submit">筛选</button>
+    <a class="btn" href="/ldxp-square?view=goods">重置</a>
+    <span class="muted">共 <strong>{{ result.total }}</strong> 件商品</span>
+  </form>
+  {% endif %}
+</div>
+
+{% if view == 'merchants' %}
+<div class="panel" style="overflow-x:auto;">
+  <table>
+    <thead>
+      <tr>
+        <th>供货商与简介</th>
+        <th>对接码 (agent_key) / 店铺</th>
+        <th>商品规模与库存</th>
+        <th>拿货价区间</th>
+        <th>品类 &amp; 同步状态</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for m in merchant_rows %}
+      {% set idx = loop.index0 %}
+      <tr>
+        <td style="min-width:250px;max-width:340px;">
+          <div>
+            <strong>{{ m.nickname }}</strong>
+            {% if m.is_top %}<span class="badge badge-warn">置顶</span>{% endif %}
+            {% if m.source == 'manual_agent_key' %}<span class="badge badge-info">手工对接码</span>{% endif %}
+          </div>
+          {% if m.intro %}
+          <div class="muted" style="margin-top:4px;line-height:1.45;">{{ m.intro }}</div>
+          {% endif %}
+          {% if m.tags %}
+          <div style="margin-top:4px;">{% for t in m.tags %}<span class="badge">{{ t }}</span> {% endfor %}</div>
+          {% endif %}
+        </td>
+        <td style="min-width:170px;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <code class="mono">{{ m.agent_key }}</code>
+            <button type="button" class="btn btn-sm" onclick="copyText('{{ m.agent_key | e }}', this)">复制</button>
+          </div>
+          {% if m.shop_url %}
+          <div style="margin-top:4px;"><a class="muted" href="{{ m.shop_url }}" target="_blank" rel="noopener">店铺首页 ↗</a></div>
+          {% endif %}
+          {% if m.contact_qq or m.contact_wechat %}
+          <div class="muted mono" style="margin-top:3px;">{% if m.contact_qq %}QQ:{{ m.contact_qq }} {% endif %}{% if m.contact_wechat %}WX:{{ m.contact_wechat }}{% endif %}</div>
+          {% endif %}
+        </td>
+        <td class="mono" style="white-space:nowrap;">
+          <div>广场标注: <strong>{{ m.goods_count }}</strong></div>
+          <div>已拉取: <strong>{{ m.fetched_goods_count }}</strong> (有货 {{ m.in_stock_goods_count }})</div>
+          {% if m.connected_goods_count %}<div style="color:var(--ok);">已对接: {{ m.connected_goods_count }}</div>{% endif %}
+        </td>
+        <td class="mono" style="white-space:nowrap;">
+          {% if m.min_cost_price is not none %}
+          <div><strong>¥{{ '%g' % m.min_cost_price }}</strong>{% if m.max_cost_price is not none and m.max_cost_price != m.min_cost_price %} ~ ¥{{ '%g' % m.max_cost_price }}{% endif %}</div>
+          {% if m.min_retail_price is not none %}<div class="muted">零售起: ¥{{ '%g' % m.min_retail_price }}</div>{% endif %}
+          {% else %}
+          <span class="muted">待拉取</span>
+          {% endif %}
+        </td>
+        <td style="min-width:170px;max-width:240px;">
+          {% if m.goods_types %}
+          <div>{% for gt in m.goods_types %}<span class="badge">{{ goods_type_labels.get(gt, gt) }}</span> {% endfor %}</div>
+          {% endif %}
+          {% if m.categories %}
+          <div class="muted" style="margin-top:4px;">{{ m.categories[:5] | join(' · ') }}{% if m.categories | length > 5 %} …{% endif %}</div>
+          {% endif %}
+          {% if m.last_goods_error %}
+          <div class="badge badge-err" style="margin-top:4px;" title="{{ m.last_goods_error }}">同步失败: {{ m.last_goods_error[:28] }}</div>
+          {% elif m.goods_synced_at %}
+          <div class="muted" style="margin-top:4px;">已同步 {{ m.goods_synced_at[:10] }}</div>
+          {% else %}
+          <div class="muted" style="margin-top:4px;">尚未拉取明细</div>
+          {% endif %}
+        </td>
+        <td style="white-space:nowrap;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" id="m-expand-{{ idx }}"
+                    onclick="toggleMerchantGoods({{ idx }}, '{{ m.agent_key | e }}')">展开商品 ▾</button>
+            <button type="button" class="btn btn-sm" onclick="syncSingleMerchant('{{ m.agent_key | e }}')">刷新</button>
+            <a class="btn btn-sm" href="/ldxp-square?view=goods&agent_key={{ m.agent_key | urlencode }}">筛选页</a>
+            {% if m.dock_page_url %}
+            <a class="btn btn-primary btn-sm" href="{{ m.dock_page_url }}" target="_blank" rel="noopener">去后台对接 ↗</a>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+      <tr id="m-detail-row-{{ idx }}" style="display:none;background:#f8fafc;">
+        <td colspan="6" id="m-detail-cell-{{ idx }}" style="padding:10px 14px;"></td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="6" class="muted">
+          {% if q or source or only_with_goods or only_synced %}
+          当前筛选条件下暂无匹配商家。
+          {% if q %}
+          <a href="/ldxp-square?view=goods&q={{ q | urlencode }}" style="margin-left:6px;">去「按商品选品决策」中搜“{{ q }}”（含商品详情）→</a>
+          {% endif %}
+          {% else %}
+          暂无商家记录，请先点击上方「1. 打开浏览器登录」后执行「2. 全量拉取入库」。
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% elif view == 'shops' %}
+<div class="panel" style="overflow-x:auto;">
+  <table>
+    <thead>
+      <tr>
+        <th>官方店名 / 宽泛库店名</th>
+        <th>店铺网址 / 已知对接码</th>
+        <th>官方店铺公告 / 简介原文（供提取对接码）</th>
+        <th>规模 / 保障 / 来源</th>
+        <th>同步状态</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for s in shop_rows %}
+      <tr>
+        <td style="min-width:190px;max-width:260px;">
+          <div>
+            <strong>{{ s.nickname or (s.wide_shop_names[0] if s.wide_shop_names else s.shop_slug) }}</strong>
+            {% if s.in_square %}<span class="badge badge-info">广场</span>{% else %}<span class="badge badge-warn">非广场</span>{% endif %}
+          </div>
+          {% if s.wide_shop_names %}
+          <div class="muted" style="margin-top:4px;font-size:12px;">宽泛店名: {{ s.wide_shop_names | join(' | ') }}</div>
+          {% endif %}
+          {% if s.contact_qq or s.contact_wechat %}
+          <div class="muted mono" style="margin-top:3px;font-size:12px;">{% if s.contact_qq %}QQ:{{ s.contact_qq }} {% endif %}{% if s.contact_wechat %}WX:{{ s.contact_wechat }}{% endif %}</div>
+          {% endif %}
+        </td>
+        <td style="min-width:210px;">
+          {% if s.shop_url %}
+          <div><a href="{{ s.shop_url }}" target="_blank" rel="noopener">{{ s.shop_url }} ↗</a></div>
+          {% else %}
+          <div class="mono muted">{{ s.shop_slug }}</div>
+          {% endif %}
+          <div style="margin-top:4px;">
+            {% if s.agent_key %}
+            对接码: <code class="mono">{{ s.agent_key }}</code>
+            <button type="button" class="btn btn-sm" onclick="copyText('{{ s.agent_key | e }}', this)">复制</button>
+            {% else %}
+            <span class="badge">暂缺对接码</span>
+            {% endif %}
+          </div>
+        </td>
+        <td style="min-width:300px;max-width:480px;">
+          {% if s.description %}
+          <div style="white-space:pre-wrap;font-size:12px;line-height:1.45;max-height:140px;overflow:auto;">{{ s.description }}</div>
+          {% else %}
+          <span class="muted">暂无公告正文</span>
+          {% endif %}
+        </td>
+        <td class="mono" style="white-space:nowrap;">
+          <div>官方商品: <strong>{{ s.goods_count }}</strong> · 销量: {{ s.sell_count }}</div>
+          <div>宽泛收录: {{ s.wide_offer_count }}{% if s.deposit_money is not none %} · 押金 ¥{{ '%g' % s.deposit_money }}{% endif %}</div>
+          <div class="muted" style="font-size:12px;">来源: {{ s.discovered_sources | join(', ') }}</div>
+        </td>
+        <td style="white-space:nowrap;">
+          {% if s.shop_status == 'active' %}
+          <span class="badge badge-ok">active</span>
+          {% elif s.shop_status == 'not_found' %}
+          <span class="badge badge-err">not_found</span>
+          {% else %}
+          <span class="badge">pending</span>
+          {% endif %}
+          {% if s.info_synced_at %}
+          <div class="muted" style="margin-top:4px;font-size:12px;">{{ s.info_synced_at[:16].replace('T', ' ') }}</div>
+          {% endif %}
+          {% if s.last_info_error and s.shop_status != 'not_found' %}
+          <div class="badge badge-err" style="margin-top:4px;" title="{{ s.last_info_error }}">{{ s.last_info_error[:24] }}</div>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted">暂无店铺档案记录。点击上方「3. 补全店铺档案」或运行 <code>run_ldxp.py (MODE='shops')</code> 即可从库汇总并拉取。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="panel" style="overflow-x:auto;">
+  <table>
+    <thead>
+      <tr>
+        <th>商品标题 / 分类 / 类型</th>
+        <th>供货商家与对接码</th>
+        <th>拿货价 / 零售价 / 毛利</th>
+        <th>库存 &amp; 对接状态</th>
+        <th>选品操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in goods_rows %}
+      {% set o = r.offer %}
+      {% set sp = r.specs %}
+      <tr>
+        <td style="min-width:260px;max-width:380px;">
+          <div>
+            <span class="badge">{{ sp.get('goods_type_label') or sp.get('goods_type') or '卡密' }}</span>
+            <span class="badge badge-info">{{ r.cat_label }}</span>
+            {% if o.raw_category %}<span class="muted">{{ o.raw_category }}</span>{% endif %}
+          </div>
+          <div style="margin-top:4px;"><strong>{{ o.title }}</strong></div>
+          <div class="muted mono" style="margin-top:2px;">ID: {{ o.external_id }}</div>
+          {% if o.detail_markdown %}
+          <details style="margin-top:4px;">
+            <summary class="muted" style="cursor:pointer;font-size:12px;">查看商品详情</summary>
+            <div class="muted" style="margin-top:4px;white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto;background:#f8fafc;border:1px solid var(--border);border-radius:6px;padding:6px 8px;">{{ o.detail_markdown }}</div>
+          </details>
+          {% endif %}
+        </td>
+        <td style="min-width:170px;">
+          <div><strong>{{ o.shop_name }}</strong></div>
+          {% if sp.get('agent_key') %}
+          <div style="margin-top:4px;display:flex;align-items:center;gap:6px;">
+            <code class="mono">{{ sp.get('agent_key') }}</code>
+            <button type="button" class="btn btn-sm" onclick="copyText('{{ sp.get('agent_key') | e }}', this)">复制</button>
+          </div>
+          {% endif %}
+        </td>
+        <td class="mono" style="white-space:nowrap;">
+          <div>拿货成本: <strong style="color:var(--accent);">{% if o.price is not none %}¥{{ '%g' % o.price }}{% else %}-{% endif %}</strong></div>
+          <div class="muted">零售参考: {% if o.original_price is not none %}¥{{ '%g' % o.original_price }}{% else %}-{% endif %}</div>
+          {% if sp.get('profit_gap') is not none %}
+          <div style="color:{% if sp.get('profit_gap') > 0 %}var(--ok){% else %}var(--danger){% endif %};">
+            价差 ¥{{ '%g' % sp.get('profit_gap') }}{% if sp.get('margin_pct') is not none %} ({{ '%g' % sp.get('margin_pct') }}%){% endif %}
+          </div>
+          {% endif %}
+        </td>
+        <td style="white-space:nowrap;">
+          {% if o.in_stock is sameas true %}
+          <span class="badge badge-ok">有货 {% if o.stock_count is not none %}({{ o.stock_count }}){% endif %}</span>
+          {% elif o.in_stock is sameas false %}
+          <span class="badge badge-err">缺货/下架</span>
+          {% else %}
+          <span class="badge">库存未知</span>
+          {% endif %}
+          <div style="margin-top:4px;">
+            {% if sp.get('connected') %}
+            <span class="badge badge-info">已对接到店铺</span>
+            {% else %}
+            <span class="badge">未对接</span>
+            {% endif %}
+          </div>
+        </td>
+        <td style="white-space:nowrap;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            {% if sp.get('dock_page_url') %}
+            <a class="btn btn-primary btn-sm" href="{{ sp.get('dock_page_url') }}" target="_blank" rel="noopener">去后台对接 ↗</a>
+            {% endif %}
+            {% if o.url %}<a class="btn btn-sm" href="{{ o.url }}" target="_blank" rel="noopener">原商品</a>{% endif %}
+            <a class="btn btn-sm" href="/?q={{ o.title[:20] | urlencode }}">全网比价</a>
+            <button type="button" class="btn btn-sm"
+                    data-prefill="{{ r.prefill | tojson | forceescape }}"
+                    onclick="openStorefrontModal(JSON.parse(this.getAttribute('data-prefill')))">上架前台</button>
+          </div>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted">暂无匹配的代理商品，可先执行拉取或放宽筛选条件。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<div class="pager">
+  {% if result.page > 1 %}
+  <a class="btn" href="/ldxp-square?view={{ view }}&q={{ q | urlencode }}&source={{ source | urlencode }}&only_with_goods={{ '1' if only_with_goods else '' }}&only_synced={{ '1' if only_synced else '' }}&agent_key={{ agent_key | urlencode }}&goods_type={{ goods_type | urlencode }}&category={{ category | urlencode }}&in_stock={{ '1' if in_stock_only else '' }}&unconnected={{ '1' if unconnected_only else '' }}&max_cost={{ max_cost | urlencode }}&min_margin_pct={{ min_margin_pct | urlencode }}&filter_mode={{ filter_mode | urlencode }}&shop_status={{ shop_status | urlencode }}&sort={{ sort | urlencode }}&page={{ result.page - 1 }}">← 上一页</a>
+  {% endif %}
+  <span class="muted">第 {{ result.page }} / {{ result.total_pages }} 页（共 {{ result.total }} 条）</span>
+  {% if result.page < result.total_pages %}
+  <a class="btn" href="/ldxp-square?view={{ view }}&q={{ q | urlencode }}&source={{ source | urlencode }}&only_with_goods={{ '1' if only_with_goods else '' }}&only_synced={{ '1' if only_synced else '' }}&agent_key={{ agent_key | urlencode }}&goods_type={{ goods_type | urlencode }}&category={{ category | urlencode }}&in_stock={{ '1' if in_stock_only else '' }}&unconnected={{ '1' if unconnected_only else '' }}&max_cost={{ max_cost | urlencode }}&min_margin_pct={{ min_margin_pct | urlencode }}&filter_mode={{ filter_mode | urlencode }}&shop_status={{ shop_status | urlencode }}&sort={{ sort | urlencode }}&page={{ result.page + 1 }}">下一页 →</a>
+  {% endif %}
+</div>
+
+<script>
+  let ldxpPollTimer = null;
+  let ldxpLoginPollTimer = null;
+
+  function _esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function _setCfgMsg(txt, isErr) {
+    const el = document.getElementById('ldxp-cfg-msg') || document.getElementById('ldxp-login-msg');
+    if (!el) return;
+    el.textContent = txt || '';
+    el.style.color = isErr ? 'var(--danger)' : 'var(--ok)';
+  }
+
+  function _setLoginMsg(txt, isErr) {
+    const el = document.getElementById('ldxp-login-msg');
+    if (!el) return;
+    el.textContent = txt || '';
+    el.style.color = isErr ? 'var(--danger)' : 'var(--ok)';
+  }
+
+  function _updateCredUI(data) {
+    const badge = document.getElementById('ldxp-cred-badge');
+    const mask = document.getElementById('ldxp-cred-mask');
+    const pbadge = document.getElementById('ldxp-profile-badge');
+    if (badge) {
+      badge.innerHTML = data.configured
+        ? '<span style="color:var(--ok);">已配置</span>'
+        : '<span style="color:var(--warn);">未配置</span>';
+    }
+    if (mask) {
+      mask.textContent =
+        ((data.masked_token ? 'token=' + data.masked_token + ' ' : '') +
+         (data.masked_cookie ? 'cookie=' + data.masked_cookie : '')).trim() ||
+        '请点击打开浏览器登录或无头提取';
+    }
+    if (pbadge && typeof data.profile_exists === 'boolean') {
+      pbadge.className = 'badge ' + (data.profile_exists ? 'badge-ok' : 'badge-warn');
+      pbadge.textContent = data.profile_exists ? '本地会话已就绪' : '尚未登录';
+    }
+  }
+
+  function _startPollingLdxpLogin() {
+    if (ldxpLoginPollTimer) clearInterval(ldxpLoginPollTimer);
+    ldxpLoginPollTimer = setInterval(async () => {
+      try {
+        const res = await fetch('/api/ldxp-square/login-status');
+        const st = await res.json();
+        _updateCredUI(st);
+        const btn = document.getElementById('btn-ldxp-browser-login');
+        if (btn) btn.disabled = !!st.running;
+        if (st.error) {
+          _setLoginMsg(st.error, true);
+        } else if (st.message) {
+          _setLoginMsg(st.message, false);
+        }
+        if (!st.running) {
+          clearInterval(ldxpLoginPollTimer);
+          ldxpLoginPollTimer = null;
+        }
+      } catch (_) {}
+    }, 1500);
+  }
+
+  async function startLdxpBrowserLogin() {
+    const btn = document.getElementById('btn-ldxp-browser-login');
+    if (btn) btn.disabled = true;
+    _setLoginMsg('正在拉起链动小铺专属登录浏览器...', false);
+    const res = await fetch('/api/ldxp-square/browser-login', { method: 'POST' });
+    const data = await res.json();
+    if (!data.started) {
+      if (btn) btn.disabled = false;
+      _setLoginMsg(data.message || data.error || '无法打开登录浏览器', true);
+      return;
+    }
+    _setLoginMsg(data.message || '请在弹出窗口完成登录后关闭窗口', false);
+    _startPollingLdxpLogin();
+  }
+
+  async function copyText(val, btn) {
+    try {
+      await navigator.clipboard.writeText(val);
+      if (btn) {
+        const prev = btn.textContent;
+        btn.textContent = '已复制';
+        setTimeout(() => { btn.textContent = prev; }, 1200);
+      }
+    } catch (_) {
+      window.prompt('复制以下对接码：', val);
+    }
+  }
+
+  async function saveLdxpConfig() {
+    const extra = document.getElementById('ldxp-extra-keys').value.trim();
+    const skipInput = document.getElementById('ldxp-skip-minutes');
+    const skipMins = skipInput ? skipInput.value.trim() : '';
+    const interval = document.getElementById('ldxp-interval').value.trim();
+    const payload = { extra_agent_keys: extra };
+    if (skipMins !== '') payload.skip_recent_minutes = skipMins;
+    if (interval) payload.request_interval_seconds = interval;
+
+    _setCfgMsg('正在保存配置...', false);
+    const res = await fetch('/api/ldxp-square/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      _setCfgMsg(data.error || '保存失败', true);
+      return;
+    }
+    _updateCredUI(data);
+    _setCfgMsg(data.message || '已保存', false);
+  }
+
+  async function clearLdxpConfig() {
+    if (!window.confirm('确认清除本地保存的链动小铺 Token 与 Cookie 吗？已入库的商家和商品不会被删除。')) return;
+    const res = await fetch('/api/ldxp-square/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clear: true }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      document.getElementById('ldxp-cred-badge').innerHTML = '<span style="color:var(--warn);">未配置</span>';
+      document.getElementById('ldxp-cred-mask').textContent = '请粘贴 F12 auth-token';
+      _setCfgMsg(data.message || '已清除', false);
+    }
+  }
+
+  function _renderSyncProgress(st) {
+    const box = document.getElementById('ldxp-progress-box');
+    const bar = document.getElementById('ldxp-progress-bar');
+    const txt = document.getElementById('ldxp-progress-text');
+    const badge = document.getElementById('ldxp-run-badge');
+    const sub = document.getElementById('ldxp-run-sub');
+    const btnStart = document.getElementById('btn-ldxp-start');
+    const btnShops = document.getElementById('btn-ldxp-shops');
+    const btnStop = document.getElementById('btn-ldxp-stop');
+    if (box) box.style.display = 'block';
+    if (badge) badge.textContent = st.status || (st.running ? 'running' : 'idle');
+    if (btnStart) btnStart.disabled = !!st.running;
+    if (btnShops) btnShops.disabled = !!st.running;
+    if (btnStop) btnStop.disabled = !st.running;
+
+    let pct = 0;
+    if (st.task_kind === 'shops' || st.mode === 'shops') {
+      if (st.phase === 'seeds') {
+        pct = 10;
+        txt.textContent = '[1/2 汇总全网店铺] 正在从商品库与广场名录归集链动店铺网址...';
+      } else if (st.phase === 'shops') {
+        const tot = Number(st.shops_total || 0);
+        const done = Number(st.shops_processed || 0) + Number(st.shops_failed || 0);
+        pct = tot > 0 ? Math.min(99, Math.round((done * 100) / tot)) : 25;
+        txt.textContent = '[2/2 拉取公开店铺档案] 共 ' + (st.shops_total_discovered || 0) + ' 家（缺对接码 ' + (st.shops_without_agent_key || 0) + ' 家），跳过近期 ' + (st.shops_recent_skipped || 0) + ' 家 · 进度 ' + done + '/' + tot + '（有效 ' + (st.shops_active || 0) + ' / 不存在 ' + (st.shops_not_found || 0) + ' / 失败 ' + (st.shops_failed || 0) + '）' + (st.current_merchant ? ' · 当前: ' + st.current_merchant : '');
+      } else if (st.phase === 'done') {
+        pct = 100;
+        const errPart = st.error ? ' | 提示: ' + st.error : '';
+        txt.textContent = '完成 status=' + st.status + ' | 汇总店铺 ' + (st.shops_total_discovered || 0) + ' 家(跳过近期 ' + (st.shops_recent_skipped || 0) + ') | 实际拉取 ' + (st.shops_processed || 0) + '/' + (st.shops_total || 0) + ' (有效 ' + (st.shops_active || 0) + ', 不存在 ' + (st.shops_not_found || 0) + ', 失败 ' + (st.shops_failed || 0) + ')' + errPart;
+        if (sub && st.finished_at) sub.textContent = '最近完成: ' + st.finished_at;
+      } else {
+        pct = 5;
+        txt.textContent = st.error || '准备启动全网店铺档案同步...';
+      }
+    } else if (st.phase === 'auth') {
+      pct = 6;
+      txt.textContent = '[0/2 凭证准备] ' + (st.current_merchant || '正在从持久化浏览器无头提取凭证...');
+    } else if (st.phase === 'merchants') {
+      const tot = Number(st.merchant_pages_total || 0);
+      const done = Number(st.merchant_pages_done || 0);
+      pct = tot > 0 ? Math.min(98, Math.round((done * 100) / tot)) : 12;
+      txt.textContent = '[1/2 拉取商家名录] 第 ' + done + '/' + (tot || '?') + ' 页 · 预计商家总数 ' + (st.merchants_total || 0);
+    } else if (st.phase === 'goods') {
+      const tot = Number(st.merchants_total || 0);
+      const done = Number(st.merchants_processed || 0) + Number(st.merchants_failed || 0);
+      pct = tot > 0 ? Math.min(99, Math.round((done * 100) / tot)) : 20;
+      const sqInfo = Number(st.merchants_square_total || 0) > 0
+        ? ('广场共 ' + st.merchants_square_total + ' 家，跳过空店 ' + (st.merchants_empty_skipped || 0) + ' 家、近期 ' + (st.merchants_recent_skipped || 0) + ' 家，')
+        : '';
+      txt.textContent = '[2/2 增量拉取商品] ' + sqInfo + '进度 ' + done + '/' + tot + ' 家（失败 ' + (st.merchants_failed || 0) + '）· 累计入库商品 ' + (st.offers_upserted || 0) + ' 件' + (st.current_merchant ? ' · 当前: ' + st.current_merchant : '');
+    } else if (st.phase === 'done') {
+      pct = 100;
+      const errPart = st.error ? ' | 提示: ' + st.error : '';
+      const sqInfo = Number(st.merchants_square_total || 0) > 0
+        ? ('广场 ' + st.merchants_square_total + ' 家(空店 ' + (st.merchants_empty_skipped || 0) + ', 近期跳过 ' + (st.merchants_recent_skipped || 0) + ') | ')
+        : '';
+      txt.textContent = '完成 status=' + st.status + ' | ' + sqInfo + '实际拉取 ' + (st.merchants_processed || 0) + '/' + (st.merchants_total || 0) + ' 家 (失败 ' + (st.merchants_failed || 0) + ') | 入库商品 ' + (st.offers_upserted || 0) + ' 件' + errPart;
+      if (sub && st.finished_at) sub.textContent = '最近完成: ' + st.finished_at;
+    } else {
+      pct = 5;
+      txt.textContent = st.error || '准备启动...';
+    }
+    if (bar) {
+      bar.style.width = pct + '%';
+      bar.style.background = st.error ? 'var(--danger)' : 'var(--accent)';
+    }
+  }
+
+  function _startPollingLdxp() {
+    if (ldxpPollTimer) clearInterval(ldxpPollTimer);
+    ldxpPollTimer = setInterval(async () => {
+      try {
+        const res = await fetch('/api/ldxp-square/status');
+        const st = await res.json();
+        _renderSyncProgress(st);
+        if (!st.running) {
+          clearInterval(ldxpPollTimer);
+          ldxpPollTimer = null;
+          if ((st.offers_upserted > 0 || st.merchant_pages_done > 0 || st.shops_processed > 0 || st.shops_total_discovered > 0) && !st.error) {
+            setTimeout(() => window.location.reload(), 900);
+          }
+        }
+      } catch (_) {}
+    }, 2000);
+  }
+
+  async function startLdxpSync() {
+    const intervalInput = document.getElementById('ldxp-interval');
+    const skipInput = document.getElementById('ldxp-skip-minutes');
+    const interval = intervalInput ? intervalInput.value.trim() : '';
+    const skipMins = skipInput ? skipInput.value.trim() : '';
+    const body = {};
+    if (interval) body.interval = interval;
+    if (skipMins !== '') body.skip_recent_minutes = skipMins;
+
+    const res = await fetch('/api/ldxp-square/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!data.started) {
+      _setLoginMsg(data.error || data.message || '未能启动拉取', true);
+      return;
+    }
+    _setLoginMsg(data.message || '已启动增量拉取任务', false);
+    _startPollingLdxp();
+  }
+
+  async function startLdxpShopsSync() {
+    const intervalInput = document.getElementById('ldxp-interval');
+    const skipInput = document.getElementById('ldxp-skip-minutes');
+    const interval = intervalInput ? intervalInput.value.trim() : '';
+    const skipMins = skipInput ? skipInput.value.trim() : '';
+    const body = {};
+    if (interval) body.interval = interval;
+    if (skipMins !== '') body.skip_recent_minutes = skipMins;
+
+    const res = await fetch('/api/ldxp-square/sync-shops', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!data.started) {
+      _setLoginMsg(data.error || data.message || '未能启动店铺档案同步', true);
+      return;
+    }
+    _setLoginMsg(data.message || '已启动全网店铺档案同步任务', false);
+    _startPollingLdxp();
+  }
+
+  async function stopLdxpSync() {
+    const res = await fetch('/api/ldxp-square/stop', { method: 'POST' });
+    const data = await res.json();
+    if (data.state) _renderSyncProgress(data.state);
+    _setCfgMsg(data.message || '已发送停止信号', false);
+  }
+
+  async function syncSingleMerchant(agentKey) {
+    const res = await fetch('/api/ldxp-square/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent_key: agentKey }),
+    });
+    const data = await res.json();
+    if (!data.started) {
+      _setLoginMsg(data.error || data.message || '刷新失败', true);
+      return;
+    }
+    _setLoginMsg('已启动单商家刷新: ' + agentKey, false);
+    _startPollingLdxp();
+  }
+
+  async function toggleMerchantGoods(idx, agentKey) {
+    const row = document.getElementById('m-detail-row-' + idx);
+    const cell = document.getElementById('m-detail-cell-' + idx);
+    const btn = document.getElementById('m-expand-' + idx);
+    if (!row || !cell) return;
+    if (row.style.display !== 'none') {
+      row.style.display = 'none';
+      if (btn) btn.textContent = '展开商品 ▾';
+      return;
+    }
+    row.style.display = '';
+    if (btn) btn.textContent = '收起 ▴';
+    cell.innerHTML = '<div class="muted">正在加载该商家已入库商品...</div>';
+
+    const res = await fetch('/api/ldxp-square/merchant-goods?agent_key=' + encodeURIComponent(agentKey));
+    const data = await res.json();
+    if (!data.ok) {
+      cell.innerHTML = '<div style="color:var(--danger);">加载失败：' + _esc(data.error) + '</div>';
+      return;
+    }
+    if (!data.items || data.items.length === 0) {
+      cell.innerHTML = '<div class="muted">该商家暂无已入库商品，可点击右侧「刷新」实时拉取该商家目录。</div>';
+      return;
+    }
+    let html = '<table style="background:#fff;border:1px solid var(--border);border-radius:8px;"><thead><tr><th>商品标题</th><th>类型/分类</th><th>拿货成本</th><th>零售/毛利</th><th>库存/对接</th><th>操作</th></tr></thead><tbody>';
+    data.items.forEach((it, j) => {
+      const stockTxt = it.in_stock === true ? ('有货(' + (it.stock_count ?? '-') + ')') : (it.in_stock === false ? '缺货' : '未知');
+      const costTxt = it.cost_price != null ? ('¥' + it.cost_price) : '-';
+      const retTxt = it.retail_price != null ? ('¥' + it.retail_price) : '-';
+      const gapTxt = it.profit_gap != null ? (' 差¥' + it.profit_gap) : '';
+      html += '<tr>' +
+        '<td><strong>' + _esc(it.title) + '</strong><div class="mono muted">ID:' + _esc(it.external_id) + '</div>' +
+          (it.detail_markdown ? '<details style="margin-top:4px;"><summary class="muted" style="cursor:pointer;font-size:12px;">查看商品详情</summary><div class="muted" style="margin-top:4px;white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto;">' + _esc(it.detail_markdown) + '</div></details>' : '') +
+        '</td>' +
+        '<td><span class="badge">' + _esc(it.goods_type_label) + '</span> <span class="muted">' + _esc(it.raw_category || it.category_label) + '</span></td>' +
+        '<td class="mono"><strong style="color:var(--accent);">' + _esc(costTxt) + '</strong></td>' +
+        '<td class="mono muted">' + _esc(retTxt + gapTxt) + '</td>' +
+        '<td><span class="badge ' + (it.in_stock === true ? 'badge-ok' : 'badge-err') + '">' + _esc(stockTxt) + '</span> ' +
+          (it.connected ? '<span class="badge badge-info">已对接</span>' : '<span class="badge">未对接</span>') + '</td>' +
+        '<td style="white-space:nowrap;">' +
+          (it.dock_page_url ? '<a class="btn btn-sm btn-primary" href="' + _esc(it.dock_page_url) + '" target="_blank" rel="noopener">对接 ↗</a> ' : '') +
+          '<button type="button" class="btn btn-sm" id="mg-sf-' + idx + '-' + j + '">上架前台</button>' +
+        '</td>' +
+      '</tr>';
+    });
+    html += '</tbody></table>';
+    cell.innerHTML = html;
+    data.items.forEach((it, j) => {
+      const b = document.getElementById('mg-sf-' + idx + '-' + j);
+      if (b) {
+        b.addEventListener('click', () => openStorefrontModal(it.prefill));
+      }
+    });
+  }
+
+  {% if ldxp_state.running %}
+  _renderSyncProgress({{ ldxp_state | tojson }});
+  _startPollingLdxp();
+  {% endif %}
+  {% if ldxp_login_state.running %}
+  _startPollingLdxpLogin();
+  {% endif %}
+</script>
+{% endblock %}

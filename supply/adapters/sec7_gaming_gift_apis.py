@@ -640,48 +640,77 @@ class EldoradoAdapter(BaseSourceAdapter):
 
 
 def _parse_z2u_offers(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
-    """解析 Z2U 商品列表页 `div.productCardStyle-2` 实时美元报价。"""
+    """解析 Z2U AI 账号/数字交易类目列表页实时美元报价（`div.itemList` / `div.productCardStyle-2`）。"""
     soup = parse_html_soup(resp.text)
+    cards = soup.select("div.itemList")
+    if not cards:
+        cards = soup.select("div.productCardStyle-2")
+
+    page_url = resp.final_url or resp.url or "https://www.z2u.com"
+    path_parts = [p for p in page_url.split("?")[0].split("/") if p and p not in ("https:", "http:", "www.z2u.com", "z2u.com")]
+    slug = path_parts[0] if path_parts else ""
+    raw_cat = f"Z2U AI ({slug})" if slug else "Z2U AI Accounts"
+
     offers: list[SupplyOffer] = []
     seen: set[str] = set()
-    for card in soup.select("div.productCardStyle-2, div.itemList"):
+    for card in cards:
         txt = clean_text(card.get_text(" "))
-        if "$" not in txt or len(txt) < 10:
-            continue
-        m_price = re.search(r"(?:from\s*)?\$\s*([0-9]+(?:\.[0-9]+)?)", txt, re.I)
+        price_el = card.select_one(".priceTxt")
+        price_src = clean_text(price_el.get_text(" ")) if price_el is not None else txt
+        m_price = re.search(r"(?:from\s*)?\$\s*([0-9]+(?:\.[0-9]+)?)", price_src, re.I)
+        if not m_price and price_el is not None:
+            m_price = re.search(r"([0-9]+(?:\.[0-9]+)?)", price_src)
         if not m_price:
             continue
         pv = float(m_price.group(1))
         if pv <= 0:
             continue
+
         a = card.find("a", href=True)
         href = (a.get("href") or "").strip() if a else ""
-        title_el = card.select_one("h2, h3, h4, .title, a[title]") or a
-        title = clean_text((title_el.get("title") if title_el and title_el.get("title") else (title_el.get_text(" ") if title_el else txt.split("$")[0])), max_len=110)
+        title_el = card.select_one(".productName .title") or card.select_one("h2, h3, h4, .title, a[title]") or a
+        title = clean_text(
+            (title_el.get("title") if title_el and title_el.get("title") else (title_el.get_text(" ") if title_el else txt.split("$")[0])),
+            max_len=140,
+        )
         if not title or len(title) < 4:
             continue
-        ext_id = stable_id("z2u", href or title, pv)
+
+        ext_id = stable_id("z2u", href or title)
         if ext_id in seen:
             continue
         seen.add(ext_id)
+
+        offers_el = card.select_one(".offerItem .numberTxt")
+        offers_hint = clean_text(offers_el.get_text(" ")) if offers_el is not None else ""
+        sub_el = card.select_one(".subtitle")
+        subtitle = clean_text(sub_el.get_text(" ")) if sub_el is not None else ""
+        img_el = card.select_one("img.pcProductImg") or card.find("img")
+        cover_raw = str((img_el.get("lay-src") or img_el.get("data-src") or img_el.get("src") or "") if img_el else "").strip()
+        cover = urljoin("https://www.z2u.com", cover_raw) if cover_raw and not cover_raw.startswith("data:") else ""
+
+        summary_parts = [p for p in (subtitle, offers_hint, f"最低 ${pv:g}") if p]
         offers.append(
             adapter.make_offer(
                 external_id=ext_id,
                 title=title,
                 fetched_at=now,
-                summary=clean_text(txt, max_len=240),
-                raw_category="Steam & 游戏数字交易",
-                category="game_giftcard",
+                summary=" | ".join(summary_parts) if summary_parts else clean_text(txt, max_len=240),
+                raw_category=raw_cat,
+                category=infer_digital_category(f"{slug} {title}", default="ai_subscription"),
                 price=pv,
                 price_text=f"${pv:g}",
                 currency="USD",
                 in_stock=True,
                 delivery_mode="manual",
-                url=urljoin("https://www.z2u.com", href) if href else "https://www.z2u.com",
+                url=urljoin("https://www.z2u.com", href) if href else page_url,
+                cover=cover,
+                tags=[t for t in ("z2u", slug) if t],
+                specs={"category_slug": slug, "offers_hint": offers_hint, "subtitle": subtitle},
                 detail_markdown=html_to_markdown(str(card), base_url="https://www.z2u.com"),
             )
         )
-        if len(offers) >= 40:
+        if len(offers) >= 80:
             break
     return offers
 
@@ -1347,22 +1376,33 @@ def register_section7(registry: AdapterRegistry) -> None:
     registry.register(DriffleAdapter())
     registry.register(EldoradoAdapter())
 
-    # Z2U：抓取 Steam/国际数字品具体列表页
+    # Z2U：抓取海外 10 大主流 AI 账号品类列表页
     registry.register(
         PricingPageAdapter(
             SourceMeta(
                 source_id="z2u",
-                display_name="Z2U (z2u.com)",
+                display_name="Z2U AI账号集市 (z2u.com)",
                 section=_SECTION,
                 section_name=_SECTION_NAME,
                 homepage="https://www.z2u.com",
                 monetization_mode="resale_manual",
                 compliance_zone="isolated_grey",
                 requires_proxy=True,
-                notes="海外 C2C/B2C 游戏账号与数字商品集市，支持个人注册采购。",
+                notes="海外大型 C2C AI 账号与数字商品集市（原生支持支付宝结算），覆盖 ChatGPT/Gemini/Claude/Cursor/Perplexity/Grok/Midjourney/Copilot 等 10 大 AI 账号品类。",
             ),
-            target_urls=["https://www.z2u.com/steam-global/items-3-4249"],
-            category="game_giftcard",
+            target_urls=[
+                "https://www.z2u.com/chatgpt/accounts-5-20670",
+                "https://www.z2u.com/gemini/accounts-5-28045",
+                "https://www.z2u.com/claude-ai/accounts-5-25307",
+                "https://www.z2u.com/cursor/accounts-5-27811",
+                "https://www.z2u.com/perplexity-ai/accounts-5-25393",
+                "https://www.z2u.com/grok/accounts-5-32367",
+                "https://www.z2u.com/midjourney/accounts-5-21358",
+                "https://www.z2u.com/openai/accounts-5-20718",
+                "https://www.z2u.com/github-copilot/accounts-5-21508",
+                "https://www.z2u.com/microsoft-copilot/accounts-5-27064",
+            ],
+            category="ai_subscription",
             default_currency="USD",
             custom_parser=_parse_z2u_offers,
         )

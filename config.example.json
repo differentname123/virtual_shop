@@ -19,7 +19,12 @@
       },
       "ldxp": {
         "enabled": false,
-        "cookie": ""
+        "token": "",
+        "cookie": "",
+        "profile_dir": "browser_sessions/ldxp_merchant",
+        "extra_agent_keys": "",
+        "skip_recent_minutes": 30,
+        "request_interval_seconds": 0.4
       }
     }
   },

@@ -42,9 +42,11 @@ FAKA_DOCK_PLATFORM_HINTS: dict[str, str] = {
     "dujiao": "Dujiao-Next 上游分发API",
 }
 
-# 全仓库已注册 18 个聚合站 / 比价雷达来源 ID（仅当 source_id 命中此集合时才判定是否聚合内链并读取 specs 平台线索）
+# 全仓库已注册 20 个聚合站 / 比价雷达来源 ID（仅当 source_id 命中此集合时才判定是否聚合内链并读取 specs 平台线索）
 AGGREGATOR_SOURCE_IDS: frozenset[str] = frozenset({
     "openprice",
+    "aiprice_club",
+    "nine_aipay",
     "cardnav",
     "aiapiprice",
     "quanqusou",
@@ -66,6 +68,8 @@ AGGREGATOR_SOURCE_IDS: frozenset[str] = frozenset({
 
 AGGREGATOR_SELF_HOSTS: frozenset[str] = frozenset({
     "openprice.club",
+    "aiprice.club",
+    "9aipay.com",
     "cardnav.xyz",
     "aiapiprice.com",
     "quanqusou.com",
@@ -92,7 +96,7 @@ ORIGIN_HOST_PLATFORM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("catfk.com",), "catfk"),
     (("1pvf.com",), "qingzhou"),
     (("kmdian.com",), "kmdian"),
-    (("123456787kelie.top", "zhanghao66.com", "onlyai.pro", "dalooai.com", "aisou.pro", "tehuio.com"), "acg_faka"),
+    (("123456787kelie.top", "zhanghao66.com", "onlyai.pro", "dalooai.com", "aisou.pro", "tehuio.com", "google7676.top"), "acg_faka"),
     (("shop.qifeng-ai.com", "cccrad.uk", "ai.iq6.cn", "aixuvo.top", "xxxyan.cc"), "dujiao"),
     (("plati.market", "plati.ru", "ggsel.net", "ggsel.com", "wmcentre.net", "wmcentre.su", "digiseller.market"), "digiseller"),
 )
@@ -104,6 +108,7 @@ ORIGIN_SOURCE_PLATFORM_MAP: dict[str, str] = {
     "dalooai": "acg_faka",
     "aisou_pro": "acg_faka",
     "tehuio": "acg_faka",
+    "yitai_ai": "acg_faka",
     "qifeng_ai": "dujiao",
     "cccrad": "dujiao",
     "ai_iq6": "dujiao",

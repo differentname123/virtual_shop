@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from catalog.schema import Item
@@ -48,6 +48,19 @@ from supply.fulfillment import (
     get_auto_provider,
 )
 from supply.http_client import SupplyHttpClient
+from supply.ldxp_shops import export_ldxp_shops_csv_text, sync_ldxp_shops
+from supply.ldxp_square import (
+    LDXP_DEFAULT_BASE_URL,
+    LDXP_GOODS_TYPE_LABELS,
+    clamp_skip_minutes,
+    export_ldxp_csv_text,
+    has_ldxp_profile,
+    interactive_login_ldxp,
+    normalize_ldxp_token,
+    parse_agent_keys,
+    resolve_ldxp_profile_dir,
+    sync_ldxp_square,
+)
 from supply.origin import (
     FAKA_DOCK_ORIGIN_PLATFORMS,
     FAKA_DOCK_PLATFORM_HINTS,
@@ -65,6 +78,8 @@ _SAFE_HOST_HEADER_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]{1,260}$")
 _ALLOWED_ROUTE_TYPES = ("markup", "cps", "direct")
 _CPS_GUIDES_BY_ID = {g["source_id"]: g for g in CPS_CHANNEL_GUIDES}
 _API_GUIDES_BY_ID = {g["source_id"]: g for g in API_CHANNEL_GUIDES}
+# 单次 CSV 导出上限 50,000 行，避免全库导出一次拼串占满本机内存
+_LDXP_CSV_EXPORT_MAX_ROWS = 50000
 
 _EVENT_LABELS: dict[str, str] = {
     "price_up": "上游涨价",
@@ -543,6 +558,89 @@ def create_workbench_app(
         "last_result": None,
         "last_error": "",
     }
+    ldxp_lock = threading.Lock()
+    ldxp_stop_event = threading.Event()
+    ldxp_state: dict[str, Any] = {
+        "running": False,
+        "task_kind": "pull",
+        "phase": "idle",
+        "mode": "",
+        "started_at": "",
+        "finished_at": "",
+        "merchant_pages_done": 0,
+        "merchant_pages_total": 0,
+        "merchants_square_total": 0,
+        "merchants_empty_skipped": 0,
+        "merchants_recent_skipped": 0,
+        "skip_recent_minutes": 30,
+        "merchants_total": 0,
+        "merchants_processed": 0,
+        "merchants_skipped": 0,
+        "merchants_failed": 0,
+        "offers_upserted": 0,
+        "shops_total_discovered": 0,
+        "shops_without_agent_key": 0,
+        "wide_offers_unmatched": 0,
+        "shops_recent_skipped": 0,
+        "shops_total": 0,
+        "shops_processed": 0,
+        "shops_active": 0,
+        "shops_not_found": 0,
+        "shops_failed": 0,
+        "current_merchant": "",
+        "stopped": False,
+        "status": "idle",
+        "error": "",
+        "recent_errors": [],
+        "last_result": None,
+    }
+    ldxp_login_lock = threading.Lock()
+    ldxp_login_state: dict[str, Any] = {
+        "running": False,
+        "phase": "idle",
+        "token_captured": False,
+        "masked_token": "",
+        "verified": False,
+        "total_merchants": 0,
+        "message": "",
+        "error": "",
+        "finished_at": "",
+    }
+
+    def _read_ldxp_cfg() -> dict[str, Any]:
+        cfg_dict = load_config_dict()
+        supply_cfg = cfg_dict.get("supply") if isinstance(cfg_dict.get("supply"), Mapping) else {}
+        sources_cfg = supply_cfg.get("sources") if isinstance(supply_cfg.get("sources"), Mapping) else {}
+        raw = dict(sources_cfg.get("ldxp") or {}) if isinstance(sources_cfg.get("ldxp"), Mapping) else {}
+        tok = normalize_ldxp_token(raw.get("token"))
+        ck = str(raw.get("cookie") or "").strip()
+        extra_keys = parse_agent_keys(raw.get("extra_agent_keys"))
+        pdir = resolve_ldxp_profile_dir(raw.get("profile_dir"))
+        try:
+            interval = float(raw.get("request_interval_seconds") or 0.4)
+        except (TypeError, ValueError):
+            interval = 0.4
+        skip_mins = clamp_skip_minutes(raw.get("skip_recent_minutes"), default=30.0)
+        return {
+            "raw": raw,
+            "configured": bool(tok or ck),
+            "masked_token": mask_secret(tok),
+            "masked_cookie": mask_secret(ck),
+            "extra_agent_keys": ", ".join(extra_keys),
+            "profile_dir": str(pdir),
+            "profile_exists": has_ldxp_profile(pdir),
+            "interval": interval,
+            "skip_recent_minutes": skip_mins,
+        }
+
+    def _parse_optional_float(raw: str) -> Optional[float]:
+        txt = (raw or "").strip()
+        if not txt:
+            return None
+        try:
+            return float(txt)
+        except (TypeError, ValueError):
+            return None
 
     def _start_bg_job(
         fn: Optional[Callable[[], dict[str, Any]]],
@@ -1428,5 +1526,766 @@ def create_workbench_app(
     async def get_classify_status() -> JSONResponse:
         with classify_lock:
             return JSONResponse(dict(classify_state))
+
+    @app.get("/ldxp-square", response_class=HTMLResponse)
+    async def ldxp_square_page(
+        request: Request,
+        view: str = "merchants",
+        q: str = "",
+        source: str = "",
+        only_with_goods: str = "",
+        only_synced: str = "",
+        agent_key: str = "",
+        goods_type: str = "",
+        category: str = "",
+        in_stock: str = "",
+        unconnected: str = "",
+        max_cost: str = "",
+        min_margin_pct: str = "",
+        filter_mode: str = "",
+        shop_status: str = "",
+        sort: str = "",
+        page: int = 1,
+    ) -> HTMLResponse:
+        ctx = _ctx_base("ldxp_square", request)
+        raw_view = view.strip().lower()
+        norm_view = raw_view if raw_view in ("goods", "shops") else "merchants"
+        norm_source = source.strip() if source.strip() in ("square", "manual_agent_key") else ""
+        flag_with_goods = only_with_goods.strip().lower() in ("1", "true", "on", "yes")
+        flag_only_synced = only_synced.strip().lower() in ("1", "true", "on", "yes")
+        flag_in_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
+        flag_unconnected = unconnected.strip().lower() in ("1", "true", "on", "yes")
+        norm_gt = goods_type.strip().lower()
+        if norm_gt not in LDXP_GOODS_TYPE_LABELS:
+            norm_gt = ""
+        norm_filter_mode = filter_mode.strip() if filter_mode.strip() in (
+            "missing_agent_key", "has_agent_key", "non_square", "in_square"
+        ) else ""
+        norm_shop_status = shop_status.strip().lower() if shop_status.strip().lower() in (
+            "active", "pending", "not_found"
+        ) else ""
+        cost_cap = _parse_optional_float(max_cost)
+        margin_floor = _parse_optional_float(min_margin_pct)
+        default_sort = "cost_asc" if norm_view == "goods" else ("wide_offers_desc" if norm_view == "shops" else "goods_desc")
+        norm_sort = sort.strip() or default_sort
+
+        ldxp_cfg = _read_ldxp_cfg()
+        summary: dict[str, Any] = {
+            "merchants_total": 0,
+            "merchants_in_square": 0,
+            "merchants_manual": 0,
+            "merchants_with_goods": 0,
+            "merchants_synced": 0,
+            "merchants_failed": 0,
+            "offers_total": 0,
+            "offers_in_stock": 0,
+            "offers_connected": 0,
+            "offers_unconnected": 0,
+            "by_goods_type": {},
+            "last_merchant_sync_at": "",
+            "last_goods_sync_at": "",
+        }
+        shops_summary: dict[str, Any] = {
+            "shops_total": 0,
+            "shops_in_square": 0,
+            "shops_non_square": 0,
+            "shops_with_agent_key": 0,
+            "shops_without_agent_key": 0,
+            "shops_synced": 0,
+            "shops_active": 0,
+            "shops_not_found": 0,
+            "shops_failed": 0,
+            "shops_with_description": 0,
+            "last_shop_sync_at": "",
+        }
+        result: dict[str, Any] = {"items": [], "total": 0, "page": 1, "page_size": 30, "total_pages": 1}
+        error_msg = ""
+
+        try:
+            if hasattr(active_supply, "get_ldxp_square_summary"):
+                summary = active_supply.get_ldxp_square_summary()
+            if hasattr(active_supply, "get_ldxp_shops_summary"):
+                shops_summary = active_supply.get_ldxp_shops_summary()
+            if norm_view == "merchants":
+                if hasattr(active_supply, "query_ldxp_merchants"):
+                    result = active_supply.query_ldxp_merchants(
+                        q=q.strip() or None,
+                        source=norm_source or None,
+                        only_with_goods=flag_with_goods,
+                        only_synced=flag_only_synced,
+                        sort=norm_sort,
+                        page=page,
+                        page_size=30,
+                    )
+            elif norm_view == "shops":
+                if hasattr(active_supply, "query_ldxp_shops"):
+                    result = active_supply.query_ldxp_shops(
+                        q=q.strip() or None,
+                        filter_mode=norm_filter_mode,
+                        shop_status=norm_shop_status,
+                        sort=norm_sort,
+                        page=page,
+                        page_size=30,
+                    )
+            else:
+                if hasattr(active_supply, "query_ldxp_offers"):
+                    result = active_supply.query_ldxp_offers(
+                        q=q.strip() or None,
+                        agent_key=agent_key.strip() or None,
+                        goods_type=norm_gt or None,
+                        category=category.strip() or None,
+                        in_stock_only=flag_in_stock,
+                        unconnected_only=flag_unconnected,
+                        max_cost=cost_cap,
+                        min_margin_pct=margin_floor,
+                        sort=norm_sort,
+                        page=page,
+                        page_size=30,
+                    )
+                else:
+                    result = active_supply.query_offers(
+                        q=q.strip() or None,
+                        source_id="ldxp",
+                        category=category.strip() or None,
+                        in_stock_only=flag_in_stock,
+                        sort=norm_sort,
+                        page=page,
+                        page_size=30,
+                    )
+        except Exception as exc:
+            error_msg = str(exc)
+
+        merchant_rows = result.get("items") or [] if norm_view == "merchants" else []
+        shop_rows = result.get("items") or [] if norm_view == "shops" else []
+        goods_rows: list[dict[str, Any]] = []
+        if norm_view == "goods":
+            for off in result.get("items") or []:
+                sp = off.specs or {}
+                goods_rows.append({
+                    "offer": off,
+                    "specs": sp,
+                    "cat_label": CATEGORY_LABELS.get(off.category, off.category),
+                    "prefill": _build_offer_prefill(off),
+                })
+
+        export_qs = urlencode({
+            "view": norm_view,
+            "q": q.strip(),
+            "source": norm_source,
+            "only_with_goods": "1" if flag_with_goods else "",
+            "only_synced": "1" if flag_only_synced else "",
+            "agent_key": agent_key.strip(),
+            "goods_type": norm_gt,
+            "category": category.strip(),
+            "in_stock": "1" if flag_in_stock else "",
+            "unconnected": "1" if flag_unconnected else "",
+            "max_cost": max_cost.strip(),
+            "min_margin_pct": min_margin_pct.strip(),
+            "filter_mode": norm_filter_mode,
+            "shop_status": norm_shop_status,
+            "sort": norm_sort,
+        })
+
+        with ldxp_lock:
+            sync_snapshot = dict(ldxp_state)
+        with ldxp_login_lock:
+            login_snapshot = dict(ldxp_login_state)
+
+        ctx.update({
+            "page_title": "链动小铺货源广场选品台",
+            "view": norm_view,
+            "q": q.strip(),
+            "source": norm_source,
+            "only_with_goods": flag_with_goods,
+            "only_synced": flag_only_synced,
+            "agent_key": agent_key.strip(),
+            "goods_type": norm_gt,
+            "category": category.strip(),
+            "in_stock_only": flag_in_stock,
+            "unconnected_only": flag_unconnected,
+            "max_cost": max_cost.strip(),
+            "min_margin_pct": min_margin_pct.strip(),
+            "filter_mode": norm_filter_mode,
+            "shop_status": norm_shop_status,
+            "sort": norm_sort,
+            "result": result,
+            "merchant_rows": merchant_rows,
+            "shop_rows": shop_rows,
+            "goods_rows": goods_rows,
+            "summary": summary,
+            "shops_summary": shops_summary,
+            "ldxp_cfg": ldxp_cfg,
+            "ldxp_state": sync_snapshot,
+            "ldxp_login_state": login_snapshot,
+            "goods_type_labels": LDXP_GOODS_TYPE_LABELS,
+            "ldxp_base_url": LDXP_DEFAULT_BASE_URL,
+            "export_url": f"/api/ldxp-square/export.csv?{export_qs}",
+            "error_msg": error_msg,
+        })
+        return templates.TemplateResponse(request=request, name="ldxp_square.html", context=ctx)
+
+    @app.post("/api/ldxp-square/config")
+    async def save_ldxp_square_config(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "请求体必须是合法 JSON"}, status_code=400)
+        if not isinstance(payload, Mapping):
+            return JSONResponse({"ok": False, "error": "请求参数格式错误"}, status_code=400)
+
+        clear = bool(payload.get("clear", False))
+        if clear:
+            save_supply_source_credentials("ldxp", {"token": "", "cookie": ""}, clear=True)
+            snap = _read_ldxp_cfg()
+            return JSONResponse({
+                "ok": True,
+                "configured": snap["configured"],
+                "masked_token": snap["masked_token"],
+                "masked_cookie": snap["masked_cookie"],
+                "extra_agent_keys": snap["extra_agent_keys"],
+                "message": "已清除链动小铺凭证",
+            })
+
+        updates: dict[str, Any] = {}
+        if "token" in payload:
+            norm_tok = normalize_ldxp_token(payload.get("token"))
+            if norm_tok:
+                updates["token"] = norm_tok
+        if "cookie" in payload:
+            ck = str(payload.get("cookie") or "").strip()
+            if ck:
+                updates["cookie"] = ck
+        if "request_interval_seconds" in payload and str(payload.get("request_interval_seconds") or "").strip():
+            try:
+                iv = max(0.15, min(10.0, float(payload.get("request_interval_seconds"))))
+                updates["request_interval_seconds"] = str(round(iv, 2))
+            except (TypeError, ValueError):
+                return JSONResponse({"ok": False, "error": "请求间隔必须是合法数字"}, status_code=400)
+        if "skip_recent_minutes" in payload and str(payload.get("skip_recent_minutes") or "").strip():
+            try:
+                sm = max(0.0, min(1440.0, float(payload.get("skip_recent_minutes"))))
+                updates["skip_recent_minutes"] = str(round(sm, 2))
+            except (TypeError, ValueError):
+                return JSONResponse({"ok": False, "error": "增量跳过分钟数必须是合法数字"}, status_code=400)
+
+        extra_present = "extra_agent_keys" in payload
+        extra_parsed = parse_agent_keys(payload.get("extra_agent_keys")) if extra_present else []
+        if extra_present:
+            if extra_parsed:
+                updates["extra_agent_keys"] = ", ".join(extra_parsed)
+            else:
+                save_supply_source_credentials("ldxp", {"extra_agent_keys": ""}, clear=True)
+
+        if not updates and not extra_present:
+            return JSONResponse({"ok": False, "error": "请至少填写要保存的配置项"}, status_code=400)
+
+        if updates:
+            save_supply_source_credentials("ldxp", updates)
+
+        snap = _read_ldxp_cfg()
+        return JSONResponse({
+            "ok": True,
+            "configured": snap["configured"],
+            "masked_token": snap["masked_token"],
+            "masked_cookie": snap["masked_cookie"],
+            "extra_agent_keys": snap["extra_agent_keys"],
+            "interval": snap["interval"],
+            "skip_recent_minutes": snap["skip_recent_minutes"],
+            "message": "已安全保存链动小铺配置至 config.local.json（凭证脱敏展示）",
+        })
+
+    @app.post("/api/ldxp-square/browser-login")
+    async def start_ldxp_browser_login() -> JSONResponse:
+        cfg_snap = _read_ldxp_cfg()
+        raw_cfg = cfg_snap["raw"]
+        pdir = resolve_ldxp_profile_dir(cfg_snap["profile_dir"])
+        with ldxp_login_lock:
+            if ldxp_login_state["running"]:
+                return JSONResponse(
+                    {"ok": False, "started": False, "message": "浏览器登录窗口已在运行，请在弹出的窗口完成登录并关闭"},
+                )
+            ldxp_login_state.update({
+                "running": True,
+                "phase": "launching",
+                "token_captured": False,
+                "masked_token": cfg_snap["masked_token"],
+                "verified": False,
+                "total_merchants": 0,
+                "message": "正在打开链动小铺专属登录浏览器...",
+                "error": "",
+                "finished_at": "",
+            })
+
+        def _on_login_status(st: dict[str, Any]) -> None:
+            with ldxp_login_lock:
+                for k in ("phase", "token_captured", "masked_token", "message"):
+                    if k in st:
+                        ldxp_login_state[k] = st[k]
+
+        def _bg_login() -> None:
+            try:
+                res = interactive_login_ldxp(
+                    pdir,
+                    base_url=str(raw_cfg.get("base_url") or LDXP_DEFAULT_BASE_URL),
+                    save_to_config=True,
+                    verify=True,
+                    use_proxy=bool(raw_cfg.get("use_proxy", False)),
+                    status_cb=_on_login_status,
+                )
+                with ldxp_login_lock:
+                    ldxp_login_state["phase"] = "done" if res.get("ok") else str(res.get("status") or "error")
+                    ldxp_login_state["token_captured"] = bool(res.get("token_captured", False))
+                    if res.get("masked_token"):
+                        ldxp_login_state["masked_token"] = str(res["masked_token"])
+                    ldxp_login_state["verified"] = bool(res.get("verified", False))
+                    ldxp_login_state["total_merchants"] = int(res.get("total_merchants") or 0)
+                    ldxp_login_state["error"] = str(res.get("error") or "")
+                    if res.get("ok"):
+                        ldxp_login_state["message"] = (
+                            f"登录成功并保存会话 ({ldxp_login_state['masked_token']})，"
+                            f"广场共 {ldxp_login_state['total_merchants']} 家商家"
+                        )
+                    else:
+                        ldxp_login_state["message"] = str(res.get("error") or "登录未完成")
+            except Exception as exc:
+                with ldxp_login_lock:
+                    ldxp_login_state["phase"] = "error"
+                    ldxp_login_state["error"] = str(exc)
+                    ldxp_login_state["message"] = str(exc)
+            finally:
+                with ldxp_login_lock:
+                    ldxp_login_state["running"] = False
+                    ldxp_login_state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        threading.Thread(target=_bg_login, name="workbench-ldxp-browser-login", daemon=True).start()
+        return JSONResponse({
+            "ok": True,
+            "started": True,
+            "profile_dir": str(pdir),
+            "message": "正在弹出浏览器，请在里面登录链动小铺后直接关闭窗口",
+        })
+
+    @app.get("/api/ldxp-square/login-status")
+    async def get_ldxp_login_status() -> JSONResponse:
+        cfg_snap = _read_ldxp_cfg()
+        with ldxp_login_lock:
+            snap = dict(ldxp_login_state)
+        return JSONResponse({
+            "ok": True,
+            **snap,
+            "profile_dir": cfg_snap["profile_dir"],
+            "profile_exists": cfg_snap["profile_exists"],
+            "configured": cfg_snap["configured"],
+            "masked_cookie": cfg_snap["masked_cookie"],
+            "masked_token": snap.get("masked_token") or cfg_snap["masked_token"],
+        })
+
+    @app.post("/api/ldxp-square/sync")
+    async def trigger_ldxp_square_sync(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, Mapping):
+            payload = {}
+
+        cfg_snap = _read_ldxp_cfg()
+        if not cfg_snap["configured"] and not cfg_snap["profile_exists"]:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "started": False,
+                    "status": "auth_required",
+                    "error": "尚未登录链动小铺，请先点击「1. 打开浏览器登录」完成一次登录",
+                },
+                status_code=400,
+            )
+
+        agent_keys = parse_agent_keys(payload.get("agent_key") or payload.get("agent_keys"))
+
+        def _int_opt(name: str) -> int:
+            try:
+                return max(0, int(payload.get(name) or 0))
+            except (TypeError, ValueError):
+                return 0
+
+        max_m_pages = _int_opt("max_merchant_pages")
+        max_merchants = _int_opt("max_merchants")
+        max_g_pages = _int_opt("max_goods_pages_per_merchant")
+        interval_val = _parse_optional_float(str(payload.get("interval") or ""))
+        skip_mins_val = _parse_optional_float(str(payload.get("skip_recent_minutes") or ""))
+
+        with ldxp_lock:
+            if ldxp_state["running"]:
+                return JSONResponse(
+                    {"ok": False, "started": False, "status": "running", "message": "链动小铺后台任务正在进行中"},
+                )
+            ldxp_stop_event.clear()
+            ldxp_state.update({
+                "running": True,
+                "task_kind": "pull",
+                "phase": "starting",
+                "mode": "single_merchant" if agent_keys else "pull",
+                "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                "finished_at": "",
+                "merchant_pages_done": 0,
+                "merchant_pages_total": 0,
+                "merchants_square_total": 0,
+                "merchants_empty_skipped": 0,
+                "merchants_recent_skipped": 0,
+                "skip_recent_minutes": 0 if agent_keys else (skip_mins_val if skip_mins_val is not None else cfg_snap["skip_recent_minutes"]),
+                "merchants_total": 0,
+                "merchants_processed": 0,
+                "merchants_skipped": 0,
+                "merchants_failed": 0,
+                "offers_upserted": 0,
+                "current_merchant": "",
+                "stopped": False,
+                "status": "running",
+                "error": "",
+                "recent_errors": [],
+            })
+
+        def _on_progress(st: dict[str, Any]) -> None:
+            with ldxp_lock:
+                for key in (
+                    "task_kind",
+                    "phase",
+                    "mode",
+                    "merchant_pages_done",
+                    "merchant_pages_total",
+                    "merchants_square_total",
+                    "merchants_empty_skipped",
+                    "merchants_recent_skipped",
+                    "skip_recent_minutes",
+                    "merchants_total",
+                    "merchants_processed",
+                    "merchants_skipped",
+                    "merchants_failed",
+                    "offers_upserted",
+                    "current_merchant",
+                    "stopped",
+                    "error",
+                    "recent_errors",
+                ):
+                    if key in st:
+                        ldxp_state[key] = st[key]
+
+        def _bg() -> None:
+            http_cli = active_http_factory()
+            try:
+                res = sync_ldxp_square(
+                    active_supply,
+                    cfg_snap["raw"],
+                    agent_keys=agent_keys or None,
+                    skip_recent_minutes=skip_mins_val,
+                    max_merchant_pages=max_m_pages,
+                    max_merchants=max_merchants,
+                    max_goods_pages_per_merchant=max_g_pages,
+                    request_interval_seconds=interval_val,
+                    stop_event=ldxp_stop_event,
+                    progress_cb=_on_progress,
+                    http_client=http_cli,
+                    profile_dir=cfg_snap["profile_dir"],
+                    auto_headless_auth=True,
+                )
+                with ldxp_lock:
+                    ldxp_state["last_result"] = res
+                    ldxp_state["status"] = str(res.get("status") or "ok")
+                    ldxp_state["error"] = str(res.get("error") or "")
+                    ldxp_state["stopped"] = bool(res.get("stopped", False))
+                    ldxp_state["phase"] = "done"
+                    ldxp_state["current_merchant"] = ""
+            except Exception as exc:
+                with ldxp_lock:
+                    ldxp_state["status"] = "error"
+                    ldxp_state["error"] = str(exc)
+                    ldxp_state["phase"] = "done"
+            finally:
+                if hasattr(http_cli, "close"):
+                    http_cli.close()
+                with ldxp_lock:
+                    ldxp_state["running"] = False
+                    ldxp_state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        threading.Thread(target=_bg, name="workbench-ldxp-sync", daemon=True).start()
+        return JSONResponse({"ok": True, "started": True, "status": "running", "message": "已启动链动小铺增量商品拉取任务"})
+
+    @app.post("/api/ldxp-square/sync-shops")
+    async def trigger_ldxp_shops_sync(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, Mapping):
+            payload = {}
+
+        cfg_snap = _read_ldxp_cfg()
+        only_missing = bool(payload.get("only_without_agent_key", True))
+        interval_val = _parse_optional_float(str(payload.get("interval") or ""))
+        effective_shop_interval = max(3.0, interval_val) if interval_val is not None else None
+        skip_mins_val = _parse_optional_float(str(payload.get("skip_recent_minutes") or ""))
+        try:
+            max_shops = max(0, int(payload.get("max_shops") or 0))
+        except (TypeError, ValueError):
+            max_shops = 0
+
+        with ldxp_lock:
+            if ldxp_state["running"]:
+                return JSONResponse(
+                    {"ok": False, "started": False, "status": "running", "message": "链动小铺后台任务正在进行中"},
+                )
+            ldxp_stop_event.clear()
+            ldxp_state.update({
+                "running": True,
+                "task_kind": "shops",
+                "phase": "seeds",
+                "mode": "shops",
+                "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                "finished_at": "",
+                "skip_recent_minutes": skip_mins_val if skip_mins_val is not None else cfg_snap["skip_recent_minutes"],
+                "shops_total_discovered": 0,
+                "shops_without_agent_key": 0,
+                "wide_offers_unmatched": 0,
+                "shops_recent_skipped": 0,
+                "shops_total": 0,
+                "shops_processed": 0,
+                "shops_active": 0,
+                "shops_not_found": 0,
+                "shops_failed": 0,
+                "current_merchant": "",
+                "stopped": False,
+                "status": "running",
+                "error": "",
+                "recent_errors": [],
+            })
+
+        def _on_shop_progress(st: dict[str, Any]) -> None:
+            with ldxp_lock:
+                for key in (
+                    "task_kind",
+                    "phase",
+                    "mode",
+                    "skip_recent_minutes",
+                    "shops_total_discovered",
+                    "shops_without_agent_key",
+                    "wide_offers_unmatched",
+                    "shops_recent_skipped",
+                    "shops_total",
+                    "shops_processed",
+                    "shops_active",
+                    "shops_not_found",
+                    "shops_failed",
+                    "current_merchant",
+                    "stopped",
+                    "error",
+                    "recent_errors",
+                ):
+                    if key in st:
+                        ldxp_state[key] = st[key]
+
+        def _bg_shops() -> None:
+            http_cli = active_http_factory()
+            try:
+                res = sync_ldxp_shops(
+                    active_supply,
+                    cfg_snap["raw"],
+                    only_without_agent_key=only_missing,
+                    skip_recent_minutes=skip_mins_val,
+                    max_shops=max_shops,
+                    request_interval_seconds=effective_shop_interval,
+                    stop_event=ldxp_stop_event,
+                    progress_cb=_on_shop_progress,
+                    http_client=http_cli,
+                )
+                with ldxp_lock:
+                    ldxp_state["last_result"] = res
+                    ldxp_state["status"] = str(res.get("status") or "ok")
+                    ldxp_state["error"] = str(res.get("error") or "")
+                    ldxp_state["stopped"] = bool(res.get("stopped", False))
+                    ldxp_state["phase"] = "done"
+                    ldxp_state["current_merchant"] = ""
+            except Exception as exc:
+                with ldxp_lock:
+                    ldxp_state["status"] = "error"
+                    ldxp_state["error"] = str(exc)
+                    ldxp_state["phase"] = "done"
+            finally:
+                if hasattr(http_cli, "close"):
+                    http_cli.close()
+                with ldxp_lock:
+                    ldxp_state["running"] = False
+                    ldxp_state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        threading.Thread(target=_bg_shops, name="workbench-ldxp-shops", daemon=True).start()
+        return JSONResponse({"ok": True, "started": True, "status": "running", "message": "已启动链动小铺全网店铺公开档案补全任务（无需登录）"})
+
+    @app.post("/api/ldxp-square/stop")
+    async def stop_ldxp_square_sync() -> JSONResponse:
+        ldxp_stop_event.set()
+        with ldxp_lock:
+            ldxp_state["stopped"] = True
+            snap = dict(ldxp_state)
+        return JSONResponse({"ok": True, "message": "已发送停止信号，当前页完成后将安全中止并保留已落盘数据", "state": snap})
+
+    @app.get("/api/ldxp-square/status")
+    async def get_ldxp_square_status() -> JSONResponse:
+        with ldxp_lock:
+            return JSONResponse({"ok": True, **dict(ldxp_state)})
+
+    @app.get("/api/ldxp-square/merchant-goods")
+    async def get_ldxp_merchant_goods(agent_key: str = "", limit: int = 100) -> JSONResponse:
+        key = agent_key.strip()
+        if not key:
+            return JSONResponse({"ok": False, "error": "缺少 agent_key"}, status_code=400)
+        safe_limit = min(max(1, int(limit)), 200)
+        try:
+            if hasattr(active_supply, "query_ldxp_offers"):
+                res = active_supply.query_ldxp_offers(
+                    agent_key=key,
+                    sort="cost_asc",
+                    page=1,
+                    page_size=safe_limit,
+                    max_page_size=200,
+                )
+            else:
+                qres = active_supply.query_offers(source_id="ldxp", page=1, page_size=60)
+                matched = [o for o in (qres.get("items") or []) if (o.specs or {}).get("agent_key") == key]
+                res = {"items": matched[:safe_limit], "total": len(matched)}
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+        serialized: list[dict[str, Any]] = []
+        for off in res.get("items") or []:
+            sp = off.specs or {}
+            serialized.append({
+                "external_id": off.external_id,
+                "title": off.title,
+                "category_label": CATEGORY_LABELS.get(off.category, off.category),
+                "raw_category": off.raw_category,
+                "goods_type_label": sp.get("goods_type_label") or sp.get("goods_type") or "",
+                "cost_price": off.price,
+                "retail_price": off.original_price,
+                "profit_gap": sp.get("profit_gap"),
+                "margin_pct": sp.get("margin_pct"),
+                "in_stock": off.in_stock,
+                "stock_count": off.stock_count,
+                "connected": bool(sp.get("connected")),
+                "url": off.url,
+                "dock_page_url": sp.get("dock_page_url") or "",
+                "detail_markdown": off.detail_markdown or "",
+                "prefill": _build_offer_prefill(off),
+            })
+        return JSONResponse({
+            "ok": True,
+            "agent_key": key,
+            "total": int(res.get("total") or len(serialized)),
+            "items": serialized,
+        })
+
+    @app.get("/api/ldxp-square/export.csv")
+    async def export_ldxp_square_csv(
+        view: str = "goods",
+        q: str = "",
+        source: str = "",
+        only_with_goods: str = "",
+        only_synced: str = "",
+        agent_key: str = "",
+        goods_type: str = "",
+        category: str = "",
+        in_stock: str = "",
+        unconnected: str = "",
+        max_cost: str = "",
+        min_margin_pct: str = "",
+        filter_mode: str = "",
+        shop_status: str = "",
+        sort: str = "",
+    ) -> Response:
+        raw_view = view.strip().lower()
+        norm_view = raw_view if raw_view in ("merchants", "shops") else "goods"
+        norm_source = source.strip() if source.strip() in ("square", "manual_agent_key") else ""
+        flag_with_goods = only_with_goods.strip().lower() in ("1", "true", "on", "yes")
+        flag_only_synced = only_synced.strip().lower() in ("1", "true", "on", "yes")
+        flag_in_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
+        flag_unconnected = unconnected.strip().lower() in ("1", "true", "on", "yes")
+        norm_gt = goods_type.strip().lower()
+        if norm_gt not in LDXP_GOODS_TYPE_LABELS:
+            norm_gt = ""
+        norm_filter_mode = filter_mode.strip() if filter_mode.strip() in (
+            "missing_agent_key", "has_agent_key", "non_square", "in_square"
+        ) else ""
+        norm_shop_status = shop_status.strip().lower() if shop_status.strip().lower() in (
+            "active", "pending", "not_found"
+        ) else ""
+        cost_cap = _parse_optional_float(max_cost)
+        margin_floor = _parse_optional_float(min_margin_pct)
+        default_sort = "goods_desc" if norm_view == "merchants" else ("wide_offers_desc" if norm_view == "shops" else "cost_asc")
+        norm_sort = sort.strip() or default_sort
+
+        items: list[Any] = []
+        if norm_view == "merchants" and hasattr(active_supply, "query_ldxp_merchants"):
+            res = active_supply.query_ldxp_merchants(
+                q=q.strip() or None,
+                source=norm_source or None,
+                only_with_goods=flag_with_goods,
+                only_synced=flag_only_synced,
+                sort=norm_sort,
+                page=1,
+                page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
+                max_page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
+            )
+            items = list(res.get("items") or [])
+        elif norm_view == "shops":
+            if hasattr(active_supply, "query_ldxp_shops"):
+                res = active_supply.query_ldxp_shops(
+                    q=q.strip() or None,
+                    filter_mode=norm_filter_mode,
+                    shop_status=norm_shop_status,
+                    sort=norm_sort,
+                    page=1,
+                    page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
+                    max_page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
+                )
+                items = list(res.get("items") or [])
+            csv_txt = export_ldxp_shops_csv_text(items)
+            return Response(
+                content=csv_txt.encode("utf-8"),
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="ldxp_shops.csv"'},
+            )
+        elif norm_view == "goods":
+            if hasattr(active_supply, "query_ldxp_offers"):
+                res = active_supply.query_ldxp_offers(
+                    q=q.strip() or None,
+                    agent_key=agent_key.strip() or None,
+                    goods_type=norm_gt or None,
+                    category=category.strip() or None,
+                    in_stock_only=flag_in_stock,
+                    unconnected_only=flag_unconnected,
+                    max_cost=cost_cap,
+                    min_margin_pct=margin_floor,
+                    sort=norm_sort,
+                    page=1,
+                    page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
+                    max_page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
+                )
+            else:
+                res = active_supply.query_offers(
+                    q=q.strip() or None,
+                    source_id="ldxp",
+                    category=category.strip() or None,
+                    in_stock_only=flag_in_stock,
+                    sort=norm_sort,
+                    page=1,
+                    page_size=60,
+                )
+            items = list(res.get("items") or [])
+
+        csv_txt = export_ldxp_csv_text(items, view=norm_view)
+        return Response(
+            content=csv_txt.encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="ldxp_square_{norm_view}.csv"'},
+        )
 
     return app

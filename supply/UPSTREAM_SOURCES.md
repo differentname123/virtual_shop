@@ -357,3 +357,11 @@
    - 将“抓取入口（`source_id`）”、“底层平台系统（`origin_platform`，11 个受控枚举）”与“真实卖家主域名（`origin_domain`）”彻底解耦并建双索引；对聚合内链（如 `aiguangchang.cn/site/20`、`aiapiprice.com/api-transit/...`、`esims.io`）严格将 `origin_domain` 置空不伪造，同时防止对 `driffle`（`specs.platform=Steam`）、`jzai1688.com` / `catcard.uk` 等误判。
    - **38,054 条实盘历史数据全量审计结论**：`host vs specs` 冲突 `0` 条、`unknown` 非空域名 `0` 条、Python vs MongoDB 7 种自动化查询模式 `0` 差异；成功挽回此前漏掉的 **`dujiao` 独角数卡（15 -> 377，含 AI广场 146 + 卡网聚合 216）** 与 **`acg_faka` 异次元发卡（197 -> 324，含聚合池 127）**，并单独识别 `kmdian`（62）；工作台 `/` 与 `/automation` 已消除 URL 正则重复，改为直接按 `origin_platform` 索引查询筛选。
    - 已清空历史 `supply_offers`（39,243）、`supply_sources`（73）、`supply_runs`（5）、`supply_events`（1,026）并重建全套索引（含 `(origin_platform, active)` 与 `(origin_domain, active)`），保持 `products` 与 `config.local.json` 零影响，待用户重启 `run_sync.py` 即可全量带新字段入库。
+10. **2026-12-07 高凝聚/低耦合补全核心 AI 源头与对接雷达（`266 -> 269` 注册源，`33 -> 37` 启用 / `40` 暂缓 / `192` 屏蔽）**：
+    - **新增/升级 4 个经实盘逐一核验的稳定高增量来源**：
+      - `aiprice_club`（`https://aiprice.club/api/shop-products.json`，单次 JSON 拉取 1,800+ 在线店铺、实盘入库 **73,684** 条全量商品，补齐 `openprice` 61 个标准页之外的非标 CDK/反重力/接码/杂货）；
+      - `nine_aipay`（`https://9aipay.com/api/storefront`，直出 16688/链动小铺/云猫寄售实盘 **2,743** 条 AI 批发报价，含供货价、售价、商户对接 ID 与完整质保条款）；
+      - `yitai_ai`（`https://google7676.top`，直接复用 `AcgFakaAdapter`，对应 `antigravityup.top` 一手货源站，实盘 **14** 条）；
+      - `z2u`（从 `EXCLUDED_SOURCES` 恢复并重构 `_parse_z2u_offers`，直采 ChatGPT / Gemini / Claude / Cursor / Perplexity / Grok / Midjourney / OpenAI / Copilot 10 大 AI 账号品类，原生支持支付宝结算，实盘 **235** 条）。
+    - **链动小铺 (`ldxp`) 一手对接码补齐**：`config.local.json -> extra_agent_keys` 增配 `ym1000`（AI源头批发）、`0000001`（AI小店）、`n9k3wzqz`（gemini成品批发）、`12580`（低价反重力）、`mouli`（牟利ai），与原有 `easyeverything` 共 6 路重点供货商直拉入库。
+    - **实测淘汰未接入候选（遵守高内聚低耦合、不引入脆弱采集）**：`jingxialai`（`www.jingxialai.com/aishops` 需 200+ 次分页请求且服务器强限单页 150 条，实测 6 并发抓至 43/160 家即触发 nginx HTTP 403 双 IP 封禁，且 82% 店铺已被 `aiprice_club` 单接口覆盖）、`shuita.xyz`（触发 Cloudflare Turnstile 403）、`cardnav.online`（索引数据停留在 `2026-11-15` 已停更）、`boaile.com`（外链 `/go/*` 被 CF 403 拦截且与 `aiprice_club` 75% 重合）、`shuka.cc/shop/001`（实为 `AI小店` 自建 USDT 镜像单店，货源已在 `ldxp:0000001` 覆盖）。另备注 `faka5188`（`faka.com.cn`）现已更名为 `万小铺Mall`（`mall.faka.com.cn`），仍属寄售系统故维持排除。
