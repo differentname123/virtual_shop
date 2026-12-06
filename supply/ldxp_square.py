@@ -786,6 +786,8 @@ def parse_product_item(
         item_url = raw_link
     elif goods_key:
         item_url = f"{base}/item/{quote(goods_key)}"
+    elif merchant_shop_url.startswith(("http://", "https://")):
+        item_url = merchant_shop_url
     else:
         item_url = dock_url
 
