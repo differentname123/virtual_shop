@@ -47,13 +47,26 @@ from supply.fulfillment import (
     classify_offer_automation,
     get_auto_provider,
 )
+from supply.dock_common import (
+    GOODS_TYPE_LABELS as DOCK_GOODS_TYPE_LABELS,
+    export_dock_csv_text,
+    export_dock_shops_csv_text,
+)
+from supply.faka_16688 import (
+    FAKA_16688_DEFAULT_BASE_URL,
+    FAKA_16688_GOODS_TYPE_LABELS,
+    has_faka_16688_profile,
+    interactive_login_faka_16688,
+    normalize_faka_16688_token,
+    parse_agent_keys as parse_16688_agent_keys,
+    resolve_faka_16688_profile_dir,
+    sync_faka_16688_square,
+)
 from supply.http_client import SupplyHttpClient
-from supply.ldxp_shops import export_ldxp_shops_csv_text
 from supply.ldxp_square import (
     LDXP_DEFAULT_BASE_URL,
     LDXP_GOODS_TYPE_LABELS,
     clamp_skip_minutes,
-    export_ldxp_csv_text,
     has_ldxp_profile,
     interactive_login_ldxp,
     normalize_ldxp_token,
@@ -558,86 +571,131 @@ def create_workbench_app(
         "last_result": None,
         "last_error": "",
     }
-    ldxp_lock = threading.Lock()
-    ldxp_stop_event = threading.Event()
-    ldxp_state: dict[str, Any] = {
-        "running": False,
-        "task_kind": "pull",
-        "phase": "idle",
-        "mode": "",
-        "started_at": "",
-        "finished_at": "",
-        "merchant_pages_done": 0,
-        "merchant_pages_total": 0,
-        "merchants_square_total": 0,
-        "merchants_empty_skipped": 0,
-        "merchants_recent_skipped": 0,
-        "skip_recent_minutes": 30,
-        "merchants_total": 0,
-        "merchants_processed": 0,
-        "merchants_skipped": 0,
-        "merchants_failed": 0,
-        "offers_upserted": 0,
-        "shops_total_discovered": 0,
-        "shops_without_agent_key": 0,
-        "wide_offers_unmatched": 0,
-        "shops_recent_skipped": 0,
-        "shops_total": 0,
-        "shops_processed": 0,
-        "shops_active": 0,
-        "shops_not_found": 0,
-        "shops_waf_blocked": 0,
-        "shops_failed": 0,
-        "llm_pending_total": 0,
-        "llm_skipped_cached": 0,
-        "llm_batches_total": 0,
-        "llm_batches_done": 0,
-        "llm_batches_failed": 0,
-        "llm_keys_found": 0,
-        "llm_merchants_added": 0,
-        "llm_model_used": "",
-        "current_merchant": "",
-        "stopped": False,
-        "status": "idle",
-        "error": "",
-        "recent_errors": [],
-        "last_result": None,
+    def _make_dock_state(plat: str) -> dict[str, Any]:
+        return {
+            "platform": plat,
+            "running": False,
+            "task_kind": "pull",
+            "phase": "idle",
+            "mode": "",
+            "started_at": "",
+            "finished_at": "",
+            "merchant_pages_done": 0,
+            "merchant_pages_total": 0,
+            "merchants_square_total": 0,
+            "merchants_empty_skipped": 0,
+            "merchants_recent_skipped": 0,
+            "skip_recent_minutes": 30,
+            "merchants_total": 0,
+            "merchants_processed": 0,
+            "merchants_skipped": 0,
+            "merchants_failed": 0,
+            "offers_upserted": 0,
+            "shops_total_discovered": 0,
+            "shops_without_agent_key": 0,
+            "wide_offers_unmatched": 0,
+            "shops_recent_skipped": 0,
+            "shops_total": 0,
+            "shops_processed": 0,
+            "shops_active": 0,
+            "shops_closed": 0,
+            "shops_not_found": 0,
+            "shops_waf_blocked": 0,
+            "shops_failed": 0,
+            "llm_pending_total": 0,
+            "llm_skipped_cached": 0,
+            "llm_batches_total": 0,
+            "llm_batches_done": 0,
+            "llm_batches_failed": 0,
+            "llm_keys_found": 0,
+            "llm_keys_verified": 0,
+            "llm_merchants_added": 0,
+            "llm_model_used": "",
+            "current_merchant": "",
+            "stopped": False,
+            "status": "idle",
+            "error": "",
+            "recent_errors": [],
+            "last_result": None,
+        }
+
+    def _make_dock_login_state() -> dict[str, Any]:
+        return {
+            "running": False,
+            "phase": "idle",
+            "token_captured": False,
+            "masked_token": "",
+            "verified": False,
+            "total_merchants": 0,
+            "merchant_no": "",
+            "message": "",
+            "error": "",
+            "finished_at": "",
+        }
+
+    dock_locks: dict[str, threading.Lock] = {
+        "ldxp": threading.Lock(),
+        "faka_16688": threading.Lock(),
     }
-    ldxp_login_lock = threading.Lock()
-    ldxp_login_state: dict[str, Any] = {
-        "running": False,
-        "phase": "idle",
-        "token_captured": False,
-        "masked_token": "",
-        "verified": False,
-        "total_merchants": 0,
-        "message": "",
-        "error": "",
-        "finished_at": "",
+    dock_stop_events: dict[str, threading.Event] = {
+        "ldxp": threading.Event(),
+        "faka_16688": threading.Event(),
+    }
+    dock_states: dict[str, dict[str, Any]] = {
+        "ldxp": _make_dock_state("ldxp"),
+        "faka_16688": _make_dock_state("faka_16688"),
+    }
+    dock_login_locks: dict[str, threading.Lock] = {
+        "ldxp": threading.Lock(),
+        "faka_16688": threading.Lock(),
+    }
+    dock_login_states: dict[str, dict[str, Any]] = {
+        "ldxp": _make_dock_login_state(),
+        "faka_16688": _make_dock_login_state(),
     }
 
-    def _read_ldxp_cfg() -> dict[str, Any]:
+    def _norm_dock_platform(raw: Any, *, allow_all: bool = False) -> str:
+        text = str(raw or "").strip().lower()
+        if text == "faka_16688":
+            return "faka_16688"
+        if allow_all and text == "all":
+            return "all"
+        return "ldxp"
+
+    def _read_dock_cfg(platform: str = "ldxp") -> dict[str, Any]:
+        plat = _norm_dock_platform(platform, allow_all=False)
         cfg_dict = load_config_dict()
         supply_cfg = cfg_dict.get("supply") if isinstance(cfg_dict.get("supply"), Mapping) else {}
         sources_cfg = supply_cfg.get("sources") if isinstance(supply_cfg.get("sources"), Mapping) else {}
-        raw = dict(sources_cfg.get("ldxp") or {}) if isinstance(sources_cfg.get("ldxp"), Mapping) else {}
-        tok = normalize_ldxp_token(raw.get("token"))
+        raw = dict(sources_cfg.get(plat) or {}) if isinstance(sources_cfg.get(plat), Mapping) else {}
+        if plat == "faka_16688":
+            tok = normalize_faka_16688_token(raw.get("token"))
+            extra_keys = parse_16688_agent_keys(raw.get("extra_agent_keys"))
+            pdir = resolve_faka_16688_profile_dir(raw.get("profile_dir"))
+            prof_ok = has_faka_16688_profile(pdir)
+            base_url = str(raw.get("base_url") or FAKA_16688_DEFAULT_BASE_URL).strip() or FAKA_16688_DEFAULT_BASE_URL
+        else:
+            tok = normalize_ldxp_token(raw.get("token"))
+            extra_keys = parse_agent_keys(raw.get("extra_agent_keys"))
+            pdir = resolve_ldxp_profile_dir(raw.get("profile_dir"))
+            prof_ok = has_ldxp_profile(pdir)
+            base_url = str(raw.get("base_url") or LDXP_DEFAULT_BASE_URL).strip() or LDXP_DEFAULT_BASE_URL
         ck = str(raw.get("cookie") or "").strip()
-        extra_keys = parse_agent_keys(raw.get("extra_agent_keys"))
-        pdir = resolve_ldxp_profile_dir(raw.get("profile_dir"))
         try:
             interval = float(raw.get("request_interval_seconds") or 0.4)
         except (TypeError, ValueError):
             interval = 0.4
         skip_mins = clamp_skip_minutes(raw.get("skip_recent_minutes"), default=30.0)
         return {
+            "platform": plat,
+            "base_url": base_url,
             "raw": raw,
             "configured": bool(tok or ck),
             "masked_token": mask_secret(tok),
             "masked_cookie": mask_secret(ck),
             "extra_agent_keys": ", ".join(extra_keys),
             "profile_dir": str(pdir),
-            "profile_exists": has_ldxp_profile(pdir),
+            "profile_exists": prof_ok,
             "interval": interval,
             "skip_recent_minutes": skip_mins,
         }
@@ -1536,9 +1594,54 @@ def create_workbench_app(
         with classify_lock:
             return JSONResponse(dict(classify_state))
 
+    def _query_dock_summary(plat: str) -> dict[str, Any]:
+        if hasattr(active_supply, "get_dock_square_summary"):
+            return active_supply.get_dock_square_summary(platform=plat)
+        if plat in ("ldxp", "all") and hasattr(active_supply, "get_ldxp_square_summary"):
+            return active_supply.get_ldxp_square_summary()
+        return {}
+
+    def _query_dock_shops_summary(plat: str) -> dict[str, Any]:
+        if hasattr(active_supply, "get_dock_shops_summary"):
+            return active_supply.get_dock_shops_summary(platform=plat)
+        if plat in ("ldxp", "all") and hasattr(active_supply, "get_ldxp_shops_summary"):
+            return active_supply.get_ldxp_shops_summary()
+        return {}
+
+    def _query_dock_merchants_data(plat: str, **kw: Any) -> dict[str, Any]:
+        if hasattr(active_supply, "query_dock_merchants"):
+            return active_supply.query_dock_merchants(platform=plat, **kw)
+        if plat in ("ldxp", "all") and hasattr(active_supply, "query_ldxp_merchants"):
+            return active_supply.query_ldxp_merchants(**kw)
+        return {"items": [], "total": 0, "page": 1, "page_size": 30, "total_pages": 1}
+
+    def _query_dock_shops_data(plat: str, **kw: Any) -> dict[str, Any]:
+        if hasattr(active_supply, "query_dock_shops"):
+            return active_supply.query_dock_shops(platform=plat, **kw)
+        if plat in ("ldxp", "all") and hasattr(active_supply, "query_ldxp_shops"):
+            return active_supply.query_ldxp_shops(**kw)
+        return {"items": [], "total": 0, "page": 1, "page_size": 30, "total_pages": 1}
+
+    def _query_dock_offers_data(plat: str, **kw: Any) -> dict[str, Any]:
+        if hasattr(active_supply, "query_dock_offers"):
+            return active_supply.query_dock_offers(platform=plat, **kw)
+        if plat in ("ldxp", "all") and hasattr(active_supply, "query_ldxp_offers"):
+            return active_supply.query_ldxp_offers(**kw)
+        return active_supply.query_offers(
+            q=kw.get("q"),
+            source_id=(None if plat == "all" else plat),
+            category=kw.get("category"),
+            in_stock_only=bool(kw.get("in_stock_only")),
+            sort=str(kw.get("sort") or "latest"),
+            page=int(kw.get("page") or 1),
+            page_size=min(60, int(kw.get("page_size") or 30)),
+        )
+
     @app.get("/ldxp-square", response_class=HTMLResponse)
+    @app.get("/dock-square", response_class=HTMLResponse)
     async def ldxp_square_page(
         request: Request,
+        platform: str = "ldxp",
         view: str = "merchants",
         q: str = "",
         source: str = "",
@@ -1557,32 +1660,38 @@ def create_workbench_app(
         page: int = 1,
     ) -> HTMLResponse:
         ctx = _ctx_base("ldxp_square", request)
+        norm_platform = _norm_dock_platform(platform, allow_all=True)
+        op_platform = "ldxp" if norm_platform == "all" else norm_platform
+
         raw_view = view.strip().lower()
         norm_view = raw_view if raw_view in ("goods", "shops") else "merchants"
-        norm_source = source.strip() if source.strip() in ("square", "manual_agent_key", "discovered_shop") else ""
+        norm_source = source.strip() if source.strip() in (
+            "square", "square_search", "my_supply", "manual_agent_key", "discovered_shop"
+        ) else ""
         flag_with_goods = only_with_goods.strip().lower() in ("1", "true", "on", "yes")
         flag_only_synced = only_synced.strip().lower() in ("1", "true", "on", "yes")
         flag_in_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
         flag_unconnected = unconnected.strip().lower() in ("1", "true", "on", "yes")
         norm_gt = goods_type.strip().lower()
-        if norm_gt not in LDXP_GOODS_TYPE_LABELS:
+        if norm_gt not in DOCK_GOODS_TYPE_LABELS:
             norm_gt = ""
         norm_filter_mode = filter_mode.strip() if filter_mode.strip() in (
             "missing_agent_key", "has_agent_key", "non_square", "in_square"
         ) else ""
         norm_shop_status = shop_status.strip().lower() if shop_status.strip().lower() in (
-            "active", "pending", "not_found", "waf_blocked"
+            "active", "closed", "pending", "not_found", "waf_blocked"
         ) else ""
         cost_cap = _parse_optional_float(max_cost)
         margin_floor = _parse_optional_float(min_margin_pct)
         default_sort = "cost_asc" if norm_view == "goods" else ("wide_offers_desc" if norm_view == "shops" else "min_cost_asc")
         norm_sort = sort.strip() or default_sort
 
-        ldxp_cfg = _read_ldxp_cfg()
+        dock_cfg = _read_dock_cfg(op_platform)
         summary: dict[str, Any] = {
             "merchants_total": 0,
             "merchants_in_square": 0,
             "merchants_manual": 0,
+            "merchants_discovered": 0,
             "merchants_with_goods": 0,
             "merchants_synced": 0,
             "merchants_failed": 0,
@@ -1602,6 +1711,7 @@ def create_workbench_app(
             "shops_without_agent_key": 0,
             "shops_synced": 0,
             "shops_active": 0,
+            "shops_closed": 0,
             "shops_not_found": 0,
             "shops_failed": 0,
             "shops_with_description": 0,
@@ -1611,56 +1721,49 @@ def create_workbench_app(
         error_msg = ""
 
         try:
-            if hasattr(active_supply, "get_ldxp_square_summary"):
-                summary = active_supply.get_ldxp_square_summary()
-            if hasattr(active_supply, "get_ldxp_shops_summary"):
-                shops_summary = active_supply.get_ldxp_shops_summary()
+            got_sum = _query_dock_summary(norm_platform)
+            if got_sum:
+                summary.update(got_sum)
+            got_sh_sum = _query_dock_shops_summary(norm_platform)
+            if got_sh_sum:
+                shops_summary.update(got_sh_sum)
+
             if norm_view == "merchants":
-                if hasattr(active_supply, "query_ldxp_merchants"):
-                    result = active_supply.query_ldxp_merchants(
-                        q=q.strip() or None,
-                        source=norm_source or None,
-                        only_with_goods=flag_with_goods,
-                        only_synced=flag_only_synced,
-                        sort=norm_sort,
-                        page=page,
-                        page_size=30,
-                    )
+                result = _query_dock_merchants_data(
+                    norm_platform,
+                    q=q.strip() or None,
+                    source=norm_source or None,
+                    only_with_goods=flag_with_goods,
+                    only_synced=flag_only_synced,
+                    sort=norm_sort,
+                    page=page,
+                    page_size=30,
+                )
             elif norm_view == "shops":
-                if hasattr(active_supply, "query_ldxp_shops"):
-                    result = active_supply.query_ldxp_shops(
-                        q=q.strip() or None,
-                        filter_mode=norm_filter_mode,
-                        shop_status=norm_shop_status,
-                        sort=norm_sort,
-                        page=page,
-                        page_size=30,
-                    )
+                result = _query_dock_shops_data(
+                    norm_platform,
+                    q=q.strip() or None,
+                    filter_mode=norm_filter_mode,
+                    shop_status=norm_shop_status,
+                    sort=norm_sort,
+                    page=page,
+                    page_size=30,
+                )
             else:
-                if hasattr(active_supply, "query_ldxp_offers"):
-                    result = active_supply.query_ldxp_offers(
-                        q=q.strip() or None,
-                        agent_key=agent_key.strip() or None,
-                        goods_type=norm_gt or None,
-                        category=category.strip() or None,
-                        in_stock_only=flag_in_stock,
-                        unconnected_only=flag_unconnected,
-                        max_cost=cost_cap,
-                        min_margin_pct=margin_floor,
-                        sort=norm_sort,
-                        page=page,
-                        page_size=30,
-                    )
-                else:
-                    result = active_supply.query_offers(
-                        q=q.strip() or None,
-                        source_id="ldxp",
-                        category=category.strip() or None,
-                        in_stock_only=flag_in_stock,
-                        sort=norm_sort,
-                        page=page,
-                        page_size=30,
-                    )
+                result = _query_dock_offers_data(
+                    norm_platform,
+                    q=q.strip() or None,
+                    agent_key=agent_key.strip() or None,
+                    goods_type=norm_gt or None,
+                    category=category.strip() or None,
+                    in_stock_only=flag_in_stock,
+                    unconnected_only=flag_unconnected,
+                    max_cost=cost_cap,
+                    min_margin_pct=margin_floor,
+                    sort=norm_sort,
+                    page=page,
+                    page_size=30,
+                )
         except Exception as exc:
             error_msg = str(exc)
 
@@ -1678,6 +1781,7 @@ def create_workbench_app(
                 })
 
         export_qs = urlencode({
+            "platform": norm_platform,
             "view": norm_view,
             "q": q.strip(),
             "source": norm_source,
@@ -1695,13 +1799,34 @@ def create_workbench_app(
             "sort": norm_sort,
         })
 
-        with ldxp_lock:
-            sync_snapshot = dict(ldxp_state)
-        with ldxp_login_lock:
-            login_snapshot = dict(ldxp_login_state)
+        with dock_locks[op_platform]:
+            sync_snapshot = dict(dock_states[op_platform])
+        with dock_login_locks[op_platform]:
+            login_snapshot = dict(dock_login_states[op_platform])
+
+        platform_title_map = {
+            "ldxp": "链动小铺货源广场（wzyp.cn）",
+            "faka_16688": "16688 卡网货源广场（16688.com.cn）",
+            "all": "全平台货源广场汇总（链动小铺 + 16688 卡网）",
+        }
+        panel_url = (
+            f"{FAKA_16688_DEFAULT_BASE_URL}/merchant/source"
+            if op_platform == "faka_16688"
+            else f"{LDXP_DEFAULT_BASE_URL}/merchant/my_parent/source_square"
+        )
+        goods_type_labels = (
+            FAKA_16688_GOODS_TYPE_LABELS
+            if norm_platform == "faka_16688"
+            else (DOCK_GOODS_TYPE_LABELS if norm_platform == "all" else LDXP_GOODS_TYPE_LABELS)
+        )
 
         ctx.update({
-            "page_title": "链动小铺货源广场选品台",
+            "page_title": "货源广场选品台",
+            "platform": norm_platform,
+            "op_platform": op_platform,
+            "platform_title": platform_title_map.get(norm_platform, "货源广场选品台"),
+            "platform_labels": ORIGIN_PLATFORM_LABELS,
+            "panel_url": panel_url,
             "view": norm_view,
             "q": q.strip(),
             "source": norm_source,
@@ -1723,18 +1848,19 @@ def create_workbench_app(
             "goods_rows": goods_rows,
             "summary": summary,
             "shops_summary": shops_summary,
-            "ldxp_cfg": ldxp_cfg,
+            "ldxp_cfg": dock_cfg,
             "ldxp_state": sync_snapshot,
             "ldxp_login_state": login_snapshot,
-            "goods_type_labels": LDXP_GOODS_TYPE_LABELS,
-            "ldxp_base_url": LDXP_DEFAULT_BASE_URL,
+            "goods_type_labels": goods_type_labels,
+            "ldxp_base_url": dock_cfg["base_url"],
             "export_url": f"/api/ldxp-square/export.csv?{export_qs}",
             "error_msg": error_msg,
         })
         return templates.TemplateResponse(request=request, name="ldxp_square.html", context=ctx)
 
     @app.post("/api/ldxp-square/config")
-    async def save_ldxp_square_config(request: Request) -> JSONResponse:
+    @app.post("/api/dock-square/config")
+    async def save_ldxp_square_config(request: Request, platform: str = "ldxp") -> JSONResponse:
         try:
             payload = await request.json()
         except Exception:
@@ -1742,22 +1868,34 @@ def create_workbench_app(
         if not isinstance(payload, Mapping):
             return JSONResponse({"ok": False, "error": "请求参数格式错误"}, status_code=400)
 
+        plat = _norm_dock_platform(payload.get("platform") or platform, allow_all=False)
+        plat_label = "16688 卡网" if plat == "faka_16688" else "链动小铺"
         clear = bool(payload.get("clear", False))
         if clear:
-            save_supply_source_credentials("ldxp", {"token": "", "cookie": ""}, clear=True)
-            snap = _read_ldxp_cfg()
+            clr_fields = (
+                {"token": "", "cookie": "", "device_key": "", "visitor_key": ""}
+                if plat == "faka_16688"
+                else {"token": "", "cookie": ""}
+            )
+            save_supply_source_credentials(plat, clr_fields, clear=True)
+            snap = _read_dock_cfg(plat)
             return JSONResponse({
                 "ok": True,
+                "platform": plat,
                 "configured": snap["configured"],
                 "masked_token": snap["masked_token"],
                 "masked_cookie": snap["masked_cookie"],
                 "extra_agent_keys": snap["extra_agent_keys"],
-                "message": "已清除链动小铺凭证",
+                "message": f"已清除{plat_label}凭证",
             })
 
         updates: dict[str, Any] = {}
         if "token" in payload:
-            norm_tok = normalize_ldxp_token(payload.get("token"))
+            norm_tok = (
+                normalize_faka_16688_token(payload.get("token"))
+                if plat == "faka_16688"
+                else normalize_ldxp_token(payload.get("token"))
+            )
             if norm_tok:
                 updates["token"] = norm_tok
         if "cookie" in payload:
@@ -1778,109 +1916,154 @@ def create_workbench_app(
                 return JSONResponse({"ok": False, "error": "增量跳过分钟数必须是合法数字"}, status_code=400)
 
         extra_present = "extra_agent_keys" in payload
-        extra_parsed = parse_agent_keys(payload.get("extra_agent_keys")) if extra_present else []
+        extra_parsed = (
+            parse_16688_agent_keys(payload.get("extra_agent_keys"))
+            if plat == "faka_16688"
+            else parse_agent_keys(payload.get("extra_agent_keys"))
+        ) if extra_present else []
         if extra_present:
             if extra_parsed:
                 updates["extra_agent_keys"] = ", ".join(extra_parsed)
             else:
-                save_supply_source_credentials("ldxp", {"extra_agent_keys": ""}, clear=True)
+                save_supply_source_credentials(plat, {"extra_agent_keys": ""}, clear=True)
 
         if not updates and not extra_present:
             return JSONResponse({"ok": False, "error": "请至少填写要保存的配置项"}, status_code=400)
 
         if updates:
-            save_supply_source_credentials("ldxp", updates)
+            save_supply_source_credentials(plat, updates)
 
-        snap = _read_ldxp_cfg()
+        snap = _read_dock_cfg(plat)
         return JSONResponse({
             "ok": True,
+            "platform": plat,
             "configured": snap["configured"],
             "masked_token": snap["masked_token"],
             "masked_cookie": snap["masked_cookie"],
             "extra_agent_keys": snap["extra_agent_keys"],
             "interval": snap["interval"],
             "skip_recent_minutes": snap["skip_recent_minutes"],
-            "message": "已安全保存链动小铺配置至 config.local.json（凭证脱敏展示）",
+            "message": f"已安全保存{plat_label}配置至 config.local.json（凭证脱敏展示）",
         })
 
     @app.post("/api/ldxp-square/browser-login")
-    async def start_ldxp_browser_login() -> JSONResponse:
-        cfg_snap = _read_ldxp_cfg()
+    @app.post("/api/dock-square/browser-login")
+    async def start_ldxp_browser_login(request: Request, platform: str = "ldxp") -> JSONResponse:
+        body_plat = ""
+        try:
+            body = await request.json()
+            if isinstance(body, Mapping):
+                body_plat = str(body.get("platform") or "")
+        except Exception:
+            pass
+        plat = _norm_dock_platform(body_plat or platform, allow_all=False)
+        plat_label = "16688 卡网" if plat == "faka_16688" else "链动小铺"
+
+        cfg_snap = _read_dock_cfg(plat)
         raw_cfg = cfg_snap["raw"]
-        pdir = resolve_ldxp_profile_dir(cfg_snap["profile_dir"])
-        with ldxp_login_lock:
-            if ldxp_login_state["running"]:
+        pdir = (
+            resolve_faka_16688_profile_dir(cfg_snap["profile_dir"])
+            if plat == "faka_16688"
+            else resolve_ldxp_profile_dir(cfg_snap["profile_dir"])
+        )
+        login_lock = dock_login_locks[plat]
+        login_state = dock_login_states[plat]
+
+        with login_lock:
+            if login_state["running"]:
                 return JSONResponse(
-                    {"ok": False, "started": False, "message": "浏览器登录窗口已在运行，请在弹出的窗口完成登录并关闭"},
+                    {"ok": False, "started": False, "platform": plat, "message": f"{plat_label}浏览器登录窗口已在运行，请在弹出的窗口完成登录并关闭"},
                 )
-            ldxp_login_state.update({
+            login_state.update({
                 "running": True,
                 "phase": "launching",
                 "token_captured": False,
                 "masked_token": cfg_snap["masked_token"],
                 "verified": False,
                 "total_merchants": 0,
-                "message": "正在打开链动小铺专属登录浏览器...",
+                "merchant_no": "",
+                "message": f"正在打开{plat_label}专属登录浏览器...",
                 "error": "",
                 "finished_at": "",
             })
 
         def _on_login_status(st: dict[str, Any]) -> None:
-            with ldxp_login_lock:
+            with login_lock:
                 for k in ("phase", "token_captured", "masked_token", "message"):
                     if k in st:
-                        ldxp_login_state[k] = st[k]
+                        login_state[k] = st[k]
 
         def _bg_login() -> None:
             try:
-                res = interactive_login_ldxp(
-                    pdir,
-                    base_url=str(raw_cfg.get("base_url") or LDXP_DEFAULT_BASE_URL),
-                    save_to_config=True,
-                    verify=True,
-                    use_proxy=bool(raw_cfg.get("use_proxy", False)),
-                    status_cb=_on_login_status,
-                )
-                with ldxp_login_lock:
-                    ldxp_login_state["phase"] = "done" if res.get("ok") else str(res.get("status") or "error")
-                    ldxp_login_state["token_captured"] = bool(res.get("token_captured", False))
+                if plat == "faka_16688":
+                    res = interactive_login_faka_16688(
+                        pdir,
+                        base_url=str(raw_cfg.get("base_url") or FAKA_16688_DEFAULT_BASE_URL),
+                        save_to_config=True,
+                        verify=True,
+                        use_proxy=bool(raw_cfg.get("use_proxy", False)),
+                        status_cb=_on_login_status,
+                    )
+                else:
+                    res = interactive_login_ldxp(
+                        pdir,
+                        base_url=str(raw_cfg.get("base_url") or LDXP_DEFAULT_BASE_URL),
+                        save_to_config=True,
+                        verify=True,
+                        use_proxy=bool(raw_cfg.get("use_proxy", False)),
+                        status_cb=_on_login_status,
+                    )
+                with login_lock:
+                    login_state["phase"] = "done" if res.get("ok") else str(res.get("status") or "error")
+                    login_state["token_captured"] = bool(res.get("token_captured", False))
                     if res.get("masked_token"):
-                        ldxp_login_state["masked_token"] = str(res["masked_token"])
-                    ldxp_login_state["verified"] = bool(res.get("verified", False))
-                    ldxp_login_state["total_merchants"] = int(res.get("total_merchants") or 0)
-                    ldxp_login_state["error"] = str(res.get("error") or "")
+                        login_state["masked_token"] = str(res["masked_token"])
+                    login_state["verified"] = bool(res.get("verified", False))
+                    login_state["total_merchants"] = int(res.get("total_merchants") or 0)
+                    login_state["merchant_no"] = str(res.get("merchant_no") or "")
+                    login_state["error"] = str(res.get("error") or "")
                     if res.get("ok"):
-                        ldxp_login_state["message"] = (
-                            f"登录成功并保存会话 ({ldxp_login_state['masked_token']})，"
-                            f"广场共 {ldxp_login_state['total_merchants']} 家商家"
-                        )
+                        if plat == "faka_16688":
+                            login_state["message"] = (
+                                f"登录成功并保存会话 ({login_state['masked_token']})，"
+                                f"商户号 {login_state['merchant_no'] or '-'}"
+                            )
+                        else:
+                            login_state["message"] = (
+                                f"登录成功并保存会话 ({login_state['masked_token']})，"
+                                f"广场共 {login_state['total_merchants']} 家商家"
+                            )
                     else:
-                        ldxp_login_state["message"] = str(res.get("error") or "登录未完成")
+                        login_state["message"] = str(res.get("error") or "登录未完成")
             except Exception as exc:
-                with ldxp_login_lock:
-                    ldxp_login_state["phase"] = "error"
-                    ldxp_login_state["error"] = str(exc)
-                    ldxp_login_state["message"] = str(exc)
+                with login_lock:
+                    login_state["phase"] = "error"
+                    login_state["error"] = str(exc)
+                    login_state["message"] = str(exc)
             finally:
-                with ldxp_login_lock:
-                    ldxp_login_state["running"] = False
-                    ldxp_login_state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                with login_lock:
+                    login_state["running"] = False
+                    login_state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
-        threading.Thread(target=_bg_login, name="workbench-ldxp-browser-login", daemon=True).start()
+        threading.Thread(target=_bg_login, name=f"workbench-{plat}-browser-login", daemon=True).start()
         return JSONResponse({
             "ok": True,
             "started": True,
+            "platform": plat,
             "profile_dir": str(pdir),
-            "message": "正在弹出浏览器，请在里面登录链动小铺后直接关闭窗口",
+            "message": f"正在弹出浏览器，请在里面登录{plat_label}后直接关闭窗口",
         })
 
     @app.get("/api/ldxp-square/login-status")
-    async def get_ldxp_login_status() -> JSONResponse:
-        cfg_snap = _read_ldxp_cfg()
-        with ldxp_login_lock:
-            snap = dict(ldxp_login_state)
+    @app.get("/api/dock-square/login-status")
+    async def get_ldxp_login_status(platform: str = "ldxp") -> JSONResponse:
+        plat = _norm_dock_platform(platform, allow_all=False)
+        cfg_snap = _read_dock_cfg(plat)
+        with dock_login_locks[plat]:
+            snap = dict(dock_login_states[plat])
         return JSONResponse({
             "ok": True,
+            "platform": plat,
             **snap,
             "profile_dir": cfg_snap["profile_dir"],
             "profile_exists": cfg_snap["profile_exists"],
@@ -1890,7 +2073,8 @@ def create_workbench_app(
         })
 
     @app.post("/api/ldxp-square/sync")
-    async def trigger_ldxp_square_sync(request: Request) -> JSONResponse:
+    @app.post("/api/dock-square/sync")
+    async def trigger_ldxp_square_sync(request: Request, platform: str = "ldxp") -> JSONResponse:
         try:
             payload = await request.json()
         except Exception:
@@ -1898,19 +2082,26 @@ def create_workbench_app(
         if not isinstance(payload, Mapping):
             payload = {}
 
-        cfg_snap = _read_ldxp_cfg()
+        plat = _norm_dock_platform(payload.get("platform") or platform, allow_all=False)
+        plat_label = "16688 卡网" if plat == "faka_16688" else "链动小铺"
+        cfg_snap = _read_dock_cfg(plat)
         if not cfg_snap["configured"] and not cfg_snap["profile_exists"]:
             return JSONResponse(
                 {
                     "ok": False,
                     "started": False,
+                    "platform": plat,
                     "status": "auth_required",
-                    "error": "尚未登录链动小铺，请先点击「1. 打开浏览器登录」完成一次登录",
+                    "error": f"尚未登录{plat_label}，请先点击「1. 打开浏览器登录」完成一次登录",
                 },
                 status_code=400,
             )
 
-        agent_keys = parse_agent_keys(payload.get("agent_key") or payload.get("agent_keys"))
+        agent_keys = (
+            parse_16688_agent_keys(payload.get("agent_key") or payload.get("agent_keys"))
+            if plat == "faka_16688"
+            else parse_agent_keys(payload.get("agent_key") or payload.get("agent_keys"))
+        )
 
         def _int_opt(name: str) -> int:
             try:
@@ -1924,13 +2115,18 @@ def create_workbench_app(
         interval_val = _parse_optional_float(str(payload.get("interval") or ""))
         skip_mins_val = _parse_optional_float(str(payload.get("skip_recent_minutes") or ""))
 
-        with ldxp_lock:
-            if ldxp_state["running"]:
+        lock = dock_locks[plat]
+        stop_ev = dock_stop_events[plat]
+        state = dock_states[plat]
+
+        with lock:
+            if state["running"]:
                 return JSONResponse(
-                    {"ok": False, "started": False, "status": "running", "message": "链动小铺后台任务正在进行中"},
+                    {"ok": False, "started": False, "platform": plat, "status": "running", "message": f"{plat_label}后台任务正在进行中"},
                 )
-            ldxp_stop_event.clear()
-            ldxp_state.update({
+            stop_ev.clear()
+            state.update({
+                "platform": plat,
                 "running": True,
                 "task_kind": "pull",
                 "phase": "starting",
@@ -1954,6 +2150,7 @@ def create_workbench_app(
                 "shops_total": 0,
                 "shops_processed": 0,
                 "shops_active": 0,
+                "shops_closed": 0,
                 "shops_not_found": 0,
                 "shops_waf_blocked": 0,
                 "shops_failed": 0,
@@ -1963,6 +2160,7 @@ def create_workbench_app(
                 "llm_batches_done": 0,
                 "llm_batches_failed": 0,
                 "llm_keys_found": 0,
+                "llm_keys_verified": 0,
                 "llm_merchants_added": 0,
                 "llm_model_used": "",
                 "current_merchant": "",
@@ -1973,7 +2171,7 @@ def create_workbench_app(
             })
 
         def _on_progress(st: dict[str, Any]) -> None:
-            with ldxp_lock:
+            with lock:
                 for key in (
                     "task_kind",
                     "phase",
@@ -1995,6 +2193,7 @@ def create_workbench_app(
                     "shops_total",
                     "shops_processed",
                     "shops_active",
+                    "shops_closed",
                     "shops_not_found",
                     "shops_waf_blocked",
                     "shops_failed",
@@ -2004,6 +2203,7 @@ def create_workbench_app(
                     "llm_batches_done",
                     "llm_batches_failed",
                     "llm_keys_found",
+                    "llm_keys_verified",
                     "llm_merchants_added",
                     "llm_model_used",
                     "current_merchant",
@@ -2012,80 +2212,112 @@ def create_workbench_app(
                     "recent_errors",
                 ):
                     if key in st:
-                        ldxp_state[key] = st[key]
+                        state[key] = st[key]
 
         def _bg() -> None:
             http_cli = active_http_factory()
             try:
-                res = sync_ldxp_square(
-                    active_supply,
-                    cfg_snap["raw"],
-                    agent_keys=agent_keys or None,
-                    skip_recent_minutes=skip_mins_val,
-                    max_merchant_pages=max_m_pages,
-                    max_merchants=max_merchants,
-                    max_goods_pages_per_merchant=max_g_pages,
-                    request_interval_seconds=interval_val,
-                    stop_event=ldxp_stop_event,
-                    progress_cb=_on_progress,
-                    http_client=http_cli,
-                    profile_dir=cfg_snap["profile_dir"],
-                    auto_headless_auth=True,
-                )
-                with ldxp_lock:
-                    ldxp_state["last_result"] = res
-                    ldxp_state["status"] = str(res.get("status") or "ok")
-                    ldxp_state["error"] = str(res.get("error") or "")
-                    ldxp_state["stopped"] = bool(res.get("stopped", False))
-                    ldxp_state["phase"] = "done"
-                    ldxp_state["current_merchant"] = ""
+                if plat == "faka_16688":
+                    res = sync_faka_16688_square(
+                        active_supply,
+                        cfg_snap["raw"],
+                        agent_keys=agent_keys or None,
+                        skip_recent_minutes=skip_mins_val,
+                        max_discovery_pages=max_m_pages or 15,
+                        max_merchants=max_merchants,
+                        max_goods_pages_per_merchant=max_g_pages,
+                        request_interval_seconds=interval_val,
+                        stop_event=stop_ev,
+                        progress_cb=_on_progress,
+                        http_client=http_cli,
+                        profile_dir=cfg_snap["profile_dir"],
+                        auto_headless_auth=True,
+                    )
+                else:
+                    res = sync_ldxp_square(
+                        active_supply,
+                        cfg_snap["raw"],
+                        agent_keys=agent_keys or None,
+                        skip_recent_minutes=skip_mins_val,
+                        max_merchant_pages=max_m_pages,
+                        max_merchants=max_merchants,
+                        max_goods_pages_per_merchant=max_g_pages,
+                        request_interval_seconds=interval_val,
+                        stop_event=stop_ev,
+                        progress_cb=_on_progress,
+                        http_client=http_cli,
+                        profile_dir=cfg_snap["profile_dir"],
+                        auto_headless_auth=True,
+                    )
+                with lock:
+                    state["last_result"] = res
+                    state["status"] = str(res.get("status") or "ok")
+                    state["error"] = str(res.get("error") or "")
+                    state["stopped"] = bool(res.get("stopped", False))
+                    state["phase"] = "done"
+                    state["current_merchant"] = ""
             except Exception as exc:
-                with ldxp_lock:
-                    ldxp_state["status"] = "error"
-                    ldxp_state["error"] = str(exc)
-                    ldxp_state["phase"] = "done"
+                with lock:
+                    state["status"] = "error"
+                    state["error"] = str(exc)
+                    state["phase"] = "done"
             finally:
                 if hasattr(http_cli, "close"):
                     http_cli.close()
-                with ldxp_lock:
-                    ldxp_state["running"] = False
-                    ldxp_state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                with lock:
+                    state["running"] = False
+                    state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
-        threading.Thread(target=_bg, name="workbench-ldxp-sync", daemon=True).start()
-        return JSONResponse({"ok": True, "started": True, "status": "running", "message": "已启动两阶段对接码收集与增量商品拉取任务"})
+        threading.Thread(target=_bg, name=f"workbench-{plat}-sync", daemon=True).start()
+        return JSONResponse({
+            "ok": True,
+            "started": True,
+            "platform": plat,
+            "status": "running",
+            "message": f"已启动{plat_label}两阶段对接码收集与增量商品拉取任务",
+        })
 
     @app.post("/api/ldxp-square/stop")
-    async def stop_ldxp_square_sync() -> JSONResponse:
-        ldxp_stop_event.set()
-        with ldxp_lock:
-            ldxp_state["stopped"] = True
-            snap = dict(ldxp_state)
-        return JSONResponse({"ok": True, "message": "已发送停止信号，当前页完成后将安全中止并保留已落盘数据", "state": snap})
+    @app.post("/api/dock-square/stop")
+    async def stop_ldxp_square_sync(request: Request, platform: str = "ldxp") -> JSONResponse:
+        body_plat = ""
+        try:
+            body = await request.json()
+            if isinstance(body, Mapping):
+                body_plat = str(body.get("platform") or "")
+        except Exception:
+            pass
+        plat = _norm_dock_platform(body_plat or platform, allow_all=False)
+        dock_stop_events[plat].set()
+        with dock_locks[plat]:
+            dock_states[plat]["stopped"] = True
+            snap = dict(dock_states[plat])
+        return JSONResponse({"ok": True, "platform": plat, "message": "已发送停止信号，当前页完成后将安全中止并保留已落盘数据", "state": snap})
 
     @app.get("/api/ldxp-square/status")
-    async def get_ldxp_square_status() -> JSONResponse:
-        with ldxp_lock:
-            return JSONResponse({"ok": True, **dict(ldxp_state)})
+    @app.get("/api/dock-square/status")
+    async def get_ldxp_square_status(platform: str = "ldxp") -> JSONResponse:
+        plat = _norm_dock_platform(platform, allow_all=False)
+        with dock_locks[plat]:
+            return JSONResponse({"ok": True, "platform": plat, **dict(dock_states[plat])})
 
     @app.get("/api/ldxp-square/merchant-goods")
-    async def get_ldxp_merchant_goods(agent_key: str = "", limit: int = 100) -> JSONResponse:
+    @app.get("/api/dock-square/merchant-goods")
+    async def get_ldxp_merchant_goods(agent_key: str = "", platform: str = "ldxp", limit: int = 100) -> JSONResponse:
         key = agent_key.strip()
         if not key:
             return JSONResponse({"ok": False, "error": "缺少 agent_key"}, status_code=400)
+        norm_plat = _norm_dock_platform(platform, allow_all=True)
         safe_limit = min(max(1, int(limit)), 200)
         try:
-            if hasattr(active_supply, "query_ldxp_offers"):
-                res = active_supply.query_ldxp_offers(
-                    agent_key=key,
-                    sort="cost_asc",
-                    page=1,
-                    page_size=safe_limit,
-                    max_page_size=200,
-                )
-            else:
-                qres = active_supply.query_offers(source_id="ldxp", page=1, page_size=60)
-                matched = [o for o in (qres.get("items") or []) if (o.specs or {}).get("agent_key") == key]
-                res = {"items": matched[:safe_limit], "total": len(matched)}
+            res = _query_dock_offers_data(
+                norm_plat,
+                agent_key=key,
+                sort="cost_asc",
+                page=1,
+                page_size=safe_limit,
+                max_page_size=200,
+            )
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
@@ -2093,6 +2325,7 @@ def create_workbench_app(
         for off in res.get("items") or []:
             sp = off.specs or {}
             serialized.append({
+                "platform": off.origin_platform or off.source_id,
                 "external_id": off.external_id,
                 "title": off.title,
                 "category_label": CATEGORY_LABELS.get(off.category, off.category),
@@ -2113,13 +2346,16 @@ def create_workbench_app(
             })
         return JSONResponse({
             "ok": True,
+            "platform": norm_plat,
             "agent_key": key,
             "total": int(res.get("total") or len(serialized)),
             "items": serialized,
         })
 
     @app.get("/api/ldxp-square/export.csv")
+    @app.get("/api/dock-square/export.csv")
     async def export_ldxp_square_csv(
+        platform: str = "ldxp",
         view: str = "goods",
         q: str = "",
         source: str = "",
@@ -2136,21 +2372,24 @@ def create_workbench_app(
         shop_status: str = "",
         sort: str = "",
     ) -> Response:
+        norm_platform = _norm_dock_platform(platform, allow_all=True)
         raw_view = view.strip().lower()
         norm_view = raw_view if raw_view in ("merchants", "shops") else "goods"
-        norm_source = source.strip() if source.strip() in ("square", "manual_agent_key", "discovered_shop") else ""
+        norm_source = source.strip() if source.strip() in (
+            "square", "square_search", "my_supply", "manual_agent_key", "discovered_shop"
+        ) else ""
         flag_with_goods = only_with_goods.strip().lower() in ("1", "true", "on", "yes")
         flag_only_synced = only_synced.strip().lower() in ("1", "true", "on", "yes")
         flag_in_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
         flag_unconnected = unconnected.strip().lower() in ("1", "true", "on", "yes")
         norm_gt = goods_type.strip().lower()
-        if norm_gt not in LDXP_GOODS_TYPE_LABELS:
+        if norm_gt not in DOCK_GOODS_TYPE_LABELS:
             norm_gt = ""
         norm_filter_mode = filter_mode.strip() if filter_mode.strip() in (
             "missing_agent_key", "has_agent_key", "non_square", "in_square"
         ) else ""
         norm_shop_status = shop_status.strip().lower() if shop_status.strip().lower() in (
-            "active", "pending", "not_found", "waf_blocked"
+            "active", "closed", "pending", "not_found", "waf_blocked"
         ) else ""
         cost_cap = _parse_optional_float(max_cost)
         margin_floor = _parse_optional_float(min_margin_pct)
@@ -2158,8 +2397,9 @@ def create_workbench_app(
         norm_sort = sort.strip() or default_sort
 
         items: list[Any] = []
-        if norm_view == "merchants" and hasattr(active_supply, "query_ldxp_merchants"):
-            res = active_supply.query_ldxp_merchants(
+        if norm_view == "merchants":
+            res = _query_dock_merchants_data(
+                norm_platform,
                 q=q.strip() or None,
                 source=norm_source or None,
                 only_with_goods=flag_with_goods,
@@ -2171,56 +2411,46 @@ def create_workbench_app(
             )
             items = list(res.get("items") or [])
         elif norm_view == "shops":
-            if hasattr(active_supply, "query_ldxp_shops"):
-                res = active_supply.query_ldxp_shops(
-                    q=q.strip() or None,
-                    filter_mode=norm_filter_mode,
-                    shop_status=norm_shop_status,
-                    sort=norm_sort,
-                    page=1,
-                    page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
-                    max_page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
-                )
-                items = list(res.get("items") or [])
-            csv_txt = export_ldxp_shops_csv_text(items)
+            res = _query_dock_shops_data(
+                norm_platform,
+                q=q.strip() or None,
+                filter_mode=norm_filter_mode,
+                shop_status=norm_shop_status,
+                sort=norm_sort,
+                page=1,
+                page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
+                max_page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
+            )
+            items = list(res.get("items") or [])
+            csv_txt = export_dock_shops_csv_text(items)
             return Response(
                 content=csv_txt.encode("utf-8"),
                 media_type="text/csv; charset=utf-8",
-                headers={"Content-Disposition": 'attachment; filename="ldxp_shops.csv"'},
+                headers={"Content-Disposition": f'attachment; filename="{norm_platform}_shops.csv"'},
             )
         elif norm_view == "goods":
-            if hasattr(active_supply, "query_ldxp_offers"):
-                res = active_supply.query_ldxp_offers(
-                    q=q.strip() or None,
-                    agent_key=agent_key.strip() or None,
-                    goods_type=norm_gt or None,
-                    category=category.strip() or None,
-                    in_stock_only=flag_in_stock,
-                    unconnected_only=flag_unconnected,
-                    max_cost=cost_cap,
-                    min_margin_pct=margin_floor,
-                    sort=norm_sort,
-                    page=1,
-                    page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
-                    max_page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
-                )
-            else:
-                res = active_supply.query_offers(
-                    q=q.strip() or None,
-                    source_id="ldxp",
-                    category=category.strip() or None,
-                    in_stock_only=flag_in_stock,
-                    sort=norm_sort,
-                    page=1,
-                    page_size=60,
-                )
+            res = _query_dock_offers_data(
+                norm_platform,
+                q=q.strip() or None,
+                agent_key=agent_key.strip() or None,
+                goods_type=norm_gt or None,
+                category=category.strip() or None,
+                in_stock_only=flag_in_stock,
+                unconnected_only=flag_unconnected,
+                max_cost=cost_cap,
+                min_margin_pct=margin_floor,
+                sort=norm_sort,
+                page=1,
+                page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
+                max_page_size=_LDXP_CSV_EXPORT_MAX_ROWS,
+            )
             items = list(res.get("items") or [])
 
-        csv_txt = export_ldxp_csv_text(items, view=norm_view)
+        csv_txt = export_dock_csv_text(items, view=norm_view)
         return Response(
             content=csv_txt.encode("utf-8"),
             media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="ldxp_square_{norm_view}.csv"'},
+            headers={"Content-Disposition": f'attachment; filename="{norm_platform}_square_{norm_view}.csv"'},
         )
 
     return app

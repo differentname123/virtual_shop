@@ -64,7 +64,7 @@ flowchart TD
 ```
 
 ### 3. 五大核心溯源发现（直接颠覆表层认知）
-1. **32+ 个独立发卡站实为同一套 ACG-Faka 共享树**：通过对 26 个暴露 `/user/api/index/commodity` 的独立站实时抓取比对，发现 `zhanghao66.com`、`onlyai.pro`、`dalooai.com`、`lxyai.top`、`token6.us`、`abogain.de5.net`、`aiyu.store`、`ai.abostack.com` 等站存在 **165 组完全相同的商品 ID（如 `ID=16/155/488/513/546/564`）、精确到个位数的相同已售量（如 `sold=2406 / 5975 / 18106`）、相同图床 CDN（`static.haocunai.cn` 与 `imgurloss.xqd.cn`）与 `allow_distribution=1`**。其中 **`zhanghao66.com` 在 Top-20 对比簇中 9 次居于绝对最低价**，实证为该集群的核心上游母站；下游分站直接挂对接加价 **+10% ~ +100%**。
+1. **32+ 个独立发卡站实为同一套 ACG-Faka 共享树**：通过对 26 个暴露 `/user/api/index/commodity` 的独立站实时抓取比对，发现 `zhanghao66.com`、`onlyai.pro`、`dalooai.com`、`lxyai.top`、`token6.us`、`abogain.de5.net`、`aiyu.store`、`ai.abostack.com` 等站存在 **165 组完全相同的商品 ID（如 `ID=16/155/488/513/546/564`）、精确到个位数的相同已售量（如 `sold=2406 / 5975 / 18106`）、相同图床 CDN（`static.haocunai.cn` 与 `imgurloss.xqd.cn`）与 `allow_distribution=1`**。其中 **`zhanghao66.com` 在 Top-20 对比簇中 9 次居于绝对最低价**，实证为该集群的核心上游母站；下游分站直接挂对接加价 **+10% ~ +100%**。`[2026-12-07 实测纠偏]`：将同属该集群（共用 `static.haocunai.cn` 与完全一致的实时精确库存 `stock_raw`）的 **`https://ai1hc.com`** 纳入 `commodityDetail` 子 SKU 级对照后，实测 **`ai1hc.com` 在 19/29 共同商品上比 `zhanghao66.com` 便宜 3%~12%**（如 `ID=488` ¥93.5 vs ¥100、`ID=513` ¥17.6 vs ¥20、`ID=127` ¥760 vs ¥780、`ID=701` ¥660 vs ¥680、`ID=546` ¥7.5 vs ¥8.0）；因此该集群应以 `ai1hc.com` 作为首选低价对接主源头，`zhanghao66.com` 仅作多出 6~7 个独有 SKU 及 `ID=51`（低 ¥1）等少数单品的补充。
 2. **链动小铺/16688 内部存在 1.25×~10.53× 克隆加价链**：“杂货铺/AI百货”与“真源头”价格差距惊人：同一段标题的商品（如 `GitHub注册专用Gmail临时邮箱`）在 `天才程序员 (j36cecfg)` 仅 **¥0.47**，到下游克隆店涨至 **¥4.95（10.53 倍）**；`Gemini Ultra 20X Admin CDK` 在 `怪兽源头小铺 (guai)` 为 **¥608**，下游克隆至 **¥808**；而挂名“大铺”的某些高曝光店（如 `土豆的AI小铺`）在多条克隆链中反而处于 **最贵顶端（¥7.5 vs ¥5.5、¥343.85 vs ¥284.9）**。
 3. **顺藤摸瓜挖出 7 个底层 CDK/自动化基础设施站**：从商品描述与跳转线索实访验证了 `1key.pw`（一站式 VCC/SMS/SheerID 学生认证/正价订阅兑换台）、`86ai.one`（带 `API文档` 的 Gemini 优惠批量提交中枢）、`antigravityup.top`（支持单次 1,000 条批量过反重力验证并自动提取 RT）、`giga-chad.shop`（俄区 24/7 Pro 3M CDK 站）、`cdk.yuzuai.shop`（`@YuzuSupport`）、`google111111.asia`（批量取码收件台）、`gmailcheck.com`（批量验活工具）。
 4. **跳出库外可获得 2×~5× 的一手底价断崖**：
@@ -244,7 +244,7 @@ flowchart TD
 - **铁证指标**：
   - 同一商品 ID（如 `ID=16`、`ID=155`、`ID=488`、`ID=513`、`ID=546`、`ID=564`）在不同独立域名下，拥有 **完全一致的标题、完全一致的库存状态、精确到个位数的相同总销量**（如 `ID=513` 全部显示 `sold=5975`；`ID=546` 全部显示 `sold=1340`；`ID=564` 全部显示 `sold=18106`），甚至共享同一套图片 CDN（`static.haocunai.cn` 与 `imgurloss.xqd.cn`），且全数开启 `allow_distribution=1`！
 - **母站 vs 分站定价实测对比**：
-  - **`zhanghao66.com`（核心母站，Top-20 对比簇中 9 次最低价）**：
+  - **`zhanghao66.com`（原对照母站，Top-20 对比簇中 9 次最低价；`[2026-12-07 实测纠偏]` 同集群 `https://ai1hc.com` 在 19/29 共同商品详情 SKU 上更低 3%~12%，如 `ID=488` ¥93.5、`ID=513` ¥17.6、`ID=546` ¥7.5）**：
     - `ID=16` Gemini Pro 成品号：**¥13.0**（分站 `token6.us` 卖 **¥26.0**，翻倍！）
     - `ID=155` 超高权重谷歌邮箱：**¥15.0**（`token6.us` 卖 **¥15.4**，下游至 **¥32.0**）
     - `ID=488` Gemini Ultra 5x/20x 成品：**¥200.0**（`lxyai.top` 卖 **¥266.0**，下游至 **¥355.0**）
@@ -335,7 +335,7 @@ flowchart TD
      - 反重力代过 / Plus 链接：直对 **`牟利ai`**（¥4.5 / ¥5.5 / ¥9.5）
      - Gmail 一次性接码 / 母号：直对 **`天才程序员`（对接码 `j36cecfg`）**（¥0.47 / ¥0.53）
      - Ultra 20x 2.5w Admin CDK：直对 **`怪兽源头小铺`（对接码 `guai`）**（¥608）
-   - **ACG-Faka 共享店铺体系**：直接向 **`zhanghao66.com`**（该 32 站集群核心母站）或专科站 **`google7676.top`** / **`123456787kelie.top`** / **`tcc99.top`** / **`web3chirou.com`** 申请共享店铺对接码，跳过 `token6.us` / `lxyai.top` 等加价 10%~100% 的二级分站。
+   - **ACG-Faka 共享店铺体系**：优先向 **`ai1hc.com`**（`[2026-12-07 实测纠偏]` 该好存系 32 站共享集群实际最低价主母站，19/29 共同商品低于 `zhanghao66.com` 3%~12%）及同源补充母站 **`zhanghao66.com`**（补独有 SKU 与少数单品），或专科站 **`google7676.top`** / **`123456787kelie.top`** / **`tcc99.top`** / **`web3chirou.com`** 申请共享店铺对接码，跳过 `token6.us` / `lxyai.top` / `onlyai.pro` / `dalooai.com` 等加价 3%~100% 的二级分站。
 2. **跨国一手采购高毛利洼地（人工/API 低价采购转卖）**：
    - **GCP $300 赠金号**：放弃国内 ¥368~¥477，转向 **Plati (`wall058`) $15 (¥100)** 一手拿货。
    - **Google AI Ultra 5x & Pro + Antigravity**：关注 **Plati (`Sneelipo_615` $40 / `G-Flash` $7.2)** 及 **`86ai.one` / `antigravityup.top` / `1key.pw`** 源头批量 CDK 通道。

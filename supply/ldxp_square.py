@@ -2,8 +2,6 @@
 """链动小铺货源广场 (wzyp.cn / ldxp.cn) 全量商家与代理商品协议客户端、同步引擎、适配器与 CLI（SSOT）。"""
 from __future__ import annotations
 
-import csv
-import io
 import json
 import logging
 import os
@@ -24,6 +22,12 @@ from supply.base import (
     html_to_markdown,
     infer_digital_category,
     utc_now_iso,
+)
+from supply.dock_common import (
+    CSV_MAX_ROWS as _CSV_MAX_ROWS,
+    export_dock_csv_text as export_ldxp_csv_text,
+    sanitize_csv_cell,
+    summarize_merchant_goods,
 )
 from supply.http_client import HttpResponse, SupplyHttpClient, detect_challenge
 from supply.schema import (
@@ -64,8 +68,6 @@ _MAX_INTERVAL_SECONDS = 10.0
 _DEFAULT_SKIP_RECENT_MINUTES = 30.0
 # 连续 5 次网络层失败立即熔断，避免上游不可达时逐店盲刷浪费时间
 _MAX_CONSECUTIVE_TRANSPORT_ERRORS = 5
-# 单次 CSV 导出最多输出 50,000 行，防止超大结果集一次拼串耗尽本机内存
-_CSV_MAX_ROWS = 50000
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LDXP_PROFILE_DIR = _PROJECT_ROOT / "browser_sessions" / "ldxp_merchant"
@@ -691,6 +693,7 @@ def parse_merchant_item(
     avatar = clean_text(user.get("avatar"))
 
     return LdxpMerchant(
+        platform="ldxp",
         agent_key=agent_key,
         merchant_id=_to_int(user.get("id") or raw.get("user_id")),
         nickname=nickname,
@@ -860,155 +863,6 @@ def parse_product_item(
         origin_domain=origin_domain,
         fetched_at=fetched_at,
     )
-
-
-def summarize_merchant_goods(offers: list[SupplyOffer], *, synced_at: str) -> dict[str, Any]:
-    """按单个供货商已拉取商品列表聚合生成 `supply_ldxp_merchants` 统计摘要。"""
-    costs = [float(o.price) for o in offers if isinstance(o.price, (int, float))]
-    retails = [float(o.original_price) for o in offers if isinstance(o.original_price, (int, float))]
-    in_stock_cnt = sum(1 for o in offers if o.in_stock is True)
-    connected_cnt = sum(1 for o in offers if bool((o.specs or {}).get("connected")))
-
-    gtypes: list[str] = []
-    cats: list[str] = []
-    contact_qq = ""
-    contact_wechat = ""
-    for o in offers:
-        sp = o.specs or {}
-        gt = str(sp.get("goods_type") or "").strip()
-        if gt and gt not in gtypes:
-            gtypes.append(gt)
-        cat = str(o.raw_category or "").strip()
-        if cat and cat not in cats:
-            cats.append(cat)
-        if not contact_qq and sp.get("contact_qq"):
-            contact_qq = str(sp["contact_qq"]).strip()
-        if not contact_wechat and sp.get("contact_wechat"):
-            contact_wechat = str(sp["contact_wechat"]).strip()
-
-    return {
-        "goods_synced_at": synced_at,
-        "fetched_goods_count": len(offers),
-        "in_stock_goods_count": in_stock_cnt,
-        "connected_goods_count": connected_cnt,
-        "min_cost_price": round(min(costs), 4) if costs else None,
-        "max_cost_price": round(max(costs), 4) if costs else None,
-        "min_retail_price": round(min(retails), 4) if retails else None,
-        "goods_types": gtypes,
-        "categories": cats[:30],
-        "contact_qq": contact_qq,
-        "contact_wechat": contact_wechat,
-        "last_goods_error": "",
-    }
-
-
-def sanitize_csv_cell(value: Any) -> str:
-    """清洗并中和 CSV 公式注入前导符，防止在 Excel 打开时误执行公式。"""
-    text = "" if value is None else str(value).replace("\r", " ").replace("\n", " ").strip()
-    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + text
-    return text
-
-
-def export_ldxp_csv_text(rows: Sequence[Any], *, view: str = "goods") -> str:
-    """将链动小铺商家列表或商品列表导出为带 UTF-8 BOM 的 CSV 文本（SSOT）。"""
-    buf = io.StringIO()
-    buf.write("\ufeff")
-    writer = csv.writer(buf)
-    capped = list(rows)[:_CSV_MAX_ROWS]
-
-    if view == "merchants":
-        writer.writerow([
-            "商家名称",
-            "对接码(agent_key)",
-            "来源",
-            "置顶",
-            "广场标注商品数",
-            "已拉取商品数",
-            "有货商品数",
-            "已对接商品数",
-            "最低拿货价(CNY)",
-            "最高拿货价(CNY)",
-            "最低零售价(CNY)",
-            "商品类型",
-            "经营类目",
-            "商家简介",
-            "店铺链接",
-            "后台选品直达",
-            "联系QQ",
-            "联系微信",
-            "最近商品同步时间",
-            "最近同步错误",
-        ])
-        for row in capped:
-            m = row if isinstance(row, LdxpMerchant) else LdxpMerchant.model_validate(row)
-            writer.writerow([
-                sanitize_csv_cell(m.nickname),
-                sanitize_csv_cell(m.agent_key),
-                {"square": "货源广场", "manual_agent_key": "手工对接码", "discovered_shop": "模型提码发现"}.get(m.source, m.source),
-                "是" if m.is_top else "否",
-                m.goods_count,
-                m.fetched_goods_count,
-                m.in_stock_goods_count,
-                m.connected_goods_count,
-                "" if m.min_cost_price is None else f"{m.min_cost_price:g}",
-                "" if m.max_cost_price is None else f"{m.max_cost_price:g}",
-                "" if m.min_retail_price is None else f"{m.min_retail_price:g}",
-                sanitize_csv_cell(" / ".join(LDXP_GOODS_TYPE_LABELS.get(x, x) for x in m.goods_types)),
-                sanitize_csv_cell(" / ".join(m.categories)),
-                sanitize_csv_cell(m.intro),
-                sanitize_csv_cell(m.shop_url),
-                sanitize_csv_cell(m.dock_page_url),
-                sanitize_csv_cell(m.contact_qq),
-                sanitize_csv_cell(m.contact_wechat),
-                sanitize_csv_cell(m.goods_synced_at),
-                sanitize_csv_cell(m.last_goods_error),
-            ])
-        return buf.getvalue()
-
-    writer.writerow([
-        "商品ID",
-        "商品标题",
-        "商品类型",
-        "标准分类",
-        "商家原分类",
-        "供货商家",
-        "对接码(agent_key)",
-        "代理拿货价(CNY)",
-        "供货商零售价(CNY)",
-        "预计价差(CNY)",
-        "预计毛利率(%)",
-        "库存数量",
-        "有货状态",
-        "是否已对接",
-        "商品链接",
-        "后台对接页",
-        "采集时间",
-    ])
-    for row in capped:
-        o = row if isinstance(row, SupplyOffer) else SupplyOffer.model_validate(row)
-        sp = o.specs or {}
-        stock_label = "有货" if o.in_stock is True else ("缺货/下架" if o.in_stock is False else "未知")
-        writer.writerow([
-            sanitize_csv_cell(o.external_id),
-            sanitize_csv_cell(o.title),
-            sanitize_csv_cell(sp.get("goods_type_label") or sp.get("goods_type") or ""),
-            sanitize_csv_cell(o.category),
-            sanitize_csv_cell(o.raw_category),
-            sanitize_csv_cell(o.shop_name),
-            sanitize_csv_cell(sp.get("agent_key") or ""),
-            "" if o.price is None else f"{o.price:g}",
-            "" if o.original_price is None else f"{o.original_price:g}",
-            "" if sp.get("profit_gap") is None else f"{float(sp['profit_gap']):g}",
-            "" if sp.get("margin_pct") is None else f"{float(sp['margin_pct']):g}",
-            "" if o.stock_count is None else o.stock_count,
-            stock_label,
-            "已对接" if sp.get("connected") else "未对接",
-            sanitize_csv_cell(o.url),
-            sanitize_csv_cell(sp.get("dock_page_url") or ""),
-            sanitize_csv_cell(o.fetched_at),
-        ])
-    return buf.getvalue()
 
 
 class _LdxpCurlTransport:

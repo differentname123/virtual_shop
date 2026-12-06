@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from supply.origin import ALLOWED_ORIGIN_PLATFORMS, resolve_offer_origin
+from supply.origin import ALLOWED_ORIGIN_PLATFORMS, FAKA_DOCK_ORIGIN_PLATFORMS, resolve_offer_origin
 
 _SOURCE_ID_RE = re.compile(r"^[a-z0-9_]+$")
 
@@ -388,12 +388,14 @@ class RunSummary(BaseModel):
     source_snapshots: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class LdxpMerchant(BaseModel):
-    """链动小铺货源广场供货商档案与商品同步摘要（写入 `supply_ldxp_merchants`）。"""
+class DockMerchant(BaseModel):
+    """多平台发卡货源广场供货商档案与商品同步摘要（写入 `supply_dock_merchants`）。"""
 
     model_config = ConfigDict(extra="ignore")
 
+    platform: str = "ldxp"
     agent_key: str
+    merchant_no: str = ""
     merchant_id: Optional[int] = None
     nickname: str = ""
     intro: str = ""
@@ -406,6 +408,10 @@ class LdxpMerchant(BaseModel):
     status: int = 1
     square_refresh_time: int = 0
     square_create_time: int = 0
+    deposit_money: Optional[float] = None
+    sales_count: int = 0
+    agent_count: int = 0
+    new_agent_audit: Optional[int] = None
     source: str = "square"
     in_square: bool = True
     square_fetched_at: str = ""
@@ -424,6 +430,14 @@ class LdxpMerchant(BaseModel):
     contact_wechat: str = ""
     last_goods_error: str = ""
 
+    @field_validator("platform", mode="before")
+    @classmethod
+    def _validate_merchant_platform(cls, value: Any) -> str:
+        text = "ldxp" if value is None or not str(value).strip() else str(value).strip().lower()
+        if text not in FAKA_DOCK_ORIGIN_PLATFORMS:
+            raise ValueError(f"不支持的货源对接平台 platform: {text}")
+        return text
+
     @field_validator("agent_key", mode="before")
     @classmethod
     def _require_agent_key(cls, value: Any) -> str:
@@ -433,6 +447,7 @@ class LdxpMerchant(BaseModel):
         return text
 
     @field_validator(
+        "merchant_no",
         "nickname",
         "intro",
         "square_fetched_at",
@@ -458,7 +473,7 @@ class LdxpMerchant(BaseModel):
     @classmethod
     def _clean_merchant_source(cls, value: Any) -> str:
         text = "" if value is None else str(value).strip()
-        return text if text in ("square", "manual_agent_key", "discovered_shop") else "square"
+        return text if text in ("square", "square_search", "my_supply", "manual_agent_key", "discovered_shop") else "square"
 
     @field_validator(
         "goods_count",
@@ -467,6 +482,8 @@ class LdxpMerchant(BaseModel):
         "connected_goods_count",
         "square_refresh_time",
         "square_create_time",
+        "sales_count",
+        "agent_count",
         mode="before",
     )
     @classmethod
@@ -494,19 +511,25 @@ class LdxpMerchant(BaseModel):
         return out
 
 
-ALLOWED_LDXP_SHOP_STATUSES = frozenset({"pending", "active", "not_found", "waf_blocked"})
+LdxpMerchant = DockMerchant
+
+ALLOWED_DOCK_SHOP_STATUSES = frozenset({"pending", "active", "not_found", "closed", "waf_blocked"})
+ALLOWED_LDXP_SHOP_STATUSES = ALLOWED_DOCK_SHOP_STATUSES
 
 
-class LdxpShop(BaseModel):
-    """链动小铺全网商家店铺公开档案（写入 `supply_ldxp_shops`，一行一个独立店铺）。"""
+class DockShop(BaseModel):
+    """多平台发卡全网商家店铺公开档案（写入 `supply_dock_shops`，同平台内一行一个独立店铺）。"""
 
     model_config = ConfigDict(extra="ignore")
 
+    platform: str = "ldxp"
     shop_slug_key: str
     shop_slug: str = ""
+    shop_alias: str = ""
+    merchant_no: str = ""
     shop_url: str = ""
 
-    # 官方公开接口 Shop/info 返回的档案原文（不做任何正则拆码）
+    # 官方公开接口返回的档案原文（不做任何正则拆码）
     nickname: str = ""
     description: str = ""
     avatar: str = ""
@@ -522,6 +545,8 @@ class LdxpShop(BaseModel):
     equity_count: int = 0
     article_count: int = 0
     sell_count: int = 0
+    sales_count_text: str = ""
+    joined_months: Optional[int] = None
     deposit_money: Optional[float] = None
     auth_status: Optional[int] = None
     shop_status: str = "pending"
@@ -529,7 +554,10 @@ class LdxpShop(BaseModel):
     # 站内货源广场与宽泛比价库线索关联
     in_square: bool = False
     agent_key: str = ""
-    agent_key_source: str = ""  # "" | "square" | "llm" | "manual"
+    agent_key_source: str = ""  # "" | "square" | "llm" | "manual" | "verified_alias"
+    agent_key_verified: Optional[bool] = None
+    alias_probed: bool = False
+    sample_goods_no: str = ""
     discovered_sources: list[str] = Field(default_factory=list)
     wide_shop_names: list[str] = Field(default_factory=list)
     wide_offer_count: int = 0
@@ -541,6 +569,14 @@ class LdxpShop(BaseModel):
     llm_source_hash: str = ""
     llm_extracted_at: str = ""
 
+    @field_validator("platform", mode="before")
+    @classmethod
+    def _validate_shop_platform(cls, value: Any) -> str:
+        text = "ldxp" if value is None or not str(value).strip() else str(value).strip().lower()
+        if text not in FAKA_DOCK_ORIGIN_PLATFORMS:
+            raise ValueError(f"不支持的店铺平台 platform: {text}")
+        return text
+
     @field_validator("shop_slug_key", mode="before")
     @classmethod
     def _require_shop_slug_key(cls, value: Any) -> str:
@@ -551,13 +587,17 @@ class LdxpShop(BaseModel):
 
     @field_validator(
         "shop_slug",
+        "shop_alias",
+        "merchant_no",
         "nickname",
         "contact_qq",
         "contact_wechat",
         "contact_mobile",
         "login_province",
+        "sales_count_text",
         "agent_key",
         "agent_key_source",
+        "sample_goods_no",
         "seed_updated_at",
         "info_synced_at",
         "last_info_error",
@@ -589,7 +629,7 @@ class LdxpShop(BaseModel):
     @classmethod
     def _validate_shop_status(cls, value: Any) -> str:
         text = "pending" if value is None or not str(value).strip() else str(value).strip().lower()
-        if text not in ALLOWED_LDXP_SHOP_STATUSES:
+        if text not in ALLOWED_DOCK_SHOP_STATUSES:
             raise ValueError(f"不支持的 shop_status: {text}")
         return text
 
@@ -650,7 +690,10 @@ class LdxpShop(BaseModel):
         return out
 
     @model_validator(mode="after")
-    def _fill_shop_slug_default(self) -> LdxpShop:
+    def _fill_shop_slug_default(self) -> DockShop:
         if not self.shop_slug:
             self.shop_slug = self.shop_slug_key
         return self
+
+
+LdxpShop = DockShop

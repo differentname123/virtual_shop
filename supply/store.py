@@ -21,7 +21,7 @@ from supply.canonicalizer import (
     compute_canon_key,
 )
 from supply.origin import FAKA_DOCK_ORIGIN_PLATFORMS
-from supply.schema import LdxpMerchant, LdxpShop, RunSummary, SourceStatusRecord, SupplyOffer
+from supply.schema import DockMerchant, DockShop, LdxpMerchant, LdxpShop, RunSummary, SourceStatusRecord, SupplyOffer
 
 DEFAULT_MONGO_URI = "mongodb://127.0.0.1:27017"
 DEFAULT_MONGO_DB = "virtual_shop"
@@ -31,8 +31,12 @@ SUPPLY_RUNS_COLLECTION = "supply_runs"
 SUPPLY_EVENTS_COLLECTION = "supply_events"
 SUPPLY_CANONICAL_CACHE_COLLECTION = "supply_canonical_cache"
 SUPPLY_CLASSIFY_RUNS_COLLECTION = "supply_classify_runs"
-SUPPLY_LDXP_MERCHANTS_COLLECTION = "supply_ldxp_merchants"
-SUPPLY_LDXP_SHOPS_COLLECTION = "supply_ldxp_shops"
+SUPPLY_DOCK_MERCHANTS_COLLECTION = "supply_dock_merchants"
+SUPPLY_DOCK_SHOPS_COLLECTION = "supply_dock_shops"
+LEGACY_LDXP_MERCHANTS_COLLECTION = "supply_ldxp_merchants"
+LEGACY_LDXP_SHOPS_COLLECTION = "supply_ldxp_shops"
+SUPPLY_LDXP_MERCHANTS_COLLECTION = SUPPLY_DOCK_MERCHANTS_COLLECTION
+SUPPLY_LDXP_SHOPS_COLLECTION = SUPPLY_DOCK_SHOPS_COLLECTION
 
 # 报价池与同品分组检索字段白名单：报价池与链动专页均包含 detail_markdown（已在本地 4 万条规模实测检索耗时约 43~268ms，满足按商品详情检索需求）
 OFFER_SEARCH_FIELDS: tuple[str, ...] = (
@@ -59,15 +63,17 @@ GROUP_SEARCH_FIELDS: tuple[str, ...] = (
     "shop_name",
     "source_id",
 )
-LDXP_MERCHANT_SEARCH_FIELDS: tuple[str, ...] = (
+DOCK_MERCHANT_SEARCH_FIELDS: tuple[str, ...] = (
     "nickname",
     "agent_key",
+    "merchant_no",
+    "platform",
     "intro",
     "shop_url",
     "categories",
     "tags",
 )
-LDXP_OFFER_SEARCH_FIELDS: tuple[str, ...] = (
+DOCK_OFFER_SEARCH_FIELDS: tuple[str, ...] = (
     "title",
     "detail_markdown",
     "raw_category",
@@ -75,12 +81,16 @@ LDXP_OFFER_SEARCH_FIELDS: tuple[str, ...] = (
     "summary",
     "external_id",
     "specs.agent_key",
+    "specs.merchant_no",
 )
-LDXP_SHOP_SEARCH_FIELDS: tuple[str, ...] = (
+DOCK_SHOP_SEARCH_FIELDS: tuple[str, ...] = (
     "nickname",
     "description",
     "link_buttons.name",
     "shop_slug",
+    "shop_alias",
+    "merchant_no",
+    "platform",
     "shop_url",
     "agent_key",
     "wide_shop_names",
@@ -88,7 +98,10 @@ LDXP_SHOP_SEARCH_FIELDS: tuple[str, ...] = (
     "contact_wechat",
     "login_province",
 )
-_LDXP_MERCHANT_SYNC_STATS_FIELDS = frozenset({
+LDXP_MERCHANT_SEARCH_FIELDS = DOCK_MERCHANT_SEARCH_FIELDS
+LDXP_OFFER_SEARCH_FIELDS = DOCK_OFFER_SEARCH_FIELDS
+LDXP_SHOP_SEARCH_FIELDS = DOCK_SHOP_SEARCH_FIELDS
+_DOCK_MERCHANT_SYNC_STATS_FIELDS = frozenset({
     "goods_synced_at",
     "fetched_goods_count",
     "in_stock_goods_count",
@@ -102,8 +115,11 @@ _LDXP_MERCHANT_SYNC_STATS_FIELDS = frozenset({
     "contact_wechat",
     "last_goods_error",
 })
-_LDXP_SHOP_INFO_FIELDS = frozenset({
+_LDXP_MERCHANT_SYNC_STATS_FIELDS = _DOCK_MERCHANT_SYNC_STATS_FIELDS
+_DOCK_SHOP_INFO_FIELDS = frozenset({
     "shop_slug",
+    "shop_alias",
+    "merchant_no",
     "shop_url",
     "nickname",
     "description",
@@ -120,6 +136,8 @@ _LDXP_SHOP_INFO_FIELDS = frozenset({
     "equity_count",
     "article_count",
     "sell_count",
+    "sales_count_text",
+    "joined_months",
     "deposit_money",
     "auth_status",
     "shop_status",
@@ -127,9 +145,13 @@ _LDXP_SHOP_INFO_FIELDS = frozenset({
     "last_info_error",
     "agent_key",
     "agent_key_source",
+    "agent_key_verified",
+    "alias_probed",
+    "sample_goods_no",
     "llm_source_hash",
     "llm_extracted_at",
 })
+_LDXP_SHOP_INFO_FIELDS = _DOCK_SHOP_INFO_FIELDS
 
 _BULK_BATCH_SIZE = 500
 _OFFER_COMPARE_FIELDS: dict[str, Any] = {
@@ -167,8 +189,10 @@ class SupplyMongoConfig:
     events_collection: str = SUPPLY_EVENTS_COLLECTION
     canon_cache_collection: str = SUPPLY_CANONICAL_CACHE_COLLECTION
     classify_runs_collection: str = SUPPLY_CLASSIFY_RUNS_COLLECTION
-    ldxp_merchants_collection: str = SUPPLY_LDXP_MERCHANTS_COLLECTION
-    ldxp_shops_collection: str = SUPPLY_LDXP_SHOPS_COLLECTION
+    dock_merchants_collection: str = SUPPLY_DOCK_MERCHANTS_COLLECTION
+    dock_shops_collection: str = SUPPLY_DOCK_SHOPS_COLLECTION
+    ldxp_merchants_collection: Optional[str] = None
+    ldxp_shops_collection: Optional[str] = None
 
 
 def compute_offer_events(
@@ -337,8 +361,12 @@ class SupplyStore:
         self._events = self._db[self.config.events_collection]
         self._canon_cache = self._db[self.config.canon_cache_collection]
         self._classify_runs = self._db[self.config.classify_runs_collection]
-        self._ldxp_merchants = self._db[self.config.ldxp_merchants_collection]
-        self._ldxp_shops = self._db[self.config.ldxp_shops_collection]
+        merch_coll = self.config.ldxp_merchants_collection or self.config.dock_merchants_collection
+        shop_coll = self.config.ldxp_shops_collection or self.config.dock_shops_collection
+        self._dock_merchants = self._db[merch_coll]
+        self._dock_shops = self._db[shop_coll]
+        self._ldxp_merchants = self._dock_merchants
+        self._ldxp_shops = self._dock_shops
 
     def ping(self) -> None:
         """检查目标数据库可达性与鉴权状态，失败抛出 SupplyStoreError。"""
@@ -374,15 +402,18 @@ class SupplyStore:
             self._canon_cache.create_index([("group_l1", 1), ("canon_stage", 1)])
             self._classify_runs.create_index([("started_at", -1)])
             self._classify_runs.create_index("created_at", expireAfterSeconds=_RUN_TTL_SECONDS)
-            self._ldxp_merchants.create_index("agent_key", unique=True)
-            self._ldxp_merchants.create_index([("in_square", 1), ("is_top", -1), ("goods_count", -1)])
-            self._ldxp_merchants.create_index([("goods_synced_at", 1)])
+            self._dock_merchants.create_index([("platform", 1), ("agent_key", 1)], unique=True)
+            self._dock_merchants.create_index([("platform", 1), ("merchant_no", 1)])
+            self._dock_merchants.create_index([("platform", 1), ("in_square", 1), ("is_top", -1), ("goods_count", -1)])
+            self._dock_merchants.create_index([("platform", 1), ("goods_synced_at", 1)])
             self._offers.create_index([("source_id", 1), ("active", 1), ("specs.agent_key", 1)])
+            self._offers.create_index([("source_id", 1), ("active", 1), ("specs.merchant_no", 1)])
             self._offers.create_index([("source_id", 1), ("active", 1), ("specs.goods_type", 1), ("price", 1)])
-            self._ldxp_shops.create_index("shop_slug_key", unique=True)
-            self._ldxp_shops.create_index([("agent_key", 1), ("in_square", 1)])
-            self._ldxp_shops.create_index([("shop_status", 1), ("info_synced_at", 1)])
-            self._ldxp_shops.create_index([("wide_offer_count", -1), ("sell_count", -1)])
+            self._dock_shops.create_index([("platform", 1), ("shop_slug_key", 1)], unique=True)
+            self._dock_shops.create_index([("platform", 1), ("agent_key", 1), ("in_square", 1)])
+            self._dock_shops.create_index([("platform", 1), ("shop_status", 1), ("info_synced_at", 1)])
+            self._dock_shops.create_index([("platform", 1), ("wide_offer_count", -1), ("sell_count", -1)])
+            self._dock_shops.create_index([("platform", 1), ("shop_alias", 1)])
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB ensure_indexes failed: {exc}") from exc
 
@@ -1331,40 +1362,78 @@ class SupplyStore:
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB query_group_offers failed: {exc}") from exc
 
-    def upsert_ldxp_merchants(
+    @staticmethod
+    def _normalize_dock_platform(platform: str, *, allow_all: bool = False) -> str:
+        text = str(platform or "").strip().lower()
+        if allow_all and text in ("", "all"):
+            return ""
+        if not text:
+            return "ldxp"
+        if text not in FAKA_DOCK_ORIGIN_PLATFORMS:
+            raise ValueError(f"不支持的货源对接平台: {platform}")
+        return text
+
+    def _merge_merchant_placeholder_if_needed(self, plat: str, m: DockMerchant) -> None:
+        """若 16688 商家曾以临时占位 `agent_key == merchant_no` 入库，升级为真实对接码时迁移统计并删除旧占位行。"""
+        mno = str(m.merchant_no or "").strip()
+        if not mno or m.agent_key == mno:
+            return
+        placeholder = self._dock_merchants.find_one(
+            {"platform": plat, "agent_key": mno, "merchant_no": mno},
+            {"_id": 0},
+        )
+        if not isinstance(placeholder, dict):
+            return
+        if placeholder.get("goods_synced_at"):
+            stats_copy = {k: placeholder[k] for k in _DOCK_MERCHANT_SYNC_STATS_FIELDS if k in placeholder}
+            if stats_copy:
+                self._dock_merchants.update_one(
+                    {"platform": plat, "agent_key": m.agent_key, "goods_synced_at": {"$in": ["", None]}},
+                    {"$set": stats_copy},
+                )
+        self._dock_merchants.delete_one({"platform": plat, "agent_key": mno, "merchant_no": mno})
+
+    def upsert_dock_merchants(
         self,
-        merchants: list[LdxpMerchant],
+        merchants: list[DockMerchant],
         *,
+        platform: str = "ldxp",
         mark_missing_square_inactive: bool = False,
     ) -> tuple[int, int]:
-        """幂等写入货源广场商家名录；仅更新名录字段，绝不覆盖已拉取的商品统计摘要。"""
+        """幂等写入货源广场商家名录（按 `platform + agent_key` 唯一）；仅更新名录字段，绝不覆盖商品统计摘要。"""
         if not merchants:
             return (0, 0)
+        plat = self._normalize_dock_platform(platform, allow_all=False)
         try:
-            deduped: dict[str, LdxpMerchant] = {}
+            deduped: dict[str, DockMerchant] = {}
             for m in merchants:
-                deduped[m.agent_key] = m
+                item = m if m.platform == plat else m.model_copy(update={"platform": plat})
+                deduped[item.agent_key] = item
             unique_merchants = list(deduped.values())
             ops = []
             for m in unique_merchants:
                 full_doc = m.model_dump(mode="python")
-                dir_doc = {k: v for k, v in full_doc.items() if k not in _LDXP_MERCHANT_SYNC_STATS_FIELDS}
-                stats_doc = {k: full_doc[k] for k in _LDXP_MERCHANT_SYNC_STATS_FIELDS if k in full_doc}
+                dir_doc = {k: v for k, v in full_doc.items() if k not in _DOCK_MERCHANT_SYNC_STATS_FIELDS}
+                stats_doc = {k: full_doc[k] for k in _DOCK_MERCHANT_SYNC_STATS_FIELDS if k in full_doc}
                 ops.append(
                     UpdateOne(
-                        {"agent_key": m.agent_key},
+                        {"platform": plat, "agent_key": m.agent_key},
                         {"$set": dir_doc, "$setOnInsert": stats_doc},
                         upsert=True,
                     )
                 )
             for start in range(0, len(ops), _BULK_BATCH_SIZE):
-                self._ldxp_merchants.bulk_write(ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+                self._dock_merchants.bulk_write(ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+
+            for m in unique_merchants:
+                self._merge_merchant_placeholder_if_needed(plat, m)
 
             deactivated = 0
             if mark_missing_square_inactive:
                 keep_keys = list(deduped.keys())
-                res = self._ldxp_merchants.update_many(
+                res = self._dock_merchants.update_many(
                     {
+                        "platform": plat,
                         "source": "square",
                         "in_square": True,
                         "agent_key": {"$nin": keep_keys},
@@ -1374,27 +1443,36 @@ class SupplyStore:
                 deactivated = int(res.modified_count)
             return (len(unique_merchants), deactivated)
         except (PyMongoError, ValueError) as exc:
-            raise SupplyStoreError(f"MongoDB upsert_ldxp_merchants failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB upsert_dock_merchants({plat}) failed: {exc}") from exc
 
-    def ensure_ldxp_manual_merchants(
+    def ensure_dock_manual_merchants(
         self,
         agent_keys: list[str],
         *,
+        platform: str = "ldxp",
         fetched_at: str = "",
-        base_url: str = "https://wzyp.cn",
+        base_url: str = "",
     ) -> int:
-        """确保人工补充的对接码商家存在名录记录（若已存在于广场则保持原广场记录不被降级）。"""
+        """确保人工补充的对接码商家存在名录记录（若已存在则保持原记录不被降级）。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
         cleaned = [str(k).strip() for k in agent_keys if str(k or "").strip()]
         if not cleaned:
             return 0
+        default_base = "https://www.16688.com.cn" if plat == "faka_16688" else "https://wzyp.cn"
+        base = (base_url or default_base).rstrip("/") or default_base
         try:
             ops = []
-            base = base_url.rstrip("/") or "https://wzyp.cn"
             for key in dict.fromkeys(cleaned):
-                m = LdxpMerchant(
+                dock_url = (
+                    f"{base}/merchant/source"
+                    if plat == "faka_16688"
+                    else f"{base}/merchant/my_parent/parent_goods?agent_key={key}"
+                )
+                m = DockMerchant(
+                    platform=plat,
                     agent_key=key,
                     nickname=key,
-                    dock_page_url=f"{base}/merchant/my_parent/parent_goods?agent_key={key}",
+                    dock_page_url=dock_url,
                     source="manual_agent_key",
                     in_square=False,
                     square_fetched_at=fetched_at,
@@ -1402,69 +1480,95 @@ class SupplyStore:
                 doc = m.model_dump(mode="python")
                 ops.append(
                     UpdateOne(
-                        {"agent_key": key},
+                        {"platform": plat, "agent_key": key},
                         {"$setOnInsert": doc},
                         upsert=True,
                     )
                 )
             for start in range(0, len(ops), _BULK_BATCH_SIZE):
-                self._ldxp_merchants.bulk_write(ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+                self._dock_merchants.bulk_write(ops[start : start + _BULK_BATCH_SIZE], ordered=False)
             return len(ops)
         except (PyMongoError, ValueError) as exc:
-            raise SupplyStoreError(f"MongoDB ensure_ldxp_manual_merchants failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB ensure_dock_manual_merchants({plat}) failed: {exc}") from exc
 
-    def update_ldxp_merchant_goods_stats(self, agent_key: str, **stats: Any) -> None:
-        """回写单个链动小铺商家的商品拉取统计摘要或最近错误信息。"""
+    def update_dock_merchant_goods_stats(
+        self,
+        agent_key: str,
+        *,
+        platform: str = "ldxp",
+        **stats: Any,
+    ) -> None:
+        """回写单个供货商的商品拉取统计摘要、名片补充字段或最近错误信息。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
         key = str(agent_key or "").strip()
         if not key:
             raise ValueError("agent_key 不能为空")
+        allowed_extra = (
+            "nickname",
+            "intro",
+            "shop_url",
+            "dock_page_url",
+            "avatar",
+            "merchant_no",
+            "deposit_money",
+            "sales_count",
+            "agent_count",
+            "new_agent_audit",
+        )
         set_doc: dict[str, Any] = {}
         for k, v in stats.items():
-            if k in _LDXP_MERCHANT_SYNC_STATS_FIELDS or k in ("nickname", "shop_url", "dock_page_url", "avatar"):
+            if k in _DOCK_MERCHANT_SYNC_STATS_FIELDS or k in allowed_extra:
                 set_doc[k] = v
         if not set_doc:
             return
-        defaults = LdxpMerchant(agent_key=key, source="manual_agent_key", in_square=False).model_dump(mode="python")
+        defaults = DockMerchant(
+            platform=plat,
+            agent_key=key,
+            source="manual_agent_key",
+            in_square=False,
+        ).model_dump(mode="python")
         insert_doc = {k: v for k, v in defaults.items() if k not in set_doc}
         try:
             update_spec: dict[str, Any] = {"$set": set_doc}
             if insert_doc:
                 update_spec["$setOnInsert"] = insert_doc
-            self._ldxp_merchants.update_one({"agent_key": key}, update_spec, upsert=True)
+            self._dock_merchants.update_one({"platform": plat, "agent_key": key}, update_spec, upsert=True)
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB update_ldxp_merchant_goods_stats({key}) failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB update_dock_merchant_goods_stats({plat}, {key}) failed: {exc}") from exc
 
-    def list_ldxp_merchants_for_sync(
+    def list_dock_merchants_for_sync(
         self,
         *,
+        platform: str = "ldxp",
         include_empty: bool = False,
         skip_synced_within_hours: float = 0.0,
         only_agent_keys: Optional[list[str]] = None,
-    ) -> list[LdxpMerchant]:
-        """查询待拉取商品的链动小铺商家队列（支持增量断点跳过近期成功同步商家）。"""
-        clauses: list[dict[str, Any]] = []
+    ) -> list[DockMerchant]:
+        """查询待拉取商品的供货商队列（支持增量断点跳过近期成功同步商家）。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
+        extra_sources = ["square_search", "my_supply", "manual_agent_key", "discovered_shop"]
+        clauses: list[dict[str, Any]] = [{"platform": plat}]
         wanted_keys = [str(k).strip() for k in (only_agent_keys or []) if str(k or "").strip()]
         if wanted_keys:
             clauses.append({"agent_key": {"$in": wanted_keys}})
         else:
-            clauses.append({"$or": [{"in_square": True}, {"source": {"$in": ["manual_agent_key", "discovered_shop"]}}]})
+            clauses.append({"$or": [{"in_square": True}, {"source": {"$in": extra_sources}}]})
             if not include_empty:
-                # 货源广场名片标明 goods_count=0 的商家没有在售商品，跳过可节省大量无效分页请求
-                clauses.append({"$or": [{"goods_count": {"$gt": 0}}, {"source": {"$in": ["manual_agent_key", "discovered_shop"]}}]})
+                clauses.append({"$or": [{"goods_count": {"$gt": 0}}, {"source": {"$in": extra_sources}}]})
 
-        mongo_q: dict[str, Any] = {"$and": clauses} if len(clauses) > 1 else (clauses[0] if clauses else {})
+        mongo_q: dict[str, Any] = {"$and": clauses} if len(clauses) > 1 else clauses[0]
         try:
             docs = list(
-                self._ldxp_merchants.find(mongo_q, {"_id": 0})
+                self._dock_merchants.find(mongo_q, {"_id": 0})
                 .sort([("is_top", -1), ("goods_count", -1), ("agent_key", 1)])
             )
             cutoff_dt: Optional[datetime] = None
             if float(skip_synced_within_hours or 0.0) > 0:
                 cutoff_dt = datetime.now(timezone.utc) - timedelta(hours=float(skip_synced_within_hours))
 
-            out: list[LdxpMerchant] = []
+            out: list[DockMerchant] = []
             for doc in docs:
-                m = LdxpMerchant.model_validate(doc)
+                m = DockMerchant.model_validate(doc)
                 if cutoff_dt is not None and m.goods_synced_at and not m.last_goods_error:
                     try:
                         synced_dt = datetime.fromisoformat(m.goods_synced_at.replace("Z", "+00:00"))
@@ -1477,11 +1581,12 @@ class SupplyStore:
                 out.append(m)
             return out
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB list_ldxp_merchants_for_sync failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB list_dock_merchants_for_sync({plat}) failed: {exc}") from exc
 
-    def query_ldxp_merchants(
+    def query_dock_merchants(
         self,
         *,
+        platform: str = "ldxp",
         q: Optional[str] = None,
         source: Optional[str] = None,
         only_with_goods: bool = False,
@@ -1491,12 +1596,15 @@ class SupplyStore:
         page_size: int = 30,
         max_page_size: int = 100,
     ) -> dict[str, Any]:
-        """分页检索链动小铺货源广场供货商目录。"""
+        """分页检索货源广场供货商目录（支持单平台或全平台汇总）。"""
+        plat = self._normalize_dock_platform(platform, allow_all=True)
         safe_size = min(max(1, int(page_size)), max(1, int(max_page_size)))
         safe_page = max(1, int(page))
         clauses: list[dict[str, Any]] = []
+        if plat:
+            clauses.append({"platform": plat})
         src = (source or "").strip()
-        if src in ("square", "manual_agent_key", "discovered_shop"):
+        if src in ("square", "square_search", "my_supply", "manual_agent_key", "discovered_shop"):
             clauses.append({"source": src})
         if only_with_goods:
             clauses.append({"$or": [{"goods_count": {"$gt": 0}}, {"fetched_goods_count": {"$gt": 0}}]})
@@ -1504,10 +1612,10 @@ class SupplyStore:
             clauses.append({"goods_synced_at": {"$ne": ""}})
 
         mongo_q: dict[str, Any] = {"$and": clauses} if len(clauses) > 1 else (clauses[0] if clauses else {})
-        apply_mongo_search_filter(mongo_q, q, LDXP_MERCHANT_SEARCH_FIELDS)
+        apply_mongo_search_filter(mongo_q, q, DOCK_MERCHANT_SEARCH_FIELDS)
 
         try:
-            total = int(self._ldxp_merchants.count_documents(mongo_q))
+            total = int(self._dock_merchants.count_documents(mongo_q))
             total_pages = max(1, math.ceil(total / safe_size)) if total > 0 else 1
             safe_page = min(safe_page, total_pages) if total > 0 else 1
             skip = (safe_page - 1) * safe_size
@@ -1523,7 +1631,7 @@ class SupplyStore:
                     {"$limit": safe_size},
                     {"$project": {"_id": 0, "_pmiss": 0}},
                 ]
-                docs = list(self._ldxp_merchants.aggregate(pipeline, allowDiskUse=True))
+                docs = list(self._dock_merchants.aggregate(pipeline, allowDiskUse=True))
             else:
                 sort_map = {
                     "in_stock_desc": [("in_stock_goods_count", -1), ("goods_count", -1), ("agent_key", 1)],
@@ -1532,21 +1640,22 @@ class SupplyStore:
                     "goods_desc": [("goods_count", -1), ("fetched_goods_count", -1), ("agent_key", 1)],
                 }
                 sort_spec = sort_map.get(sort, sort_map["goods_desc"])
-                docs = list(self._ldxp_merchants.find(mongo_q, {"_id": 0}).sort(sort_spec).skip(skip).limit(safe_size))
+                docs = list(self._dock_merchants.find(mongo_q, {"_id": 0}).sort(sort_spec).skip(skip).limit(safe_size))
 
             return {
-                "items": [LdxpMerchant.model_validate(d) for d in docs],
+                "items": [DockMerchant.model_validate(d) for d in docs],
                 "total": total,
                 "page": safe_page,
                 "page_size": safe_size,
                 "total_pages": total_pages,
             }
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB query_ldxp_merchants failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB query_dock_merchants({platform}) failed: {exc}") from exc
 
-    def query_ldxp_offers(
+    def query_dock_offers(
         self,
         *,
+        platform: str = "ldxp",
         q: Optional[str] = None,
         agent_key: Optional[str] = None,
         goods_type: Optional[str] = None,
@@ -1560,12 +1669,15 @@ class SupplyStore:
         page_size: int = 30,
         max_page_size: int = 100,
     ) -> dict[str, Any]:
-        """分页检索链动小铺货源广场代理商品（支持按商家、类型、成本、毛利率与未对接状态筛选）。"""
+        """分页检索可对接货源广场商品（支持按平台、商家、类型、成本、毛利率与未对接状态筛选）。"""
+        plat = self._normalize_dock_platform(platform, allow_all=True)
         safe_size = min(max(1, int(page_size)), max(1, int(max_page_size)))
         safe_page = max(1, int(page))
-        clauses: list[dict[str, Any]] = [{"source_id": "ldxp", "active": True}]
+        src_filter: Any = plat if plat else {"$in": sorted(FAKA_DOCK_ORIGIN_PLATFORMS)}
+        clauses: list[dict[str, Any]] = [{"source_id": src_filter, "active": True}]
         if agent_key and agent_key.strip():
-            clauses.append({"specs.agent_key": agent_key.strip()})
+            ak = agent_key.strip()
+            clauses.append({"$or": [{"specs.agent_key": ak}, {"specs.merchant_no": ak}]})
         if goods_type and goods_type.strip():
             clauses.append({"specs.goods_type": goods_type.strip().lower()})
         if category and category.strip():
@@ -1580,7 +1692,7 @@ class SupplyStore:
             clauses.append({"specs.margin_pct": {"$type": ["double", "int", "long", "decimal"], "$gte": float(min_margin_pct)}})
 
         mongo_q: dict[str, Any] = {"$and": clauses} if len(clauses) > 1 else clauses[0]
-        apply_mongo_search_filter(mongo_q, q, LDXP_OFFER_SEARCH_FIELDS)
+        apply_mongo_search_filter(mongo_q, q, DOCK_OFFER_SEARCH_FIELDS)
 
         try:
             total = int(self._offers.count_documents(mongo_q))
@@ -1629,33 +1741,36 @@ class SupplyStore:
                 "total_pages": total_pages,
             }
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB query_ldxp_offers failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB query_dock_offers({platform}) failed: {exc}") from exc
 
-    def get_ldxp_square_summary(self) -> dict[str, Any]:
-        """统计链动小铺货源广场的商家池与商品池健康概览。"""
+    def get_dock_square_summary(self, *, platform: str = "ldxp") -> dict[str, Any]:
+        """统计指定平台（或全平台汇总）的供货商池与直拉商品池健康概览。"""
+        plat = self._normalize_dock_platform(platform, allow_all=True)
+        m_base: dict[str, Any] = {"platform": plat} if plat else {}
+        src_filter: Any = plat if plat else {"$in": sorted(FAKA_DOCK_ORIGIN_PLATFORMS)}
         try:
-            merchants_total = int(self._ldxp_merchants.count_documents({}))
-            merchants_in_square = int(self._ldxp_merchants.count_documents({"in_square": True}))
-            merchants_manual = int(self._ldxp_merchants.count_documents({"source": "manual_agent_key"}))
-            merchants_discovered = int(self._ldxp_merchants.count_documents({"source": "discovered_shop"}))
+            merchants_total = int(self._dock_merchants.count_documents(m_base))
+            merchants_in_square = int(self._dock_merchants.count_documents({**m_base, "in_square": True}))
+            merchants_manual = int(self._dock_merchants.count_documents({**m_base, "source": "manual_agent_key"}))
+            merchants_discovered = int(self._dock_merchants.count_documents({**m_base, "source": "discovered_shop"}))
             merchants_with_goods = int(
-                self._ldxp_merchants.count_documents({"$or": [{"goods_count": {"$gt": 0}}, {"fetched_goods_count": {"$gt": 0}}]})
+                self._dock_merchants.count_documents({**m_base, "$or": [{"goods_count": {"$gt": 0}}, {"fetched_goods_count": {"$gt": 0}}]})
             )
-            merchants_synced = int(self._ldxp_merchants.count_documents({"goods_synced_at": {"$ne": ""}}))
-            merchants_failed = int(self._ldxp_merchants.count_documents({"last_goods_error": {"$ne": ""}}))
+            merchants_synced = int(self._dock_merchants.count_documents({**m_base, "goods_synced_at": {"$ne": ""}}))
+            merchants_failed = int(self._dock_merchants.count_documents({**m_base, "last_goods_error": {"$ne": ""}}))
 
             latest_sq = list(
-                self._ldxp_merchants.find({"square_fetched_at": {"$ne": ""}}, {"_id": 0, "square_fetched_at": 1})
+                self._dock_merchants.find({**m_base, "square_fetched_at": {"$ne": ""}}, {"_id": 0, "square_fetched_at": 1})
                 .sort([("square_fetched_at", -1)])
                 .limit(1)
             )
             latest_gs = list(
-                self._ldxp_merchants.find({"goods_synced_at": {"$ne": ""}}, {"_id": 0, "goods_synced_at": 1})
+                self._dock_merchants.find({**m_base, "goods_synced_at": {"$ne": ""}}, {"_id": 0, "goods_synced_at": 1})
                 .sort([("goods_synced_at", -1)])
                 .limit(1)
             )
 
-            base_offer_q = {"source_id": "ldxp", "active": True}
+            base_offer_q = {"source_id": src_filter, "active": True}
             offers_total = int(self._offers.count_documents(base_offer_q))
             offers_in_stock = int(self._offers.count_documents({**base_offer_q, "in_stock": True}))
             offers_connected = int(self._offers.count_documents({**base_offer_q, "specs.connected": True}))
@@ -1683,37 +1798,45 @@ class SupplyStore:
                 "last_goods_sync_at": str(latest_gs[0].get("goods_synced_at") or "") if latest_gs else "",
             }
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB get_ldxp_square_summary failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB get_dock_square_summary({platform}) failed: {exc}") from exc
 
-    def deactivate_stale_ldxp_merchant_offers(
+    def deactivate_stale_dock_merchant_offers(
         self,
         agent_key: str,
         keep_external_ids: Sequence[str],
+        *,
+        platform: str = "ldxp",
+        merchant_no: str = "",
     ) -> int:
-        """精准下线单个链动小铺商家的历史失效商品，绝不连坐未本次拉取（被增量跳过）的其他商家。"""
+        """精准下线单个供货商的历史失效商品，绝不连坐未本次拉取的其他商家。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
         clean_key = str(agent_key or "").strip()
-        if not clean_key:
+        clean_mno = str(merchant_no or "").strip()
+        if not clean_key and not clean_mno:
             return 0
         keep_ids = [str(x).strip() for x in keep_external_ids if str(x or "").strip()]
-        filt: dict[str, Any] = {
-            "source_id": "ldxp",
-            "active": True,
-            "specs.agent_key": clean_key,
-        }
+        filt: dict[str, Any] = {"source_id": plat, "active": True}
+        if clean_mno and clean_key and clean_mno != clean_key:
+            filt["$or"] = [{"specs.merchant_no": clean_mno}, {"specs.agent_key": clean_key}]
+        elif clean_mno:
+            filt["specs.merchant_no"] = clean_mno
+        else:
+            filt["specs.agent_key"] = clean_key
         if keep_ids:
             filt["external_id"] = {"$nin": keep_ids}
         try:
             res = self._offers.update_many(filt, {"$set": {"active": False}})
             return int(res.modified_count)
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB deactivate_stale_ldxp_merchant_offers({clean_key}) failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB deactivate_stale_dock_merchant_offers({plat}, {clean_mno or clean_key}) failed: {exc}") from exc
 
-    def iter_ldxp_offer_shop_rows(self) -> list[dict[str, Any]]:
-        """读取宽泛比价库中的链动小铺商品线索行（仅投影汇总店铺网址所需最小字段）。"""
+    def iter_dock_offer_shop_rows(self, *, platform: str = "ldxp") -> list[dict[str, Any]]:
+        """读取宽泛比价库中指定平台的商品线索行（仅投影汇总店铺网址所需最小字段）。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
         try:
             return list(
                 self._offers.find(
-                    {"origin_platform": "ldxp", "source_id": {"$ne": "ldxp"}},
+                    {"origin_platform": plat, "source_id": {"$ne": plat}},
                     {
                         "_id": 0,
                         "source_id": 1,
@@ -1721,21 +1844,29 @@ class SupplyStore:
                         "shop_name": 1,
                         "specs.shop_profile": 1,
                         "specs.platform": 1,
+                        "specs.shop_url": 1,
+                        "specs.shop_code": 1,
+                        "specs.shop_slug": 1,
+                        "specs.shop_token": 1,
+                        "specs.source_id": 1,
                     },
                 )
             )
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB iter_ldxp_offer_shop_rows failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB iter_dock_offer_shop_rows({plat}) failed: {exc}") from exc
 
-    def iter_ldxp_merchant_shop_rows(self) -> list[dict[str, Any]]:
-        """读取货源广场商家名录行（仅投影对接码与店铺链接关联所需字段）。"""
+    def iter_dock_merchant_shop_rows(self, *, platform: str = "ldxp") -> list[dict[str, Any]]:
+        """读取指定平台的供货商名录行（仅投影对接码与店铺链接关联所需字段）。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
         try:
             return list(
-                self._ldxp_merchants.find(
-                    {},
+                self._dock_merchants.find(
+                    {"platform": plat},
                     {
                         "_id": 0,
+                        "platform": 1,
                         "agent_key": 1,
+                        "merchant_no": 1,
                         "nickname": 1,
                         "shop_url": 1,
                         "in_square": 1,
@@ -1744,13 +1875,20 @@ class SupplyStore:
                 )
             )
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB iter_ldxp_merchant_shop_rows failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB iter_dock_merchant_shop_rows({plat}) failed: {exc}") from exc
 
-    def upsert_ldxp_shop_seeds(self, seeds: Sequence[LdxpShop]) -> int:
-        """批量 upsert 链动小铺全网店铺线索，严禁覆盖已拉回的官方简介、状态或同步时间。"""
+    def upsert_dock_shop_seeds(
+        self,
+        seeds: Sequence[DockShop],
+        *,
+        platform: str = "ldxp",
+    ) -> int:
+        """批量 upsert 指定平台全网店铺线索，严禁覆盖已拉回的官方简介、状态或同步时间。"""
         if not seeds:
             return 0
+        plat = self._normalize_dock_platform(platform, allow_all=False)
         seed_fields = {
+            "platform",
             "shop_slug_key",
             "shop_slug",
             "shop_url",
@@ -1761,64 +1899,133 @@ class SupplyStore:
             "seed_updated_at",
         }
         try:
-            deduped: dict[str, LdxpShop] = {}
+            deduped: dict[str, DockShop] = {}
             for s in seeds:
-                deduped[s.shop_slug_key] = s
-            existing_nicks = {
-                str(d.get("shop_slug_key") or ""): str(d.get("nickname") or "").strip()
-                for d in self._ldxp_shops.find(
-                    {"shop_slug_key": {"$in": list(deduped.keys())}},
-                    {"_id": 0, "shop_slug_key": 1, "nickname": 1},
+                item = s if s.platform == plat else s.model_copy(update={"platform": plat})
+                deduped[item.shop_slug_key] = item
+            existing_rows = {
+                str(d.get("shop_slug_key") or ""): d
+                for d in self._dock_shops.find(
+                    {"platform": plat, "shop_slug_key": {"$in": list(deduped.keys())}},
+                    {"_id": 0, "shop_slug_key": 1, "nickname": 1, "agent_key": 1, "sample_goods_no": 1},
                 )
             }
             ops = []
             for seed in deduped.values():
                 doc = seed.model_dump(mode="python")
+                prev = existing_rows.get(seed.shop_slug_key) or {}
                 set_doc = {k: doc[k] for k in seed_fields if k in doc}
-                if doc.get("agent_key"):
+                if doc.get("agent_key") and (doc.get("in_square") or not prev.get("agent_key")):
                     set_doc["agent_key"] = doc["agent_key"]
                     set_doc["agent_key_source"] = doc.get("agent_key_source") or "square"
-                # 仅当库中该店铺昵称仍为空时补齐名录店名，绝不覆盖已从 Shop/info 拉回的官方店名
-                if doc.get("nickname") and not existing_nicks.get(seed.shop_slug_key):
+                if doc.get("sample_goods_no") and not prev.get("sample_goods_no"):
+                    set_doc["sample_goods_no"] = doc["sample_goods_no"]
+                if doc.get("nickname") and not str(prev.get("nickname") or "").strip():
                     set_doc["nickname"] = doc["nickname"]
                 insert_doc = {k: v for k, v in doc.items() if k not in set_doc}
                 ops.append(
                     UpdateOne(
-                        {"shop_slug_key": seed.shop_slug_key},
+                        {"platform": plat, "shop_slug_key": seed.shop_slug_key},
                         {"$set": set_doc, "$setOnInsert": insert_doc},
                         upsert=True,
                     )
                 )
             for start in range(0, len(ops), _BULK_BATCH_SIZE):
-                self._ldxp_shops.bulk_write(ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+                self._dock_shops.bulk_write(ops[start : start + _BULK_BATCH_SIZE], ordered=False)
             return len(ops)
         except (PyMongoError, ValueError) as exc:
-            raise SupplyStoreError(f"MongoDB upsert_ldxp_shop_seeds failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB upsert_dock_shop_seeds({plat}) failed: {exc}") from exc
 
-    def update_ldxp_shop_info(self, shop_slug_key: str, **fields: Any) -> None:
-        """白名单回写公开 Shop/info 店铺档案或最近错误信息。"""
+    def update_dock_shop_info(
+        self,
+        shop_slug_key: str,
+        *,
+        platform: str = "ldxp",
+        **fields: Any,
+    ) -> None:
+        """白名单回写公开店铺档案或最近错误信息。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
         key = str(shop_slug_key or "").strip().lower()
         if not key:
             raise ValueError("shop_slug_key 不能为空")
         set_doc: dict[str, Any] = {}
         for k, v in fields.items():
-            if k in _LDXP_SHOP_INFO_FIELDS:
+            if k in _DOCK_SHOP_INFO_FIELDS:
                 set_doc[k] = v
         if not set_doc:
             return
-        defaults = LdxpShop(shop_slug_key=key).model_dump(mode="python")
+        defaults = DockShop(platform=plat, shop_slug_key=key).model_dump(mode="python")
         insert_doc = {k: v for k, v in defaults.items() if k not in set_doc}
         try:
             update_spec: dict[str, Any] = {"$set": set_doc}
             if insert_doc:
                 update_spec["$setOnInsert"] = insert_doc
-            self._ldxp_shops.update_one({"shop_slug_key": key}, update_spec, upsert=True)
+            self._dock_shops.update_one({"platform": plat, "shop_slug_key": key}, update_spec, upsert=True)
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB update_ldxp_shop_info({key}) failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB update_dock_shop_info({plat}, {key}) failed: {exc}") from exc
 
-    def list_ldxp_shops_for_llm_extract(self) -> list[LdxpShop]:
+    def merge_dock_shop_alias_into_canonical(
+        self,
+        alias_slug_key: str,
+        canonical_slug_key: str,
+        *,
+        platform: str = "faka_16688",
+        info_fields: Mapping[str, Any],
+    ) -> None:
+        """将通过店铺别名种子发现的店铺记录合并到官方主 `shop_no` 记录中并清理别名重复行。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
+        alias_k = str(alias_slug_key or "").strip().lower()
+        canon_k = str(canonical_slug_key or "").strip().lower()
+        if not alias_k or not canon_k or alias_k == canon_k:
+            if canon_k:
+                self.update_dock_shop_info(canon_k, platform=plat, **dict(info_fields))
+            return
+        try:
+            alias_doc = self._dock_shops.find_one({"platform": plat, "shop_slug_key": alias_k}, {"_id": 0})
+            canon_doc = self._dock_shops.find_one({"platform": plat, "shop_slug_key": canon_k}, {"_id": 0})
+            if isinstance(alias_doc, dict):
+                base_canon = DockShop.model_validate(canon_doc) if isinstance(canon_doc, dict) else DockShop(platform=plat, shop_slug_key=canon_k)
+                a_shop = DockShop.model_validate(alias_doc)
+                merged_sources = list(dict.fromkeys([*(base_canon.discovered_sources or []), *(a_shop.discovered_sources or [])]))
+                merged_wide_names = list(dict.fromkeys([*(base_canon.wide_shop_names or []), *(a_shop.wide_shop_names or [])]))[:10]
+                merged_wide_cnt = int(base_canon.wide_offer_count or 0) + int(a_shop.wide_offer_count or 0)
+                merged_in_sq = bool(base_canon.in_square or a_shop.in_square)
+                merged_ak = base_canon.agent_key or a_shop.agent_key
+                merged_ak_src = base_canon.agent_key_source or a_shop.agent_key_source
+                merged_ak_ver = base_canon.agent_key_verified if base_canon.agent_key_verified is not None else a_shop.agent_key_verified
+                merged_goods_no = base_canon.sample_goods_no or a_shop.sample_goods_no
+                merged_seed_at = max(base_canon.seed_updated_at or "", a_shop.seed_updated_at or "")
+
+                full_doc = base_canon.model_dump(mode="python")
+                for k, v in info_fields.items():
+                    if k in _DOCK_SHOP_INFO_FIELDS:
+                        full_doc[k] = v
+                full_doc.update({
+                    "platform": plat,
+                    "shop_slug_key": canon_k,
+                    "discovered_sources": merged_sources,
+                    "wide_shop_names": merged_wide_names,
+                    "wide_offer_count": merged_wide_cnt,
+                    "in_square": merged_in_sq,
+                    "agent_key": merged_ak,
+                    "agent_key_source": merged_ak_src,
+                    "agent_key_verified": merged_ak_ver,
+                    "sample_goods_no": merged_goods_no,
+                    "seed_updated_at": merged_seed_at,
+                })
+                validated = DockShop.model_validate(full_doc).model_dump(mode="python")
+                self._dock_shops.replace_one({"platform": plat, "shop_slug_key": canon_k}, validated, upsert=True)
+                self._dock_shops.delete_one({"platform": plat, "shop_slug_key": alias_k})
+            else:
+                self.update_dock_shop_info(canon_k, platform=plat, **dict(info_fields))
+        except (PyMongoError, ValueError) as exc:
+            raise SupplyStoreError(f"MongoDB merge_dock_shop_alias_into_canonical({plat}, {alias_k}->{canon_k}) failed: {exc}") from exc
+
+    def list_dock_shops_for_llm_extract(self, *, platform: str = "ldxp") -> list[DockShop]:
         """查询尚缺对接码且存在店名或公告文本的店铺，供低档大模型批量提码。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
         mongo_q: dict[str, Any] = {
+            "platform": plat,
             "agent_key": "",
             "$or": [
                 {"nickname": {"$ne": ""}},
@@ -1828,22 +2035,26 @@ class SupplyStore:
             ],
         }
         try:
-            docs = list(self._ldxp_shops.find(mongo_q, {"_id": 0}))
-            shops = [LdxpShop.model_validate(d) for d in docs]
+            docs = list(self._dock_shops.find(mongo_q, {"_id": 0}))
+            shops = [DockShop.model_validate(d) for d in docs]
             shops.sort(key=lambda s: (-int(s.wide_offer_count or 0), s.shop_slug_key))
             return shops
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB list_ldxp_shops_for_llm_extract failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB list_dock_shops_for_llm_extract({plat}) failed: {exc}") from exc
 
-    def ensure_ldxp_discovered_merchants(
+    def ensure_dock_discovered_merchants(
         self,
-        shops: Sequence[LdxpShop],
+        shops: Sequence[DockShop],
         *,
+        platform: str = "ldxp",
         fetched_at: str = "",
-        base_url: str = "https://wzyp.cn",
+        base_url: str = "",
     ) -> int:
-        """将模型从全网店铺提取出的对接码安全汇入商家目录（仅 $setOnInsert，绝不覆盖广场/手工商家）。"""
-        by_key: dict[str, LdxpShop] = {}
+        """将从全网店铺提取出的对接码安全汇入商家目录（仅 $setOnInsert，绝不覆盖广场/手工商家）。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
+        default_base = "https://www.16688.com.cn" if plat == "faka_16688" else "https://wzyp.cn"
+        base = (base_url or default_base).rstrip("/") or default_base
+        by_key: dict[str, DockShop] = {}
         for sh in shops:
             ak = str(sh.agent_key or "").strip()
             if not ak:
@@ -1854,17 +2065,24 @@ class SupplyStore:
         if not by_key:
             return 0
         try:
-            base = base_url.rstrip("/") or "https://wzyp.cn"
             ops = []
             for ak, sh in by_key.items():
                 nick = sh.nickname or (sh.wide_shop_names[0] if sh.wide_shop_names else ak)
-                m = LdxpMerchant(
+                dock_url = (
+                    f"{base}/merchant/source/merchant?merchant_no={sh.merchant_no}"
+                    if (plat == "faka_16688" and sh.merchant_no)
+                    else (f"{base}/merchant/source" if plat == "faka_16688" else f"{base}/merchant/my_parent/parent_goods?agent_key={ak}")
+                )
+                m = DockMerchant(
+                    platform=plat,
                     agent_key=ak,
+                    merchant_no=sh.merchant_no,
                     nickname=nick,
                     intro=(sh.description or "")[:600],
                     shop_url=sh.shop_url,
-                    dock_page_url=f"{base}/merchant/my_parent/parent_goods?agent_key={ak}",
+                    dock_page_url=dock_url,
                     avatar=sh.avatar,
+                    deposit_money=sh.deposit_money,
                     contact_qq=sh.contact_qq,
                     contact_wechat=sh.contact_wechat,
                     source="discovered_shop",
@@ -1874,32 +2092,71 @@ class SupplyStore:
                 doc = m.model_dump(mode="python")
                 ops.append(
                     UpdateOne(
-                        {"agent_key": ak},
+                        {"platform": plat, "agent_key": ak},
                         {"$setOnInsert": doc},
                         upsert=True,
                     )
                 )
             for start in range(0, len(ops), _BULK_BATCH_SIZE):
-                res = self._ldxp_merchants.bulk_write(ops[start : start + _BULK_BATCH_SIZE], ordered=False)
-                _ = res
+                self._dock_merchants.bulk_write(ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+            for ak, sh in by_key.items():
+                if sh.merchant_no and ak != sh.merchant_no:
+                    self._merge_merchant_placeholder_if_needed(
+                        plat,
+                        DockMerchant(platform=plat, agent_key=ak, merchant_no=sh.merchant_no),
+                    )
             return len(ops)
         except (PyMongoError, ValueError) as exc:
-            raise SupplyStoreError(f"MongoDB ensure_ldxp_discovered_merchants failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB ensure_dock_discovered_merchants({plat}) failed: {exc}") from exc
 
-    def list_ldxp_shops_for_sync(self, *, only_without_agent_key: bool = False) -> list[LdxpShop]:
-        """查询待拉取公开信息的链动店铺队列（缺对接码的非广场店优先、按宽泛商品数降序）。"""
-        mongo_q: dict[str, Any] = {"agent_key": ""} if only_without_agent_key else {}
+    def delete_unverified_dock_discovered_merchant(
+        self,
+        agent_key: str,
+        *,
+        platform: str = "faka_16688",
+    ) -> int:
+        """清理尚未关联真实 merchant_no 且未拉取商品的无效 `discovered_shop` 占位记录（严格保守不误删）。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
+        clean_key = str(agent_key or "").strip()
+        if not clean_key:
+            return 0
         try:
-            docs = list(self._ldxp_shops.find(mongo_q, {"_id": 0}))
-            shops = [LdxpShop.model_validate(d) for d in docs]
+            res = self._dock_merchants.delete_one({
+                "platform": plat,
+                "agent_key": clean_key,
+                "source": "discovered_shop",
+                "merchant_no": "",
+                "fetched_goods_count": 0,
+            })
+            return int(res.deleted_count)
+        except PyMongoError as exc:
+            raise SupplyStoreError(
+                f"MongoDB delete_unverified_dock_discovered_merchant({plat}, {clean_key}) failed: {exc}"
+            ) from exc
+
+    def list_dock_shops_for_sync(
+        self,
+        *,
+        platform: str = "ldxp",
+        only_without_agent_key: bool = False,
+    ) -> list[DockShop]:
+        """查询待拉取公开信息的店铺队列（缺对接码的非广场店优先、按宽泛商品数降序）。"""
+        plat = self._normalize_dock_platform(platform, allow_all=False)
+        mongo_q: dict[str, Any] = {"platform": plat}
+        if only_without_agent_key:
+            mongo_q["agent_key"] = ""
+        try:
+            docs = list(self._dock_shops.find(mongo_q, {"_id": 0}))
+            shops = [DockShop.model_validate(d) for d in docs]
             shops.sort(key=lambda s: (0 if not s.agent_key else 1, -int(s.wide_offer_count or 0), s.shop_slug_key))
             return shops
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB list_ldxp_shops_for_sync failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB list_dock_shops_for_sync({plat}) failed: {exc}") from exc
 
-    def query_ldxp_shops(
+    def query_dock_shops(
         self,
         *,
+        platform: str = "ldxp",
         q: Optional[str] = None,
         filter_mode: str = "",
         shop_status: str = "",
@@ -1908,10 +2165,13 @@ class SupplyStore:
         page_size: int = 30,
         max_page_size: int = 100,
     ) -> dict[str, Any]:
-        """分页检索链动小铺全网店铺档案（支持搜店名/公告简介/网址/对接码及缺码筛选）。"""
+        """分页检索全网店铺档案（支持按平台、店名/公告/网址/对接码及缺码状态筛选）。"""
+        plat = self._normalize_dock_platform(platform, allow_all=True)
         safe_size = min(max(1, int(page_size)), max(1, int(max_page_size)))
         safe_page = max(1, int(page))
         clauses: list[dict[str, Any]] = []
+        if plat:
+            clauses.append({"platform": plat})
         fm = (filter_mode or "").strip()
         if fm == "missing_agent_key":
             clauses.append({"agent_key": ""})
@@ -1923,11 +2183,11 @@ class SupplyStore:
             clauses.append({"in_square": True})
 
         st = (shop_status or "").strip().lower()
-        if st in ("pending", "active", "not_found", "waf_blocked"):
+        if st in ("pending", "active", "not_found", "closed", "waf_blocked"):
             clauses.append({"shop_status": st})
 
         mongo_q: dict[str, Any] = {"$and": clauses} if len(clauses) > 1 else (clauses[0] if clauses else {})
-        apply_mongo_search_filter(mongo_q, q, LDXP_SHOP_SEARCH_FIELDS)
+        apply_mongo_search_filter(mongo_q, q, DOCK_SHOP_SEARCH_FIELDS)
 
         sort_map = {
             "sell_desc": [("sell_count", -1), ("wide_offer_count", -1), ("shop_slug_key", 1)],
@@ -1939,47 +2199,54 @@ class SupplyStore:
         sort_spec = sort_map.get(sort, sort_map["wide_offers_desc"])
 
         try:
-            total = int(self._ldxp_shops.count_documents(mongo_q))
+            total = int(self._dock_shops.count_documents(mongo_q))
             total_pages = max(1, math.ceil(total / safe_size)) if total > 0 else 1
             safe_page = min(safe_page, total_pages) if total > 0 else 1
             skip = (safe_page - 1) * safe_size
             docs = (
-                list(self._ldxp_shops.find(mongo_q, {"_id": 0}).sort(sort_spec).skip(skip).limit(safe_size))
+                list(self._dock_shops.find(mongo_q, {"_id": 0}).sort(sort_spec).skip(skip).limit(safe_size))
                 if total > 0
                 else []
             )
             return {
-                "items": [LdxpShop.model_validate(d) for d in docs],
+                "items": [DockShop.model_validate(d) for d in docs],
                 "total": total,
                 "page": safe_page,
                 "page_size": safe_size,
                 "total_pages": total_pages,
             }
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB query_ldxp_shops failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB query_dock_shops({platform}) failed: {exc}") from exc
 
-    def get_ldxp_shops_summary(self) -> dict[str, Any]:
-        """统计 `supply_ldxp_shops` 全网链动店铺档案健康概览。"""
+    def get_dock_shops_summary(self, *, platform: str = "ldxp") -> dict[str, Any]:
+        """统计指定平台（或全平台汇总）的全网店铺档案健康概览。"""
+        plat = self._normalize_dock_platform(platform, allow_all=True)
+        base_q: dict[str, Any] = {"platform": plat} if plat else {}
         try:
-            shops_total = int(self._ldxp_shops.count_documents({}))
-            shops_in_square = int(self._ldxp_shops.count_documents({"in_square": True}))
-            shops_with_agent_key = int(self._ldxp_shops.count_documents({"agent_key": {"$ne": ""}}))
-            shops_synced = int(self._ldxp_shops.count_documents({"info_synced_at": {"$ne": ""}}))
-            shops_active = int(self._ldxp_shops.count_documents({"shop_status": "active"}))
-            shops_not_found = int(self._ldxp_shops.count_documents({"shop_status": "not_found"}))
-            shops_waf_blocked = int(self._ldxp_shops.count_documents({"shop_status": "waf_blocked"}))
+            shops_total = int(self._dock_shops.count_documents(base_q))
+            shops_in_square = int(self._dock_shops.count_documents({**base_q, "in_square": True}))
+            shops_with_agent_key = int(self._dock_shops.count_documents({**base_q, "agent_key": {"$ne": ""}}))
+            shops_synced = int(self._dock_shops.count_documents({**base_q, "info_synced_at": {"$ne": ""}}))
+            shops_active = int(self._dock_shops.count_documents({**base_q, "shop_status": "active"}))
+            shops_not_found = int(self._dock_shops.count_documents({**base_q, "shop_status": "not_found"}))
+            shops_closed = int(self._dock_shops.count_documents({**base_q, "shop_status": "closed"}))
+            shops_waf_blocked = int(self._dock_shops.count_documents({**base_q, "shop_status": "waf_blocked"}))
             shops_failed = int(
-                self._ldxp_shops.count_documents(
-                    {"last_info_error": {"$ne": ""}, "shop_status": {"$nin": ["not_found", "waf_blocked"]}}
+                self._dock_shops.count_documents(
+                    {
+                        **base_q,
+                        "last_info_error": {"$ne": ""},
+                        "shop_status": {"$nin": ["not_found", "closed", "waf_blocked"]},
+                    }
                 )
             )
-            shops_with_description = int(self._ldxp_shops.count_documents({"description": {"$ne": ""}}))
-            shops_llm_extracted = int(self._ldxp_shops.count_documents({"llm_extracted_at": {"$ne": ""}}))
+            shops_with_description = int(self._dock_shops.count_documents({**base_q, "description": {"$ne": ""}}))
+            shops_llm_extracted = int(self._dock_shops.count_documents({**base_q, "llm_extracted_at": {"$ne": ""}}))
             shops_agent_key_from_llm = int(
-                self._ldxp_shops.count_documents({"agent_key": {"$ne": ""}, "agent_key_source": "llm"})
+                self._dock_shops.count_documents({**base_q, "agent_key": {"$ne": ""}, "agent_key_source": "llm"})
             )
             latest_row = list(
-                self._ldxp_shops.find({"info_synced_at": {"$ne": ""}}, {"_id": 0, "info_synced_at": 1})
+                self._dock_shops.find({**base_q, "info_synced_at": {"$ne": ""}}, {"_id": 0, "info_synced_at": 1})
                 .sort([("info_synced_at", -1)])
                 .limit(1)
             )
@@ -1992,6 +2259,7 @@ class SupplyStore:
                 "shops_synced": shops_synced,
                 "shops_active": shops_active,
                 "shops_not_found": shops_not_found,
+                "shops_closed": shops_closed,
                 "shops_waf_blocked": shops_waf_blocked,
                 "shops_failed": shops_failed,
                 "shops_with_description": shops_with_description,
@@ -2000,7 +2268,190 @@ class SupplyStore:
                 "last_shop_sync_at": str(latest_row[0].get("info_synced_at") or "") if latest_row else "",
             }
         except PyMongoError as exc:
-            raise SupplyStoreError(f"MongoDB get_ldxp_shops_summary failed: {exc}") from exc
+            raise SupplyStoreError(f"MongoDB get_dock_shops_summary({platform}) failed: {exc}") from exc
+
+    def migrate_legacy_ldxp_collections(self, *, drop_legacy: bool = False) -> dict[str, Any]:
+        """
+        将旧版 `supply_ldxp_merchants` / `supply_ldxp_shops` 幂等迁移至统一标准集合
+        `supply_dock_merchants` / `supply_dock_shops`（补充 `platform="ldxp"`）；
+        仅在 100% 数量与主键校验一致后，才在 `drop_legacy=True` 时删除旧集合。
+        """
+        self.ensure_indexes()
+        existing_names = set(self._db.list_collection_names())
+        res: dict[str, Any] = {
+            "legacy_merchants_count": 0,
+            "legacy_shops_count": 0,
+            "migrated_merchants_ops": 0,
+            "migrated_shops_ops": 0,
+            "new_ldxp_merchants_count": int(self._dock_merchants.count_documents({"platform": "ldxp"})),
+            "new_ldxp_shops_count": int(self._dock_shops.count_documents({"platform": "ldxp"})),
+            "parity_ok": True,
+            "dropped_legacy_merchants": False,
+            "dropped_legacy_shops": False,
+        }
+
+        if self._dock_merchants.name != LEGACY_LDXP_MERCHANTS_COLLECTION and LEGACY_LDXP_MERCHANTS_COLLECTION in existing_names:
+            old_m_coll = self._db[LEGACY_LDXP_MERCHANTS_COLLECTION]
+            old_m_docs = list(old_m_coll.find({}, {"_id": 0}))
+            res["legacy_merchants_count"] = len(old_m_docs)
+            m_ops = []
+            expected_ak: set[str] = set()
+            for raw in old_m_docs:
+                doc = DockMerchant.model_validate({**raw, "platform": "ldxp"}).model_dump(mode="python")
+                ak = doc["agent_key"]
+                expected_ak.add(ak)
+                m_ops.append(
+                    UpdateOne(
+                        {"platform": "ldxp", "agent_key": ak},
+                        {"$setOnInsert": doc},
+                        upsert=True,
+                    )
+                )
+            for start in range(0, len(m_ops), _BULK_BATCH_SIZE):
+                self._dock_merchants.bulk_write(m_ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+            res["migrated_merchants_ops"] = len(m_ops)
+            new_ak = {
+                str(d.get("agent_key") or "")
+                for d in self._dock_merchants.find({"platform": "ldxp"}, {"_id": 0, "agent_key": 1})
+            }
+            if not expected_ak.issubset(new_ak):
+                res["parity_ok"] = False
+            elif drop_legacy:
+                self._db.drop_collection(LEGACY_LDXP_MERCHANTS_COLLECTION)
+                res["dropped_legacy_merchants"] = True
+
+        if self._dock_shops.name != LEGACY_LDXP_SHOPS_COLLECTION and LEGACY_LDXP_SHOPS_COLLECTION in existing_names:
+            old_s_coll = self._db[LEGACY_LDXP_SHOPS_COLLECTION]
+            old_s_docs = list(old_s_coll.find({}, {"_id": 0}))
+            res["legacy_shops_count"] = len(old_s_docs)
+            s_ops = []
+            expected_sk: set[str] = set()
+            for raw in old_s_docs:
+                doc = DockShop.model_validate({**raw, "platform": "ldxp"}).model_dump(mode="python")
+                sk = doc["shop_slug_key"]
+                expected_sk.add(sk)
+                s_ops.append(
+                    UpdateOne(
+                        {"platform": "ldxp", "shop_slug_key": sk},
+                        {"$setOnInsert": doc},
+                        upsert=True,
+                    )
+                )
+            for start in range(0, len(s_ops), _BULK_BATCH_SIZE):
+                self._dock_shops.bulk_write(s_ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+            res["migrated_shops_ops"] = len(s_ops)
+            new_sk = {
+                str(d.get("shop_slug_key") or "")
+                for d in self._dock_shops.find({"platform": "ldxp"}, {"_id": 0, "shop_slug_key": 1})
+            }
+            if not expected_sk.issubset(new_sk):
+                res["parity_ok"] = False
+            elif drop_legacy:
+                self._db.drop_collection(LEGACY_LDXP_SHOPS_COLLECTION)
+                res["dropped_legacy_shops"] = True
+
+        res["new_ldxp_merchants_count"] = int(self._dock_merchants.count_documents({"platform": "ldxp"}))
+        res["new_ldxp_shops_count"] = int(self._dock_shops.count_documents({"platform": "ldxp"}))
+        return res
+
+    # --- 以下保留既有 `*_ldxp_*` 方法名作为向后兼容委派入口 ---
+
+    def upsert_ldxp_merchants(
+        self,
+        merchants: list[LdxpMerchant],
+        *,
+        mark_missing_square_inactive: bool = False,
+    ) -> tuple[int, int]:
+        return self.upsert_dock_merchants(
+            merchants,
+            platform="ldxp",
+            mark_missing_square_inactive=mark_missing_square_inactive,
+        )
+
+    def ensure_ldxp_manual_merchants(
+        self,
+        agent_keys: list[str],
+        *,
+        fetched_at: str = "",
+        base_url: str = "https://wzyp.cn",
+    ) -> int:
+        return self.ensure_dock_manual_merchants(
+            agent_keys,
+            platform="ldxp",
+            fetched_at=fetched_at,
+            base_url=base_url,
+        )
+
+    def update_ldxp_merchant_goods_stats(self, agent_key: str, **stats: Any) -> None:
+        self.update_dock_merchant_goods_stats(agent_key, platform="ldxp", **stats)
+
+    def list_ldxp_merchants_for_sync(
+        self,
+        *,
+        include_empty: bool = False,
+        skip_synced_within_hours: float = 0.0,
+        only_agent_keys: Optional[list[str]] = None,
+    ) -> list[LdxpMerchant]:
+        return self.list_dock_merchants_for_sync(
+            platform="ldxp",
+            include_empty=include_empty,
+            skip_synced_within_hours=skip_synced_within_hours,
+            only_agent_keys=only_agent_keys,
+        )
+
+    def query_ldxp_merchants(self, **kwargs: Any) -> dict[str, Any]:
+        return self.query_dock_merchants(platform="ldxp", **kwargs)
+
+    def query_ldxp_offers(self, **kwargs: Any) -> dict[str, Any]:
+        return self.query_dock_offers(platform="ldxp", **kwargs)
+
+    def get_ldxp_square_summary(self) -> dict[str, Any]:
+        return self.get_dock_square_summary(platform="ldxp")
+
+    def deactivate_stale_ldxp_merchant_offers(
+        self,
+        agent_key: str,
+        keep_external_ids: Sequence[str],
+    ) -> int:
+        return self.deactivate_stale_dock_merchant_offers(agent_key, keep_external_ids, platform="ldxp")
+
+    def iter_ldxp_offer_shop_rows(self) -> list[dict[str, Any]]:
+        return self.iter_dock_offer_shop_rows(platform="ldxp")
+
+    def iter_ldxp_merchant_shop_rows(self) -> list[dict[str, Any]]:
+        return self.iter_dock_merchant_shop_rows(platform="ldxp")
+
+    def upsert_ldxp_shop_seeds(self, seeds: Sequence[LdxpShop]) -> int:
+        return self.upsert_dock_shop_seeds(seeds, platform="ldxp")
+
+    def update_ldxp_shop_info(self, shop_slug_key: str, **fields: Any) -> None:
+        self.update_dock_shop_info(shop_slug_key, platform="ldxp", **fields)
+
+    def list_ldxp_shops_for_llm_extract(self) -> list[LdxpShop]:
+        return self.list_dock_shops_for_llm_extract(platform="ldxp")
+
+    def ensure_ldxp_discovered_merchants(
+        self,
+        shops: Sequence[LdxpShop],
+        *,
+        fetched_at: str = "",
+        base_url: str = "https://wzyp.cn",
+    ) -> int:
+        return self.ensure_dock_discovered_merchants(
+            shops,
+            platform="ldxp",
+            fetched_at=fetched_at,
+            base_url=base_url,
+        )
+
+    def list_ldxp_shops_for_sync(self, *, only_without_agent_key: bool = False) -> list[LdxpShop]:
+        return self.list_dock_shops_for_sync(platform="ldxp", only_without_agent_key=only_without_agent_key)
+
+    def query_ldxp_shops(self, **kwargs: Any) -> dict[str, Any]:
+        return self.query_dock_shops(platform="ldxp", **kwargs)
+
+    def get_ldxp_shops_summary(self) -> dict[str, Any]:
+        return self.get_dock_shops_summary(platform="ldxp")
 
     def clear_all_supply_data(self) -> dict[str, int]:
         """清空全套供给与清洗集合（绝不触碰前台独立的 products 商品库）。"""
@@ -2012,9 +2463,14 @@ class SupplyStore:
                 "supply_events": self._events,
                 "supply_canonical_cache": self._canon_cache,
                 "supply_classify_runs": self._classify_runs,
-                "supply_ldxp_merchants": self._ldxp_merchants,
-                "supply_ldxp_shops": self._ldxp_shops,
+                "supply_dock_merchants": self._dock_merchants,
+                "supply_dock_shops": self._dock_shops,
             }
+            existing = set(self._db.list_collection_names())
+            if LEGACY_LDXP_MERCHANTS_COLLECTION in existing and self._dock_merchants.name != LEGACY_LDXP_MERCHANTS_COLLECTION:
+                targets[LEGACY_LDXP_MERCHANTS_COLLECTION] = self._db[LEGACY_LDXP_MERCHANTS_COLLECTION]
+            if LEGACY_LDXP_SHOPS_COLLECTION in existing and self._dock_shops.name != LEGACY_LDXP_SHOPS_COLLECTION:
+                targets[LEGACY_LDXP_SHOPS_COLLECTION] = self._db[LEGACY_LDXP_SHOPS_COLLECTION]
             deleted: dict[str, int] = {}
             for name, coll in targets.items():
                 res = coll.delete_many({})

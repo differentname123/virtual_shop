@@ -1858,9 +1858,11 @@ def register_section1(registry: AdapterRegistry) -> None:
         )
     )
     registry.register(ZhangHaoYaAdapter())
+    from supply.faka_16688 import Faka16688SourceAdapter
     from supply.ldxp_square import LdxpSourceSquareAdapter
 
     registry.register(LdxpSourceSquareAdapter())
+    registry.register(Faka16688SourceAdapter())
 
     registry.register(CatCardAdapter())
     registry.register(AppPriceLensAdapter())

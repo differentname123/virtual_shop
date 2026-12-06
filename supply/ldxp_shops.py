@@ -2,9 +2,6 @@
 """链动小铺全网商家店铺汇总、公开档案接口客户端与 CSV 导出（SSOT，无需登录态）。"""
 from __future__ import annotations
 
-import csv
-import hashlib
-import io
 import json
 import logging
 import re
@@ -13,12 +10,20 @@ import time
 from typing import Any, Callable, Mapping, Optional, Sequence
 from urllib.parse import quote, unquote, urlsplit
 
-from core.ai.llm_gateway import call_llm_json, render_prompt_template
 from supply.base import clean_text, utc_now_iso
+from supply.dock_common import (
+    DOCK_LLM_EXTRACT_PROMPT_FILENAME as LDXP_LLM_EXTRACT_PROMPT_FILENAME,
+    _LLM_EXTRACT_BATCH_SIZE,
+    compute_shop_llm_source_hash,
+    export_dock_shops_csv_text as export_ldxp_shops_csv_text,
+    extract_dock_shop_agent_keys_with_llm,
+    join_shop_link_button_names,
+    normalize_shop_link_buttons,
+    sanitize_extracted_agent_key as _sanitize_extracted_agent_key,
+)
 from supply.http_client import SupplyHttpClient
 from supply.ldxp_square import (
     _CHALLENGE_ERR_KEYWORDS,
-    _CSV_MAX_ROWS,
     _DEFAULT_INTERVAL_SECONDS,
     _DEFAULT_SKIP_RECENT_MINUTES,
     _MAX_CONSECUTIVE_TRANSPORT_ERRORS,
@@ -32,7 +37,6 @@ from supply.ldxp_square import (
     clamp_skip_minutes,
     create_ldxp_http_client,
     is_iso_within_minutes,
-    sanitize_csv_cell,
 )
 from supply.origin import normalize_host
 from supply.schema import FetchStatus, LdxpShop
@@ -49,12 +53,6 @@ _RATELIMIT_COOLDOWN_WAITS: tuple[float, ...] = (65.0, 95.0)
 # 单店 Slug 含敏感词触发源站宝塔防火墙时跳过继续，连续 3 家不同店均命中则触发熔断
 _CONSECUTIVE_WAF_BLOCKED_LIMIT = 3
 
-LDXP_LLM_EXTRACT_PROMPT_FILENAME = "ldxp_extract_agent_key.md"
-_LLM_EXTRACT_BATCH_SIZE = 40
-_LLM_NOTICE_MAX_CHARS = 800
-_LLM_NULL_PLACEHOLDERS = frozenset({"none", "null", "n/a", "na", "nil", "empty", "unknown", "无", "没有", "暂无", "未知", "暂缺", "无码"})
-_DOMAIN_SUFFIX_RE = re.compile(r"\.(?:com|cn|net|org|xyz|cc|top|shop|pro|club|io)$", re.I)
-
 
 def _is_ldxp_host(host: str) -> bool:
     h = str(host or "").strip().lower()
@@ -67,42 +65,6 @@ def _is_ldxp_host(host: str) -> bool:
             or h.endswith(".ldxp.cn")
         )
     )
-
-
-def normalize_shop_link_buttons(raw: Any) -> list[dict[str, str]]:
-    """规范化 `/shopApi/Shop/info` 返回的自定义按钮列表，保留非空 `name` 与合法 `http(s)` `link`。"""
-    if not isinstance(raw, (list, tuple)):
-        return []
-    seen: set[tuple[str, str]] = set()
-    out: list[dict[str, str]] = []
-    for item in raw:
-        if not isinstance(item, Mapping):
-            continue
-        name = clean_text(item.get("name"))
-        raw_link = clean_text(item.get("link"))
-        link = raw_link if raw_link.startswith(("http://", "https://")) else ""
-        if not name and not link:
-            continue
-        key = (name, link)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append({"name": name, "link": link})
-    return out
-
-
-def join_shop_link_button_names(buttons: Sequence[Any]) -> str:
-    """将多个自定义按钮的展示名称去重拼接为单条可读文本，供低档模型提取对接码与导出展示。"""
-    seen: set[str] = set()
-    names: list[str] = []
-    for item in buttons or []:
-        if not isinstance(item, Mapping):
-            continue
-        name = clean_text(item.get("name"))
-        if name and name not in seen:
-            seen.add(name)
-            names.append(name)
-    return " | ".join(names)
 
 
 def extract_ldxp_shop_slug(url: str) -> str:
@@ -192,6 +154,7 @@ def collect_ldxp_shop_seeds(
         ent = buckets.get(key)
         if ent is None:
             ent = {
+                "platform": "ldxp",
                 "shop_slug_key": key,
                 "shop_slug": slug,
                 "shop_url": build_ldxp_shop_url(slug, base_url),
@@ -683,38 +646,6 @@ def sync_ldxp_shops(
     return result
 
 
-def compute_shop_llm_source_hash(shop: LdxpShop) -> str:
-    """计算店铺待提码文本内容（官方名+宽泛名+公告+自定义按钮名）的确定性指纹，未变化则绝不重复调大模型。"""
-    payload: list[Any] = [
-        clean_text(shop.nickname),
-        [clean_text(x) for x in (shop.wide_shop_names or []) if clean_text(x)],
-        str(shop.description or "").strip()[:_LLM_NOTICE_MAX_CHARS],
-    ]
-    btn_names = join_shop_link_button_names(shop.link_buttons)
-    if btn_names:
-        payload.append(btn_names)
-    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
-
-
-def _sanitize_extracted_agent_key(raw: Any) -> str:
-    """清洗并校验大模型提取的对接码，拦截空值占位、空白符、网址域名及明显噪点。"""
-    text = str(raw or "").strip().strip("\"'`“”‘’[]()【】")
-    text = text.strip("：:").strip()
-    if not text or len(text) < 2 or len(text) > 48:
-        return ""
-    if any(ch.isspace() for ch in text):
-        return ""
-    low = text.lower()
-    if low in _LLM_NULL_PLACEHOLDERS:
-        return ""
-    if "http" in low or "://" in low or "t.me" in low or "/" in text or "@" in text:
-        return ""
-    if _DOMAIN_SUFFIX_RE.search(low):
-        return ""
-    return text
-
-
 def extract_ldxp_shop_agent_keys_with_llm(
     store: SupplyStore,
     *,
@@ -726,209 +657,17 @@ def extract_ldxp_shop_agent_keys_with_llm(
     llm_caller: Optional[Callable[..., tuple[Optional[Any], dict[str, Any]]]] = None,
 ) -> dict[str, Any]:
     """
-    批量调用低档大模型（默认 40 家/批）从非广场店铺店名与公告中提取明确公开的对接码；
-    结果直接写回 `supply_ldxp_shops` 并安全汇入 `supply_ldxp_merchants`（内容哈希一致时自动跳过）。
+    批量调用低档大模型（默认 40 家/批）从非广场链动店铺店名与公告中提取明确公开的对接码；
+    委派统一 `extract_dock_shop_agent_keys_with_llm(..., platform="ldxp")`。
     """
-    safe_batch = max(1, min(100, int(batch_size or _LLM_EXTRACT_BATCH_SIZE)))
-    candidates = store.list_ldxp_shops_for_llm_extract()
-    pending: list[tuple[LdxpShop, str]] = []
-    for sh in candidates:
-        h = compute_shop_llm_source_hash(sh)
-        if sh.llm_source_hash == h:
-            continue
-        pending.append((sh, h))
-
-    skipped_cached = max(0, len(candidates) - len(pending))
-    total_batches = (len(pending) + safe_batch - 1) // safe_batch if pending else 0
-
-    state: dict[str, Any] = {
-        "phase": "llm_extract",
-        "llm_candidates_total": len(candidates),
-        "llm_skipped_cached": skipped_cached,
-        "llm_pending_total": len(pending),
-        "llm_batches_total": total_batches,
-        "llm_batches_done": 0,
-        "llm_batches_failed": 0,
-        "llm_shops_processed": 0,
-        "llm_keys_found": 0,
-        "llm_merchants_added": 0,
-        "llm_model_used": "",
-        "llm_errors": [],
-        "stopped": False,
-    }
-
-    def _emit(payload: dict[str, Any]) -> None:
-        if progress_cb is not None:
-            try:
-                progress_cb(dict(payload))
-            except Exception:
-                pass
-
-    _emit(state)
-    if not pending:
-        return {**state, "ok": True}
-
-    caller = llm_caller or call_llm_json
-
-    def _validate_batch(data: Any) -> Optional[str]:
-        if not isinstance(data, Mapping) or not isinstance(data.get("items"), list):
-            return "期望 JSON 对象包含 items 列表"
-        for it in data["items"]:
-            if not isinstance(it, Mapping) or "id" not in it:
-                return "items 元素必须是包含 id 的对象"
-        return None
-
-    for b_idx in range(total_batches):
-        if stop_event is not None and stop_event.is_set():
-            state["stopped"] = True
-            break
-
-        batch = pending[b_idx * safe_batch : (b_idx + 1) * safe_batch]
-        input_items = [
-            {
-                "id": i + 1,
-                "official_name": sh.nickname,
-                "wide_names": list(sh.wide_shop_names or []),
-                "button_names": join_shop_link_button_names(sh.link_buttons),
-                "notice": str(sh.description or "").strip()[:_LLM_NOTICE_MAX_CHARS],
-            }
-            for i, (sh, _h) in enumerate(batch)
-        ]
-
-        try:
-            prompt, p_meta = render_prompt_template(
-                LDXP_LLM_EXTRACT_PROMPT_FILENAME,
-                {"ITEMS_JSON": json.dumps(input_items, ensure_ascii=False)},
-            )
-        except FileNotFoundError:
-            prompt = (
-                "Extract explicit LDXP agent_key from official_name/wide_names/notice; "
-                'return JSON {"items":[{"id":1,"agent_key":""}]}.\n'
-                + json.dumps(input_items, ensure_ascii=False)
-            )
-            p_meta = {"prompt_file": LDXP_LLM_EXTRACT_PROMPT_FILENAME}
-
-        parsed, trace = caller(
-            prompt,
-            prompt_meta=p_meta,
-            preset_model_group=preset_model_group,
-            expected_type=dict,
-            validator=_validate_batch,
-            timeout=120,
-            max_attempts=2,
-            retry_times=2,
-            task_label="ldxp_extract_agent_key",
-            logger_obj=logger,
-        )
-        if trace.get("model_used"):
-            state["llm_model_used"] = str(trace["model_used"])
-
-        if not trace.get("ok") or not isinstance(parsed, Mapping):
-            err_msg = str(trace.get("error") or "低档模型提码调用失败")
-            state["llm_batches_failed"] += 1
-            state["llm_errors"] = (state["llm_errors"] + [f"batch#{b_idx + 1}: {err_msg}"])[-10:]
-            _emit(state)
-            low_err = err_msg.lower()
-            if any(m in low_err for m in ("未配置 api 密钥", "缺少 cloud_ai", "未安装 openai", "密钥无效")):
-                break
-            continue
-
-        id_to_key: dict[int, str] = {}
-        for row in parsed.get("items") or []:
-            if not isinstance(row, Mapping):
-                continue
-            rid = _to_int(row.get("id"), default=None)
-            if rid is None:
-                continue
-            id_to_key[rid] = _sanitize_extracted_agent_key(row.get("agent_key"))
-
-        now_ts = utc_now_iso()
-        hit_shops: list[LdxpShop] = []
-        for idx_in_batch, (sh, sh_hash) in enumerate(batch, start=1):
-            ak = id_to_key.get(idx_in_batch, "")
-            if ak:
-                store.update_ldxp_shop_info(
-                    sh.shop_slug_key,
-                    agent_key=ak,
-                    agent_key_source="llm",
-                    llm_source_hash=sh_hash,
-                    llm_extracted_at=now_ts,
-                )
-                hit_shops.append(sh.model_copy(update={"agent_key": ak, "agent_key_source": "llm"}))
-                state["llm_keys_found"] += 1
-            else:
-                store.update_ldxp_shop_info(
-                    sh.shop_slug_key,
-                    llm_source_hash=sh_hash,
-                    llm_extracted_at=now_ts,
-                )
-            state["llm_shops_processed"] += 1
-
-        if hit_shops:
-            added = store.ensure_ldxp_discovered_merchants(hit_shops, fetched_at=now_ts, base_url=base_url)
-            state["llm_merchants_added"] += int(added)
-
-        state["llm_batches_done"] += 1
-        _emit(state)
-
-    return {**state, "ok": state["llm_batches_failed"] == 0 and not state["stopped"]}
-
-
-def export_ldxp_shops_csv_text(rows: Sequence[Any]) -> str:
-    """将全网链动店铺档案导出为带 UTF-8 BOM 与防公式注入处理的 CSV（方便直接供模型提取对接码）。"""
-    buf = io.StringIO()
-    buf.write("\ufeff")
-    writer = csv.writer(buf)
-    writer.writerow([
-        "店铺名称(官方)",
-        "宽泛库店名",
-        "店铺网址",
-        "店铺Slug",
-        "已知对接码(agent_key)",
-        "对接码来源",
-        "是否在货源广场",
-        "店铺状态",
-        "按钮名称",
-        "官方公告/简介(完整原文)",
-        "店内商品数",
-        "累计销量",
-        "保证金(CNY)",
-        "实名状态",
-        "联系QQ",
-        "联系微信",
-        "联系手机",
-        "自定义网址",
-        "登录地区",
-        "发现来源",
-        "宽泛库商品数",
-        "最近同步时间",
-        "最近同步错误",
-    ])
-    for row in list(rows)[:_CSV_MAX_ROWS]:
-        s = row if isinstance(row, LdxpShop) else LdxpShop.model_validate(row)
-        writer.writerow([
-            sanitize_csv_cell(s.nickname),
-            sanitize_csv_cell(" | ".join(s.wide_shop_names)),
-            sanitize_csv_cell(s.shop_url),
-            sanitize_csv_cell(s.shop_slug),
-            sanitize_csv_cell(s.agent_key),
-            sanitize_csv_cell(s.agent_key_source),
-            "是" if s.in_square else "否",
-            sanitize_csv_cell(s.shop_status),
-            sanitize_csv_cell(join_shop_link_button_names(s.link_buttons)),
-            sanitize_csv_cell(s.description),
-            s.goods_count,
-            s.sell_count,
-            "" if s.deposit_money is None else f"{s.deposit_money:g}",
-            "" if s.auth_status is None else s.auth_status,
-            sanitize_csv_cell(s.contact_qq),
-            sanitize_csv_cell(s.contact_wechat),
-            sanitize_csv_cell(s.contact_mobile),
-            sanitize_csv_cell(s.link_website),
-            sanitize_csv_cell(s.login_province),
-            sanitize_csv_cell(" / ".join(s.discovered_sources)),
-            s.wide_offer_count,
-            sanitize_csv_cell(s.info_synced_at),
-            sanitize_csv_cell(s.last_info_error),
-        ])
-    return buf.getvalue()
+    return extract_dock_shop_agent_keys_with_llm(
+        store,
+        platform="ldxp",
+        base_url=base_url,
+        batch_size=batch_size,
+        preset_model_group=preset_model_group,
+        auto_add_merchants=True,
+        stop_event=stop_event,
+        progress_cb=progress_cb,
+        llm_caller=llm_caller,
+    )

@@ -1523,15 +1523,15 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
     assert parse_price_and_currency("$2,999.50")[0] == 2999.5
     assert isinstance(_BROWSER_SEMAPHORE, threading.Semaphore) and _BROWSER_SEMAPHORE._value == 2
 
-    # 2. settings.ENABLED_SOURCES (76 active) + PAUSED_SOURCES (40 paused) + EXCLUDED_SOURCES (181 filtered) strictly partition all 297 adapters
+    # 2. settings.ENABLED_SOURCES (76 active) + PAUSED_SOURCES (40 paused) + EXCLUDED_SOURCES (182 filtered) strictly partition all 298 adapters
     reg = build_default_registry()
     all_reg_ids = {a.meta.source_id for a in reg.all_adapters()}
-    assert len(reg.all_adapters()) == 297
+    assert len(reg.all_adapters()) == 298
     assert len(app_settings.ENABLED_SOURCES) == 76
     assert len(set(app_settings.ENABLED_SOURCES)) == 76
     assert len(app_settings.PAUSED_SOURCES) == 40
     assert len(set(app_settings.PAUSED_SOURCES)) == 40
-    assert len(app_settings.EXCLUDED_SOURCES) == 181
+    assert len(app_settings.EXCLUDED_SOURCES) == 182
     assert set(app_settings.ENABLED_SOURCES).isdisjoint(set(app_settings.PAUSED_SOURCES))
     assert set(app_settings.ENABLED_SOURCES).isdisjoint(set(app_settings.EXCLUDED_SOURCES))
     assert set(app_settings.PAUSED_SOURCES).isdisjoint(set(app_settings.EXCLUDED_SOURCES))
@@ -1560,7 +1560,7 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
     for cut_id in (
         "shadeform", "runpod", "airalo",
         "kaquanjishi", "kaquanwang", "affiliate_watch", "digistore24",
-        "gog", "webflow", "lizhi", "reloadly", "ldxp",
+        "gog", "webflow", "lizhi", "reloadly", "ldxp", "faka_16688",
         "tokenprice", "openrouter", "happyapi", "deepinfra", "siliconflow", "aihubmix",
     ):
         assert cut_id in app_settings.EXCLUDED_SOURCES

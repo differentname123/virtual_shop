@@ -2,6 +2,7 @@
 
 > **文档定位**：`virtual_shop` 仓库 `supply/` 层（Layer 1）的唯一权威上游货源实证知识库（遵循 [`AGENTS.md`](../AGENTS.md) 实证闭环与 [`BLUEPRINT.md`](../BLUEPRINT.md) 三层边界）。  
 > **本次彻底重构日期**：2026-12-02（对旧版清单与全网候选渠道共 140+ 域名/平台进行逐一 HTTP 探活、页面字段抓取与 2026 年政策检索核验）。
+> **最新全量实证补录**：2026-12-07（对当前 76 个启用监控源及底层发卡平台逐一核验 API 下单/查单、站内代理对接与佣金链接，完成母站去重与 `ai1hc.com` 价格纠偏，详见第六部分）。
 
 ---
 
@@ -44,7 +45,7 @@
 | **OpenPrice / 别买贵 / AI 广场** | `https://openprice.club` (`200`)<br>`https://aiapiprice.com` (`200`)<br>`https://www.aiguangchang.cn` (`200`)<br>*注：`openprice.cc` 超时* | **免登公开直抓**：聚合近 **2,000 家卡网店铺 + 568 家 API 中转站** 的超低价 AI 会员与官方低价区对比 | **`openprice.club`** 提供 `/md/index.md` + `/md/subscriptions/*.md` + `/price-changes.xml`；**`aiapiprice.com`** 提供 `/llms.txt` + `/data/<sku>.json`；`aiguangchang.cn` 公开比价页可抓 | 无（纯比价导航；每条报价直接指向原卡网或链动小铺/云猫店铺，供**人工下单转卖**或挑店对接） | 覆盖 GPT/Claude/Gemini/Grok/Cursor/Antigravity/Apple ID 等，**直接一网打尽全网偏灰超低价 AI 会员与号商** |
 | **链动小铺货源广场** | `https://www.ldxp.cn` (`200 [ALIYUN_WAF]`) | **个人登录后台看**（前端有阿里云 WAF 挡裸爬，但你有账号进后台即可看全量货源广场） | 无免登公开 API（有 GitHub 辅助脚本 `miku1130/ldxp-merchant-toolkit`、`Samge0/wzyp-view`） | **平台内生一键对接**：点「一键对接」进自己店铺后，买家付款即自动向上游扣货秒发 | **你已有现成收银台**；公开广场品**无需找人要对接码**即可直接对接加价卖；含 AI 账号、流媒体、网盘、CDK 等 |
 | **卡券集市 / 卡券网** | `https://www.kaquanjishi.com` (`200`)<br>`https://www.kaquanwang.cn` (`200`) | **免登公开直抓**（汇总一线餐饮/权益卡网目录与 `/price-check` 查价页） | 无统一全网公开买货 API（导航站，用来发现具体实活子站：`vip.kkam.cn` 统一社区、`api.an123.vip` AR数卡、`gl.glquanyi.cn` 卓合权益、`shop.iwany.top`、`shop.jhmdl.cn` 等） | 跳转到具体子站人工下单或申请该子站后台 API | 找到餐饮代下（肯德基/麦当劳）、低价直充等垂类一线站的核心发现入口 |
-| **张号66 / OnlyAI / DalooAI** | `zhanghao66.com` (`200`)<br>`onlyai.pro` (`200`)<br>`dalooai.com` (`200`) | **免登公开直抓**（三站均可直接看类目、价格与质保声明） | **实测有公开免登 JSON**：`GET /user/api/index/data` 读分类 + `GET /user/api/index/commodity?category_id=...` 读全量商品价格与库存 | 网页自助下单自动发卡（`onlyai.pro` 写明付 0.01 元开代理可建分站不囤货自动发；也可人工代下） | **强合规提醒**：主售 Gemini/GPT/Claude 等账号与代充，风控售后压力大，**须与国内实名资产彻底物理隔离** |
+| **AI1HC / 张号66（好存系集群母站）** | `https://ai1hc.com` (`200`)<br>`https://www.zhanghao66.com` (`200`)<br>*注：`onlyai.pro` / `dalooai.com` 为加价派生站，已去重* | **免登公开直抓**（均可直接看类目、价格与质保声明） | **实测有公开免登 JSON**：`GET /user/api/index/data` 读分类 + `GET /user/api/index/commodity?category_id=...` + `commodityDetail` 读全量 SKU 价格与精确 `stock_raw` | **ACG-Faka Shared API**：`POST /shared/commodity/trade` 余额自动下单 + `query`/`queryByRequest` 查单（实锤全开 `api_status=1`）；四站共用 `static.haocunai.cn` 图床与完全一致的实时库存 `stock_raw`，经详情页 SKU 实测 **`ai1hc.com` 在 19/29 共同商品上比 `zhanghao66.com` 低 3%~12%**，`zhanghao66.com` 仅作独有 SKU 补充 | **强合规提醒**：主售 Gemini/GPT/Claude 等账号与代充，风控售后压力大，**须与国内实名资产彻底物理隔离** |
 | **账号鸭** | `https://zhanghaoya.com` (`200`) | **免登公开直抓**（首页直接展示 1552+ 商品及人民币单价） | 首页 HTML 可直接抓取；同时公开了账号提取 API 文档（`/store/ga/balance`、`history`） | **有卡密提取 API**：`GET /store/ga/account?type=...&quantity=...&key=...`（须先预购/兑换 Key） | **强合规提醒**：主售海外社媒/邮箱/Google/Apple ID 账号，属高敏灰区，**须严格隔离且防死号纠纷** |
 
 ---
@@ -134,7 +135,7 @@
 | **奇游 DMS** *(国内加速器)* | `https://dms.qiyou.cn` (`200`) | **个人手机号直接注册即可查看可用套餐与返佣比例** | 无公共选品 API，后台自助领口令/链接 | **走口令/链接 CPS 归因**（首单月卡 ~35%/季 ~20%/年 ~6%，满 ¥20 支付宝提现）；雷神/UU/迅游须找商务 BD | 个人 0 门槛即可上线 |
 | **Plati.market** | `https://plati.market` (`403 DDoS-Guard`) | 网页有 DDoS-Guard 盾，但 **可通过 Digiseller XML/JSON 接口稳定拉取商品目录与价格** | **有（Digiseller 公共产品查询与分类 API）** | Digiseller API 主打**卖家自动发货 + 联盟推广 API**；买家采购可手动去网站买（需防黑卡找回） | 个人低门槛可用，俄区/全球低价 Key 常用底层源 |
 | **Eldorado.gg / Z2U** | `https://www.eldorado.gg` (`200`)<br>`https://www.z2u.com` (`200`) | **200 公开可抓全量商品与实时报价** | 公共网页可抓取（Eldorado API 仅面向卖家管理自己的 Offers） | 需**人工去网页下单**采购或作比价参考 | 个人直接注册买/卖，注意交易纠纷风控 |
-| **Eneba / G2A / Kinguin / SEAGM / OffGamers / Gamivo / Driffle / Fanatical / Humble / Green Man Gaming / Bitrefill / Codashop** | `greenmangaming.com`、`seagm.com`、`gamivo.com`、`driffle.com`、`bitrefill.com` 等 | **官网公开页面直接可见全部游戏 Key / 礼品卡与价格，支持手动采购转卖** | GMG 商业联盟提供 Catalog API；Eneba/G2A/Kinguin/SEAGM 读全量采购目录均需商家后台 | **核心界限**：作为**个人**可以**走 Affiliate 吃返佣**或**人工在网页下单转卖**；但若要申请 **G2A/Kinguin/Eneba/SEAGM/OffGamers 的自动下单采购 API，全部强制要求企业资质 / AML 审核！** | 大厂礼品卡毛利极薄，注意锁区（Region Lock）与信用卡拒付风险 |
+| **Eneba / G2A / Kinguin / SEAGM / OffGamers / Gamivo / Driffle / Fanatical / Humble / Green Man Gaming / Bitrefill / Codashop** | `greenmangaming.com`、`seagm.com`、`gamivo.com`、`driffle.com`、`bitrefill.com` 等 | **官网公开页面直接可见全部游戏 Key / 礼品卡与价格，支持手动采购转卖** | GMG 商业联盟提供 Catalog API；Eneba/G2A/Kinguin/SEAGM 读全量采购目录均需商家后台 | **核心界限**：作为**个人**可以**走 Affiliate 吃返佣**或**人工在网页下单转卖**；但若要申请 **G2A/Kinguin/Eneba/SEAGM/OffGamers 的自动下单采购 API，全部强制要求企业资质 / AML 审核！**<br>注：Bitrefill 例外——已于 2026-12-07 实测确认其官方 v2 REST API (`docs.bitrefill.com`) 开放 Personal API，个人注册即可自助生成 Bearer Key 实现余额自动下单与查单取码，无需企业 KYB。 | 大厂礼品卡毛利极薄，注意锁区（Region Lock）与信用卡拒付风险 |
 | **Turgame / CodesWholesale** | `https://www.turgame.com` (`200`)<br>`https://codeswholesale.com` (`200`) | **官网 200 可浏览商品目录与零售价格**，手动下单可做 | Turgame JSON API / CWS REST API | **有自动下单提取卡密 API**，但 CWS 严格要求企业营业执照与税号，Turgame 须通过 Reseller 独立站/网店审核 | 无公司/无成熟店面时，先仅作比价与手动采购 |
 | **Reloadly / EZPin** *(纯企业 B2B)* | `https://www.reloadly.com` (`200`)<br>`https://ezpin.com` (`200`) | 公开官网可见覆盖品牌与国家体系（`reloadly` 3000+ 卡与话费） | **有完善 B2B OpenAPI**（**但须通过企业审核才能拿生产 Key**） | **有自动下单 API**，但 **Reloadly 明确拒绝个人及免费邮箱**，**EZPin 强制商业执照 + $100+ 首充** | 仅列作企业主体可用项；纯个人暂不具备 API 开户条件 |
 | **数据/工具 API 市集 & 阿里云市场** | `juhe.cn` (`200`) / `jisuapi.com` (`200`) / `tianapi.com` (`200`) / `rapidapi.com` (`200`) / 阿里云市场 | **全 200 免登公开可看所有 API 目录、SaaS 商品与单次/套餐价格** | 有标准接口文档（适合包装成实用工具/接口商品在自己网站卖；阿里云市场支持分销体系） | 调用各接口完成工具服务；**注意**聚合数据的话费充值 API **仅限企业营业执照**，极速/天行/RapidAPI 无个人直充国内话费接口 | 适合作为免费/付费小工具的底座能力 |
@@ -365,3 +366,138 @@
       - `z2u`（从 `EXCLUDED_SOURCES` 恢复并重构 `_parse_z2u_offers`，直采 ChatGPT / Gemini / Claude / Cursor / Perplexity / Grok / Midjourney / OpenAI / Copilot 10 大 AI 账号品类，原生支持支付宝结算，实盘 **235** 条）。
     - **链动小铺 (`ldxp`) 一手对接码补齐**：`config.local.json -> extra_agent_keys` 增配 `ym1000`（AI源头批发）、`0000001`（AI小店）、`n9k3wzqz`（gemini成品批发）、`12580`（低价反重力）、`mouli`（牟利ai），与原有 `easyeverything` 共 6 路重点供货商直拉入库。
     - **实测淘汰未接入候选（遵守高内聚低耦合、不引入脆弱采集）**：`jingxialai`（`www.jingxialai.com/aishops` 需 200+ 次分页请求且服务器强限单页 150 条，实测 6 并发抓至 43/160 家即触发 nginx HTTP 403 双 IP 封禁，且 82% 店铺已被 `aiprice_club` 单接口覆盖）、`shuita.xyz`（触发 Cloudflare Turnstile 403）、`cardnav.online`（索引数据停留在 `2026-11-15` 已停更）、`boaile.com`（外链 `/go/*` 被 CF 403 拦截且与 `aiprice_club` 75% 重合）、`shuka.cc/shop/001`（实为 `AI小店` 自建 USDT 镜像单店，货源已在 `ldxp:0000001` 覆盖）。另备注 `faka5188`（`faka.com.cn`）现已更名为 `万小铺Mall`（`mall.faka.com.cn`），仍属寄售系统故维持排除。
+11. **2026-12-07 16688 卡网（`faka_16688`）实证对接与统一货源对接底座升级**：
+    - **免鉴权公开 `/shopApi/*` 实证（零挑战 / 零登录）**：[`supply/faka_16688_shops.py`](faka_16688_shops.py) 验证 `POST /shopApi/shop/detail`（`{"shop_no": "<slug_or_alias>"}` 返回官方主 `shop_no`、`shop_alias`、公告 `announcement`、`params.custom_navs`、保证金与销量文本；打烊/关店返回 `code=0` 如 `该商户已关闭交易`/`店铺已打烊`/`暂时休息一段时间` 归类 `closed`）、`POST /shopApi/goods/detail`（可反查无 `/shop/` 链接商品所属 `shop_no` + `shop_alias`）、`POST /shopApi/goods/list` 与 `POST /shopApi/goodsCategory/list`（返回实时库存 `stock_available_quantity` 与店铺分类，实盘单店拉取 `2,127` / `1,259` / `528` 条畅通）。
+    - **商户后台 `/merchantApi/*` 实证边界**：[`supply/faka_16688.py`](faka_16688.py) 验证需 `Merchant-Token`（`localStorage['merchant-token']`）+ `device-key` + `visitor-key` + `Cookie`。核心特性与链动小铺的差异如下：
+      1. **默认隐藏全网广场目录**：`/merchantApi/Auth/merchantInfo` 返回 `source_center_open: 0` 时，榜单/默认列表可能为空，需结合 `SourceMerchant/supplyList` + `SourceGoods/list` 多关键词检索 + 全网店铺提码验真发现供货商；
+      2. **`merchant_no` 与 `dock_code` 分离**：供货商 `M...` 编号不等同于对接码（可自定义如 `harvey`、`99999`、`DC26...`），`SourceMerchant/detail` 不直接返还 `dock_code`，且自定义 `shop_alias`（如 `LLIDME`）也未必是有效对接码，必须经过 `POST /merchantApi/Supply/resolveDockCode` 严格验真；
+      3. **免加代理先拉货，但缺实时库存**：`POST /merchantApi/SourceGoods/list` 对 `new_agent_audit=0/1` 均在成为代理前直接返回商品列表与 `agent_price`，但响应体不含库存字段；拉取时自动联查公开 `/shopApi/goods/list` 补齐 `stock_count` 与真实分类（未联查到库存时不猜有货，`in_stock=None`）；
+      4. **官方 Open API（`/openApi/*`）仅限已代理商品**：适合已对接铺货商品与买方下单/查单，无法替代 `/merchantApi` 的全网发现与未代理商品检索。
+    - **多平台统一标准底座与实盘迁移**：[`supply/store.py`](store.py) 将原 `supply_ldxp_merchants` / `supply_ldxp_shops` 升级为标准化统一集合 `supply_dock_merchants` / `supply_dock_shops`（按 `(platform, agent_key)` 与 `(platform, shop_slug_key)` 建复合唯一索引），完成线上存量 `1,487` 家链动商家与 `2,054` 家店铺 100% 校验无损迁移；[`prompts/dock_extract_agent_key.md`](../prompts/dock_extract_agent_key.md) 与 [`supply/dock_common.py`](dock_common.py) 实现官网名、宽泛历史店名、自定义导航按钮、公告四源联合大模型提码。
+    - **首轮实盘 `run_16688.py --mode shops` 结果**：聚合池线索汇总去重 `675` 家种子 + `/goods/` 反查命中 `99/115`，合并 `168` 个别名跳转后归集为 **`569`** 家唯一 16688 店铺（已同步 `566` 家：`active=556`、`closed=8`、`not_found=2`），低档模型（`gemma-4-31b-it`）从店铺名/自定义按钮/公告提取并新增 **`166`** 个候选对接码进入 `supply_dock_merchants`。
+
+---
+
+## 第六部分：2026-12-07 当前 76 监控源 API 下单母站 / 站内代理对接 / 佣金推广（CPS）全量实证档案
+
+> **审计范围**：对 [`settings.py`](../settings.py) 当前 `ENABLED_SOURCES` 全部 **76 个启用监控源** 与底层发卡生态逐站实时探活、官方文档核对及开源协议源码验证（并附 `PAUSED_SOURCES` 中已验证的全自动 API 索引）。严格区分「外部程序纯 API 买方下单+查单」「平台/网站内代理对接」「推广佣金链接（CPS）」与「伪买方 API」。
+
+### 6.1 支持外部程序纯 API 下单 + 查单的源头母站清单（已跨站去重）
+
+> **去重与过滤铁律**：
+> 1. **剔除加价派生分站**：经实测比对图床 CDN、商品编码、支付通道 ID 与详情 SKU 报价，`onlyai.pro`（均价 +3%）、`dalooai.com`（均价 +10%）为好存系派生态，统一收敛至低价首选母站 **`https://ai1hc.com`**（以 `https://www.zhanghao66.com` 作独有 SKU 补充）；`dlswang.top` 与 `ellaixshop.com` 29/29 项完全重叠且支付通道 ID 4/5/7/8/14 一致（`ellaixshop` 14 项更低、0 项更贵），剔除 `dlswang.top` 只留母站 **`https://ellaixshop.com`**。
+> 2. **剔除不可外部 API 下单站**：排除仅支持站内对接的 `ldxp`（链动小铺）/ `catfk`（云猫）、未挂载 `/api/v1/upstream/` 路由的 `https://llid.me`（404）、当前 HTTP 520 宕机的 `https://123456787kelie.top`、以及多数商品 `delivery_way=1` 属人工发货的 `https://ycloudshop.com`。
+
+#### A. 国内大盘聚合开放平台（1 个）
+
+| 平台名称 | 官方与接入全链接 | 主营货盘与规模 | 下单 / 查单接口与门槛 |
+| :--- | :--- | :--- | :--- |
+| **16688 卡网（鲸软官方）** | 官网：https://www.16688.com.cn （镜像：https://www.16688.store ）<br>商家注册：https://www.16688.com.cn/merchant/register<br>商家登录：https://www.16688.com.cn/merchant/login<br>开店指引：https://haofutech.feishu.cn/docx/ESdldD1FXouYQlxdcZycXxx2nOf | AI 订阅、账号、CDK、卡密全品类（库内 23,758 条） | 0 元实名入驻进商家后台「开放平台」(`/open`) 取 `app_id` 与文档；官方明确打通商品、加卡、下单、查单与代理 **API 货源采购**（须目标供货商开启代理分销）。 |
+
+#### B. 海外 / 跨境标准 REST 采购 API 源头（4 个，无派生关系）
+
+| 平台名称 | 官方与文档全链接 | 主营货盘 | 下单 / 查单接口与接入方式 |
+| :--- | :--- | :--- | :--- |
+| **Bitrefill** | 官网：https://www.bitrefill.com<br>API 文档：https://docs.bitrefill.com/docs/api-overview | 全球 170+ 国礼品卡、充值卡、eSIM | 个人自助开 **Personal API**（Account → Developers 拿 Bearer Key）。`POST https://api.bitrefill.com/v2/invoices`（`payment_method: "balance"`, `auto_pay: true`）秒扣余额 → `GET /v2/orders/{orderId}` 拿兑换码（支持 USDT 充余额）。 |
+| **DarkStore** | 官网：https://darkstore.bz （原 `https://dark.shopping`）<br>官方 SDK：https://github.com/keystore-api/keystore-client-php | 俄区低价批量社媒号、邮箱、数字商品 | 注册后在个人后台提交 API 用途申请拿 `key`（限频 2 req/s）。支持 `userBalance` 查余额、`orderCreate` 下单、`orderStatus` 查单、`orderDownload` 拉卡密。 |
+| **FirstMail** | 官网：https://firstmail.ltd<br>API 面板：https://firstmail.ltd/panel/api | 极低价批量 IMAP/OAuth 邮箱 | 个人注册充余额即开 **Market API**（程序自动买号）+ **IMAP API**（程序收件取码）。 |
+| **账号鸭 (ZhangHaoYa)** | 官网：https://www.zhanghaoya.com | 批量 Outlook/Hotmail/Gmail/EDU 邮箱与社媒号 | 仅限站内 API 提取专供商品；[`fulfillment.py`](fulfillment.py) 已接入 `GET /store/ga/balance` 与 `GET /store/ga/account?type=<id>&quantity=<n>&key=`（偶发 CF 盾）。 |
+
+#### C. ACG-Faka 独立母站 / 垂直源头（去重后 8 个主源头 + 1 个补品备选）
+
+> **统一协议**（开源仓库 https://github.com/lizhipay/acg-faka）：目标站注册充余额拿 `app_id` / `app_key`；`POST /shared/commodity/items` 拉开放对接商品、`POST /shared/commodity/trade` 余额自动下单、`POST /shared/commodity/query` & `queryByRequest` 查单；源码 `dockedCommodity()` 硬门控 `api_status === 1`。
+
+| 站点名称 | 直达链接 | 品类与去重核验说明 | 实测接口状态 |
+| :--- | :--- | :--- | :--- |
+| **AI1HC（好存系集群首选母站）** | https://ai1hc.com | **好存系集群最低价首选**：29 品，实锤 100% `api_status=1`，在 19/29 共同商品上比 `zhanghao66.com` 低 3%~12%（已剔除派生站 `onlyai.pro`、`dalooai.com`） | ✅ Shared API 在线 · 实锤全开对接 |
+| **张号66（同集群补品备选）** | https://www.zhanghao66.com | 与 `ai1hc.com` 同库同库存（36 品），仅用于补拿多出的 6~7 个独有 SKU 及 `ID=51`（低 ¥1）等少数更低品 | ✅ Shared API 在线 · 实锤全开对接 |
+| **以太 AI** | https://google7676.top | Google / Gemini / Antigravity 过验证垂直源头（14 品） | ✅ Shared API 在线（需拿 Key 调 `items` 验开放 SKU） |
+| **TCC99 账号批发** | https://tcc99.top | 谷歌 / Gmail 老号垂直批采大户（221 品） | ✅ Shared API 在线（需拿 Key 验开放 SKU） |
+| **蔚莱云发卡** | https://web3chirou.com | 出海号 / KYC / Gemini 多品类大站（298 品） | ✅ Shared API 在线（二开鉴权，需拿 Key 验） |
+| **Aisou 智充** | https://aisou.pro | Grok / X / Cursor / AI 独立站（64 品，纯 USDT 站） | ✅ Shared API 在线（需拿 Key 验开放 SKU） |
+| **特惠 AI** | https://tehuio.com | 虚拟卡 BIN / Codex / Gemini 源头（17 品） | ✅ Shared API 在线（需拿 Key 验开放 SKU） |
+| **EllaiX 小铺（母站）** | https://ellaixshop.com | 2 站主从集群母站（40 品，原站多美元口径；已剔除派生站 `dlswang.top`） | ✅ Shared API 在线（需拿 Key 验开放 SKU） |
+| **YH-MO 反重力铺** | https://yh-mo.xyz | Antigravity 资格白号垂直小站（8 品） | ✅ Shared API 在线（需拿 Key 验开放 SKU） |
+
+#### D. Dujiao-Next 独立一手源头站（14 个可用独立站，实测无克隆重站）
+
+> **统一协议**（开源仓库 https://github.com/dujiao-next/dujiao-next · 文档 https://github.com/dujiao-next/document）：注册后在个人中心「API 集成」申请 `API Key` / `API Secret` 并预充余额；`POST /api/v1/upstream/orders`（HMAC-SHA256 签名）扣余额下单 + `GET /api/v1/upstream/orders/:id` 查单。全部 14 站均已实测 `POST /api/v1/upstream/ping` 返回 `401 missing_auth_headers`（路由已挂载）且开放注册（`registration_enabled=True`）。
+
+| 梯队 | 站点名称 | 直达链接 | 规模与主营 | 钱包在线充值通道 |
+| :---: | :--- | :--- | :--- | :--- |
+| **第一梯队** | **买号 AI** | https://maihao.ai | 6,859 品（社媒/LinkedIn/Steam/邮箱） | ✅ **7 路在线充值通道**（自助最顺畅） |
+| **第一梯队** | **大力 AI 卡网** | https://card.dali2897.com | 51 品全自动发卡（AI/工具） | ✅ **2 路在线充值通道** |
+| **第一梯队** | **VipAGII** | https://gpt.vipagii.com | 25 品（GPT Plus/Go/Codex） | ✅ **5 路在线充值通道** |
+| **第一梯队** | **CDS Tools** | https://cdstools.shop | 15 品（Claude Pro/Gemini） | ✅ **5 路在线充值通道** |
+| **第一梯队** | **HH681 AI** | https://hh681ai.vip | 3 品（ChatGPT Plus/Pro） | ✅ **3 路在线充值通道** |
+| **第二梯队** | **GoodyHop** | https://goodyhop.com | 424 品（Gemini/Grok/多品类） | ⚠️ 暂未配在线充值（需联系站长加余额） |
+| **第二梯队** | **星号铺** | https://xinghaopu.com | 169 品（微软双令牌邮箱源头） | ⚠️ 暂未配在线充值 |
+| **第二梯队** | **云际小铺** | https://aixuvo.top | 160 品（X/GPT/Discord，兼 **20% CPS**） | ⚠️ 暂未配在线充值 |
+| **第二梯队** | **乄杂货小店** | https://xxxyan.cc | 24 品（Google Voice / 一年以上美区 Gmail） | ⚠️ 暂未配在线充值 |
+| **第二梯队** | **奇风 AI** | https://shop.qifeng-ai.com | 14 品（Claude KYC 门户/Persona，兼 **3% CPS**） | ⚠️ 暂未配在线充值 |
+| **第二梯队** | **拉拉酷脑子 AI** | https://zh.lalakunaozi.fun | 14 品（GPT Plus/Pro 5x） | ⚠️ 暂未配在线充值 |
+| **第二梯队** | **PayForGPT** | https://payforgpt.com | 13 品（Claude Pro/Max 实卡成品号，兼 **10% CPS**） | ⚠️ 暂未配在线充值 |
+| **第二梯队** | **IQ6 AI** | https://ai.iq6.cn | 10 品（GPT Go/Plus/Pro 低价区官充，纯 USDT） | ⚠️ 暂未配在线充值 |
+| **第二梯队** | **CC 卡网** | https://cccrad.uk | 7 品（GPT Go/Plus 24h 官充 CDK） | ⚠️ 暂未配在线充值 |
+
+*附注受限项*：`https://linshou.me` 虽挂载路由但显式关闭钱包支付与充值（`wallet_payment_enabled=False`）；`https://llid.me` 返回 404 不支持。
+
+#### E. 已暂停监控（`PAUSED_SOURCES`）但具备全自动采购 API 的 12 个源索引
+
+| 赛道 | 站点与直达链接 |
+| :--- | :--- |
+| **短信接码 API（8 个）** | `fivesim` (https://5sim.net) · `grizzlysms` (https://grizzlysms.com) · `onlinesim` (https://onlinesim.io) · `smspva` (https://smspva.com) · `herosms` (https://hero-sms.com) · `textverified` (https://www.textverified.com) · `juicysms` (https://juicysms.com) · `sms_man` (https://sms-man.com) |
+| **SSL / 代理 / 域名 / eSIM（4 个）** | `gogetssl` (https://www.gogetssl.com) · `proxy_seller` (https://proxy-seller.com) · `porkbun` (https://porkbun.com) · `mobimatter` (https://mobimatter.com) |
+
+---
+
+### 6.2 支持网站/平台内一键代理对接的生态清单
+
+| 平台 / 生态 | 官网与入口链接 | 库内规模 | 站内自动对接机制与已知源头线索 |
+| :--- | :--- | :---: | :--- |
+| **链动小铺 (`ldxp`)** | https://wzyp.cn<br>https://pay.ldxp.cn<br>https://www.ldxp.cn | 93,873 条 | **无公开外部采购 OpenAPI**；仅限在自开链动店铺后台通过货源广场或对接码一键铺货，买家在自有链动店付款后自动扣款发货。已沉淀一线底端对接码：`mouli`（牟利ai）、`j36cecfg`（天才程序员）、`guai`（怪兽源头小铺）、`ym1000`、`0000001`、`n9k3wzqz`、`12580`、`easyeverything`。 |
+| **16688 卡网 (`faka_16688`)** | https://www.16688.com.cn<br>https://www.16688.store | 23,758 条 | **双模式通吃**：既可在 16688 后台货源广场一键铺货/代理密价对接，也支持开放平台 API 采购。 |
+| **云猫寄售 (`catfk`)** | https://catfk.com | 4,700 条 | **无公开外部采购 OpenAPI**（`doc.catfk.com` 无解析、`/open` 404），仅限云猫商户后台体系内发卡对接。 |
+| **ACG-Faka 共享店铺体系** | 见 6.1 C 节 8 个母站（https://ai1hc.com 等） | 2,388 条 | 自建 ACG-Faka 站点后台填入上游域名与 `app_id`/`app_key` 即可实现无感知自动进货、库存同步与发卡。 |
+| **Dujiao-Next 上下游连接** | 见 6.1 D 节 14 个独立站（https://maihao.ai 等） | 3,645 条 | 自建 Dujiao-Next 后台「集成管理 → 连接管理」选择 `Dujiao OpenAPI` 即可同步分类/SKU 并自动扣余额发货。 |
+
+*附注非自动代理项*：`https://catcard.uk`（猫咔 AI）仅提供 ¥188 付费人工开通私域代理拿货价，无自动对接协议；`https://www.kmdian.com`（卡密小店）无代理分销对接功能。
+
+---
+
+### 6.3 支持推广佣金链接（CPS / Affiliate）的源头网站清单（共 21 个）
+
+| 类别 | 站点名称 | 官网与联盟/教程直达链接 | 推广参数 / 结算比例与提现门槛 |
+| :--- | :--- | :--- | :--- |
+| **一手发卡站原生 CPS** | **云际小铺 (`aixuvo`)** | https://aixuvo.top | Dujiao-Next 原生 Affiliate：**20%** 佣金（实测 `affiliate.enabled=True`） |
+| **一手发卡站原生 CPS** | **PayForGPT** | https://payforgpt.com | Dujiao-Next 原生 Affiliate：**10%** 佣金 |
+| **一手发卡站原生 CPS** | **奇风 AI** | https://shop.qifeng-ai.com | Dujiao-Next 原生 Affiliate：**3%** 佣金 |
+| **一手发卡站原生 CPS** | **兔子发卡** | 官网：https://tuzifaka.net<br>代理教程：https://tuzifaka.net/agent-tutorial/ | 0 押金免费注册，动态佣金（约 **¥15~50/单**），满 ¥300 且累计 5 位不同客户成交可提 **USDT TRC20** |
+| **AI/流媒体合租联盟** | **银河录像局 (`nf_video`)** | https://nf.video | `?aff=`，**5%~20%**，0 门槛，支付宝 / 微信提现 |
+| **AI/流媒体合租联盟** | **环球巴士 (`goingbus`)** | https://cn.goingbus.com | `?aff=`，**5%~20%**，0 门槛，支付宝 / 微信提现 |
+| **AI/流媒体合租联盟** | **GamsGo** | https://www.gamsgo.com | 官方联盟 CPS（网页直连偶发 CF 盾） |
+| **俄区/全球发卡集市** | **Plati.market** | 官网：https://plati.market<br>联盟：https://plati.market/asp/affiliate.asp | Digiseller `?ai=`，卖家自设 **5%~50%**，支持 USDT / WebMoney / 卡钱包 |
+| **俄区/全球发卡集市** | **WMCentre** | https://wmcentre.net/en/ | 共用 Digiseller `?ai=`，**5%~50%** |
+| **俄区/全球发卡集市** | **GGsel** | https://ggsel.net/en/ | 共用 Digiseller `?ai=`，**10%~12%+** |
+| **俄区/全球发卡集市** | **G2G** | 官网：https://www.g2g.com<br>联盟：https://www.g2g.com/affiliate | `?reflink=`，约 **20% 平台手续费分成**（需个人 eKYC） |
+| **海外批发账号返佣** | **AccsMarket** | 官网：https://accsmarket.com<br>联盟：https://accsmarket.com/en/affiliate-system-information | `?partner=`，官网推荐返佣（平台账户 / Crypto） |
+| **海外批发账号返佣** | **BuyAccs / TrueAccs** | 官网：https://trueaccs.com/en/<br>联盟：https://www.trueaccs.com/affiliate/en/ | 官网 Affiliate 返佣计划 |
+| **海外批发账号返佣** | **AccountBoy (账号星球)** | 官网：https://www.accountboy.com<br>联盟：https://www.accountboy.com/zh-cn-cny/affiliate | 官网推广合作返佣计划 |
+| **海外软件买断/SaaS** | **StackSocial** | 官网：https://www.stacksocial.com<br>联盟：https://www.stacksocial.com/affiliates | **10%~20%**（通过 Impact 联盟接入） |
+| **海外软件买断/SaaS** | **DealMirror** | 官网：https://dealmirror.com<br>联盟：https://dealmirror.com/affiliate-area/ | `?ref=`，**20%~35%**（PayPal / Stripe 结算） |
+| **海外软件买断/SaaS** | **CodeCanyon (Envato)** | 官网：https://codecanyon.net<br>联盟：https://www.envato.com/affiliates/ | **30% 首单**（通过 Impact 接入 Envato Market） |
+| **海外软件买断/SaaS** | **ThemeForest (Envato)** | 官网：https://themeforest.net<br>联盟：https://www.envato.com/affiliates/ | **30% 首单**（与 CodeCanyon 共用 Envato 联盟账号） |
+| **海外软件买断/SaaS** | **Gumroad / AppSumo / Whop** | https://gumroad.com/discover<br>https://appsumo.com<br>https://whop.com/discover/ | 平台 / 创作者 Affiliate CPS（Whop 多数支持 Auto-approve 一键拿链） |
+| **出海 SaaS 聚合联盟** | **PartnerShare** | https://www.partnershare.net | 聚合出海 SaaS 联盟（支持 **支付宝 / PayPal / USDT** 结算） |
+
+---
+
+### 6.4 排雷台账：「伪买方 API」与无买方 API 监控源核验记录
+
+| 排雷类型 | 涉及站点与链接 | 实测证伪原因 | 正确替代方案 |
+| :--- | :--- | :--- | :--- |
+| **仅卖家/授权 API（不可买方下单）** | `https://www.g2g.com` (`open-api.g2g.com`) · `https://gumroad.com` · `https://appsumo.com` · `https://whop.com` · `https://codecanyon.net` · `https://themeforest.net` (`build.envato.com/api`) | 仅面向卖家管理自己商品/接已售 Webhook，或仅供买方查询已购/验码（Envato v3），**无买方程序下单接口** | 全部改走 **6.3 节 CPS 联盟返佣** |
+| **无买方余额直扣下单 API** | `https://plati.market` · `https://wmcentre.net` · `https://ggsel.net` | 共用 Digiseller（`https://my.digiseller.com/inside/api.asp`），结账强制跳外部支付网关（3DS/卡/WebMoney），无法纯 API 自动扣余额买货 | 走 Digiseller **`?ai=` CPS** |
+| **仿站 / 语义混淆** | `https://trueaccs.com`（原 `buyaccs.com`）· `https://www.accountboy.com` | 网上流传的 `buy-accs.net` API 文档系无关竞品/仿站，`trueaccs.com` `/en/api.php` 为 404；`accountboy.com` `/api` 为 SPA 回落，所谓“API 直登”指 TG 协议登录而非下单接口 | 走官网 Affiliate 或网页人工采购 |
+| **17 个纯比价雷达** | `openprice.club` · `aiprice.club` · `9aipay.com` · `cardnav.xyz` · `aiapiprice.com` · `quanqusou.com` · `aiguangchang.cn` · `apppricelens.com` · `ai.pricememo.cn` · `kawanghub.com` · `biwu.ai` · `priceai.cc` · `openprice.cc` · `aihaotan.com` · `compare.mengzeshop.com` · `aibijia.org` · `geopriced.com` | 仅展示/聚合行情（部分含只读 JSON/MD），不承接交易 | 穿透 URL 至底层母站（16688 / ACG-Faka / Dujiao-Next）下单 |
+| **无买方公开下单 API 的单站/SaaS** | `https://funpay.com` · `https://www.z2u.com` · `https://www.coinsbee.com` · `https://shop.fanxiaoqin0852.com` · `https://catcard.uk` · `https://llid.me` · `https://www.kmdian.com` · `https://www.apsdai.com` | FunPay/Z2U 为 P2P 网页；Coinsbee `/en/api` 404；`llid.me` `/api/v1/upstream/ping` 404；`fanxiaoqin`/`catcard`/`kmdian` 无采购 API；`apsdai` 为软件商业化 SaaS（公开页无买方采购池，须登录后核验） | 礼品卡自动采购用 **Bitrefill**；其余人工或淘汰 |

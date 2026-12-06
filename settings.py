@@ -178,7 +178,7 @@ PAUSED_SOURCES: dict[str, str] = {
     "saily": "暂停：纯旅游 eSIM 流量卡",
 }
 
-# 已 100% 确定淘汰及用户明确排除的 181 个数据源（保留审计记录，防止后续重复接入踩坑）
+# 已 100% 确定淘汰及用户明确排除的 182 个数据源（保留审计记录，防止后续重复接入踩坑）
 EXCLUDED_SOURCES: dict[str, str] = {
     # --- 1A. 非商品 / 假价格噪音 / 开发者按次接口 / 博客 / 仅 1~2 条口号残片（31 个）---
     "affiliate_watch": "非可售商品：联盟返佣目录（把推广佣金金额当价格）",
@@ -296,6 +296,7 @@ EXCLUDED_SOURCES: dict[str, str] = {
     "airalo": "实测 87.1% 套餐与目的地已被 eSIMs.io 覆盖",
     "aliyun_bailian": "实测与 aliyun 抓取同一通用活动页，100% 重复且无价差",
     "ldxp": "单站遇 WAF 需登录，但 openprice/aiapiprice/quanqusou 已直接收其 2,108 条商品",
+    "faka_16688": "单站货源中心需商户登录（请使用专用 run_16688.py 或工作台 1c 同步），公开池已有 openprice/aiprice_club/nine_aipay/quanqusou 聚合收录",
     "ccdawang": "单站遇 CF 盾 0 条，但 aiapiprice/quanqusou 已收录其报价",
     "burstpro": "域名 DNS 失效，且 aiguangchang 已收录其报价",
     "closeai": "单站需登录 0 条，且 tokenprice 已收录",

@@ -157,6 +157,7 @@ ORIGIN_SOURCE_PLATFORM_MAP: dict[str, str] = {
     "ggsel": "digiseller",
     "wmcentre": "digiseller",
     "ldxp": "ldxp",
+    "faka_16688": "faka_16688",
     "catfk": "catfk",
 }
 
