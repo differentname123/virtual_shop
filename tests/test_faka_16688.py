@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from core.config_loader import invalidate_config_cache
 from supply.dock_common import export_dock_csv_text, export_dock_shops_csv_text
 from supply.faka_16688 import (
+    Faka16688ApiError,
     Faka16688AuthError,
     Faka16688ChallengeError,
     Faka16688Client,
@@ -447,6 +448,37 @@ class TestFaka16688ShopsAndParsers(unittest.TestCase):
         self.assertEqual(len(merchants), 1)
         self.assertGreaterEqual(disc_stats["detail_fetched"], 1)
 
+    def test_code_zero_business_error_classification_and_precheck(self) -> None:
+        calls: list[str] = []
+
+        def handler(url: str, hdrs: dict[str, str], body: Any) -> HttpResponse:
+            calls.append(url)
+            if url.endswith("/merchantApi/Supply/resolveDockCode"):
+                dc = (body or {}).get("dock_code")
+                if dc == "BADFMT":
+                    return _json_resp(url, {"code": 0, "msg": "对接码格式不正确（大写字母、数字与连字符，4～32 位）", "data": None})
+                if dc == "RATE00":
+                    return _json_resp(url, {"code": 0, "msg": "请求过于频繁，请稍后重试", "data": None})
+                if dc == "OTHER0":
+                    return _json_resp(url, {"code": 0, "msg": "商品状态异常", "data": None})
+            return _json_resp(url, {"code": 0, "msg": "未知业务异常", "data": None})
+
+        cli = Faka16688Client(token="tok_ok", http_client=_StubHttpClient(handler), request_interval_seconds=0.15)
+        # Underscore alias ('TON_') fails regex locally -> zero network calls, no AuthError
+        self.assertIsNone(cli.resolve_dock_code("TON_"))
+        self.assertEqual(len(calls), 0)
+        # Format mismatch from server -> returns None cleanly (not AuthError)
+        self.assertIsNone(cli.resolve_dock_code("BADFMT"))
+        # Challenge keywords in code=0 -> Faka16688ChallengeError (not AuthError)
+        with self.assertRaises(Faka16688ChallengeError):
+            cli.resolve_dock_code("RATE00")
+        # Unknown code=0 business msg -> Faka16688ApiError (not AuthError)
+        with self.assertRaises(Faka16688ApiError):
+            cli.resolve_dock_code("OTHER0")
+        # Unknown non-auth code=0 on fetch_merchant_goods -> Faka16688ApiError (does not abort whole pull)
+        with self.assertRaises(Faka16688ApiError):
+            cli.fetch_merchant_goods("M10001")
+
 
 class TestFaka16688SyncUnifiedMongoAndWorkbench(unittest.TestCase):
     _TEST_DB = "virtual_shop_test_dock_unified_tmp"
@@ -795,6 +827,34 @@ class TestFaka16688SyncUnifiedMongoAndWorkbench(unittest.TestCase):
             )
             self.assertFalse(res_auth["ok"])
             self.assertEqual(res_auth["status"], "auth_required")
+
+            # Verify lowercase unverified discovered_shop placeholder ('harvey') is purged when upgraded to 'HARVEY'
+            store.upsert_dock_merchants(
+                [DockMerchant(platform="faka_16688", agent_key="harvey", merchant_no="", source="discovered_shop")],
+                platform="faka_16688",
+            )
+            store.update_dock_shop_info("s343514", platform="faka_16688", agent_key="harvey", agent_key_verified=None)
+            store.update_dock_shop_info("s999999", platform="faka_16688", agent_key="", agent_key_verified=False)
+
+            def upper_case_http(url: str, hdrs: dict[str, str], body: Any) -> HttpResponse:
+                if url.endswith("/merchantApi/Supply/resolveDockCode") and (body or {}).get("dock_code") == "harvey":
+                    return _json_resp(url, {"code": 1, "data": {"merchant_no": "M80079297", "dock_code": "HARVEY", "nickname": "哈维"}})
+                return merchant_http(url, hdrs, body)
+
+            res_upper = sync_faka_16688_square(
+                store,
+                {"token": "tok_ok", "skip_recent_minutes": 0},
+                max_discovery_pages=1,
+                request_interval_seconds=0.15,
+                shop_interval_seconds=0.15,
+                http_client=_StubHttpClient(upper_case_http),
+                shop_http_client=_StubHttpClient(pub_http),
+                llm_caller=fake_llm,
+                auto_headless_auth=False,
+            )
+            self.assertTrue(res_upper["ok"])
+            self.assertIsNone(store._dock_merchants.find_one({"platform": "faka_16688", "agent_key": "harvey"}))
+            self.assertIsNotNone(store._dock_merchants.find_one({"platform": "faka_16688", "agent_key": "HARVEY"}))
         finally:
             store.close()
 

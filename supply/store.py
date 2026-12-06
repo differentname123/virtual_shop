@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional, Sequence
@@ -1374,24 +1375,35 @@ class SupplyStore:
         return text
 
     def _merge_merchant_placeholder_if_needed(self, plat: str, m: DockMerchant) -> None:
-        """若 16688 商家曾以临时占位 `agent_key == merchant_no` 入库，升级为真实对接码时迁移统计并删除旧占位行。"""
+        """
+        若同平台商家曾以临时占位 `agent_key == merchant_no` 或（16688 下）旧大小写对接码（如 `harvey` → `HARVEY`）
+        入库，迁移统计并清理旧重复行，避免同一供货商一店多行。
+        """
         mno = str(m.merchant_no or "").strip()
-        if not mno or m.agent_key == mno:
+        or_clauses: list[dict[str, Any]] = []
+        if mno:
+            or_clauses.append({"merchant_no": mno})
+        if plat == "faka_16688" and m.agent_key:
+            or_clauses.append({"agent_key": {"$regex": f"^{re.escape(m.agent_key)}$", "$options": "i"}})
+        if not or_clauses:
             return
-        placeholder = self._dock_merchants.find_one(
-            {"platform": plat, "agent_key": mno, "merchant_no": mno},
-            {"_id": 0},
-        )
-        if not isinstance(placeholder, dict):
+        match_q: dict[str, Any] = {
+            "platform": plat,
+            "agent_key": {"$ne": m.agent_key},
+            "$or": or_clauses,
+        }
+        dups = list(self._dock_merchants.find(match_q, {"_id": 0}))
+        if not dups:
             return
-        if placeholder.get("goods_synced_at"):
-            stats_copy = {k: placeholder[k] for k in _DOCK_MERCHANT_SYNC_STATS_FIELDS if k in placeholder}
-            if stats_copy:
-                self._dock_merchants.update_one(
-                    {"platform": plat, "agent_key": m.agent_key, "goods_synced_at": {"$in": ["", None]}},
-                    {"$set": stats_copy},
-                )
-        self._dock_merchants.delete_one({"platform": plat, "agent_key": mno, "merchant_no": mno})
+        for old_doc in dups:
+            if old_doc.get("goods_synced_at"):
+                stats_copy = {k: old_doc[k] for k in _DOCK_MERCHANT_SYNC_STATS_FIELDS if k in old_doc}
+                if stats_copy:
+                    self._dock_merchants.update_one(
+                        {"platform": plat, "agent_key": m.agent_key, "goods_synced_at": {"$in": ["", None]}},
+                        {"$set": stats_copy},
+                    )
+        self._dock_merchants.delete_many(match_q)
 
     def upsert_dock_merchants(
         self,

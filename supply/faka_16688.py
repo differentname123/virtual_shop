@@ -78,8 +78,10 @@ _HEADLESS_AUTH_TIMEOUT_MS = 25000
 _ALLOWED_HOSTS = ("16688.com.cn", "16688.store")
 _AUTH_ERR_KEYWORDS = ("登录", "token", "未授权", "失效", "unauthorized", "expire", "过期")
 _CHALLENGE_ERR_KEYWORDS = ("安全验证", "验证码", "人机", "频繁", "too many", "waf")
-_NOT_FOUND_ERR_KEYWORDS = ("未找到", "不存在", "已关闭", "已封禁", "已禁用")
+_NOT_FOUND_ERR_KEYWORDS = ("未找到", "不存在", "已关闭", "已封禁", "已禁用", "格式不正确", "无效", "未开启", "不支持")
 _MERCHANT_NO_RE = re.compile(r"^M\d{4,}$", re.I)
+# 16688 官方对接码规则：大写字母、数字与连字符，4～32 位（允许输入大小写，由后端统一转大写验真）
+_DOCK_CODE_RE = re.compile(r"^[A-Za-z0-9-]{4,32}$")
 
 
 class Faka16688Error(RuntimeError):
@@ -767,12 +769,13 @@ class Faka16688Client:
             if code != 1:
                 msg = clean_text(body.get("msg") or body.get("message") or "")
                 low = msg.lower()
-                if allow_not_found and code == 0 and any(k in msg for k in _NOT_FOUND_ERR_KEYWORDS):
-                    return {"__not_found": True, "__msg": msg}
-                if code in (0, 401) or any(k in low for k in _AUTH_ERR_KEYWORDS):
+                # 先识别真正鉴权失效与风控，再按业务语义降级为未找到/通用业务异常，严禁把所有 code=0 一刀切判为掉线
+                if code == 401 or any(k in low for k in _AUTH_ERR_KEYWORDS):
                     raise Faka16688AuthError(f"登录态失效 (code={code}): {msg}")
                 if any(k in low for k in _CHALLENGE_ERR_KEYWORDS):
                     raise Faka16688ChallengeError(f"触发风控限制 (code={code}): {msg}")
+                if allow_not_found and code == 0 and any(k in msg for k in _NOT_FOUND_ERR_KEYWORDS):
+                    return {"__not_found": True, "__msg": msg}
                 raise Faka16688ApiError(code, msg)
 
             data = body.get("data")
@@ -784,7 +787,10 @@ class Faka16688Client:
 
     def verify_credentials(self) -> dict[str, Any]:
         """校验 16688 商户凭证连通性，仅返回非敏感商户摘要字段。"""
-        self._post_api("/merchantApi/Auth/checkToken", {})
+        try:
+            self._post_api("/merchantApi/Auth/checkToken", {})
+        except Faka16688ApiError as exc:
+            raise Faka16688AuthError(f"Token 校验未通过: {exc}") from exc
         info = self._post_api("/merchantApi/Auth/merchantInfo", {})
         return {
             "ok": True,
@@ -799,9 +805,9 @@ class Faka16688Client:
         *,
         stop_event: Optional[threading.Event] = None,
     ) -> Optional[dict[str, Any]]:
-        """解析对接码对应的供货商 `merchant_no` 与官方 `dock_code`；未找到返回 `None`。"""
+        """解析对接码对应的供货商 `merchant_no` 与官方 `dock_code`；格式不符或未找到返回 `None`。"""
         code = str(dock_code or "").strip()
-        if not code:
+        if not code or not _DOCK_CODE_RE.match(code):
             return None
         data = self._post_api(
             "/merchantApi/Supply/resolveDockCode",
@@ -1936,8 +1942,12 @@ def sync_faka_16688_square(
                 if llm_res.get("llm_errors"):
                     state["recent_errors"] = (state["recent_errors"] + [f"1C模型提码: {llm_res['llm_errors'][-1]}"])[-10:]
 
-                # 对待校验的非广场店铺对接码执行 `resolveDockCode` 严格验真，防止无效码/别名错入供货商库
+                # 对待校验的非广场店铺对接码执行 `resolveDockCode` 严格验真，防止无效码/别名错入供货商库；
+                # 优先验证高置信度大模型提码，再探测自定义店铺别名
                 all_16688_shops = store.list_dock_shops_for_sync(platform="faka_16688", only_without_agent_key=False)
+                all_16688_shops.sort(
+                    key=lambda s: (0 if (s.agent_key and s.agent_key_verified is None) else 1, -int(s.wide_offer_count or 0), s.shop_slug_key)
+                )
                 verified_merchants: list[DockMerchant] = []
                 for sh in all_16688_shops:
                     if stop_event is not None and stop_event.is_set():
@@ -1966,6 +1976,8 @@ def sync_faka_16688_square(
                                 agent_key_verified=True,
                                 merchant_no=mno,
                             )
+                            if off_code != sh.agent_key:
+                                store.delete_unverified_dock_discovered_merchant(sh.agent_key, platform="faka_16688")
                             state["llm_keys_verified"] += 1
                             try:
                                 dm = client.fetch_merchant_detail(
@@ -1997,6 +2009,9 @@ def sync_faka_16688_square(
                             )
                             store.delete_unverified_dock_discovered_merchant(sh.agent_key, platform="faka_16688")
                     elif probe_custom_aliases and sh.shop_status == "active" and sh.shop_alias and not sh.agent_key and not sh.alias_probed:
+                        if not _DOCK_CODE_RE.match(sh.shop_alias):
+                            store.update_dock_shop_info(sh.shop_slug_key, platform="faka_16688", alias_probed=True)
+                            continue
                         try:
                             resolved = client.resolve_dock_code(sh.shop_alias, stop_event=stop_event)
                             store.update_dock_shop_info(sh.shop_slug_key, platform="faka_16688", alias_probed=True)
