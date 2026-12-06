@@ -69,6 +69,42 @@ def _is_ldxp_host(host: str) -> bool:
     )
 
 
+def normalize_shop_link_buttons(raw: Any) -> list[dict[str, str]]:
+    """规范化 `/shopApi/Shop/info` 返回的自定义按钮列表，保留非空 `name` 与合法 `http(s)` `link`。"""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    seen: set[tuple[str, str]] = set()
+    out: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        name = clean_text(item.get("name"))
+        raw_link = clean_text(item.get("link"))
+        link = raw_link if raw_link.startswith(("http://", "https://")) else ""
+        if not name and not link:
+            continue
+        key = (name, link)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"name": name, "link": link})
+    return out
+
+
+def join_shop_link_button_names(buttons: Sequence[Any]) -> str:
+    """将多个自定义按钮的展示名称去重拼接为单条可读文本，供低档模型提取对接码与导出展示。"""
+    seen: set[str] = set()
+    names: list[str] = []
+    for item in buttons or []:
+        if not isinstance(item, Mapping):
+            continue
+        name = clean_text(item.get("name"))
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return " | ".join(names)
+
+
 def extract_ldxp_shop_slug(url: str) -> str:
     """从链动小铺 URL（支持 wzyp.cn / pay.ldxp.cn / 含点号与中文 slug）确定性提取 `/shop/<slug>`。"""
     raw = str(url or "").strip()
@@ -162,6 +198,7 @@ def collect_ldxp_shop_seeds(
                 "nickname": "",
                 "in_square": False,
                 "agent_key": "",
+                "agent_key_source": "",
                 "discovered_sources": [],
                 "wide_shop_names": [],
                 "wide_offer_count": 0,
@@ -176,14 +213,23 @@ def collect_ldxp_shop_seeds(
             continue
         ent = _ensure_bucket(slug)
         in_sq = bool(m.get("in_square", False))
+        m_source = str(m.get("source") or "").strip()
         ent["in_square"] = bool(ent["in_square"] or in_sq)
         ak = str(m.get("agent_key") or "").strip()
         if ak and (in_sq or not ent["agent_key"]):
             ent["agent_key"] = ak
+            if in_sq:
+                ent["agent_key_source"] = "square"
+            elif m_source == "discovered_shop":
+                ent["agent_key_source"] = "llm"
+            elif m_source == "manual_agent_key":
+                ent["agent_key_source"] = "manual"
+            else:
+                ent["agent_key_source"] = ent["agent_key_source"] or "square"
         nick = clean_text(m.get("nickname"))
         if nick and not ent["nickname"]:
             ent["nickname"] = nick
-        src_tag = "square" if in_sq else (str(m.get("source") or "").strip() or "square")
+        src_tag = "square" if in_sq else (m_source or "square")
         if src_tag not in ent["discovered_sources"]:
             ent["discovered_sources"].append(src_tag)
 
@@ -378,6 +424,7 @@ class LdxpShopInfoClient:
                 avatar = raw_avatar if raw_avatar.startswith(("http://", "https://")) else ""
                 raw_site = clean_text(data.get("link_website"))
                 link_website = raw_site if raw_site.startswith(("http://", "https://")) else ""
+                link_buttons = normalize_shop_link_buttons(data.get("link_buttons"))
 
                 return (
                     "active",
@@ -391,6 +438,7 @@ class LdxpShopInfoClient:
                         "contact_wechat": clean_text(data.get("contact_wechat")),
                         "contact_mobile": clean_text(data.get("contact_mobile")),
                         "link_website": link_website,
+                        "link_buttons": link_buttons,
                         "login_province": clean_text(data.get("login_province")),
                         "goods_count": _to_int(data.get("goods_count"), default=0) or 0,
                         "card_count": _to_int(data.get("card_count"), default=0) or 0,
@@ -636,12 +684,15 @@ def sync_ldxp_shops(
 
 
 def compute_shop_llm_source_hash(shop: LdxpShop) -> str:
-    """计算店铺待提码文本内容（官方名+宽泛名+公告）的确定性指纹，未变化则绝不重复调大模型。"""
-    payload = [
+    """计算店铺待提码文本内容（官方名+宽泛名+公告+自定义按钮名）的确定性指纹，未变化则绝不重复调大模型。"""
+    payload: list[Any] = [
         clean_text(shop.nickname),
         [clean_text(x) for x in (shop.wide_shop_names or []) if clean_text(x)],
         str(shop.description or "").strip()[:_LLM_NOTICE_MAX_CHARS],
     ]
+    btn_names = join_shop_link_button_names(shop.link_buttons)
+    if btn_names:
+        payload.append(btn_names)
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -738,6 +789,7 @@ def extract_ldxp_shop_agent_keys_with_llm(
                 "id": i + 1,
                 "official_name": sh.nickname,
                 "wide_names": list(sh.wide_shop_names or []),
+                "button_names": join_shop_link_button_names(sh.link_buttons),
                 "notice": str(sh.description or "").strip()[:_LLM_NOTICE_MAX_CHARS],
             }
             for i, (sh, _h) in enumerate(batch)
@@ -836,6 +888,7 @@ def export_ldxp_shops_csv_text(rows: Sequence[Any]) -> str:
         "对接码来源",
         "是否在货源广场",
         "店铺状态",
+        "按钮名称",
         "官方公告/简介(完整原文)",
         "店内商品数",
         "累计销量",
@@ -862,6 +915,7 @@ def export_ldxp_shops_csv_text(rows: Sequence[Any]) -> str:
             sanitize_csv_cell(s.agent_key_source),
             "是" if s.in_square else "否",
             sanitize_csv_cell(s.shop_status),
+            sanitize_csv_cell(join_shop_link_button_names(s.link_buttons)),
             sanitize_csv_cell(s.description),
             s.goods_count,
             s.sell_count,

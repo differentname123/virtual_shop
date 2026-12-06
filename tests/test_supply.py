@@ -2694,5 +2694,15 @@ def test_hidden_gems_2026_12_07_adapters() -> None:
     guard_res = guard_adp.fetch(stub_acg, {})  # type: ignore[arg-type]
     assert guard_res.status == FetchStatus.OK and len(guard_res.offers) == 2 and "跳过详情页" in guard_res.data_quality_notes
 
+    # 9. parse_html_soup suppresses XMLParsedAsHTMLWarning cleanly on XML-prefixed product HTML
+    import warnings
+    from bs4 import XMLParsedAsHTMLWarning
+    from supply.base import parse_html_soup
+
+    with warnings.catch_warnings(record=True) as caught:
+        soup = parse_html_soup('<?xml version="1.0"?><p>hello</p>')
+    assert soup.get_text(strip=True) == "hello"
+    assert not any(issubclass(w.category, XMLParsedAsHTMLWarning) for w in caught)
+
 
 

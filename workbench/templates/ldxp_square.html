@@ -130,9 +130,9 @@
       <option value="manual_agent_key" {% if source == 'manual_agent_key' %}selected{% endif %}>手工补充对接码</option>
     </select>
     <select name="sort">
+      <option value="min_cost_asc" {% if sort == 'min_cost_asc' %}selected{% endif %}>按最低拿货价升序</option>
       <option value="goods_desc" {% if sort == 'goods_desc' %}selected{% endif %}>按商品数降序</option>
       <option value="in_stock_desc" {% if sort == 'in_stock_desc' %}selected{% endif %}>按有货数降序</option>
-      <option value="min_cost_asc" {% if sort == 'min_cost_asc' %}selected{% endif %}>按最低拿货价升序</option>
       <option value="square_default" {% if sort == 'square_default' %}selected{% endif %}>广场置顶/刷新默认排序</option>
       <option value="synced_desc" {% if sort == 'synced_desc' %}selected{% endif %}>按最近同步排序</option>
     </select>
@@ -361,9 +361,20 @@
           </div>
         </td>
         <td style="min-width:300px;max-width:480px;">
+          {% if s.link_buttons %}
+          <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:4px;">
+            {% for btn in s.link_buttons %}
+              {% if btn.get('link') %}
+              <a class="badge badge-info" href="{{ btn.get('link') }}" target="_blank" rel="noopener" style="text-decoration:none;">🔗 {{ btn.get('name') or btn.get('link') }} ↗</a>
+              {% elif btn.get('name') %}
+              <span class="badge">{{ btn.get('name') }}</span>
+              {% endif %}
+            {% endfor %}
+          </div>
+          {% endif %}
           {% if s.description %}
           <div style="white-space:pre-wrap;font-size:12px;line-height:1.45;max-height:140px;overflow:auto;">{{ s.description }}</div>
-          {% else %}
+          {% elif not s.link_buttons %}
           <span class="muted">暂无公告正文</span>
           {% endif %}
         </td>
@@ -463,11 +474,18 @@
           </div>
         </td>
         <td style="white-space:nowrap;">
+          {% set dock_url = sp.get('dock_page_url') or '' %}
+          {% set shop_url = sp.get('merchant_shop_url') or '' %}
+          {% set pub_url = o.url if (o.url and o.url != dock_url) else shop_url %}
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            {% if sp.get('dock_page_url') %}
-            <a class="btn btn-primary btn-sm" href="{{ sp.get('dock_page_url') }}" target="_blank" rel="noopener">去后台对接 ↗</a>
+            {% if dock_url %}
+            <a class="btn btn-primary btn-sm" href="{{ dock_url }}" target="_blank" rel="noopener">去后台对接 ↗</a>
             {% endif %}
-            {% if o.url %}<a class="btn btn-sm" href="{{ o.url }}" target="_blank" rel="noopener">原商品</a>{% endif %}
+            {% if pub_url and '/item/' in pub_url %}
+            <a class="btn btn-sm" href="{{ pub_url }}" target="_blank" rel="noopener">原商品 ↗</a>
+            {% elif pub_url and pub_url != dock_url %}
+            <a class="btn btn-sm" href="{{ pub_url }}" target="_blank" rel="noopener" title="上游未返回单品直链，进入供货商公开店铺查看原商品">原店铺 ↗</a>
+            {% endif %}
             <a class="btn btn-sm" href="/?q={{ o.title[:20] | urlencode }}">全网比价</a>
             <button type="button" class="btn btn-sm"
                     data-prefill="{{ r.prefill | tojson | forceescape }}"
@@ -782,6 +800,11 @@
       const costTxt = it.cost_price != null ? ('¥' + it.cost_price) : '-';
       const retTxt = it.retail_price != null ? ('¥' + it.retail_price) : '-';
       const gapTxt = it.profit_gap != null ? (' 差¥' + it.profit_gap) : '';
+      const pubUrl = (it.url && it.url !== it.dock_page_url) ? it.url : (it.merchant_shop_url || '');
+      const pubBtn = pubUrl
+        ? '<a class="btn btn-sm" href="' + _esc(pubUrl) + '" target="_blank" rel="noopener">' +
+          (pubUrl.includes('/item/') ? '原商品 ↗' : '原店铺 ↗') + '</a> '
+        : '';
       html += '<tr>' +
         '<td><strong>' + _esc(it.title) + '</strong><div class="mono muted">ID:' + _esc(it.external_id) + '</div>' +
           (it.detail_markdown ? '<details style="margin-top:4px;"><summary class="muted" style="cursor:pointer;font-size:12px;">查看商品详情</summary><div class="muted" style="margin-top:4px;white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto;">' + _esc(it.detail_markdown) + '</div></details>' : '') +
@@ -793,6 +816,7 @@
           (it.connected ? '<span class="badge badge-info">已对接</span>' : '<span class="badge">未对接</span>') + '</td>' +
         '<td style="white-space:nowrap;">' +
           (it.dock_page_url ? '<a class="btn btn-sm btn-primary" href="' + _esc(it.dock_page_url) + '" target="_blank" rel="noopener">对接 ↗</a> ' : '') +
+          pubBtn +
           '<button type="button" class="btn btn-sm" id="mg-sf-' + idx + '-' + j + '">上架前台</button>' +
         '</td>' +
       '</tr>';

@@ -79,6 +79,7 @@ LDXP_OFFER_SEARCH_FIELDS: tuple[str, ...] = (
 LDXP_SHOP_SEARCH_FIELDS: tuple[str, ...] = (
     "nickname",
     "description",
+    "link_buttons.name",
     "shop_slug",
     "shop_url",
     "agent_key",
@@ -111,6 +112,7 @@ _LDXP_SHOP_INFO_FIELDS = frozenset({
     "contact_wechat",
     "contact_mobile",
     "link_website",
+    "link_buttons",
     "login_province",
     "goods_count",
     "card_count",
@@ -1150,7 +1152,7 @@ class SupplyStore:
         q: Optional[str] = None,
         level: str = "l2",
         in_stock_only: bool = False,
-        sort: str = "count_desc",
+        sort: str = "min_cny_asc",
         page: int = 1,
         page_size: int = 24,
     ) -> dict[str, Any]:
@@ -1484,7 +1486,7 @@ class SupplyStore:
         source: Optional[str] = None,
         only_with_goods: bool = False,
         only_synced: bool = False,
-        sort: str = "goods_desc",
+        sort: str = "min_cost_asc",
         page: int = 1,
         page_size: int = 30,
         max_page_size: int = 100,
@@ -1821,6 +1823,7 @@ class SupplyStore:
             "$or": [
                 {"nickname": {"$ne": ""}},
                 {"description": {"$ne": ""}},
+                {"link_buttons.0": {"$exists": True}},
                 {"wide_shop_names.0": {"$exists": True}},
             ],
         }

@@ -737,7 +737,9 @@ def parse_product_item(
     agent_p1 = _to_positive_float(raw.get("agent_price1"))
     agent_p2 = _to_positive_float(raw.get("agent_price2"))
     agent_p3 = _to_positive_float(raw.get("agent_price3"))
-    cost_price = raw_cost if raw_cost is not None else (agent_limit if agent_limit is not None else agent_p1)
+    # wzyp.cn 的 cost_price 为官方按当前登录账号对应等级算出的“我的成本价”；
+    # agent_price_limit 是商家限制的最低零售控价而非拿货价，缺省成本价时仅回落到普通代理价 agent_price1
+    cost_price = raw_cost if raw_cost is not None else agent_p1
     retail_price = _to_non_negative_float(raw.get("price"))
 
     profit_gap: Optional[float] = None

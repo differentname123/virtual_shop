@@ -708,7 +708,7 @@ def create_workbench_app(
         group_l1: str = "",
         group_l2: str = "",
         in_stock: str = "",
-        sort: str = "newest",
+        sort: str = "price_asc",
         page: int = 1,
     ) -> HTMLResponse:
         ctx = _ctx_base("offers", request)
@@ -734,7 +734,7 @@ def create_workbench_app(
                 origin_platform=norm_origin,
                 in_stock_only=only_stock,
                 automation=norm_auto,
-                sort=sort.strip() or "newest",
+                sort=sort.strip() or "price_asc",
                 page=page,
                 page_size=30,
                 group_l1=norm_g1,
@@ -777,7 +777,7 @@ def create_workbench_app(
             "group_l1": norm_g1,
             "group_l2": norm_g2,
             "in_stock_only": only_stock,
-            "sort": sort.strip() or "newest",
+            "sort": sort.strip() or "price_asc",
             "rows": rows,
             "result": res,
             "source_options": source_options,
@@ -791,7 +791,7 @@ def create_workbench_app(
         q: str = "",
         level: str = "l2",
         in_stock: str = "",
-        sort: str = "count_desc",
+        sort: str = "min_cny_asc",
         page: int = 1,
     ) -> HTMLResponse:
         ctx = _ctx_base("groups", request)
@@ -799,7 +799,7 @@ def create_workbench_app(
         only_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
         norm_sort = sort.strip().lower()
         if norm_sort not in ("count_desc", "sources_desc", "min_cny_asc", "min_usd_asc"):
-            norm_sort = "count_desc"
+            norm_sort = "min_cny_asc"
 
         error_msg = ""
         canon_stats: dict[str, Any] = {
@@ -1575,7 +1575,7 @@ def create_workbench_app(
         ) else ""
         cost_cap = _parse_optional_float(max_cost)
         margin_floor = _parse_optional_float(min_margin_pct)
-        default_sort = "cost_asc" if norm_view == "goods" else ("wide_offers_desc" if norm_view == "shops" else "goods_desc")
+        default_sort = "cost_asc" if norm_view == "goods" else ("wide_offers_desc" if norm_view == "shops" else "min_cost_asc")
         norm_sort = sort.strip() or default_sort
 
         ldxp_cfg = _read_ldxp_cfg()
@@ -2107,6 +2107,7 @@ def create_workbench_app(
                 "connected": bool(sp.get("connected")),
                 "url": off.url,
                 "dock_page_url": sp.get("dock_page_url") or "",
+                "merchant_shop_url": sp.get("merchant_shop_url") or "",
                 "detail_markdown": off.detail_markdown or "",
                 "prefill": _build_offer_prefill(off),
             })
@@ -2153,7 +2154,7 @@ def create_workbench_app(
         ) else ""
         cost_cap = _parse_optional_float(max_cost)
         margin_floor = _parse_optional_float(min_margin_pct)
-        default_sort = "goods_desc" if norm_view == "merchants" else ("wide_offers_desc" if norm_view == "shops" else "cost_asc")
+        default_sort = "min_cost_asc" if norm_view == "merchants" else ("wide_offers_desc" if norm_view == "shops" else "cost_asc")
         norm_sort = sort.strip() or default_sort
 
         items: list[Any] = []

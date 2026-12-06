@@ -438,9 +438,16 @@ def test_parse_real_ldxp_contracts_and_fail_closed_pricing() -> None:
     assert offer.specs["profit_gap"] == 0.68
     assert offer.specs["margin_pct"] == 36.2
     assert "**稳定独享**" in offer.detail_markdown
+    # 无直链 link/goods_key 时必须优先落回商家公开店铺首页，绝不误填成后台对接网址
+    assert offer.url == "https://wzyp.cn/shop/ldxp"
+    assert offer.specs["dock_page_url"] == "https://wzyp.cn/merchant/my_parent/parent_goods?agent_key=r4ge4igf"
+
+    direct_offer = parse_product_item(dict(raw_goods, id=1242499, link="https://wzyp.cn/item/direct99"), agent_key="r4ge4igf", merchant=merchant, fetched_at=now)
+    assert direct_offer is not None and direct_offer.url == "https://wzyp.cn/item/direct99"
 
     # status=0 (商家已下架) 即使库存>0 也必须 Fail-Closed 判为 in_stock=False
-    raw_off_shelf = dict(raw_goods, id=1242462, status=0, stock_count=50, cost_price=None, agent_price_limit=0, agent_price1=None, price=None)
+    # 同时验证 agent_price_limit（最低零售限价）在 cost_price 与 agent_price1 均缺失时绝不被误当成进货成本
+    raw_off_shelf = dict(raw_goods, id=1242462, status=0, stock_count=50, cost_price=None, agent_price_limit=9.9, agent_price1=None, price=None)
     off_offer = parse_product_item(raw_off_shelf, agent_key="r4ge4igf", fetched_at=now)
     assert off_offer is not None
     assert off_offer.in_stock is False
@@ -921,6 +928,7 @@ def test_workbench_ldxp_square_routes_security_and_csv(tmp_path: Path, monkeypat
         r_m = client.get("/ldxp-square?view=merchants")
         assert r_m.status_code == 200 and "星棱AI严选" in r_m.text and secret_tok not in r_m.text
         assert "1. 打开浏览器登录" in r_m.text and "2. 全量拉取入库" in r_m.text and "3. 补全店铺档案" not in r_m.text
+        assert '<option value="min_cost_asc" selected>' in r_m.text
         assert "form.filters select, form.filters input[type=\"checkbox\"]" in r_m.text
         r_m_miss = client.get("/ldxp-square?view=merchants&q=Kiro家宽售后30天")
         assert r_m_miss.status_code == 200
@@ -928,16 +936,26 @@ def test_workbench_ldxp_square_routes_security_and_csv(tmp_path: Path, monkeypat
         assert "填入 <code>Merchant-Token</code>" not in r_m_miss.text
         r_g = client.get("/ldxp-square?view=goods&category=ai_subscription&q=Kiro家宽售后30天")
         assert r_g.status_code == 200 and "全部标准分类" in r_g.text and "查看商品详情" in r_g.text and "Kiro家宽售后30天" in r_g.text
+        assert '<option value="cost_asc" selected>' in r_g.text
+        assert "原店铺 ↗" in r_g.text and "https://wzyp.cn/shop/8L086BI5" in r_g.text
         r_home = client.get("/?q=Kiro家宽售后30天")
         assert r_home.status_code == 200 and "链动货源广场专页" in r_home.text and "r4ge4igf" in r_home.text and "Kiro家宽售后30天" in r_home.text
         r_mg = client.get("/api/ldxp-square/merchant-goods?agent_key=r4ge4igf")
         assert r_mg.status_code == 200 and r_mg.json()["total"] == 1 and "Kiro家宽售后30天" in r_mg.json()["items"][0]["detail_markdown"]
+        assert r_mg.json()["items"][0]["merchant_shop_url"] == "https://wzyp.cn/shop/8L086BI5"
 
-        # 已移除冗余 /api/ldxp-square/sync-shops 路由；先跑统一两阶段同步，再检查店铺视图与导出
+        # 已移除冗余 /api/ldxp-square/sync-shops 路由；先跑统一两阶段同步，再检查店铺视图（含自定义按钮）与导出
         assert client.post("/api/ldxp-square/sync-shops", json={}).status_code == 404
-        store.update_ldxp_shop_info("ldxp", nickname="星棱官方", description="公告正文测试", shop_status="active", info_synced_at=now)
+        store.update_ldxp_shop_info(
+            "ldxp",
+            nickname="星棱官方",
+            description="公告正文测试",
+            link_buttons=[{"name": "代理对接码：btn777", "link": "https://wzyp.cn/shop/ldxp"}],
+            shop_status="active",
+            info_synced_at=now,
+        )
         r_sh = client.get("/ldxp-square?view=shops")
-        assert r_sh.status_code == 200 and "全网店铺档案" in r_sh.text and "公告正文测试" in r_sh.text
+        assert r_sh.status_code == 200 and "全网店铺档案" in r_sh.text and "公告正文测试" in r_sh.text and "代理对接码：btn777" in r_sh.text
         r_csv_sh = client.get("/api/ldxp-square/export.csv?view=shops")
         assert r_csv_sh.status_code == 200 and "公告正文测试" in r_csv_sh.content.decode("utf-8-sig")
 

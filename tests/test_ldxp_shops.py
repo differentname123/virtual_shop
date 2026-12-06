@@ -172,6 +172,7 @@ def test_collect_ldxp_shop_seeds_merge_and_dedup() -> None:
         merchant_rows=[
             {"agent_key": "r4ge4igf", "nickname": "星棱AI严选", "shop_url": "https://wzyp.cn/shop/8L086BI5", "in_square": True, "source": "square"},
             {"agent_key": "ldxp", "nickname": "链动小铺", "shop_url": "https://wzyp.cn/shop/ldxp", "in_square": True, "source": "square"},
+            {"agent_key": "ak_llm", "nickname": "模型店", "shop_url": "https://wzyp.cn/shop/llm_shop", "in_square": False, "source": "discovered_shop"},
         ],
         offer_rows=[
             # 大小写混合命中广场店 -> 合并同一 shop_slug_key="8l086bi5"，不重复建行
@@ -184,7 +185,7 @@ def test_collect_ldxp_shop_seeds_merge_and_dedup() -> None:
         ],
     )
     seeds, stats = collect_ldxp_shop_seeds(fake_store, fetched_at="2026-12-07T04:00:00+00:00")
-    assert stats["shops_total"] == 3
+    assert stats["shops_total"] == 4
     assert stats["shops_in_square"] == 2
     assert stats["shops_without_agent_key"] == 1
     assert stats["wide_offers_matched"] == 3 and stats["wide_offers_unmatched"] == 1
@@ -200,7 +201,10 @@ def test_collect_ldxp_shop_seeds_merge_and_dedup() -> None:
     sq_map = {s.shop_slug_key: s for s in seeds}
     assert sq_map["8l086bi5"].agent_key == "r4ge4igf"
     assert sq_map["8l086bi5"].in_square is True
+    assert sq_map["8l086bi5"].agent_key_source == "square"
     assert sq_map["8l086bi5"].discovered_sources == ["square", "openprice"]
+    assert sq_map["llm_shop"].agent_key == "ak_llm"
+    assert sq_map["llm_shop"].agent_key_source == "llm"
 
 
 def test_shop_info_client_contract_and_fail_closed() -> None:
@@ -229,6 +233,10 @@ def test_shop_info_client_contract_and_fail_closed() -> None:
                     "avatar": "https://qn.ldxp.cn/a.png",
                     "contact_qq": "303767610",
                     "contact_wechat": "wx123",
+                    "link_buttons": [
+                        {"name": "代理对接码：btn777", "link": "https://wzyp.cn/shop/FHFENVK4"},
+                        {"name": "售后群", "link": "javascript:bad"},
+                    ],
                     "login_province": "深圳市",
                     "goods_count": 12,
                     "card_count": 10,
@@ -253,6 +261,10 @@ def test_shop_info_client_contract_and_fail_closed() -> None:
     assert fields1["shop_status"] == "active"
     assert fields1["nickname"] == "神奇的ai店铺"
     assert "分销码：7zey3gbb" in fields1["description"]
+    assert fields1["link_buttons"] == [
+        {"name": "代理对接码：btn777", "link": "https://wzyp.cn/shop/FHFENVK4"},
+        {"name": "售后群", "link": ""},
+    ]
     assert fields1["deposit_money"] == 100.0 and fields1["sell_count"] == 321
 
     tag2, fields2 = cli.fetch_shop_info("gone", fetched_at="2026-12-07T04:01:00+00:00")
@@ -525,6 +537,37 @@ def test_extract_ldxp_shop_agent_keys_with_llm_batch_and_cache() -> None:
     assert res3["llm_batches_done"] == 1 and res3["llm_keys_found"] == 1
     assert store.shops["sh3"].agent_key == "newkey88"
     assert store.merchants["newkey88"].source == "discovered_shop"
+    # 验证仅更新 link_buttons（多个按钮 name 自动拼接）时 Hash 必然变化，仅送入该家店铺给低档模型
+    h_empty = compute_shop_llm_source_hash(LdxpShop(shop_slug_key="t0", nickname="店", description="公告"))
+    h_empty_btns = compute_shop_llm_source_hash(LdxpShop(shop_slug_key="t0", nickname="店", description="公告", link_buttons=[]))
+    assert h_empty == h_empty_btns
+    h_with_btns = compute_shop_llm_source_hash(LdxpShop(shop_slug_key="t0", nickname="店", description="公告", link_buttons=[{"name": "按钮A", "link": "https://wzyp.cn"}]))
+    assert h_with_btns != h_empty
+
+    store.update_ldxp_shop_info(
+        "sh5",
+        link_buttons=[
+            {"name": "售后群", "link": "https://t.me/not_passed_to_llm"},
+            {"name": "代理对接码：btnKey99", "link": "https://wzyp.cn/shop/sh5"},
+        ],
+        info_synced_at=now,
+    )
+
+    def _fake_llm_caller_btn(prompt: str, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        rows = _parse_prompt_rows(prompt)
+        assert [r["official_name"] for r in rows] == ["暂无简介店"]
+        assert rows[0]["button_names"] == "售后群 | 代理对接码：btnKey99"
+        assert "not_passed_to_llm" not in prompt
+        return {"items": [{"id": rows[0]["id"], "agent_key": "btnKey99"}]}, {"ok": True, "model_used": "low"}
+
+    res4 = extract_ldxp_shop_agent_keys_with_llm(store, batch_size=2, llm_caller=_fake_llm_caller_btn)
+    assert res4["llm_batches_done"] == 1 and res4["llm_keys_found"] == 1
+    assert store.shops["sh5"].agent_key == "btnKey99"
+    assert store.merchants["btnKey99"].source == "discovered_shop"
+
+    # CSV 导出需包含“按钮名称”列
+    csv_llm = export_ldxp_shops_csv_text([store.shops["sh5"]])
+    assert "按钮名称" in csv_llm and "售后群 | 代理对接码：btnKey99" in csv_llm
 
 
 def test_mongo_ldxp_shops_roundtrip_when_available() -> None:

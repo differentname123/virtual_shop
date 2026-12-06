@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from enum import Enum
 from typing import Any, Optional
 
@@ -513,6 +514,7 @@ class LdxpShop(BaseModel):
     contact_wechat: str = ""
     contact_mobile: str = ""
     link_website: str = ""
+    link_buttons: list[dict[str, str]] = Field(default_factory=list)
     login_province: str = ""
     goods_count: int = 0
     card_count: int = 0
@@ -608,6 +610,28 @@ class LdxpShop(BaseModel):
         except (TypeError, ValueError):
             num = 0
         return max(0, num)
+
+    @field_validator("link_buttons", mode="before")
+    @classmethod
+    def _clean_link_buttons(cls, value: Any) -> list[dict[str, str]]:
+        if not isinstance(value, (list, tuple)):
+            return []
+        seen: set[tuple[str, str]] = set()
+        out: list[dict[str, str]] = []
+        for item in value:
+            if not isinstance(item, Mapping):
+                continue
+            name = "" if item.get("name") is None else str(item.get("name")).strip()
+            raw_link = "" if item.get("link") is None else str(item.get("link")).strip()
+            link = raw_link if raw_link.startswith(("http://", "https://")) else ""
+            if not name and not link:
+                continue
+            key = (name, link)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"name": name, "link": link})
+        return out
 
     @field_validator("discovered_sources", "wide_shop_names", mode="before")
     @classmethod

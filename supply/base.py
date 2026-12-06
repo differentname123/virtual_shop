@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import re
+import warnings
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup, NavigableString, Tag
+
+try:
+    from bs4 import XMLParsedAsHTMLWarning
+except ImportError:  # pragma: no cover
+    XMLParsedAsHTMLWarning = None  # type: ignore[assignment,misc]
 
 from supply.http_client import HttpResponse, SupplyHttpClient
 from supply.origin import resolve_offer_origin
@@ -251,7 +257,10 @@ _HTML_PARSER: str = _pick_html_parser()
 
 def parse_html_soup(raw_html: Any) -> BeautifulSoup:
     """统一 HTML 解析入口（SSOT：避免各处硬编码 "lxml" 在缺依赖环境直接崩溃）。"""
-    return BeautifulSoup("" if raw_html is None else str(raw_html), _HTML_PARSER)
+    with warnings.catch_warnings():
+        if XMLParsedAsHTMLWarning is not None:
+            warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
+        return BeautifulSoup("" if raw_html is None else str(raw_html), _HTML_PARSER)
 
 
 def html_to_markdown(

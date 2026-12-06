@@ -28,9 +28,9 @@
       {% endfor %}
     </select>
     <select name="sort">
-      <option value="newest" {% if sort == 'newest' %}selected{% endif %}>按最新抓取时间</option>
       <option value="price_asc" {% if sort == 'price_asc' %}selected{% endif %}>按进货底价升序</option>
       <option value="price_desc" {% if sort == 'price_desc' %}selected{% endif %}>按进货底价降序</option>
+      <option value="newest" {% if sort == 'newest' %}selected{% endif %}>按最新抓取时间</option>
     </select>
     <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;">
       <input type="checkbox" name="in_stock" value="1" {% if in_stock_only %}checked{% endif %} style="height:auto;"> 仅看有货

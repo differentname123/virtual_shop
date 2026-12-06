@@ -42,10 +42,10 @@
       <option value="l1" {% if level == 'l1' %}selected{% endif %}>主产品线 (L1 产品线汇总)</option>
     </select>
     <select name="sort">
-      <option value="count_desc" {% if sort == 'count_desc' %}selected{% endif %}>按报价条数降序</option>
-      <option value="sources_desc" {% if sort == 'sources_desc' %}selected{% endif %}>按覆盖渠道数降序</option>
       <option value="min_cny_asc" {% if sort == 'min_cny_asc' %}selected{% endif %}>按最低人民币价升序</option>
       <option value="min_usd_asc" {% if sort == 'min_usd_asc' %}selected{% endif %}>按最低美元价升序</option>
+      <option value="count_desc" {% if sort == 'count_desc' %}selected{% endif %}>按报价条数降序</option>
+      <option value="sources_desc" {% if sort == 'sources_desc' %}selected{% endif %}>按覆盖渠道数降序</option>
     </select>
     <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;">
       <input type="checkbox" name="in_stock" value="1" {% if in_stock_only %}checked{% endif %} style="height:auto;"> 仅看有货

@@ -166,9 +166,14 @@ def test_workbench_pages_and_refresh_lock() -> None:
 
     r_offers = client.get("/?q=ChatGPT")
     assert r_offers.status_code == 200
+    assert '<option value="price_asc" selected>' in r_offers.text
     assert "ChatGPT Plus 菲区官充" in r_offers.text
     assert "上架到前台" in r_offers.text
     assert "复制上架代码" not in r_offers.text
+
+    r_groups = client.get("/groups")
+    assert r_groups.status_code == 200
+    assert '<option value="min_cny_asc" selected>' in r_groups.text
 
     r_list = client.get("/listings")
     assert r_list.status_code == 200
