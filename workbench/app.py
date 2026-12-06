@@ -48,7 +48,7 @@ from supply.fulfillment import (
     get_auto_provider,
 )
 from supply.http_client import SupplyHttpClient
-from supply.ldxp_shops import export_ldxp_shops_csv_text, sync_ldxp_shops
+from supply.ldxp_shops import export_ldxp_shops_csv_text
 from supply.ldxp_square import (
     LDXP_DEFAULT_BASE_URL,
     LDXP_GOODS_TYPE_LABELS,
@@ -586,7 +586,16 @@ def create_workbench_app(
         "shops_processed": 0,
         "shops_active": 0,
         "shops_not_found": 0,
+        "shops_waf_blocked": 0,
         "shops_failed": 0,
+        "llm_pending_total": 0,
+        "llm_skipped_cached": 0,
+        "llm_batches_total": 0,
+        "llm_batches_done": 0,
+        "llm_batches_failed": 0,
+        "llm_keys_found": 0,
+        "llm_merchants_added": 0,
+        "llm_model_used": "",
         "current_merchant": "",
         "stopped": False,
         "status": "idle",
@@ -1550,7 +1559,7 @@ def create_workbench_app(
         ctx = _ctx_base("ldxp_square", request)
         raw_view = view.strip().lower()
         norm_view = raw_view if raw_view in ("goods", "shops") else "merchants"
-        norm_source = source.strip() if source.strip() in ("square", "manual_agent_key") else ""
+        norm_source = source.strip() if source.strip() in ("square", "manual_agent_key", "discovered_shop") else ""
         flag_with_goods = only_with_goods.strip().lower() in ("1", "true", "on", "yes")
         flag_only_synced = only_synced.strip().lower() in ("1", "true", "on", "yes")
         flag_in_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
@@ -1562,7 +1571,7 @@ def create_workbench_app(
             "missing_agent_key", "has_agent_key", "non_square", "in_square"
         ) else ""
         norm_shop_status = shop_status.strip().lower() if shop_status.strip().lower() in (
-            "active", "pending", "not_found"
+            "active", "pending", "not_found", "waf_blocked"
         ) else ""
         cost_cap = _parse_optional_float(max_cost)
         margin_floor = _parse_optional_float(min_margin_pct)
@@ -1939,6 +1948,23 @@ def create_workbench_app(
                 "merchants_skipped": 0,
                 "merchants_failed": 0,
                 "offers_upserted": 0,
+                "shops_total_discovered": 0,
+                "shops_without_agent_key": 0,
+                "shops_recent_skipped": 0,
+                "shops_total": 0,
+                "shops_processed": 0,
+                "shops_active": 0,
+                "shops_not_found": 0,
+                "shops_waf_blocked": 0,
+                "shops_failed": 0,
+                "llm_pending_total": 0,
+                "llm_skipped_cached": 0,
+                "llm_batches_total": 0,
+                "llm_batches_done": 0,
+                "llm_batches_failed": 0,
+                "llm_keys_found": 0,
+                "llm_merchants_added": 0,
+                "llm_model_used": "",
                 "current_merchant": "",
                 "stopped": False,
                 "status": "running",
@@ -1963,6 +1989,23 @@ def create_workbench_app(
                     "merchants_skipped",
                     "merchants_failed",
                     "offers_upserted",
+                    "shops_total_discovered",
+                    "shops_without_agent_key",
+                    "shops_recent_skipped",
+                    "shops_total",
+                    "shops_processed",
+                    "shops_active",
+                    "shops_not_found",
+                    "shops_waf_blocked",
+                    "shops_failed",
+                    "llm_pending_total",
+                    "llm_skipped_cached",
+                    "llm_batches_total",
+                    "llm_batches_done",
+                    "llm_batches_failed",
+                    "llm_keys_found",
+                    "llm_merchants_added",
+                    "llm_model_used",
                     "current_merchant",
                     "stopped",
                     "error",
@@ -2009,116 +2052,7 @@ def create_workbench_app(
                     ldxp_state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
         threading.Thread(target=_bg, name="workbench-ldxp-sync", daemon=True).start()
-        return JSONResponse({"ok": True, "started": True, "status": "running", "message": "已启动链动小铺增量商品拉取任务"})
-
-    @app.post("/api/ldxp-square/sync-shops")
-    async def trigger_ldxp_shops_sync(request: Request) -> JSONResponse:
-        try:
-            payload = await request.json()
-        except Exception:
-            payload = {}
-        if not isinstance(payload, Mapping):
-            payload = {}
-
-        cfg_snap = _read_ldxp_cfg()
-        only_missing = bool(payload.get("only_without_agent_key", True))
-        interval_val = _parse_optional_float(str(payload.get("interval") or ""))
-        effective_shop_interval = max(3.0, interval_val) if interval_val is not None else None
-        skip_mins_val = _parse_optional_float(str(payload.get("skip_recent_minutes") or ""))
-        try:
-            max_shops = max(0, int(payload.get("max_shops") or 0))
-        except (TypeError, ValueError):
-            max_shops = 0
-
-        with ldxp_lock:
-            if ldxp_state["running"]:
-                return JSONResponse(
-                    {"ok": False, "started": False, "status": "running", "message": "链动小铺后台任务正在进行中"},
-                )
-            ldxp_stop_event.clear()
-            ldxp_state.update({
-                "running": True,
-                "task_kind": "shops",
-                "phase": "seeds",
-                "mode": "shops",
-                "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "finished_at": "",
-                "skip_recent_minutes": skip_mins_val if skip_mins_val is not None else cfg_snap["skip_recent_minutes"],
-                "shops_total_discovered": 0,
-                "shops_without_agent_key": 0,
-                "wide_offers_unmatched": 0,
-                "shops_recent_skipped": 0,
-                "shops_total": 0,
-                "shops_processed": 0,
-                "shops_active": 0,
-                "shops_not_found": 0,
-                "shops_failed": 0,
-                "current_merchant": "",
-                "stopped": False,
-                "status": "running",
-                "error": "",
-                "recent_errors": [],
-            })
-
-        def _on_shop_progress(st: dict[str, Any]) -> None:
-            with ldxp_lock:
-                for key in (
-                    "task_kind",
-                    "phase",
-                    "mode",
-                    "skip_recent_minutes",
-                    "shops_total_discovered",
-                    "shops_without_agent_key",
-                    "wide_offers_unmatched",
-                    "shops_recent_skipped",
-                    "shops_total",
-                    "shops_processed",
-                    "shops_active",
-                    "shops_not_found",
-                    "shops_failed",
-                    "current_merchant",
-                    "stopped",
-                    "error",
-                    "recent_errors",
-                ):
-                    if key in st:
-                        ldxp_state[key] = st[key]
-
-        def _bg_shops() -> None:
-            http_cli = active_http_factory()
-            try:
-                res = sync_ldxp_shops(
-                    active_supply,
-                    cfg_snap["raw"],
-                    only_without_agent_key=only_missing,
-                    skip_recent_minutes=skip_mins_val,
-                    max_shops=max_shops,
-                    request_interval_seconds=effective_shop_interval,
-                    stop_event=ldxp_stop_event,
-                    progress_cb=_on_shop_progress,
-                    http_client=http_cli,
-                )
-                with ldxp_lock:
-                    ldxp_state["last_result"] = res
-                    ldxp_state["status"] = str(res.get("status") or "ok")
-                    ldxp_state["error"] = str(res.get("error") or "")
-                    ldxp_state["stopped"] = bool(res.get("stopped", False))
-                    ldxp_state["phase"] = "done"
-                    ldxp_state["current_merchant"] = ""
-            except Exception as exc:
-                with ldxp_lock:
-                    ldxp_state["status"] = "error"
-                    ldxp_state["error"] = str(exc)
-                    ldxp_state["phase"] = "done"
-            finally:
-                if hasattr(http_cli, "close"):
-                    http_cli.close()
-                with ldxp_lock:
-                    ldxp_state["running"] = False
-                    ldxp_state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-        threading.Thread(target=_bg_shops, name="workbench-ldxp-shops", daemon=True).start()
-        return JSONResponse({"ok": True, "started": True, "status": "running", "message": "已启动链动小铺全网店铺公开档案补全任务（无需登录）"})
+        return JSONResponse({"ok": True, "started": True, "status": "running", "message": "已启动两阶段对接码收集与增量商品拉取任务"})
 
     @app.post("/api/ldxp-square/stop")
     async def stop_ldxp_square_sync() -> JSONResponse:
@@ -2203,7 +2137,7 @@ def create_workbench_app(
     ) -> Response:
         raw_view = view.strip().lower()
         norm_view = raw_view if raw_view in ("merchants", "shops") else "goods"
-        norm_source = source.strip() if source.strip() in ("square", "manual_agent_key") else ""
+        norm_source = source.strip() if source.strip() in ("square", "manual_agent_key", "discovered_shop") else ""
         flag_with_goods = only_with_goods.strip().lower() in ("1", "true", "on", "yes")
         flag_only_synced = only_synced.strip().lower() in ("1", "true", "on", "yes")
         flag_in_stock = in_stock.strip().lower() in ("1", "true", "on", "yes")
@@ -2215,7 +2149,7 @@ def create_workbench_app(
             "missing_agent_key", "has_agent_key", "non_square", "in_square"
         ) else ""
         norm_shop_status = shop_status.strip().lower() if shop_status.strip().lower() in (
-            "active", "pending", "not_found"
+            "active", "pending", "not_found", "waf_blocked"
         ) else ""
         cost_cap = _parse_optional_float(max_cost)
         margin_floor = _parse_optional_float(min_margin_pct)

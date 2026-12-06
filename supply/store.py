@@ -123,6 +123,10 @@ _LDXP_SHOP_INFO_FIELDS = frozenset({
     "shop_status",
     "info_synced_at",
     "last_info_error",
+    "agent_key",
+    "agent_key_source",
+    "llm_source_hash",
+    "llm_extracted_at",
 })
 
 _BULK_BATCH_SIZE = 500
@@ -1441,10 +1445,10 @@ class SupplyStore:
         if wanted_keys:
             clauses.append({"agent_key": {"$in": wanted_keys}})
         else:
-            clauses.append({"$or": [{"in_square": True}, {"source": "manual_agent_key"}]})
+            clauses.append({"$or": [{"in_square": True}, {"source": {"$in": ["manual_agent_key", "discovered_shop"]}}]})
             if not include_empty:
                 # 货源广场名片标明 goods_count=0 的商家没有在售商品，跳过可节省大量无效分页请求
-                clauses.append({"$or": [{"goods_count": {"$gt": 0}}, {"source": "manual_agent_key"}]})
+                clauses.append({"$or": [{"goods_count": {"$gt": 0}}, {"source": {"$in": ["manual_agent_key", "discovered_shop"]}}]})
 
         mongo_q: dict[str, Any] = {"$and": clauses} if len(clauses) > 1 else (clauses[0] if clauses else {})
         try:
@@ -1490,7 +1494,7 @@ class SupplyStore:
         safe_page = max(1, int(page))
         clauses: list[dict[str, Any]] = []
         src = (source or "").strip()
-        if src in ("square", "manual_agent_key"):
+        if src in ("square", "manual_agent_key", "discovered_shop"):
             clauses.append({"source": src})
         if only_with_goods:
             clauses.append({"$or": [{"goods_count": {"$gt": 0}}, {"fetched_goods_count": {"$gt": 0}}]})
@@ -1631,6 +1635,7 @@ class SupplyStore:
             merchants_total = int(self._ldxp_merchants.count_documents({}))
             merchants_in_square = int(self._ldxp_merchants.count_documents({"in_square": True}))
             merchants_manual = int(self._ldxp_merchants.count_documents({"source": "manual_agent_key"}))
+            merchants_discovered = int(self._ldxp_merchants.count_documents({"source": "discovered_shop"}))
             merchants_with_goods = int(
                 self._ldxp_merchants.count_documents({"$or": [{"goods_count": {"$gt": 0}}, {"fetched_goods_count": {"$gt": 0}}]})
             )
@@ -1663,6 +1668,7 @@ class SupplyStore:
                 "merchants_total": merchants_total,
                 "merchants_in_square": merchants_in_square,
                 "merchants_manual": merchants_manual,
+                "merchants_discovered": merchants_discovered,
                 "merchants_with_goods": merchants_with_goods,
                 "merchants_synced": merchants_synced,
                 "merchants_failed": merchants_failed,
@@ -1769,6 +1775,7 @@ class SupplyStore:
                 set_doc = {k: doc[k] for k in seed_fields if k in doc}
                 if doc.get("agent_key"):
                     set_doc["agent_key"] = doc["agent_key"]
+                    set_doc["agent_key_source"] = doc.get("agent_key_source") or "square"
                 # 仅当库中该店铺昵称仍为空时补齐名录店名，绝不覆盖已从 Shop/info 拉回的官方店名
                 if doc.get("nickname") and not existing_nicks.get(seed.shop_slug_key):
                     set_doc["nickname"] = doc["nickname"]
@@ -1807,6 +1814,75 @@ class SupplyStore:
         except PyMongoError as exc:
             raise SupplyStoreError(f"MongoDB update_ldxp_shop_info({key}) failed: {exc}") from exc
 
+    def list_ldxp_shops_for_llm_extract(self) -> list[LdxpShop]:
+        """查询尚缺对接码且存在店名或公告文本的店铺，供低档大模型批量提码。"""
+        mongo_q: dict[str, Any] = {
+            "agent_key": "",
+            "$or": [
+                {"nickname": {"$ne": ""}},
+                {"description": {"$ne": ""}},
+                {"wide_shop_names.0": {"$exists": True}},
+            ],
+        }
+        try:
+            docs = list(self._ldxp_shops.find(mongo_q, {"_id": 0}))
+            shops = [LdxpShop.model_validate(d) for d in docs]
+            shops.sort(key=lambda s: (-int(s.wide_offer_count or 0), s.shop_slug_key))
+            return shops
+        except PyMongoError as exc:
+            raise SupplyStoreError(f"MongoDB list_ldxp_shops_for_llm_extract failed: {exc}") from exc
+
+    def ensure_ldxp_discovered_merchants(
+        self,
+        shops: Sequence[LdxpShop],
+        *,
+        fetched_at: str = "",
+        base_url: str = "https://wzyp.cn",
+    ) -> int:
+        """将模型从全网店铺提取出的对接码安全汇入商家目录（仅 $setOnInsert，绝不覆盖广场/手工商家）。"""
+        by_key: dict[str, LdxpShop] = {}
+        for sh in shops:
+            ak = str(sh.agent_key or "").strip()
+            if not ak:
+                continue
+            prev = by_key.get(ak)
+            if prev is None or int(sh.wide_offer_count or 0) > int(prev.wide_offer_count or 0):
+                by_key[ak] = sh
+        if not by_key:
+            return 0
+        try:
+            base = base_url.rstrip("/") or "https://wzyp.cn"
+            ops = []
+            for ak, sh in by_key.items():
+                nick = sh.nickname or (sh.wide_shop_names[0] if sh.wide_shop_names else ak)
+                m = LdxpMerchant(
+                    agent_key=ak,
+                    nickname=nick,
+                    intro=(sh.description or "")[:600],
+                    shop_url=sh.shop_url,
+                    dock_page_url=f"{base}/merchant/my_parent/parent_goods?agent_key={ak}",
+                    avatar=sh.avatar,
+                    contact_qq=sh.contact_qq,
+                    contact_wechat=sh.contact_wechat,
+                    source="discovered_shop",
+                    in_square=False,
+                    square_fetched_at=fetched_at,
+                )
+                doc = m.model_dump(mode="python")
+                ops.append(
+                    UpdateOne(
+                        {"agent_key": ak},
+                        {"$setOnInsert": doc},
+                        upsert=True,
+                    )
+                )
+            for start in range(0, len(ops), _BULK_BATCH_SIZE):
+                res = self._ldxp_merchants.bulk_write(ops[start : start + _BULK_BATCH_SIZE], ordered=False)
+                _ = res
+            return len(ops)
+        except (PyMongoError, ValueError) as exc:
+            raise SupplyStoreError(f"MongoDB ensure_ldxp_discovered_merchants failed: {exc}") from exc
+
     def list_ldxp_shops_for_sync(self, *, only_without_agent_key: bool = False) -> list[LdxpShop]:
         """查询待拉取公开信息的链动店铺队列（缺对接码的非广场店优先、按宽泛商品数降序）。"""
         mongo_q: dict[str, Any] = {"agent_key": ""} if only_without_agent_key else {}
@@ -1844,7 +1920,7 @@ class SupplyStore:
             clauses.append({"in_square": True})
 
         st = (shop_status or "").strip().lower()
-        if st in ("pending", "active", "not_found"):
+        if st in ("pending", "active", "not_found", "waf_blocked"):
             clauses.append({"shop_status": st})
 
         mongo_q: dict[str, Any] = {"$and": clauses} if len(clauses) > 1 else (clauses[0] if clauses else {})
@@ -1888,8 +1964,17 @@ class SupplyStore:
             shops_synced = int(self._ldxp_shops.count_documents({"info_synced_at": {"$ne": ""}}))
             shops_active = int(self._ldxp_shops.count_documents({"shop_status": "active"}))
             shops_not_found = int(self._ldxp_shops.count_documents({"shop_status": "not_found"}))
-            shops_failed = int(self._ldxp_shops.count_documents({"last_info_error": {"$ne": ""}, "shop_status": {"$ne": "not_found"}}))
+            shops_waf_blocked = int(self._ldxp_shops.count_documents({"shop_status": "waf_blocked"}))
+            shops_failed = int(
+                self._ldxp_shops.count_documents(
+                    {"last_info_error": {"$ne": ""}, "shop_status": {"$nin": ["not_found", "waf_blocked"]}}
+                )
+            )
             shops_with_description = int(self._ldxp_shops.count_documents({"description": {"$ne": ""}}))
+            shops_llm_extracted = int(self._ldxp_shops.count_documents({"llm_extracted_at": {"$ne": ""}}))
+            shops_agent_key_from_llm = int(
+                self._ldxp_shops.count_documents({"agent_key": {"$ne": ""}, "agent_key_source": "llm"})
+            )
             latest_row = list(
                 self._ldxp_shops.find({"info_synced_at": {"$ne": ""}}, {"_id": 0, "info_synced_at": 1})
                 .sort([("info_synced_at", -1)])
@@ -1904,8 +1989,11 @@ class SupplyStore:
                 "shops_synced": shops_synced,
                 "shops_active": shops_active,
                 "shops_not_found": shops_not_found,
+                "shops_waf_blocked": shops_waf_blocked,
                 "shops_failed": shops_failed,
                 "shops_with_description": shops_with_description,
+                "shops_llm_extracted": shops_llm_extracted,
+                "shops_agent_key_from_llm": shops_agent_key_from_llm,
                 "last_shop_sync_at": str(latest_row[0].get("info_synced_at") or "") if latest_row else "",
             }
         except PyMongoError as exc:

@@ -457,7 +457,7 @@ class LdxpMerchant(BaseModel):
     @classmethod
     def _clean_merchant_source(cls, value: Any) -> str:
         text = "" if value is None else str(value).strip()
-        return text if text in ("square", "manual_agent_key") else "square"
+        return text if text in ("square", "manual_agent_key", "discovered_shop") else "square"
 
     @field_validator(
         "goods_count",
@@ -493,7 +493,7 @@ class LdxpMerchant(BaseModel):
         return out
 
 
-ALLOWED_LDXP_SHOP_STATUSES = frozenset({"pending", "active", "not_found"})
+ALLOWED_LDXP_SHOP_STATUSES = frozenset({"pending", "active", "not_found", "waf_blocked"})
 
 
 class LdxpShop(BaseModel):
@@ -527,14 +527,17 @@ class LdxpShop(BaseModel):
     # 站内货源广场与宽泛比价库线索关联
     in_square: bool = False
     agent_key: str = ""
+    agent_key_source: str = ""  # "" | "square" | "llm" | "manual"
     discovered_sources: list[str] = Field(default_factory=list)
     wide_shop_names: list[str] = Field(default_factory=list)
     wide_offer_count: int = 0
 
-    # 增量同步元数据
+    # 增量同步与大模型提码缓存元数据
     seed_updated_at: str = ""
     info_synced_at: str = ""
     last_info_error: str = ""
+    llm_source_hash: str = ""
+    llm_extracted_at: str = ""
 
     @field_validator("shop_slug_key", mode="before")
     @classmethod
@@ -552,9 +555,12 @@ class LdxpShop(BaseModel):
         "contact_mobile",
         "login_province",
         "agent_key",
+        "agent_key_source",
         "seed_updated_at",
         "info_synced_at",
         "last_info_error",
+        "llm_source_hash",
+        "llm_extracted_at",
         mode="before",
     )
     @classmethod

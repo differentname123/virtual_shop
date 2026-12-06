@@ -156,7 +156,7 @@ class _FakeLdxpSupplyStore:
             wanted = set(only_agent_keys)
             items = [m for m in items if m.agent_key in wanted]
         elif not include_empty:
-            items = [m for m in items if m.goods_count > 0 or m.source == "manual_agent_key"]
+            items = [m for m in items if m.goods_count > 0 or m.source in ("manual_agent_key", "discovered_shop")]
         if skip_synced_within_hours > 0:
             items = [m for m in items if not (m.goods_synced_at and not m.last_goods_error)]
         items.sort(key=lambda m: (not m.is_top, -m.goods_count, m.agent_key))
@@ -237,10 +237,42 @@ class _FakeLdxpSupplyStore:
         items.sort(key=lambda s: (0 if not s.agent_key else 1, -int(s.wide_offer_count or 0), s.shop_slug_key))
         return items
 
+    def list_ldxp_shops_for_llm_extract(self) -> list[LdxpShop]:
+        items = [s for s in self.shops.values() if not s.agent_key]
+        items.sort(key=lambda s: (-int(s.wide_offer_count or 0), s.shop_slug_key))
+        return items
+
+    def ensure_ldxp_discovered_merchants(
+        self,
+        shops: list[LdxpShop],
+        *,
+        fetched_at: str = "",
+        base_url: str = "https://wzyp.cn",
+    ) -> int:
+        cnt = 0
+        for s in shops:
+            key = str(s.agent_key or "").strip()
+            if not key or key in self.merchants:
+                continue
+            self.merchants[key] = LdxpMerchant(
+                agent_key=key,
+                nickname=s.nickname or (s.wide_shop_names[0] if s.wide_shop_names else key),
+                intro=s.description,
+                shop_url=s.shop_url,
+                source="discovered_shop",
+                in_square=bool(s.in_square),
+                dock_page_url=f"{base_url.rstrip('/')}/merchant/my_parent/parent_goods?agent_key={key}",
+                square_fetched_at=fetched_at,
+            )
+            cnt += 1
+        return cnt
+
     def query_ldxp_shops(self, *, q: Optional[str] = None, filter_mode: str = "", **kwargs: Any) -> dict[str, Any]:
         items = list(self.shops.values())
         if filter_mode == "missing_agent_key":
             items = [s for s in items if not s.agent_key]
+        elif filter_mode == "waf_blocked":
+            items = [s for s in items if s.shop_status == "waf_blocked"]
         if q:
             low = q.lower()
             items = [
@@ -261,8 +293,11 @@ class _FakeLdxpSupplyStore:
             "shops_synced": sum(1 for s in items if s.info_synced_at),
             "shops_active": sum(1 for s in items if s.shop_status == "active"),
             "shops_not_found": sum(1 for s in items if s.shop_status == "not_found"),
-            "shops_failed": sum(1 for s in items if s.last_info_error and s.shop_status != "not_found"),
+            "shops_waf_blocked": sum(1 for s in items if s.shop_status == "waf_blocked"),
+            "shops_failed": sum(1 for s in items if s.last_info_error and s.shop_status not in ("not_found", "waf_blocked")),
             "shops_with_description": sum(1 for s in items if s.description),
+            "shops_llm_extracted": sum(1 for s in items if s.llm_extracted_at),
+            "shops_agent_key_from_llm": sum(1 for s in items if s.agent_key_source == "llm"),
             "last_shop_sync_at": "",
         }
 
@@ -288,6 +323,9 @@ class _FakeLdxpSupplyStore:
         if q:
             low = q.lower()
             items = [m for m in items if low in m.nickname.lower() or low in m.agent_key.lower() or low in m.intro.lower()]
+        src = str(kwargs.get("source") or "").strip()
+        if src:
+            items = [m for m in items if m.source == src]
         return {"items": items, "total": len(items), "page": 1, "page_size": 30, "total_pages": 1}
 
     def query_ldxp_offers(self, *, q: Optional[str] = None, agent_key: Optional[str] = None, **kwargs: Any) -> dict[str, Any]:
@@ -308,6 +346,7 @@ class _FakeLdxpSupplyStore:
         return {
             "merchants_total": len(self.merchants),
             "merchants_in_square": sum(1 for m in self.merchants.values() if m.in_square),
+            "merchants_discovered": sum(1 for m in self.merchants.values() if m.source == "discovered_shop"),
             "merchants_manual": sum(1 for m in self.merchants.values() if m.source == "manual_agent_key"),
             "merchants_with_goods": sum(1 for m in self.merchants.values() if m.goods_count > 0 or m.fetched_goods_count > 0),
             "merchants_synced": sum(1 for m in self.merchants.values() if m.goods_synced_at),
@@ -690,7 +729,7 @@ def test_curl_transport_selection_and_run_ldxp_module(tmp_path: Path, monkeypatc
             dry_run=True,
         )
         assert rc == 1
-        assert run_ldxp_task(mode="shops", dry_run=True) == 0
+        assert run_ldxp_task(mode="shops", dry_run=True) == 2
         assert run_ldxp_task(mode="bad_mode") == 2
     finally:
         invalidate_config_cache()
@@ -881,7 +920,7 @@ def test_workbench_ldxp_square_routes_security_and_csv(tmp_path: Path, monkeypat
         # 2. 页面渲染：商家视图 & 商品视图（含详情搜索与详情折叠）& 店铺视图 & 上游报价适配 & 原地展开 API
         r_m = client.get("/ldxp-square?view=merchants")
         assert r_m.status_code == 200 and "星棱AI严选" in r_m.text and secret_tok not in r_m.text
-        assert "1. 打开浏览器登录" in r_m.text and "3. 补全店铺档案" in r_m.text
+        assert "1. 打开浏览器登录" in r_m.text and "2. 全量拉取入库" in r_m.text and "3. 补全店铺档案" not in r_m.text
         assert "form.filters select, form.filters input[type=\"checkbox\"]" in r_m.text
         r_m_miss = client.get("/ldxp-square?view=merchants&q=Kiro家宽售后30天")
         assert r_m_miss.status_code == 200
@@ -894,16 +933,9 @@ def test_workbench_ldxp_square_routes_security_and_csv(tmp_path: Path, monkeypat
         r_mg = client.get("/api/ldxp-square/merchant-goods?agent_key=r4ge4igf")
         assert r_mg.status_code == 200 and r_mg.json()["total"] == 1 and "Kiro家宽售后30天" in r_mg.json()["items"][0]["detail_markdown"]
 
-        # 触发全网店铺同步 + 验证店铺视图与导出
-        r_shops_sync = client.post("/api/ldxp-square/sync-shops", json={"max_shops": 5, "only_without_agent_key": False})
-        assert r_shops_sync.status_code == 200 and r_shops_sync.json()["started"] is True
-        st_sh: dict[str, Any] = {}
-        for _ in range(40):
-            st_sh = client.get("/api/ldxp-square/status").json()
-            if not st_sh.get("running"):
-                break
-            time.sleep(0.05)
-        assert st_sh.get("running") is False and st_sh.get("status") in ("ok", "partial")
+        # 已移除冗余 /api/ldxp-square/sync-shops 路由；先跑统一两阶段同步，再检查店铺视图与导出
+        assert client.post("/api/ldxp-square/sync-shops", json={}).status_code == 404
+        store.update_ldxp_shop_info("ldxp", nickname="星棱官方", description="公告正文测试", shop_status="active", info_synced_at=now)
         r_sh = client.get("/ldxp-square?view=shops")
         assert r_sh.status_code == 200 and "全网店铺档案" in r_sh.text and "公告正文测试" in r_sh.text
         r_csv_sh = client.get("/api/ldxp-square/export.csv?view=shops")
@@ -1006,3 +1038,122 @@ def test_mongo_ldxp_roundtrip_when_available() -> None:
         except Exception:
             pass
         store.close()
+
+
+def test_sync_ldxp_square_unified_two_phase_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VIRTUAL_SHOP_CONFIG_FILE", str(tmp_path / "isolated_cfg.json"))
+    invalidate_config_cache()
+    try:
+        from supply.schema import SupplyOffer
+
+        store = _FakeLdxpSupplyStore()
+        # 预置全网宽表发现的非广场店铺（无对接码，待阶段 1B+1C 自动挖出）
+        store.offers[("openprice", "op_1")] = SupplyOffer(
+            source_id="openprice",
+            external_id="op_1",
+            title="外部采集链动商品",
+            url="https://wzyp.cn/shop/non_sq_s1",
+            shop_name="隐形货源宽表名",
+            origin_platform="ldxp",
+            fetched_at="2026-12-07T04:00:00+00:00",
+        )
+
+        shop_api_calls: list[str] = []
+        llm_calls: list[int] = []
+        goods_calls: list[str] = []
+
+        def _dispatch(url: str, body: dict[str, Any], hdrs: dict[str, str]) -> HttpResponse:
+            if url.endswith("GoodsPool/list"):
+                return _json_http_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {
+                                    "goods_count": 1,
+                                    "title": "广场店A",
+                                    "user": {"id": 10, "nickname": "广场店A", "agent_key": "sq_k1", "link": "https://wzyp.cn/shop/sq_s1"},
+                                }
+                            ],
+                        },
+                    },
+                )
+            if url.endswith("/shopApi/Shop/info"):
+                tok = str(body.get("token") or "")
+                shop_api_calls.append(tok)
+                assert tok == "non_sq_s1"  # 已有广场对接码的 sq_s1 必须跳过，省流
+                return _json_http_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "token": "non_sq_s1",
+                            "nickname": "隐形货源官方",
+                            "description": "代理对接码：hid_key_9 长期稳定",
+                            "sell_count": 66,
+                        },
+                    },
+                )
+            if url.endswith("parentGoodsList"):
+                ak = str(body.get("agent_key") or "")
+                goods_calls.append(ak)
+                return _json_http_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {"id": 700 + len(goods_calls), "goods_type": "card", "name": f"{ak}_goods", "price": 10, "cost_price": 6, "stock_count": 5, "status": 1}
+                            ],
+                        },
+                    },
+                )
+            raise AssertionError(f"Unexpected url: {url}")
+
+        def _fake_llm(prompt: str, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+            assert "Input items:\n" in prompt
+            rows = json.loads(prompt.split("Input items:\n", 1)[1].strip())
+            llm_calls.append(len(rows))
+            assert [r["official_name"] for r in rows] == ["隐形货源官方"]
+            return {"items": [{"id": rows[0]["id"], "agent_key": "hid_key_9"}]}, {"ok": True, "model_used": "low"}
+
+        stub = _StubHttpClient(_dispatch)
+        res1 = sync_ldxp_square(
+            store,
+            {"token": "tok_ok", "request_interval_seconds": 0.15},
+            http_client=stub,
+            shop_http_client=stub,
+            shop_interval_seconds=0.15,
+            llm_caller=_fake_llm,
+            skip_recent_minutes=30,
+        )
+        assert res1["ok"] is True
+        assert shop_api_calls == ["non_sq_s1"]
+        assert llm_calls == [1]
+        assert set(goods_calls) == {"sq_k1", "hid_key_9"}
+        assert res1["llm_merchants_added"] == 1 and res1["llm_keys_found"] == 1
+        assert store.merchants["hid_key_9"].source == "discovered_shop"
+        assert store.count_active_offers("ldxp") == 2
+
+        # 立即跑第二轮（30 分钟内）：店铺已同步跳过、LLM Hash 命中 0 次调用、商家全部被 30 分钟冷却跳过
+        goods_calls.clear()
+        shop_api_calls.clear()
+        res2 = sync_ldxp_square(
+            store,
+            {"token": "tok_ok", "request_interval_seconds": 0.15},
+            http_client=stub,
+            shop_http_client=stub,
+            shop_interval_seconds=0.15,
+            llm_caller=_fake_llm,
+            skip_recent_minutes=30,
+        )
+        assert res2["ok"] is True
+        assert shop_api_calls == []
+        assert llm_calls == [1]  # 无新增 LLM 调用
+        assert goods_calls == []
+        assert res2["merchants_recent_skipped"] == 2
+    finally:
+        invalidate_config_cache()

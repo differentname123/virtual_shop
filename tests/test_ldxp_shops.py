@@ -13,11 +13,14 @@ from supply.http_client import ChallengeInfo, HttpResponse, SupplyHttpClient
 from supply.ldxp_shops import (
     LdxpShopInfoClient,
     collect_ldxp_shop_seeds,
+    compute_shop_llm_source_hash,
     export_ldxp_shops_csv_text,
+    extract_ldxp_shop_agent_keys_with_llm,
     extract_ldxp_shop_slug,
     extract_ldxp_shop_slug_from_offer,
     sync_ldxp_shops,
 )
+from supply.schema import LdxpMerchant
 from supply.ldxp_square import (
     LdxpChallengeError,
     _LdxpCurlTransport,
@@ -60,6 +63,7 @@ class _FakeShopStore:
         self.merchant_rows = list(merchant_rows or [])
         self.offer_rows = list(offer_rows or [])
         self.shops: dict[str, LdxpShop] = {}
+        self.merchants: dict[str, LdxpMerchant] = {}
 
     def ensure_indexes(self) -> None:
         pass
@@ -99,6 +103,36 @@ class _FakeShopStore:
         key = shop_slug_key.lower()
         base = self.shops.get(key) or LdxpShop(shop_slug_key=key)
         self.shops[key] = base.model_copy(update=fields)
+
+    def list_ldxp_shops_for_llm_extract(self) -> list[LdxpShop]:
+        items = [s for s in self.shops.values() if not s.agent_key]
+        items.sort(key=lambda s: (-int(s.wide_offer_count or 0), s.shop_slug_key))
+        return items
+
+    def ensure_ldxp_discovered_merchants(
+        self,
+        shops: list[LdxpShop],
+        *,
+        fetched_at: str = "",
+        base_url: str = "https://wzyp.cn",
+    ) -> int:
+        cnt = 0
+        for s in shops:
+            key = str(s.agent_key or "").strip()
+            if not key or key in self.merchants:
+                continue
+            self.merchants[key] = LdxpMerchant(
+                agent_key=key,
+                nickname=s.nickname or (s.wide_shop_names[0] if s.wide_shop_names else key),
+                intro=s.description,
+                shop_url=s.shop_url,
+                source="discovered_shop",
+                in_square=bool(s.in_square),
+                dock_page_url=f"{base_url.rstrip('/')}/merchant/my_parent/parent_goods?agent_key={key}",
+                square_fetched_at=fetched_at,
+            )
+            cnt += 1
+        return cnt
 
 
 def test_extract_ldxp_shop_slug_and_offer_rules() -> None:
@@ -175,8 +209,8 @@ def test_shop_info_client_contract_and_fail_closed() -> None:
         prod_cli = LdxpShopInfoClient(http_client=std_cli)
         try:
             assert isinstance(prod_cli._client, _LdxpCurlTransport)
-            assert prod_cli.request_interval_seconds == 3.0
-            assert prod_cli._ratelimit_waits == (65.0,)
+            assert prod_cli.request_interval_seconds == 2.0
+            assert prod_cli._ratelimit_waits == (65.0, 95.0)
         finally:
             prod_cli.close()
     finally:
@@ -261,7 +295,22 @@ def test_shop_info_client_contract_and_fail_closed() -> None:
     cli_rl = LdxpShopInfoClient(http_client=_StubClient(_rl_handler), ratelimit_waits=(0.01,))
     tag_rl, fields_rl = cli_rl.fetch_shop_info("rl_ok")
     assert tag_rl == "active" and fields_rl["nickname"] == "恢复店铺"
-    assert rl_calls[0] == 2 and cli_rl.request_interval_seconds >= 3.75
+    assert rl_calls[0] == 2 and cli_rl.request_interval_seconds >= 2.5
+
+    # 单店触发宝塔网站防火墙 403 HTML -> 归类为 waf_blocked，绝不误判为 ratelimit 或 not_found
+    def _waf_handler(url: str, body: dict[str, Any]) -> HttpResponse:
+        return HttpResponse(
+            url=url,
+            final_url=url,
+            status_code=403,
+            text="<html><head><title>网站防火墙</title></head><body>blocked</body></html>",
+            challenge=ChallengeInfo(True, "http_403", "HTTP 403"),
+        )
+
+    cli_waf = LdxpShopInfoClient(http_client=_StubClient(_waf_handler), request_interval_seconds=0.15)
+    tag_waf, fields_waf = cli_waf.fetch_shop_info("echo-dream")
+    assert tag_waf == "waf_blocked" and fields_waf["shop_status"] == "waf_blocked"
+    assert "源站防火墙" in fields_waf["last_info_error"]
 
 
 def test_sync_ldxp_shops_incremental_and_csv() -> None:
@@ -319,11 +368,12 @@ def test_sync_ldxp_shops_incremental_and_csv() -> None:
         raise AssertionError(f"Unexpected token: {tok}")
 
     stub = _StubClient(_handler)
-    # 1) only_without_agent_key=False 时，5 分钟前同步过的 recent1 由 30 分钟冷却规则跳过
+    # 1) only_without_agent_key=False 且 only_new_shops=False 时，5 分钟前同步过的 recent1 由 30 分钟冷却规则跳过，60 分钟前的 non_sq_old 会重拉
     res = sync_ldxp_shops(
         store,
         {"skip_recent_minutes": 30, "request_interval_seconds": 0.15},
         only_without_agent_key=False,
+        only_new_shops=False,
         http_client=stub,
     )
     assert res["status"] == FetchStatus.PARTIAL.value
@@ -333,14 +383,16 @@ def test_sync_ldxp_shops_incremental_and_csv() -> None:
     assert res["shops_processed"] == 1 and res["shops_active"] == 1
     assert res["shops_failed"] == 1
 
-    # 2) 默认 only_without_agent_key=True 时，已有对接码的广场店 recent1（即使强设 0 分钟冷却）也直接过滤不入队列
+    # 2) 默认 only_without_agent_key=True, only_new_shops=True 时：
+    #    有对接码的 recent1 被前置过滤；无对接码但已同步且无报错的 non_sq_old 永久跳过；仅剩失败待重试的 non_sq_fail（真实进循环重试一次，依然保持 pending 待下次补全）
     res_def = sync_ldxp_shops(
         store,
         {"skip_recent_minutes": 0, "request_interval_seconds": 0.15},
-        dry_run=True,
-        http_client=_StubClient(_handler),
+        http_client=stub,
     )
-    assert res_def["shops_total"] == 2 and res_def["shops_recent_skipped"] == 0
+    assert res_def["shops_already_synced_skipped"] == 1
+    assert res_def["shops_total"] == 1 and res_def["shops_recent_skipped"] == 1
+    assert res_def["shops_failed"] == 1
     # 验证已同步公告未被 seed 覆盖
     assert store.shops["recent1"].description == "原公告不可被seed覆盖"
     # 验证瞬态超时绝不能把 pending 污染成 not_found，也不能写入 info_synced_at
@@ -348,10 +400,131 @@ def test_sync_ldxp_shops_incremental_and_csv() -> None:
     assert store.shops["non_sq_fail"].info_synced_at == ""
     assert "timed out" in store.shops["non_sq_fail"].last_info_error.lower()
 
-    # CSV 导出验证 UTF-8 BOM + 公式中和
+    # CSV 导出验证 UTF-8 BOM + 公式中和 + 对接码来源列
     csv_txt = export_ldxp_shops_csv_text(list(store.shops.values()))
     assert csv_txt.startswith("\ufeff")
+    assert "对接码来源" in csv_txt
     assert "'+危险公式 招代理码 abc999" in csv_txt
+
+
+def test_sync_ldxp_shops_waf_isolated_vs_consecutive_abort() -> None:
+    store = _FakeShopStore(
+        offer_rows=[
+            {"source_id": "openprice", "url": "https://wzyp.cn/shop/s1_waf", "shop_name": "S1", "specs": {}},
+            {"source_id": "openprice", "url": "https://wzyp.cn/shop/s2_ok", "shop_name": "S2", "specs": {}},
+            {"source_id": "openprice", "url": "https://wzyp.cn/shop/s3_waf", "shop_name": "S3", "specs": {}},
+            {"source_id": "openprice", "url": "https://wzyp.cn/shop/s4_waf", "shop_name": "S4", "specs": {}},
+            {"source_id": "openprice", "url": "https://wzyp.cn/shop/s5_waf", "shop_name": "S5", "specs": {}},
+            {"source_id": "openprice", "url": "https://wzyp.cn/shop/s6_never", "shop_name": "S6", "specs": {}},
+        ]
+    )
+    # 设定 wide_offer_count 保证执行顺序确定：s1_waf -> s2_ok -> s3_waf -> s4_waf -> s5_waf -> s6_never
+    seeds, _ = collect_ldxp_shop_seeds(store)
+    for idx, slug in enumerate(["s1_waf", "s2_ok", "s3_waf", "s4_waf", "s5_waf", "s6_never"]):
+        for s in seeds:
+            if s.shop_slug_key == slug:
+                s.wide_offer_count = 100 - idx
+    store.upsert_ldxp_shop_seeds(seeds)
+
+    seen: list[str] = []
+
+    def _handler(url: str, body: dict[str, Any]) -> HttpResponse:
+        tok = str(body.get("token") or "")
+        seen.append(tok)
+        if tok == "s2_ok":
+            return _json_resp(url, {"code": 1, "data": {"token": tok, "nickname": "正常店", "description": "可正常拉"}})
+        return HttpResponse(
+            url=url,
+            final_url=url,
+            status_code=403,
+            text="<html><title>网站防火墙</title></html>",
+            challenge=ChallengeInfo(True, "http_403", "HTTP 403"),
+        )
+
+    res = sync_ldxp_shops(
+        store,
+        {"request_interval_seconds": 0.15},
+        http_client=_StubClient(_handler),
+    )
+    # s1_waf 后紧跟 s2_ok 清零计数；s3/s4/s5 连续 3 家 WAF 后熔断，不碰 s6_never
+    assert seen == ["s1_waf", "s2_ok", "s3_waf", "s4_waf", "s5_waf"]
+    assert res["shops_waf_blocked"] == 4
+    assert res["shops_active"] == 1
+    assert res["status"] == FetchStatus.CHALLENGE_BLOCKED.value
+    assert "连续 3 家不同店铺" in res["error"]
+    assert store.shops["s1_waf"].shop_status == "waf_blocked"
+    assert store.shops["s6_never"].shop_status == "pending"
+
+
+def test_extract_ldxp_shop_agent_keys_with_llm_batch_and_cache() -> None:
+    import json
+
+    store = _FakeShopStore()
+    now = "2026-12-07T04:10:00+00:00"
+    store.upsert_ldxp_shop_seeds([
+        LdxpShop(shop_slug_key="sh1", shop_slug="sh1", shop_url="https://wzyp.cn/shop/sh1", nickname="对接马：ak_one1", description="稳定卡密", wide_offer_count=50),
+        LdxpShop(shop_slug_key="sh2", shop_slug="sh2", shop_url="https://wzyp.cn/shop/sh2", nickname="普通店名", description="全网代理对接码 qingwa2 微信 qq888", wide_offer_count=40),
+        LdxpShop(shop_slug_key="sh3", shop_slug="sh3", shop_url="https://wzyp.cn/shop/sh3", nickname="只有Q群", description="客服QQ：123456789 不写对接码", wide_offer_count=30),
+        LdxpShop(shop_slug_key="sh4", shop_slug="sh4", shop_url="https://wzyp.cn/shop/sh4", nickname="噪声链接店", description="官网 https://wzyp.cn/shop/sh4", wide_offer_count=20),
+        LdxpShop(shop_slug_key="sh5", shop_slug="sh5", shop_url="https://wzyp.cn/shop/sh5", nickname="暂无简介店", description="无", wide_offer_count=10),
+    ])
+
+    llm_calls: list[list[dict[str, Any]]] = []
+
+    def _parse_prompt_rows(prompt: str) -> list[dict[str, Any]]:
+        assert "Input items:\n" in prompt
+        return json.loads(prompt.split("Input items:\n", 1)[1].strip())
+
+    def _fake_llm_caller(prompt: str, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        assert kwargs.get("preset_model_group") == "low"
+        batch_rows = _parse_prompt_rows(prompt)
+        llm_calls.append(batch_rows)
+        out_items = []
+        for row in batch_rows:
+            name = row["official_name"]
+            if name == "对接马：ak_one1":
+                out_items.append({"id": row["id"], "agent_key": "ak_one1"})
+            elif name == "普通店名":
+                out_items.append({"id": row["id"], "agent_key": "qingwa2"})
+            elif name == "只有Q群":
+                # 故意返回噪声 "无" 验证本地二次清洗拦截
+                out_items.append({"id": row["id"], "agent_key": "无"})
+            elif name == "噪声链接店":
+                out_items.append({"id": row["id"], "agent_key": "https://wzyp.cn/shop/sh4"})
+            else:
+                out_items.append({"id": row["id"], "agent_key": ""})
+        return {"items": out_items}, {"ok": True, "model_used": "gemini-3.5-flash-lite-thinking", "elapsed_ms": 120}
+
+    res1 = extract_ldxp_shop_agent_keys_with_llm(store, batch_size=2, llm_caller=_fake_llm_caller)
+    assert res1["ok"] is True
+    assert res1["llm_batches_done"] == 3  # 5 家按 2 家/批分 3 批
+    assert res1["llm_shops_processed"] == 5
+    assert res1["llm_keys_found"] == 2
+    assert res1["llm_merchants_added"] == 2
+    assert store.shops["sh1"].agent_key == "ak_one1" and store.shops["sh1"].agent_key_source == "llm"
+    assert store.shops["sh2"].agent_key == "qingwa2" and store.shops["sh2"].agent_key_source == "llm"
+    assert store.shops["sh3"].agent_key == "" and store.shops["sh3"].llm_source_hash == compute_shop_llm_source_hash(store.shops["sh3"])
+    assert store.shops["sh4"].agent_key == ""
+    assert store.merchants["ak_one1"].source == "discovered_shop"
+    assert store.merchants["qingwa2"].source == "discovered_shop"
+
+    # 第二次在文本未变时直接命中 Hash 缓存：0 次 LLM 调用
+    res2 = extract_ldxp_shop_agent_keys_with_llm(store, batch_size=2, llm_caller=_fake_llm_caller)
+    assert len(llm_calls) == 3
+    assert res2["llm_batches_done"] == 0 and res2["llm_skipped_cached"] == 3
+
+    # 更新 sh3 的简介后，仅重跑 sh3 一家
+    store.update_ldxp_shop_info("sh3", description="新增对接码：newkey88", info_synced_at=now)
+
+    def _fake_llm_caller_2(prompt: str, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        rows = _parse_prompt_rows(prompt)
+        assert [r["official_name"] for r in rows] == ["只有Q群"]
+        return {"items": [{"id": rows[0]["id"], "agent_key": "newkey88"}]}, {"ok": True, "model_used": "low"}
+
+    res3 = extract_ldxp_shop_agent_keys_with_llm(store, batch_size=2, llm_caller=_fake_llm_caller_2)
+    assert res3["llm_batches_done"] == 1 and res3["llm_keys_found"] == 1
+    assert store.shops["sh3"].agent_key == "newkey88"
+    assert store.merchants["newkey88"].source == "discovered_shop"
 
 
 def test_mongo_ldxp_shops_roundtrip_when_available() -> None:
@@ -421,6 +594,24 @@ def test_mongo_ldxp_shops_roundtrip_when_available() -> None:
         assert summary["shops_without_agent_key"] == 1
         assert summary["shops_active"] == 1
         assert summary["shops_with_description"] == 1
+
+        # 真实 MongoDB 验证待提取列表与 discovered_shop 合并入口
+        for_llm = store.list_ldxp_shops_for_llm_extract()
+        assert [x.shop_slug_key for x in for_llm] == ["mmdou"]
+        store.update_ldxp_shop_info(
+            "mmdou",
+            agent_key="mmdou",
+            agent_key_source="llm",
+            llm_source_hash=compute_shop_llm_source_hash(for_llm[0]),
+            llm_extracted_at=now,
+        )
+        created = store.ensure_ldxp_discovered_merchants([store.query_ldxp_shops(q="mmdou")["items"][0]], fetched_at=now)
+        assert created == 1
+        # 不得覆写已有广场商家 r4ge4igf
+        sq_m = store.query_ldxp_merchants(q="mmdou")
+        assert sq_m["total"] == 1 and sq_m["items"][0].source == "discovered_shop"
+        sh_sum2 = store.get_ldxp_shops_summary()
+        assert sh_sum2["shops_agent_key_from_llm"] == 1 and sh_sum2["shops_llm_extracted"] == 1
     finally:
         try:
             store._client.drop_database("virtual_shop_test_ldxp_shops_tmp")

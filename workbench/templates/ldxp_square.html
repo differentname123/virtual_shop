@@ -4,9 +4,9 @@
   <div class="stat-box">
     <div class="muted">货源广场供货商名录</div>
     <div class="stat-num">{{ summary.merchants_total or 0 }} 家</div>
-    <div class="muted">有商品 {{ summary.merchants_with_goods or 0 }} 家 · 已拉明细 {{ summary.merchants_synced or 0 }} 家{% if summary.merchants_manual %} · 手工码 {{ summary.merchants_manual }}{% endif %}</div>
+    <div class="muted">有商品 {{ summary.merchants_with_goods or 0 }} 家 · 已拉明细 {{ summary.merchants_synced or 0 }} 家{% if summary.merchants_discovered %} · 模型发现 {{ summary.merchants_discovered }}{% endif %}{% if summary.merchants_manual %} · 手工码 {{ summary.merchants_manual }}{% endif %}</div>
     {% if shops_summary %}
-    <div class="muted" style="margin-top:2px;">全网店铺档案 {{ shops_summary.shops_total or 0 }} 家 · 缺对接码 {{ shops_summary.shops_without_agent_key or 0 }} 家</div>
+    <div class="muted" style="margin-top:2px;">全网店铺 {{ shops_summary.shops_total or 0 }} 家 · 缺对接码 {{ shops_summary.shops_without_agent_key or 0 }} 家{% if shops_summary.shops_agent_key_from_llm %} · 模型提码 {{ shops_summary.shops_agent_key_from_llm }}{% endif %}</div>
     {% endif %}
   </div>
   <div class="stat-box">
@@ -39,7 +39,7 @@
     <div>
       <h3 style="margin:0;">链动小铺货源广场（wzyp.cn）操作台</h3>
       <div class="muted" style="margin-top:3px;">
-        <strong>① 打开浏览器登录</strong>（一次登录关闭窗口即保存）→ <strong>② 全量拉取入库</strong>（自动无头续签、跳过空店与近期已拉对接码）→ <strong>③ 补全店铺档案</strong>（汇总全网链动网址并拉取公开店名与公告原文，无需登录）。
+        <strong>① 打开浏览器登录</strong>（一次登录关闭窗口即保存）→ <strong>② 全量拉取入库</strong>（自动完成：收集广场+非广场模型提码 → 增量拉取商品，30 分钟内已拉对接码自动跳过）。
       </div>
     </div>
     <a class="btn btn-sm" href="{{ ldxp_base_url }}/merchant/my_parent/source_square" target="_blank" rel="noopener">打开官方面板 ↗</a>
@@ -56,7 +56,6 @@
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-left:auto;">
       <button type="button" id="btn-ldxp-browser-login" class="btn" onclick="startLdxpBrowserLogin()" {% if ldxp_login_state.running %}disabled{% endif %}>1. 打开浏览器登录</button>
       <button type="button" id="btn-ldxp-start" class="btn btn-primary" onclick="startLdxpSync()" {% if ldxp_state.running %}disabled{% endif %}>2. 全量拉取入库</button>
-      <button type="button" id="btn-ldxp-shops" class="btn" onclick="startLdxpShopsSync()" {% if ldxp_state.running %}disabled{% endif %}>3. 补全店铺档案</button>
       <button type="button" id="btn-ldxp-stop" class="btn btn-danger" onclick="stopLdxpSync()" {% if not ldxp_state.running %}disabled{% endif %}>安全停止</button>
       <a class="btn" href="{{ export_url }}">导出当前筛选 CSV ↓</a>
     </div>
@@ -127,6 +126,7 @@
     <select name="source">
       <option value="">全部来源</option>
       <option value="square" {% if source == 'square' %}selected{% endif %}>货源广场公开名片</option>
+      <option value="discovered_shop" {% if source == 'discovered_shop' %}selected{% endif %}>模型提码发现(非广场)</option>
       <option value="manual_agent_key" {% if source == 'manual_agent_key' %}selected{% endif %}>手工补充对接码</option>
     </select>
     <select name="sort">
@@ -161,6 +161,7 @@
       <option value="">全部状态</option>
       <option value="active" {% if shop_status == 'active' %}selected{% endif %}>公开信息有效 (active)</option>
       <option value="pending" {% if shop_status == 'pending' %}selected{% endif %}>待拉取 (pending)</option>
+      <option value="waf_blocked" {% if shop_status == 'waf_blocked' %}selected{% endif %}>源站防火墙跳过 (waf_blocked)</option>
       <option value="not_found" {% if shop_status == 'not_found' %}selected{% endif %}>已失效/不存在 (not_found)</option>
     </select>
     <select name="sort">
@@ -235,7 +236,7 @@
           <div>
             <strong>{{ m.nickname }}</strong>
             {% if m.is_top %}<span class="badge badge-warn">置顶</span>{% endif %}
-            {% if m.source == 'manual_agent_key' %}<span class="badge badge-info">手工对接码</span>{% endif %}
+            {% if m.source == 'discovered_shop' %}<span class="badge badge-info">模型发现</span>{% elif m.source == 'manual_agent_key' %}<span class="badge badge-info">手工对接码</span>{% endif %}
           </div>
           {% if m.intro %}
           <div class="muted" style="margin-top:4px;line-height:1.45;">{{ m.intro }}</div>
@@ -353,6 +354,7 @@
             {% if s.agent_key %}
             对接码: <code class="mono">{{ s.agent_key }}</code>
             <button type="button" class="btn btn-sm" onclick="copyText('{{ s.agent_key | e }}', this)">复制</button>
+            {% if s.agent_key_source == 'llm' %}<span class="badge badge-info">模型提取</span>{% endif %}
             {% else %}
             <span class="badge">暂缺对接码</span>
             {% endif %}
@@ -373,6 +375,8 @@
         <td style="white-space:nowrap;">
           {% if s.shop_status == 'active' %}
           <span class="badge badge-ok">active</span>
+          {% elif s.shop_status == 'waf_blocked' %}
+          <span class="badge badge-warn">waf_blocked</span>
           {% elif s.shop_status == 'not_found' %}
           <span class="badge badge-err">not_found</span>
           {% else %}
@@ -381,13 +385,13 @@
           {% if s.info_synced_at %}
           <div class="muted" style="margin-top:4px;font-size:12px;">{{ s.info_synced_at[:16].replace('T', ' ') }}</div>
           {% endif %}
-          {% if s.last_info_error and s.shop_status != 'not_found' %}
+          {% if s.last_info_error and s.shop_status not in ('not_found', 'waf_blocked') %}
           <div class="badge badge-err" style="margin-top:4px;" title="{{ s.last_info_error }}">{{ s.last_info_error[:24] }}</div>
           {% endif %}
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="5" class="muted">暂无店铺档案记录。点击上方「3. 补全店铺档案」或运行 <code>run_ldxp.py (MODE='shops')</code> 即可从库汇总并拉取。</td></tr>
+      <tr><td colspan="5" class="muted">暂无店铺档案记录。点击上方「2. 全量拉取入库」或运行 <code>run_ldxp.py</code> 即可自动汇总与拉取。</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -633,56 +637,47 @@
     const badge = document.getElementById('ldxp-run-badge');
     const sub = document.getElementById('ldxp-run-sub');
     const btnStart = document.getElementById('btn-ldxp-start');
-    const btnShops = document.getElementById('btn-ldxp-shops');
     const btnStop = document.getElementById('btn-ldxp-stop');
     if (box) box.style.display = 'block';
     if (badge) badge.textContent = st.status || (st.running ? 'running' : 'idle');
     if (btnStart) btnStart.disabled = !!st.running;
-    if (btnShops) btnShops.disabled = !!st.running;
     if (btnStop) btnStop.disabled = !st.running;
 
     let pct = 0;
-    if (st.task_kind === 'shops' || st.mode === 'shops') {
-      if (st.phase === 'seeds') {
-        pct = 10;
-        txt.textContent = '[1/2 汇总全网店铺] 正在从商品库与广场名录归集链动店铺网址...';
-      } else if (st.phase === 'shops') {
-        const tot = Number(st.shops_total || 0);
-        const done = Number(st.shops_processed || 0) + Number(st.shops_failed || 0);
-        pct = tot > 0 ? Math.min(99, Math.round((done * 100) / tot)) : 25;
-        txt.textContent = '[2/2 拉取公开店铺档案] 共 ' + (st.shops_total_discovered || 0) + ' 家（缺对接码 ' + (st.shops_without_agent_key || 0) + ' 家），跳过近期 ' + (st.shops_recent_skipped || 0) + ' 家 · 进度 ' + done + '/' + tot + '（有效 ' + (st.shops_active || 0) + ' / 不存在 ' + (st.shops_not_found || 0) + ' / 失败 ' + (st.shops_failed || 0) + '）' + (st.current_merchant ? ' · 当前: ' + st.current_merchant : '');
-      } else if (st.phase === 'done') {
-        pct = 100;
-        const errPart = st.error ? ' | 提示: ' + st.error : '';
-        txt.textContent = '完成 status=' + st.status + ' | 汇总店铺 ' + (st.shops_total_discovered || 0) + ' 家(跳过近期 ' + (st.shops_recent_skipped || 0) + ') | 实际拉取 ' + (st.shops_processed || 0) + '/' + (st.shops_total || 0) + ' (有效 ' + (st.shops_active || 0) + ', 不存在 ' + (st.shops_not_found || 0) + ', 失败 ' + (st.shops_failed || 0) + ')' + errPart;
-        if (sub && st.finished_at) sub.textContent = '最近完成: ' + st.finished_at;
-      } else {
-        pct = 5;
-        txt.textContent = st.error || '准备启动全网店铺档案同步...';
-      }
-    } else if (st.phase === 'auth') {
-      pct = 6;
+    if (st.phase === 'auth') {
+      pct = 5;
       txt.textContent = '[0/2 凭证准备] ' + (st.current_merchant || '正在从持久化浏览器无头提取凭证...');
     } else if (st.phase === 'merchants') {
       const tot = Number(st.merchant_pages_total || 0);
       const done = Number(st.merchant_pages_done || 0);
-      pct = tot > 0 ? Math.min(98, Math.round((done * 100) / tot)) : 12;
-      txt.textContent = '[1/2 拉取商家名录] 第 ' + done + '/' + (tot || '?') + ' 页 · 预计商家总数 ' + (st.merchants_total || 0);
+      pct = tot > 0 ? Math.min(25, Math.max(8, Math.round((done * 25) / tot))) : 10;
+      txt.textContent = '[1A 广场名录] 第 ' + done + '/' + (tot || '?') + ' 页 · 广场商家总数 ' + (st.merchants_total || 0);
+    } else if (st.phase === 'shops') {
+      const tot = Number(st.shops_total || 0);
+      const done = Number(st.shops_processed || 0) + Number(st.shops_failed || 0);
+      pct = tot > 0 ? Math.min(48, 25 + Math.round((done * 23) / tot)) : 28;
+      txt.textContent = '[1B 非广场新店档案] 全网 ' + (st.shops_total_discovered || 0) + ' 家（缺码 ' + (st.shops_without_agent_key || 0) + ' 家，跳过历史 ' + (st.shops_recent_skipped || 0) + ' 家）· 进度 ' + done + '/' + tot + '（有效 ' + (st.shops_active || 0) + ' / 防火墙跳过 ' + (st.shops_waf_blocked || 0) + '）' + (st.current_merchant ? ' · 当前: ' + st.current_merchant : '');
+    } else if (st.phase === 'llm_extract') {
+      const totB = Number(st.llm_batches_total || 0);
+      const doneB = Number(st.llm_batches_done || 0) + Number(st.llm_batches_failed || 0);
+      pct = totB > 0 ? Math.min(58, 48 + Math.round((doneB * 10) / totB)) : 52;
+      txt.textContent = '[1C 低档模型批量提码] 待提取 ' + (st.llm_pending_total || 0) + ' 家（缓存跳过 ' + (st.llm_skipped_cached || 0) + ' 家）· 批次 ' + doneB + '/' + totB + ' · 新提码 ' + (st.llm_keys_found || 0) + ' 个 (新增商家 ' + (st.llm_merchants_added || 0) + ')';
     } else if (st.phase === 'goods') {
       const tot = Number(st.merchants_total || 0);
       const done = Number(st.merchants_processed || 0) + Number(st.merchants_failed || 0);
-      pct = tot > 0 ? Math.min(99, Math.round((done * 100) / tot)) : 20;
+      pct = tot > 0 ? Math.min(99, 58 + Math.round((done * 41) / tot)) : 62;
       const sqInfo = Number(st.merchants_square_total || 0) > 0
-        ? ('广场共 ' + st.merchants_square_total + ' 家，跳过空店 ' + (st.merchants_empty_skipped || 0) + ' 家、近期 ' + (st.merchants_recent_skipped || 0) + ' 家，')
+        ? ('广场 ' + st.merchants_square_total + ' 家（空店 ' + (st.merchants_empty_skipped || 0) + '，近期跳过 ' + (st.merchants_recent_skipped || 0) + '），')
         : '';
-      txt.textContent = '[2/2 增量拉取商品] ' + sqInfo + '进度 ' + done + '/' + tot + ' 家（失败 ' + (st.merchants_failed || 0) + '）· 累计入库商品 ' + (st.offers_upserted || 0) + ' 件' + (st.current_merchant ? ' · 当前: ' + st.current_merchant : '');
+      txt.textContent = '[2/2 增量拉取商品] ' + sqInfo + '进度 ' + done + '/' + tot + ' 家（失败 ' + (st.merchants_failed || 0) + '）· 入库商品 ' + (st.offers_upserted || 0) + ' 件' + (st.current_merchant ? ' · 当前: ' + st.current_merchant : '');
     } else if (st.phase === 'done') {
       pct = 100;
       const errPart = st.error ? ' | 提示: ' + st.error : '';
+      const llmPart = Number(st.llm_keys_found || 0) > 0 ? ('模型新提码 ' + st.llm_keys_found + ' | ') : '';
       const sqInfo = Number(st.merchants_square_total || 0) > 0
         ? ('广场 ' + st.merchants_square_total + ' 家(空店 ' + (st.merchants_empty_skipped || 0) + ', 近期跳过 ' + (st.merchants_recent_skipped || 0) + ') | ')
         : '';
-      txt.textContent = '完成 status=' + st.status + ' | ' + sqInfo + '实际拉取 ' + (st.merchants_processed || 0) + '/' + (st.merchants_total || 0) + ' 家 (失败 ' + (st.merchants_failed || 0) + ') | 入库商品 ' + (st.offers_upserted || 0) + ' 件' + errPart;
+      txt.textContent = '完成 status=' + st.status + ' | ' + sqInfo + llmPart + '商品拉取 ' + (st.merchants_processed || 0) + '/' + (st.merchants_total || 0) + ' 家 (失败 ' + (st.merchants_failed || 0) + ') | 入库商品 ' + (st.offers_upserted || 0) + ' 件' + errPart;
       if (sub && st.finished_at) sub.textContent = '最近完成: ' + st.finished_at;
     } else {
       pct = 5;
@@ -704,7 +699,7 @@
         if (!st.running) {
           clearInterval(ldxpPollTimer);
           ldxpPollTimer = null;
-          if ((st.offers_upserted > 0 || st.merchant_pages_done > 0 || st.shops_processed > 0 || st.shops_total_discovered > 0) && !st.error) {
+          if ((st.offers_upserted > 0 || st.merchant_pages_done > 0 || st.shops_processed > 0 || st.llm_keys_found > 0) && !st.error) {
             setTimeout(() => window.location.reload(), 900);
           }
         }
@@ -731,30 +726,7 @@
       _setLoginMsg(data.error || data.message || '未能启动拉取', true);
       return;
     }
-    _setLoginMsg(data.message || '已启动增量拉取任务', false);
-    _startPollingLdxp();
-  }
-
-  async function startLdxpShopsSync() {
-    const intervalInput = document.getElementById('ldxp-interval');
-    const skipInput = document.getElementById('ldxp-skip-minutes');
-    const interval = intervalInput ? intervalInput.value.trim() : '';
-    const skipMins = skipInput ? skipInput.value.trim() : '';
-    const body = {};
-    if (interval) body.interval = interval;
-    if (skipMins !== '') body.skip_recent_minutes = skipMins;
-
-    const res = await fetch('/api/ldxp-square/sync-shops', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const data = await res.json();
-    if (!data.started) {
-      _setLoginMsg(data.error || data.message || '未能启动店铺档案同步', true);
-      return;
-    }
-    _setLoginMsg(data.message || '已启动全网店铺档案同步任务', false);
+    _setLoginMsg(data.message || '已启动两阶段全量拉取任务', false);
     _startPollingLdxp();
   }
 
