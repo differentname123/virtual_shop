@@ -226,7 +226,13 @@ class PlatiMarketAdapter(BaseSourceAdapter):
 
     def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
         now = utc_now_iso()
-        queries = ["chatgpt", "claude", "gemini", "steam", "windows", "office", "spotify", "netflix"]
+        queries = [
+            "chatgpt", "claude", "gemini", "cursor", "grok", "perplexity",
+            "midjourney", "antigravity", "copilot", "codex",
+            "google voice", "gcp",
+            "youtube premium", "adobe", "canva", "capcut",
+            "steam", "windows", "office", "spotify", "netflix",
+        ]
         seen: dict[str, SupplyOffer] = {}
         last_resp: Optional[HttpResponse] = None
 
@@ -259,9 +265,16 @@ class PlatiMarketAdapter(BaseSourceAdapter):
                     pv = float(p_usd) if p_usd is not None else None
                 except (TypeError, ValueError):
                     pv = None
-                cat = "ai_subscription" if q in ("chatgpt", "claude", "gemini") else (
-                    "software" if q in ("windows", "office") else "game_giftcard"
-                )
+                if q in ("chatgpt", "claude", "gemini", "cursor", "grok", "perplexity", "midjourney", "antigravity", "copilot", "codex"):
+                    cat = "ai_subscription"
+                elif q in ("windows", "office", "adobe", "canva", "capcut"):
+                    cat = "software"
+                elif q in ("youtube premium", "spotify", "netflix"):
+                    cat = "streaming_shared"
+                elif q in ("google voice", "gcp"):
+                    cat = "account_goods"
+                else:
+                    cat = "game_giftcard"
                 raw_desc = str(it.get("description_eng") or it.get("description") or "")
                 desc_md = html_to_markdown(raw_desc, base_url="https://plati.market")
                 seller_kv = format_kv_markdown(
@@ -1527,7 +1540,19 @@ def register_section7(registry: AdapterRegistry) -> None:
                 requires_proxy=True,
                 notes="俄区/东欧大型数字商品与 AI 会员自动发卡集市（英文入口 /en/ 可正常返回 200 目录，避开根域 401）。",
             ),
-            target_urls=["https://ggsel.net/en/"],
+            target_urls=[
+                "https://ggsel.net/en/",
+                "https://ggsel.net/en/catalog/chatgpt",
+                "https://ggsel.net/en/catalog/cursor",
+                "https://ggsel.net/en/search/claude",
+                "https://ggsel.net/en/search/grok",
+                "https://ggsel.net/en/search/perplexity",
+                "https://ggsel.net/en/search/midjourney",
+                "https://ggsel.net/en/search/youtube",
+                "https://ggsel.net/en/search/adobe",
+                "https://ggsel.net/en/search/canva",
+                "https://ggsel.net/en/search/copilot",
+            ],
             category="game_giftcard",
             default_currency="USD",
             custom_parser=_parse_ggsel,
@@ -1561,7 +1586,13 @@ def register_section7(registry: AdapterRegistry) -> None:
          "全球高折扣正版游戏与充值卡平台，直采 article.item 欧元折扣价。"),
         ("eshop_prices", "eShop-Prices (eshop-prices.com)", ["https://eshop-prices.com"], "radar_reference", "compliant", "USD", False, _parse_eshop_prices,
          "全球 50+ 国家 Nintendo Switch eShop 跨区低价套利雷达。"),
-        ("wmcentre", "WMCentre (wmcentre.net)", ["https://wmcentre.net/en/"], "resale_manual", "isolated_grey", "USD", False, _parse_wmcentre,
+        ("wmcentre", "WMCentre (wmcentre.net)", [
+            "https://wmcentre.net/en/",
+            "https://wmcentre.net/en/catalog/access-to-resources/chattpg-86960",
+            "https://wmcentre.net/en/catalog/access-to-resources/claude-107596",
+            "https://wmcentre.net/en/catalog/access-to-resources/netflix-20207",
+            "https://wmcentre.net/en/catalog/office-software-4124",
+        ], "resale_manual", "isolated_grey", "USD", False, _parse_wmcentre,
          "东欧 Digiseller 生态老牌数字商品与 AI/流媒体自动发卡集市。"),
         ("allkeyshop", "AllKeyShop (allkeyshop.com)", ["https://www.allkeyshop.com/blog/"], "radar_reference", "compliant", "EUR", False, _parse_allkeyshop,
          "全球数字 Key 全网比价聚合雷达。"),

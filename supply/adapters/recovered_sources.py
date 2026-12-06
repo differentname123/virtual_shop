@@ -669,6 +669,7 @@ _G2G_SEO_TERMS: tuple[str, ...] = (
     "microsoft-windows-11-gift-cards", "microsoft-office-professional-plus-gift-cards",
     "apple-gift-cards", "apple-itunes-gift-cards", "steam-wallet-gift-cards",
     "playstation-network-gift-cards", "xbox-gift-cards", "telegram-accounts",
+    "google-accounts", "youtube-premium-accounts", "windsurf-accounts",
 )
 
 
@@ -754,7 +755,7 @@ class G2GAdapter(BaseSourceAdapter):
                     "country": "US",
                     "currency": "USD",
                     "page": "1",
-                    "page_size": "15",
+                    "page_size": "24",
                 },
                 use_proxy=True,
             )

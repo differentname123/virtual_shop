@@ -118,10 +118,12 @@ class AcgFakaAdapter(BaseSourceAdapter):
         *,
         base_url: str,
         category_mapper: Optional[Callable[[str, str], str]] = None,
+        max_detail_fetches: int = 120,
     ) -> None:
         self.meta = meta
         self.base_url = base_url.rstrip("/")
         self._category_mapper = category_mapper or infer_acg_category
+        self.max_detail_fetches = max_detail_fetches
 
     def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
         now = utc_now_iso()
@@ -227,7 +229,8 @@ class AcgFakaAdapter(BaseSourceAdapter):
                 if c is not None:
                     c.close()
 
-        if target_ids:
+        skip_detail = bool(self.max_detail_fetches > 0 and len(target_ids) > self.max_detail_fetches)
+        if target_ids and not skip_detail:
             if isinstance(client, SupplyHttpClient):
                 with ThreadPoolExecutor(max_workers=6) as pool:
                     for tid, ddata in pool.map(_fetch_detail, target_ids):
@@ -333,7 +336,9 @@ class AcgFakaAdapter(BaseSourceAdapter):
             blocker_type="partial_category_fetch" if failed_cats > 0 else "",
             blocker_detail=partial_detail,
             data_quality_notes=(
-                f"成功抓取 {len(categories)} 个分类、去重后 {len(offers)} 条商品（已用 commodityDetail 校验真实标价与预定状态）"
+                f"成功抓取 {len(categories)} 个分类、去重后 {len(offers)} 条商品（"
+                + ("已按目录列表字段快速采数，跳过详情页并发请求" if skip_detail else "已用 commodityDetail 校验真实标价与预定状态")
+                + "）"
                 + (f"（{failed_cats} 个分类请求失败）" if failed_cats else "（完整快照）")
             ),
             fetched_at=now,

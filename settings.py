@@ -43,13 +43,11 @@ AUTO_CLASSIFY_WORKERS: int = 20            # 大模型批量清洗并发批数
 AUTO_CLASSIFY_MODEL_GROUP: str = "medium" # 默认模型组（采用中配模型组保障黑话破译与同品判定准确率，不指定具体模型）
 AUTO_CLASSIFY_TIMEOUT_SECONDS: int = 180  # 单批大模型请求超时（秒）
 
-# 当前启用的供货源头（73 个全量高价值/低价差/未完全重复货源；上游全量拉取不过滤，下游可在工作台按“自动化/可货源对接类型”筛选）
-# 说明：其余 193 个已 100% 确认淘汰、纯官网原价及用户明确排除的中转站写入下方 EXCLUDED_SOURCES；遇盾/未配密钥源保持启用并如实落盘。
-# 当前启用的核心供货源头（37 个聚焦 AI/SaaS 会员、账号邮箱、软件买断、礼品卡、合租与高信息差综合货源）
-# 说明：非核心红海赛道（接码 API / GPU 算力 / 域名 SSL / 旅游 eSIM / 英文 PLR 电子书 / 海外纯游戏点卡）已移入下方 PAUSED_SOURCES 暂停拉取；
-# 其余 192 个永久淘汰源写入 EXCLUDED_SOURCES。
+# 当前启用的核心供货源头（76 个：全量高价值聚合雷达 + 一手独立个人站 + 海外批发/集市 + 合租联盟；遵循“宁愿多抓、不怕重复、绝不遗漏”）
+# 说明：非核心红海赛道（接码 API / GPU 算力 / 域名 SSL / 旅游 eSIM / 英文 PLR / 纯游戏点卡）保留在下方 PAUSED_SOURCES；
+# 其余 181 个淘汰源写入 EXCLUDED_SOURCES。
 ENABLED_SOURCES: list[str] = [
-    # --- 1. 核心聚合比价与卡网货源对接雷达（8 个）---
+    # --- 1. 核心聚合比价与卡网货源对接雷达（16 个）---
     "openprice",        # OpenPrice (openprice.club)
     "aiprice_club",     # AI价网全库 (aiprice.club)
     "nine_aipay",       # AI圈货源广场 (9aipay.com)
@@ -58,11 +56,21 @@ ENABLED_SOURCES: list[str] = [
     "quanqusou",        # 全渠搜 (quanqusou.com)
     "aiguangchang",     # AI 广场 (aiguangchang.cn)
     "apppricelens",     # AppPriceLens (apppricelens.com)
-    # --- 2. 海外批发账号 / 批发邮箱（4 个）---
+    "pricememo",        # AI Price Memory (ai.pricememo.cn)
+    "kawanghub",        # 卡网Hub (kawanghub.com)
+    "biwu_ai",          # BiWu.Ai 比物 (biwu.ai)
+    "priceai_cc",       # PriceAI (priceai.cc)
+    "openprice_cc",     # OpenPrice (openprice.cc)
+    "aihaotan",         # AI好摊 (aihaotan.com)
+    "mengzeshop",       # 梦泽 AI 货盘 (compare.mengzeshop.com)
+    "aibijia",          # Aibijia 开源比价 (aibijia.org)
+    # --- 2. 海外批发账号 / 批发邮箱（6 个）---
     "accsmarket",       # AccsMarket (accsmarket.com)
     "darkstore",        # DarkStore (dark.shopping)
     "firstmail",        # FirstMail (firstmail.ltd)
     "zhanghaoya",       # 账号鸭 (zhanghaoya.com)
+    "buyaccs",          # BuyAccs / TrueAccs (buyaccs.com)
+    "accountboy",       # 账号星球 AccountBoy (accountboy.com)
     # --- 3. 全球数字礼品卡 / 多品类数字集市（8 个）---
     "bitrefill",        # Bitrefill (bitrefill.com)
     "plati_market",     # Plati.market / Digiseller (plati.io)
@@ -81,7 +89,7 @@ ENABLED_SOURCES: list[str] = [
     "appsumo",          # AppSumo (appsumo.com)
     "whop",             # Whop Marketplace (whop.com)
     "apsdai",           # 软代 (apsdai.com)
-    # --- 5. AI 比价 / 合租 & 可对接发卡单站 & 出海联盟（9 个）---
+    # --- 5. AI 比价 / 合租 & 可对接一手发卡个人站 & 出海联盟（38 个）---
     "geopriced",        # GeoPriced (geopriced.com)
     "goingbus",         # 环球巴士 (goingbus.com)
     "gamsgo",           # GamsGo (gamsgo.com)
@@ -91,6 +99,35 @@ ENABLED_SOURCES: list[str] = [
     "qifeng_ai",        # 奇风 AI (shop.qifeng-ai.com)
     "yitai_ai",         # 以太 AI (google7676.top)
     "partnershare",     # PartnerShare (partnershare.net)
+    "fanxiaoqin",       # 范小钦杂货铺 (shop.fanxiaoqin0852.com)
+    "zhanghao66",       # 账号66 (zhanghao66.com)
+    "catcard",          # CatCard (catcard.uk)
+    "onlyai",           # OnlyAI (onlyai.pro)
+    "dalooai",          # DalooAI (dalooai.com)
+    "aisou_pro",        # Aisou 智充 (aisou.pro)
+    "tehuio",           # 特惠 AI (tehuio.com)
+    "cccrad",           # CC 卡网 (cccrad.uk)
+    "ai_iq6",           # IQ6 AI (ai.iq6.cn)
+    "aixuvo",           # 云际小铺 (aixuvo.top)
+    "xxxyan",           # 乄杂货小店 (xxxyan.cc)
+    "tcc99",            # TCC99 账号批发 (tcc99.top)
+    "web3chirou",       # 蔚莱云发卡 (web3chirou.com)
+    "ai1hc",            # AI1HC 卡网 (ai1hc.com)
+    "ycloudshop",       # YCloud 商城 (ycloudshop.com)
+    "ellaixshop",       # EllaiX 小铺 (ellaixshop.com)
+    "dlswang",          # DLSWang AI 铺 (dlswang.top)
+    "yh_mo",            # YH-MO 反重力铺 (yh-mo.xyz)
+    "vipagii",          # VipAGII (gpt.vipagii.com)
+    "lalakunaozi",      # 拉拉酷脑子 AI (zh.lalakunaozi.fun)
+    "payforgpt",        # PayForGPT (payforgpt.com)
+    "hh681ai",          # HH681 AI (hh681ai.vip)
+    "llid_me",          # 老霖出海 (llid.me)
+    "goodyhop",         # GoodyHop (goodyhop.com)
+    "maihao_ai",        # 买号 AI (maihao.ai)
+    "cdstools",         # CDS Tools (cdstools.shop)
+    "dali2897",         # 大力 AI 卡网 (card.dali2897.com)
+    "xinghaopu",        # 星号铺 (xinghaopu.com)
+    "linshou",          # 临手 AI (linshou.me)
 ]
 
 # 已暂停抓取的 40 个非主营/红海数据源（保留适配器代码，暂不进入采集与清洗队列，按需可随时恢复进 ENABLED_SOURCES）
@@ -141,7 +178,7 @@ PAUSED_SOURCES: dict[str, str] = {
     "saily": "暂停：纯旅游 eSIM 流量卡",
 }
 
-# 已 100% 确定淘汰及用户明确排除的 193 个数据源（保留审计记录，防止后续重复接入踩坑）
+# 已 100% 确定淘汰及用户明确排除的 181 个数据源（保留审计记录，防止后续重复接入踩坑）
 EXCLUDED_SOURCES: dict[str, str] = {
     # --- 1A. 非商品 / 假价格噪音 / 开发者按次接口 / 博客 / 仅 1~2 条口号残片（31 个）---
     "affiliate_watch": "非可售商品：联盟返佣目录（把推广佣金金额当价格）",
@@ -250,24 +287,13 @@ EXCLUDED_SOURCES: dict[str, str] = {
     "paddle": "海外支付 MoR/联盟后台（无公开目录）",
     "partnerstack": "海外纯联盟后台（无免登公开商品目录）",
     "warriorplus": "海外纯联盟后台（CF 403 且无免登公开目录）",
-    # --- 2. 实测 85%~100% 几乎完全是别人已有站的重复（23 个）---
-    "aibijia": "实测 92.2% 商品与 openprice/cardnav/aiapiprice 重复（仅 16 条残余）",
+    # --- 2. 实测 85%~100% 几乎完全是别人已有站的重复（12 个；其余 11 个已召回进 ENABLED_SOURCES 以防漏抓详情/库存）---
     "shadeform": "实测 95.1% GPU 型号被 gpuprice 覆盖，独有仅 14 条老卡",
-    "tehuio": "实测 100.0% 已被核心聚合池覆盖",
-    "ai_iq6": "实测 100.0% 已被核心聚合池（openprice/aiapiprice）覆盖",
     "ai302": "实测 100.0% 公开模型已被 OpenRouter 对齐，且站级已被 TokenPrice 收录",
-    "aixuvo": "实测 98.8% 商品（含各国批号）已被 cardnav/openprice 收录",
-    "aisou_pro": "实测 93.8% 商品已被 aiapiprice/openprice/cardnav 收录（仅余 2 条教程）",
-    "catcard": "实测 91.3% 商品已被核心聚合池收录",
     "salad": "实测 92.9% 实例已被 gpuprice 收录同店价格",
     "runpod": "实测 91.5% 实例已被 gpuprice 收录同店价格",
     "vast_ai": "实测 91.4% 实例已被 gpuprice 收录同店价格",
-    "dalooai": "实测 86.5% 被核心聚合池覆盖，且与张号66高度同源",
-    "onlyai": "实测 88.6% 被核心聚合池覆盖，且与张号66高度同源",
-    "zhanghao66": "实测 89.2% 被 aiapiprice/openprice 覆盖",
-    "xxxyan": "实测 88.5% 被 openprice/quanqusou 覆盖",
     "airalo": "实测 87.1% 套餐与目的地已被 eSIMs.io 覆盖",
-    "cccrad": "实测 85.7% 已被 openprice/aiapiprice 覆盖",
     "aliyun_bailian": "实测与 aliyun 抓取同一通用活动页，100% 重复且无价差",
     "ldxp": "单站遇 WAF 需登录，但 openprice/aiapiprice/quanqusou 已直接收其 2,108 条商品",
     "ccdawang": "单站遇 CF 盾 0 条，但 aiapiprice/quanqusou 已收录其报价",

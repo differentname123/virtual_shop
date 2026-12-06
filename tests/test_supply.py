@@ -1523,15 +1523,15 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
     assert parse_price_and_currency("$2,999.50")[0] == 2999.5
     assert isinstance(_BROWSER_SEMAPHORE, threading.Semaphore) and _BROWSER_SEMAPHORE._value == 2
 
-    # 2. settings.ENABLED_SOURCES (37 active) + PAUSED_SOURCES (40 paused) + EXCLUDED_SOURCES (192 filtered) strictly partition all 269 adapters
+    # 2. settings.ENABLED_SOURCES (76 active) + PAUSED_SOURCES (40 paused) + EXCLUDED_SOURCES (181 filtered) strictly partition all 297 adapters
     reg = build_default_registry()
     all_reg_ids = {a.meta.source_id for a in reg.all_adapters()}
-    assert len(reg.all_adapters()) == 269
-    assert len(app_settings.ENABLED_SOURCES) == 37
-    assert len(set(app_settings.ENABLED_SOURCES)) == 37
+    assert len(reg.all_adapters()) == 297
+    assert len(app_settings.ENABLED_SOURCES) == 76
+    assert len(set(app_settings.ENABLED_SOURCES)) == 76
     assert len(app_settings.PAUSED_SOURCES) == 40
     assert len(set(app_settings.PAUSED_SOURCES)) == 40
-    assert len(app_settings.EXCLUDED_SOURCES) == 192
+    assert len(app_settings.EXCLUDED_SOURCES) == 181
     assert set(app_settings.ENABLED_SOURCES).isdisjoint(set(app_settings.PAUSED_SOURCES))
     assert set(app_settings.ENABLED_SOURCES).isdisjoint(set(app_settings.EXCLUDED_SOURCES))
     assert set(app_settings.PAUSED_SOURCES).isdisjoint(set(app_settings.EXCLUDED_SOURCES))
@@ -1546,6 +1546,9 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
         assert isinstance(reason, str) and reason.strip(), f"empty exclusion reason for {sid}"
     for kept_id in (
         "openprice", "aiprice_club", "nine_aipay", "cardnav", "aiapiprice",
+        "pricememo", "kawanghub", "biwu_ai", "priceai_cc", "openprice_cc", "aihaotan", "mengzeshop",
+        "aibijia", "zhanghao66", "catcard", "onlyai", "dalooai", "aisou_pro", "tehuio", "cccrad", "ai_iq6", "aixuvo", "xxxyan",
+        "fanxiaoqin", "buyaccs", "accountboy", "tcc99", "web3chirou", "vipagii", "maihao_ai",
         "accsmarket", "plati_market", "z2u", "stacksocial", "goingbus", "appsumo", "g2g",
         "zhanghaoya", "kelie_faka", "qifeng_ai", "yitai_ai", "wmcentre", "ggsel",
     ):
@@ -1555,7 +1558,7 @@ def test_full_source_expansion_parsers_tables_spa_guard_and_settings() -> None:
     ):
         assert paused_id in app_settings.PAUSED_SOURCES
     for cut_id in (
-        "aibijia", "shadeform", "tehuio", "ai_iq6", "runpod", "airalo",
+        "shadeform", "runpod", "airalo",
         "kaquanjishi", "kaquanwang", "affiliate_watch", "digistore24",
         "gog", "webflow", "lizhi", "reloadly", "ldxp",
         "tokenprice", "openrouter", "happyapi", "deepinfra", "siliconflow", "aihubmix",
@@ -2269,7 +2272,8 @@ def test_origin_platform_resolution_and_false_positive_guards() -> None:
         ("aiapiprice", "https://123456787kelie.top/?cid=1", {}, "acg_faka", "123456787kelie.top"),
         ("plati_market", "https://plati.market/itm/1", {}, "digiseller", "plati.market"),
         ("openprice", "https://www.kmdian.com/item/KM1", {"platform": "卡密小店"}, "kmdian", "kmdian.com"),
-        ("openprice", "https://goodyhop.com/products/1", {"platform": "自建站"}, "independent", "goodyhop.com"),
+        ("openprice", "https://goodyhop.com/products/1", {"platform": "自建站"}, "dujiao", "goodyhop.com"),
+        ("openprice", "https://customshop.example/products/1", {"platform": "自建站"}, "independent", "customshop.example"),
         ("fivesim", "https://5sim.net/free", {}, "direct", "5sim.net"),
         ("aiguangchang", "https://www.aiguangchang.cn/site/20", {"system_name": "独角兽", "system_key": "aiaimallss"}, "dujiao", ""),
         ("aiguangchang", "https://www.aiguangchang.cn/site/99", {"system_name": "AI 站点通用", "system_key": "ai_shop"}, "unknown", ""),
@@ -2469,6 +2473,226 @@ def test_new_2026_12_07_sources_and_origin_guards() -> None:
     assert z2u_offers[0].category == "ai_subscription"
     assert z2u_offers[0].url == "https://www.z2u.com/product-7942/CG-Plus-Account.html"
     assert z2u_offers[0].specs["offers_hint"] == "19 Offers"
+
+
+def test_hidden_gems_2026_12_07_adapters() -> None:
+    """Offline unit tests for 7 new aggregators, 3 custom shops, and AcgFaka max_detail_fetches guardrail."""
+    from supply.adapters.aggregators_extra import (
+        AiHaotanAdapter,
+        BiWuAiAdapter,
+        KawangHubAdapter,
+        MengzeShopAdapter,
+        OpenPriceCcAdapter,
+        PriceAiCcAdapter,
+        PriceMemoAdapter,
+    )
+    from supply.adapters.sec1_radar_cardnets import (
+        FanxiaoqinAdapter,
+        _parse_accountboy,
+        _parse_buyaccs,
+    )
+
+    reg = build_default_registry()
+
+    # 1. PriceMemoAdapter (0.00 promo filtered, valid row mapped to ldxp / wzyp.cn)
+    pm_payload = {
+        "total": 2,
+        "items": [
+            {
+                "product_slug": "promo",
+                "product_name": "免费引流",
+                "representative": {"id": 1, "original_name": "Free Promo", "price": "0.00", "currency": "CNY", "source_url": "https://wzyp.cn/item/free"},
+            },
+            {
+                "product_slug": "gpt-plus",
+                "product_name": "ChatGPT Plus",
+                "offer_count": 12,
+                "representative": {
+                    "id": 88,
+                    "original_name": "ChatGPT Plus 代充月卡",
+                    "price": "108.00",
+                    "market_price": "140.00",
+                    "currency": "CNY",
+                    "stock_count": 5,
+                    "stock_status": "in_stock",
+                    "auto_delivery": True,
+                    "warranty": "30天质保",
+                    "shop_name": "源头小铺",
+                    "source_platform": "ldxp",
+                    "source_url": "https://wzyp.cn/item/abc?utm_source=pm",
+                    "last_seen_at": "2026-12-06T20:00:00Z",
+                },
+            },
+        ],
+    }
+    pm_res = PriceMemoAdapter().fetch(
+        _StubHttpClient({"https://ai.pricememo.cn/api/v1/catalog/groups": HttpResponse(url="https://ai.pricememo.cn/api/v1/catalog/groups", status_code=200, text=json.dumps(pm_payload))}),  # type: ignore[arg-type]
+        {},
+    )
+    assert pm_res.status == FetchStatus.OK and len(pm_res.offers) == 1
+    pm_o = pm_res.offers[0]
+    assert pm_o.price == 108.0 and pm_o.original_price == 140.0 and pm_o.origin_platform == "ldxp" and pm_o.origin_domain == "wzyp.cn"
+    assert pm_o.url == "https://wzyp.cn/item/abc"
+
+    # 2. KawangHubAdapter
+    kh_payload = {
+        "total": 1,
+        "page": 1,
+        "pageSize": 100,
+        "items": [
+            {"name": "Gemini Ultra 成品", "price": 180, "stockCount": 9, "itemUrl": "https://wzyp.cn/item/k1", "category": "Gemini", "group": "Gemini", "shopId": "s1", "shopName": "星店", "shopUrl": "https://pay.ldxp.cn/shop/s1"}
+        ],
+    }
+    kh_res = KawangHubAdapter().fetch(
+        _StubHttpClient({"https://kawanghub.com/api/items": HttpResponse(url="https://kawanghub.com/api/items", status_code=200, text=json.dumps(kh_payload))}),  # type: ignore[arg-type]
+        {},
+    )
+    assert kh_res.status == FetchStatus.OK and len(kh_res.offers) == 1
+    assert kh_res.offers[0].origin_platform == "ldxp" and kh_res.offers[0].origin_domain == "wzyp.cn"
+
+    # 3. BiWuAiAdapter & PriceAiCcAdapter (429 graceful handling on PriceAiCc)
+    bw_payload = {
+        "total": 1,
+        "rows": [
+            {
+                "offer": {
+                    "id": "bw-1",
+                    "sourceTitle": "Claude Pro 官充",
+                    "price": 135,
+                    "currency": "CNY",
+                    "status": "in_stock",
+                    "stockCount": 4,
+                    "url": "https://wzyp.cn/item/bw1",
+                    "shopUrl": "https://wzyp.cn/shop/s2",
+                    "sourceStoreName": "比物A店",
+                },
+                "product": {"platform": "Claude", "name": "Claude Pro"},
+            }
+        ],
+    }
+    bw_res = BiWuAiAdapter().fetch(
+        _StubHttpClient({
+            "https://biwu.ai/api/offers?limit=200&offset=0": HttpResponse(url="https://biwu.ai/api/offers", status_code=200, text=json.dumps(bw_payload)),
+            "https://biwu.ai/api/offers": HttpResponse(url="https://biwu.ai/api/offers", status_code=200, text=json.dumps({"total": 1, "rows": []})),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert bw_res.status == FetchStatus.OK and len(bw_res.offers) == 1
+    assert bw_res.offers[0].origin_platform == "ldxp" and bw_res.offers[0].origin_domain == "wzyp.cn"
+
+    pa_res = PriceAiCcAdapter().fetch(
+        _StubHttpClient({
+            "https://priceai.cc/api/offers?limit=30&offset=0": HttpResponse(url="https://priceai.cc/api/offers", status_code=200, text=json.dumps(bw_payload)),
+            "https://priceai.cc/api/offers?limit=30&offset=30": HttpResponse(url="https://priceai.cc/api/offers", status_code=429, text='{"error":"rate_limit"}'),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert pa_res.status == FetchStatus.PARTIAL and len(pa_res.offers) == 1
+
+    # 4. OpenPriceCcAdapter (both RSC payload + static HTML product card markup)
+    rsc_inner = json.dumps({"id": "opc-1", "title": "Gemini Pro 年卡", "price": 12.5, "status": "in_stock", "url": "https://wzyp.cn/item/g1", "shopName": "棉被铺", "shopUrl": "https://wzyp.cn/shop/CG", "channelType": "ldxp", "category": "Gemini", "platform": "Gemini", "updatedAt": "2026-12-06T20:00:00Z"})
+    rsc_line = f'a:["$","div",null,{{"items":[{rsc_inner}]}}]\n'
+    rsc_html = f'<script>self.__next_f.push([1,{json.dumps(rsc_line)}])</script>'
+    card_html = (
+        '<h1>ChatGPT Plus 充值</h1><div class="rounded-xl">'
+        '<div><div><a href="https://wzyp.cn/shop/9shop?utm_medium=merchant_shop" target="_blank">9号小铺</a>'
+        '<div><span>链动小铺</span></div></div><div><span>库存 5</span></div></div>'
+        '<div class="break-words">Plus 2.6兑换码</div>'
+        '<div><div class="items-baseline"><span>¥</span><span>92.59</span></div>'
+        '<div><a href="https://wzyp.cn/item/4lbgam?source=openprice&utm_source=openprice&utm_medium=card_offer&utm_content=offer-5708">前往购买</a></div></div>'
+        '</div>'
+    )
+    opc_res = OpenPriceCcAdapter().fetch(
+        _StubHttpClient({
+            "https://www.openprice.cc/sitemap.xml": HttpResponse(url="https://www.openprice.cc/sitemap.xml", status_code=200, text="<urlset><url><loc>https://www.openprice.cc/card-products/all</loc></url><url><loc>https://www.openprice.cc/card-products/chatgpt-plus-recharge</loc></url></urlset>"),
+            "https://www.openprice.cc/card-products/all": HttpResponse(url="https://www.openprice.cc/card-products/all", status_code=200, text=rsc_html),
+            "https://www.openprice.cc/card-products/chatgpt-plus-recharge": HttpResponse(url="https://www.openprice.cc/card-products/chatgpt-plus-recharge", status_code=200, text=card_html),
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert opc_res.status == FetchStatus.OK and len(opc_res.offers) == 2
+    assert opc_res.offers[0].origin_platform == "ldxp" and opc_res.offers[0].origin_domain == "wzyp.cn"
+    assert opc_res.offers[1].external_id == "5708" and opc_res.offers[1].price == 92.59 and opc_res.offers[1].url == "https://wzyp.cn/item/4lbgam" and opc_res.offers[1].stock_count == 5
+
+    # 5. AiHaotanAdapter & MengzeShopAdapter
+    ah_res = AiHaotanAdapter().fetch(
+        _StubHttpClient({
+            "https://aihaotan.com/api/goods": HttpResponse(
+                url="https://aihaotan.com/api/goods",
+                status_code=200,
+                text=json.dumps([{"guid": "g1", "title": "Grok 成品", "price": 66, "stock": 10, "shopName": "梦泽", "shopKey": "mengze", "shopUrl": "https://pay.ldxp.cn/shop/mengze", "linkUrl": "https://wzyp.cn/item/g1", "desc": "<p>售后24小时</p>", "updateTime": "2026-12-07"}]),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert ah_res.status == FetchStatus.OK and ah_res.offers[0].origin_platform == "ldxp" and "售后24小时" in ah_res.offers[0].detail_markdown
+
+    mz_res = MengzeShopAdapter().fetch(
+        _StubHttpClient({
+            "https://compare.mengzeshop.com/api/items": HttpResponse(
+                url="https://compare.mengzeshop.com/api/items",
+                status_code=200,
+                text=json.dumps({
+                    "totalPages": 1,
+                    "items": [
+                        {"uid": "liandong:1", "shopId": "liandong", "shopName": "梦泽AI", "shopShortName": "梦泽AI", "shopUrl": "https://wzyp.cn/shop/mengze", "buyerUrl": "https://wzyp.cn/item/mz1", "title": "Claude 接码", "price": 1.7, "category": "接码", "stockStatus": "in_stock", "stockCount": 20, "onSale": True, "descriptionLines": ["自建接码"]},
+                        {"uid": "liandong:2", "title": "下架品", "price": 9, "buyerUrl": "https://wzyp.cn/item/mz2", "onSale": False},
+                    ],
+                }),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert mz_res.status == FetchStatus.OK and len(mz_res.offers) == 1 and mz_res.offers[0].origin_platform == "ldxp"
+
+    # 6. FanxiaoqinAdapter (rmbPrice preferred -> CNY, usdt stored in specs)
+    fx_res = FanxiaoqinAdapter().fetch(
+        _StubHttpClient({
+            "https://shop.fanxiaoqin0852.com/api/products": HttpResponse(
+                url="https://shop.fanxiaoqin0852.com/api/products",
+                status_code=200,
+                text=json.dumps({
+                    "products": [
+                        {"id": "p1", "name": "Grok Plus 独享", "price": 7.48, "rmbPrice": 52.0, "stock": 11, "saleEnabled": True, "purchaseAvailable": True, "categoryName": "Grok", "description": "独享月卡"},
+                        {"id": "p2", "name": "Disabled", "price": 1.0, "rmbPrice": 7.0, "saleEnabled": False},
+                    ]
+                }),
+            )
+        }),  # type: ignore[arg-type]
+        {},
+    )
+    assert fx_res.status == FetchStatus.OK and len(fx_res.offers) == 1
+    assert fx_res.offers[0].price == 52.0 and fx_res.offers[0].currency == "CNY" and fx_res.offers[0].specs["usdt_price"] == 7.48
+
+    # 7. _parse_buyaccs & _parse_accountboy
+    ba_adp = reg.get("buyaccs")
+    assert ba_adp is not None
+    ba_html = '<table><tr class="product-row" data-product-id="78" data-product-name="Gmail.com 2024 PVA 2FA" data-price="2.3" data-stock="58" data-stock-state="in"><td>Gmail.com 2024 PVA 2FA</td></tr></table>'
+    ba_offers = _parse_buyaccs(ba_adp, HttpResponse(url="https://buyaccs.com/en/", status_code=200, text=ba_html), "2026-12-07T00:00:00+00:00")
+    assert len(ba_offers) == 1 and ba_offers[0].price == 2.3 and ba_offers[0].currency == "USD" and ba_offers[0].stock_count == 58 and "PVA" in ba_offers[0].tags
+
+    ab_adp = reg.get("accountboy")
+    assert ab_adp is not None
+    ab_html = '<h1>ChatGPT 账号</h1><div class="sku-item" data-id="parent"><span class="name-text">账号</span></div><div class="sku-item isLeaf" data-id="1578300895"><span class="name-text">30天独享</span><span class="price">￥ 139.00</span></div>'
+    ab_offers = _parse_accountboy(ab_adp, HttpResponse(url="https://accountboy.com/zh-cn-cny/buy-chatai", status_code=200, text=ab_html), "2026-12-07T00:00:00+00:00")
+    assert len(ab_offers) == 1 and ab_offers[0].price == 139.0 and ab_offers[0].currency == "CNY" and "ChatGPT" in ab_offers[0].title and ab_offers[0].url.endswith("?id=1578300895")
+
+    # 8. AcgFaka max_detail_fetches guardrail skips commodityDetail when items > limit
+    guard_adp = AcgFakaAdapter(
+        SourceMeta(source_id="tcc99", display_name="TCC99", section=1, section_name="S1", homepage="https://tcc99.top"),
+        base_url="https://tcc99.top",
+        max_detail_fetches=1,
+    )
+    stub_acg = _StubHttpClient({
+        "https://tcc99.top/user/api/index/data": HttpResponse(url="https://tcc99.top/user/api/index/data", status_code=200, text=json.dumps({"data": [{"id": 1, "name": "Gmail"}]})),
+        "https://tcc99.top/user/api/index/commodity?category_id=1": HttpResponse(
+            url="https://tcc99.top/user/api/index/commodity?category_id=1",
+            status_code=200,
+            text=json.dumps({"data": [{"id": 10, "name": "Gmail A", "price": "2.5", "stock": "9", "delivery_way": 0}, {"id": 11, "name": "Gmail B", "price": "3.5", "stock": "4", "delivery_way": 0}]}),
+        ),
+    })
+    guard_res = guard_adp.fetch(stub_acg, {})  # type: ignore[arg-type]
+    assert guard_res.status == FetchStatus.OK and len(guard_res.offers) == 2 and "跳过详情页" in guard_res.data_quality_notes
 
 
 

@@ -1382,6 +1382,9 @@ def _parse_accsmarket(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) 
     base_url = resp.final_url or "https://accsmarket.com"
     offers: list[SupplyOffer] = []
     seen: set[str] = set()
+    is_ai_catalog = "ai-accounts" in base_url.lower()
+    raw_cat = "海外批量AI账号" if is_ai_catalog else "海外批量账号"
+    cat = "ai_subscription" if is_ai_catalog else "account_goods"
     for node in soup.select("div.soc-body[data-id]"):
         ext_id = str(node.get("data-id") or "").strip()
         if not ext_id or ext_id in seen:
@@ -1407,8 +1410,8 @@ def _parse_accsmarket(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) 
                 title=title,
                 fetched_at=now,
                 summary=f"单价 ${pv:g} USD | 库存 {stock_cnt if stock_cnt is not None else '-'}",
-                raw_category="海外批量账号",
-                category="account_goods",
+                raw_category=raw_cat,
+                category=cat,
                 price=pv,
                 price_text=pt or f"${pv:g}",
                 currency="USD",
@@ -1520,6 +1523,227 @@ def _parse_geopriced(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -
     for root in extract_next_rsc_payloads(resp.text):
         _walk(root)
     return offers
+
+
+def _parse_buyaccs(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 BuyAccs (`buyaccs.com/en/`) 批量邮箱/Google Voice/社媒成品号表格。"""
+    soup = parse_html_soup(resp.text)
+    base_url = resp.final_url or resp.url or "https://buyaccs.com/en/"
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for row in soup.select("tr.product-row[data-product-id]"):
+        ext_id = str(row.get("data-product-id") or "").strip()
+        title = clean_text(row.get("data-product-name") or "", max_len=180)
+        if not ext_id or not title or ext_id in seen:
+            continue
+        raw_p = str(row.get("data-price") or "").strip()
+        try:
+            pv = float(raw_p)
+        except (TypeError, ValueError):
+            pv = 0.0
+        if pv <= 0:
+            continue
+        seen.add(ext_id)
+        raw_stk = str(row.get("data-stock") or "").strip()
+        stock_count = int(raw_stk) if raw_stk.isdigit() else None
+        stk_state = str(row.get("data-stock-state") or "").strip().lower()
+        in_stock = True if (stk_state == "in" or (stock_count is not None and stock_count > 0)) else False
+        row_tags: list[str] = []
+        for t in ("TOP", "AGED", "PVA", "2FA", "Cookie"):
+            if re.search(rf"\b{t}\b", clean_text(row.get_text(" ")), re.I):
+                row_tags.append(t)
+        offers.append(
+            adapter.make_offer(
+                external_id=ext_id,
+                title=title,
+                fetched_at=now,
+                summary=f"单价 ${pv:g} USD | 库存 {stock_count if stock_count is not None else '-'} pcs"
+                + (f" | {' / '.join(row_tags)}" if row_tags else ""),
+                raw_category="海外批量账号",
+                category=infer_digital_category(title, default="account_goods"),
+                price=pv,
+                price_text=f"${pv:g}",
+                currency="USD",
+                in_stock=in_stock,
+                stock_count=stock_count,
+                delivery_mode="auto_card",
+                url=f"https://buyaccs.com/en/#product-{ext_id}",
+                tags=row_tags,
+            )
+        )
+    return offers
+
+
+def _parse_accountboy(adapter: BaseSourceAdapter, resp: HttpResponse, now: str) -> list[SupplyOffer]:
+    """解析 AccountBoy 账号星球 (`div.sku-item.isLeaf[data-id]`) 叶级 SKU 报价。"""
+    soup = parse_html_soup(resp.text)
+    raw_url = str(resp.final_url or resp.url or "https://accountboy.com").strip()
+    base_page = raw_url.split("?", 1)[0]
+    h1 = soup.select_one("h1")
+    page_title = clean_text(h1.get_text(" ") if h1 else "", max_len=80)
+    if not page_title:
+        slug = base_page.rstrip("/").rsplit("/", 1)[-1].removeprefix("buy-")
+        page_title = slug.replace("-", " ").strip()
+
+    offers: list[SupplyOffer] = []
+    seen: set[str] = set()
+    for sku in soup.select("div.sku-item.isLeaf[data-id]"):
+        ext_id = str(sku.get("data-id") or "").strip()
+        if not ext_id or ext_id in seen:
+            continue
+        nm_el = sku.select_one(".name-text") or sku.select_one(".name")
+        pr_el = sku.select_one(".price")
+        sku_name = clean_text(nm_el.get_text(" ") if nm_el else "", max_len=140)
+        p_raw = clean_text(pr_el.get_text(" ") if pr_el else "")
+        pv, pm, cur, pt = parse_price_and_currency(p_raw, default_currency="CNY")
+        if pv is None or pv <= 0:
+            continue
+        seen.add(ext_id)
+        if page_title and sku_name and page_title.lower() not in sku_name.lower():
+            title = f"{page_title} - {sku_name}"
+        else:
+            title = sku_name or page_title or f"AccountBoy SKU {ext_id}"
+        offers.append(
+            adapter.make_offer(
+                external_id=ext_id,
+                title=title,
+                fetched_at=now,
+                summary=f"{page_title or '账号星球'} | {pt or f'¥{pv:g}'}",
+                raw_category=page_title or "账号星球",
+                category=infer_digital_category(title, default="account_goods"),
+                price=pv,
+                price_max=pm,
+                price_text=pt or f"¥{pv:g}",
+                currency=cur or "CNY",
+                in_stock=True,
+                delivery_mode="auto_card",
+                url=f"{base_page}?id={ext_id}",
+            )
+        )
+    return offers
+
+
+class FanxiaoqinAdapter(BaseSourceAdapter):
+    """范小钦杂货铺 (shop.fanxiaoqin0852.com)：免登公开 `/api/products` JSON 直采。"""
+
+    meta = SourceMeta(
+        source_id="fanxiaoqin",
+        display_name="范小钦杂货铺 (shop.fanxiaoqin0852.com)",
+        section=_SECTION,
+        section_name=_SECTION_NAME,
+        homepage="https://shop.fanxiaoqin0852.com",
+        monetization_mode="resale_manual",
+        compliance_zone="isolated_grey",
+        notes="独立个人发卡小铺，公开 /api/products 直接返回 Grok/Claude/TG/Apple ID/Muse 的人民币与 USDT 实时报价与库存。",
+    )
+
+    def fetch(self, client: SupplyHttpClient, config: dict[str, Any]) -> SourceFetchResult:
+        now = utc_now_iso()
+        resp = client.get("https://shop.fanxiaoqin0852.com/api/products", auto_proxy_fallback=True)
+        if not resp.ok:
+            return self.result_from_http_failure(resp, method="json_api")
+        try:
+            payload = json.loads(resp.text)
+        except Exception as exc:
+            return self.make_result(
+                status=FetchStatus.ERROR,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="invalid_json",
+                blocker_detail=f"fanxiaoqin /api/products JSON 解析失败: {exc}",
+            )
+
+        products = payload.get("products") if isinstance(payload, dict) else None
+        offers: list[SupplyOffer] = []
+        seen: set[str] = set()
+        for item in products if isinstance(products, list) else []:
+            if not isinstance(item, dict) or item.get("saleEnabled") is False:
+                continue
+            ext_id = clean_text(item.get("id") or "")
+            title = clean_text(item.get("name") or "")
+            if not ext_id or not title or ext_id in seen:
+                continue
+
+            rmb_val: Optional[float] = None
+            raw_rmb = item.get("rmbPrice")
+            if raw_rmb is not None and not isinstance(raw_rmb, bool):
+                try:
+                    rv = float(raw_rmb)
+                    if rv > 0:
+                        rmb_val = rv
+                except (TypeError, ValueError):
+                    pass
+
+            usdt_val: Optional[float] = None
+            raw_usdt = item.get("price")
+            if raw_usdt is not None and not isinstance(raw_usdt, bool):
+                try:
+                    uv = float(raw_usdt)
+                    if uv > 0:
+                        usdt_val = uv
+                except (TypeError, ValueError):
+                    pass
+
+            if rmb_val is not None:
+                pv, cur, pt = rmb_val, "CNY", f"¥{rmb_val:g}"
+            elif usdt_val is not None:
+                pv, cur, pt = usdt_val, "USD", f"${usdt_val:g}"
+            else:
+                continue
+
+            seen.add(ext_id)
+            stk = item.get("stock")
+            stock_count = int(stk) if isinstance(stk, int) and not isinstance(stk, bool) and stk >= 0 else None
+            avail = item.get("purchaseAvailable")
+            in_stock: Optional[bool] = (
+                bool(avail) if isinstance(avail, bool) else ((stock_count > 0) if stock_count is not None else None)
+            )
+            raw_cat = clean_text(item.get("categoryName") or item.get("category") or "AI杂货")
+            offers.append(
+                self.make_offer(
+                    external_id=ext_id,
+                    title=title,
+                    fetched_at=now,
+                    summary=f"分类[{raw_cat}] | 库存 {stock_count if stock_count is not None else '-'} | {pt}",
+                    raw_category=raw_cat,
+                    category=infer_digital_category(f"{raw_cat} {title}", default="ai_subscription"),
+                    price=pv,
+                    price_text=pt,
+                    currency=cur,
+                    in_stock=in_stock,
+                    stock_count=stock_count,
+                    delivery_mode="auto_card",
+                    url="https://shop.fanxiaoqin0852.com/",
+                    detail_markdown=str(item.get("description") or "").strip(),
+                    tags=[t for t in [raw_cat, clean_text(item.get("productType") or "")] if t],
+                    specs={
+                        "usdt_price": usdt_val,
+                        "product_type": clean_text(item.get("productType") or ""),
+                    },
+                    source_updated_at=clean_text(item.get("quoteUpdatedAt") or ""),
+                )
+            )
+
+        if not offers:
+            return self.make_result(
+                status=FetchStatus.NO_PUBLIC_CATALOG,
+                method="json_api",
+                used_proxy=resp.used_proxy,
+                http_status=resp.status_code,
+                blocker_type="empty_fanxiaoqin",
+                blocker_detail="fanxiaoqin /api/products 未返回有效可售商品",
+            )
+        return self.make_result(
+            status=FetchStatus.OK,
+            offers=offers,
+            is_complete_snapshot=True,
+            method="json_api",
+            used_proxy=resp.used_proxy,
+            http_status=resp.status_code,
+            data_quality_notes=f"通过 /api/products 采集 {len(offers)} 条一手独立铺报价",
+            fetched_at=now,
+        )
 
 
 def register_section1(registry: AdapterRegistry) -> None:
@@ -1674,6 +1898,20 @@ def register_section1(registry: AdapterRegistry) -> None:
          "ACG-Faka 免登 JSON 接口；虚拟卡 / Codex 号池 / Gemini Ultra 源头站。"),
         ("yitai_ai", "以太 AI (google7676.top)", "https://google7676.top",
          "ACG-Faka 免登 JSON 接口；Gemini Pro / Antigravity / ChatGPT / Claude 自助直充与成品号源头站（antigravityup.top 关联店铺）。"),
+        ("tcc99", "TCC99 账号批发 (tcc99.top)", "https://tcc99.top",
+         "ACG-Faka 公开 JSON；Google/Gmail/Threads/TG 批量批发源头站（280+ SKU）。"),
+        ("web3chirou", "蔚莱云发卡 (web3chirou.com)", "https://web3chirou.com",
+         "ACG-Faka 公开 JSON；Gemini Pro/TikTok/AI 账号与代充源头站（360+ SKU）。"),
+        ("ai1hc", "AI1HC 卡网 (ai1hc.com)", "https://ai1hc.com",
+         "ACG-Faka 公开 JSON；Claude Pro 官充 / Gemini Pro / ChatGPT / Grok 源头站。"),
+        ("ycloudshop", "YCloud 商城 (ycloudshop.com)", "https://ycloudshop.com",
+         "ACG-Faka 公开 JSON；ChatGPT 代充 / Google 扫码验证 / AI 成品号源头站。"),
+        ("ellaixshop", "EllaiX 小铺 (ellaixshop.com)", "https://ellaixshop.com",
+         "ACG-Faka 公开 JSON；ChatGPT Plus 半价资格号 / ChatGPT Go 兑换码源头站。"),
+        ("dlswang", "DLSWang AI 铺 (dlswang.top)", "https://dlswang.top",
+         "ACG-Faka 公开 JSON；ChatGPT Plus / Go 兑换码与 AI 账号源头站。"),
+        ("yh_mo", "YH-MO 反重力铺 (yh-mo.xyz)", "https://yh-mo.xyz",
+         "ACG-Faka 公开 JSON；Gemini Pro / Antigravity 小米真机协议成品号源头站。"),
     ]:
         registry.register(
             AcgFakaAdapter(
@@ -1697,6 +1935,28 @@ def register_section1(registry: AdapterRegistry) -> None:
          "Dujiao-Next 公开接口直连；Grok Plus 与 AI 成品号源头站。"),
         ("xxxyan", "乄杂货小店 (xxxyan.cc)", "https://xxxyan.cc",
          "Dujiao-Next 公开接口直连；Midjourney 与 AI 代充杂货小店。"),
+        ("vipagii", "VipAGII (gpt.vipagii.com)", "https://gpt.vipagii.com",
+         "Dujiao-Next 公开 JSON；ChatGPT Plus 半价资格 / Go 埃及卡 / Codex 点数源头站。"),
+        ("lalakunaozi", "拉拉酷脑子 AI (zh.lalakunaozi.fun)", "https://zh.lalakunaozi.fun",
+         "Dujiao-Next 公开 JSON；ChatGPT Plus / Pro 5x 成品号源头站。"),
+        ("payforgpt", "PayForGPT (payforgpt.com)", "https://payforgpt.com",
+         "Dujiao-Next 公开 JSON；Claude Pro / Max 5x / Max 20x 成品号与普票直充站。"),
+        ("hh681ai", "HH681 AI (hh681ai.vip)", "https://hh681ai.vip",
+         "Dujiao-Next 公开 JSON；ChatGPT Pro 20x / 5x / Plus 源头站。"),
+        ("llid_me", "老霖出海 (llid.me)", "https://llid.me",
+         "Dujiao-Next 公开 JSON；Apple ID / Antigravity 人工认证 / AI 会员源头站。"),
+        ("goodyhop", "GoodyHop (goodyhop.com)", "https://goodyhop.com",
+         "Dujiao-Next 公开 JSON；Gemini Pro / Grok Plus / ChatGPT 等 400+ SKU 源头站。"),
+        ("maihao_ai", "买号 AI (maihao.ai)", "https://maihao.ai",
+         "Dujiao-Next 公开 JSON；LinkedIn / Gmail / YouTube YPP / AI 批发大站。"),
+        ("cdstools", "CDS Tools (cdstools.shop)", "https://cdstools.shop",
+         "Dujiao-Next 公开 JSON；Claude Pro 免 KYC / Gemini Pro & Ultra 代开源头站。"),
+        ("dali2897", "大力 AI 卡网 (card.dali2897.com)", "https://card.dali2897.com",
+         "Dujiao-Next 公开 JSON；Gemini Ultra 2.5w 积分 / Muse / AI 成品号源头站。"),
+        ("xinghaopu", "星号铺 (xinghaopu.com)", "https://xinghaopu.com",
+         "Dujiao-Next 公开 JSON；长效微软邮箱令牌号 / AI 账号批发源头站（160+ SKU）。"),
+        ("linshou", "临手 AI (linshou.me)", "https://linshou.me",
+         "Dujiao-Next 公开 JSON；Codex 美区实卡接码 / GPT Go 源头站。"),
     ]:
         registry.register(
             DujiaoNextAdapter(
@@ -1775,7 +2035,11 @@ def register_section1(registry: AdapterRegistry) -> None:
                 requires_proxy=True,
                 notes="全球老牌社媒/邮箱/AI 账号批量采购市场，公开价格与库存目录（260+ SKU）。",
             ),
-            target_urls=["https://accsmarket.com"],
+            target_urls=[
+                "https://accsmarket.com",
+                "https://accsmarket.com/en/catalog/drugie-akkaunty/ai-accounts-136",
+                "https://accsmarket.com/en/catalog/gmail",
+            ],
             category="account_goods",
             default_currency="USD",
             custom_parser=_parse_accsmarket,
@@ -1794,10 +2058,66 @@ def register_section1(registry: AdapterRegistry) -> None:
                 requires_proxy=True,
                 notes="俄区自动化批量账号发卡大市，公开卢布报价与库存。",
             ),
-            target_urls=["https://dark.shopping"],
+            target_urls=[
+                "https://dark.shopping",
+                "https://dark.shopping/category/gmail",
+                "https://dark.shopping/category/google",
+                "https://dark.shopping/category/emails",
+                "https://dark.shopping/category/software",
+            ],
             category="account_goods",
             default_currency="RUB",
             custom_parser=_parse_darkstore,
+        )
+    )
+    registry.register(FanxiaoqinAdapter())
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="buyaccs",
+                display_name="BuyAccs / TrueAccs (buyaccs.com)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://buyaccs.com/en/",
+                monetization_mode="resale_manual",
+                compliance_zone="isolated_grey",
+                requires_proxy=True,
+                notes="海外批量 Gmail / Google Voice / Apple ID 现货市场（350+ SKU 带库存与年份标签）。",
+            ),
+            target_urls=["https://buyaccs.com/en/"],
+            category="account_goods",
+            default_currency="USD",
+            custom_parser=_parse_buyaccs,
+        )
+    )
+    registry.register(
+        PricingPageAdapter(
+            SourceMeta(
+                source_id="accountboy",
+                display_name="账号星球 AccountBoy (accountboy.com)",
+                section=_SECTION,
+                section_name=_SECTION_NAME,
+                homepage="https://accountboy.com",
+                monetization_mode="resale_manual",
+                compliance_zone="isolated_grey",
+                requires_proxy=True,
+                notes="海外 Google / ChatGPT / Gemini / Apple ID / Netflix / TK / X 全程质保直购站。",
+            ),
+            target_urls=[
+                "https://accountboy.com/zh-cn-cny/buy-Google",
+                "https://accountboy.com/zh-cn-cny/buy-chatai",
+                "https://accountboy.com/zh-cn-cny/buy-gemini",
+                "https://accountboy.com/zh-cn-cny/buy-gmail",
+                "https://accountboy.com/zh-cn-cny/buy-apple-id",
+                "https://accountboy.com/zh-cn-cny/buy-Netflix",
+                "https://accountboy.com/zh-cn-cny/buy-X",
+                "https://accountboy.com/zh-cn-cny/buy-TK",
+                "https://accountboy.com/zh-cn-cny/buy-Instagram",
+                "https://accountboy.com/zh-cn-cny/buy-fb",
+            ],
+            category="account_goods",
+            default_currency="CNY",
+            custom_parser=_parse_accountboy,
         )
     )
     registry.register(
