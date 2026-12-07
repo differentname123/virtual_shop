@@ -3983,21 +3983,20 @@ def open_saved_profile_browser(
 
 if __name__ == "__main__":
     # ==================== 方式一：打开已通过账号的本地留存目录（默认开启） ====================
-    # 按时间从新到旧排列：修改 SELECTED_INDEX（0 起）或设为 None 在控制台交互选择即可直接打开
+    # 仅保留最高会员等级（Google AI Ultra）的 9 个已登录账号（前 8 个已完成 3×3 免费 API Key，末位 1 个免费 API 受限 403）
+    # 修改 SELECTED_INDEX（0 起）或设为 None 在控制台交互选择即可直接打开
     SAVED_PROFILE_DIRS = [
-        r"W:\temp\google_accounts\872336019_qq_com",                 # [0] 2026-12-04 01:12:07 | DB成功 | 有密码(无2FA) | 新增
-        r"W:\temp\google_accounts\jmstxfrvxmaysjv_gmail_com",        # [1] 2026-12-03 22:25:21 | DB成功 | 有密码+2FA | 新增
-        r"W:\temp\google_accounts\winnielou1108_gmail_com",          # [2] 2026-12-03 19:47:14 | DB成功 | 有密码+2FA
-        r"W:\temp\google_accounts\h01026783505_gmail_com",           # [3] 2026-12-03 14:01:42 | DB成功 | 有密码+2FA
-        r"W:\temp\google_accounts\umanawei527_gmail_com",            # [4] 2026-12-03 11:17:44 | DB成功 | 有密码+2FA
-        r"W:\temp\google_accounts\salvatorsugar_gmail_com",          # [5] 2026-12-03 11:16:01 | DB成功 | 有密码+2FA
-        r"W:\temp\google_accounts\arnaudettemplin911_gmail_com",     # [6] 2026-12-03 09:54:53 | DB成功 | 有密码(无2FA)
-        r"W:\temp\google_accounts\aubreygojgx2611iufmoz_gmail_com",  # [7] 2026-12-03 03:34:49 | DB成功 | 有密码+2FA
-        r"W:\temp\google_accounts\m6744_7656_gmail_com",             # [8] 2026-12-02 21:58:50 | 截图实证已进主页 | 有密码+2FA
-        r"W:\temp\google_accounts\zesmslazpowti_gmail_com",          # [9] 2026-12-02 18:48:48 | DB成功 | 有密码+2FA
-        r"W:\temp\google_accounts\one7ec_gmail_com",                 # [10] 2026-12-01 11:52:18 | DB成功 | 早期无密码留存，本地Cookie有效
+        r"W:\temp\google_accounts\zesmslazpowti_gmail_com",               # [0] ULTRA | 3×3免费Key可用 | 2026-12-02 18:48:48 | 有密码+2FA
+        r"W:\temp\google_accounts\belk_johnecia_gmail_com",               # [1] ULTRA | 3×3免费Key可用 | 2026-12-04 07:09:08 | 有密码+2FA
+        r"W:\temp\google_accounts\horensteinpoles_gmail_com",             # [2] ULTRA | 3×3免费Key可用 | 2026-12-04 12:17:18 | 有密码+6位动态码
+        r"W:\temp\google_accounts\nucegabriellesaf_gmail_com",            # [3] ULTRA | 3×3免费Key可用 | 2026-12-05 02:57:17 | 有密码+2FA
+        r"W:\temp\google_accounts\liendosnowberger666_gmail_com",         # [4] ULTRA | 3×3免费Key可用 | 2026-12-07 13:53:04 | 有密码+2FA
+        r"W:\temp\google_accounts\circuitcrowley391_gmail_com",           # [5] ULTRA | 3×3免费Key可用 | 2026-12-07 19:42:59 | 有密码(无2FA)
+        r"W:\temp\google_accounts\havanagila_lineage2_gmail_com",         # [6] ULTRA | 3×3免费Key可用 | 2026-12-07 20:39:03 | 有密码+2FA
+        r"W:\temp\google_accounts\maxodaja_gmail_com",                    # [7] ULTRA | 3×3免费Key可用 | 2026-12-07 22:54:57 | 有密码+2FA
+        r"W:\temp\google_accounts\m6744_7656_gmail_com",                  # [8] ULTRA | 免费API受限(403) | 2026-12-02 21:58:50 | 有密码+2FA
     ]
-    SELECTED_INDEX = 10            # 填 0~10 直接打开对应目录；设为 None 则运行时让你输入序号选择
+    SELECTED_INDEX = 7            # 填 0~8 直接打开对应目录；设为 None 则运行时让你输入序号选择
     OPEN_PROXY = None             # None=走日常默认代理(7890，节省7891流量)；若需同核验出口可改为 "http://127.0.0.1:7891"
     RUN_MODE = "open_profile"     # "open_profile"=打开上面选中的留存目录浏览器；"login"=执行下方单账号登录测试
 
