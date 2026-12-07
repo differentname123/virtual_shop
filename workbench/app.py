@@ -2229,7 +2229,7 @@ def create_workbench_app(
                         cfg_snap["raw"],
                         agent_keys=agent_keys or None,
                         skip_recent_minutes=skip_mins_val,
-                        max_discovery_pages=max_m_pages or 15,
+                        max_discovery_pages=max_m_pages or 50,
                         max_merchants=max_merchants,
                         max_goods_pages_per_merchant=max_g_pages,
                         request_interval_seconds=interval_val,

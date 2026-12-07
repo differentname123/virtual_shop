@@ -55,14 +55,13 @@ _DEFAULT_PAGE_SIZE = 20
 # 16688 /merchantApi/SourceGoods/list 实测原生支持 page_size=100~200，放大每页条数以大幅减少分页请求次数
 _DISCOVERY_PAGE_SIZE = 200
 _GOODS_PAGE_SIZE = 100
-# 当后台 system/config.other.source_center_open=0 时，keywords="" 仅返回 36 条精选商品；
-# 实测非空单字关键词可检索全盘货源（如 "0" 2497 条、"2" 2358 条、"o" 1902 条等），使用高召回正交种子全面发现供货商
-_DEFAULT_SEARCH_DISCOVERY_SEEDS: tuple[str, ...] = (
-    "0", "1", "2", "3", "o", "e", "a", "i",
-    "号", "卡", "充", "月", "天", "AI", "邮", "员",
-)
-# 每个发现种子最多翻 15 页（300 条），避免高频刷搜触发频控，同时覆盖主流活跃供货商
-_MAX_DISCOVERY_PAGES_PER_SEED = 15
+# 实测不变量：16688 所有货源商品 goods_no 均以 'G' 开头，且 SourceGoods/list 的 keywords 会匹配 goods_no；
+# 因此单字 'G' 配合 page_size=200（仅 ~17 页）即可 100% 召回全平台全部可检索货源商品（较 16 路启发式关键词减少 85% 请求）；
+# 仅当 'G' 意外返回 0 条（上游搜索规则变更时）才回落至兜底高召回单字列表
+_DEFAULT_SEARCH_DISCOVERY_SEEDS: tuple[str, ...] = ("G",)
+_FALLBACK_SEARCH_DISCOVERY_SEEDS: tuple[str, ...] = ("0", "1", "a", "号", "卡")
+# 单页 200 条 × 50 页 = 10,000 条上限，避免全量商品超过 3,000 条时被翻页截断
+_MAX_DISCOVERY_PAGES_PER_SEED = 50
 # 单商家最多抓取 200 页（4,000 件），防止异常大店拖死整轮任务
 _MAX_PAGES_PER_MERCHANT = 200
 _DEFAULT_INTERVAL_SECONDS = 0.4
@@ -1134,32 +1133,42 @@ class Faka16688Client:
                         _record_mno(clean_text(m_obj.get("merchant_no")), "square", True, goods_no=clean_text(item.get("goods_no")))
                     pg += 1
 
-        # 4. 始终执行宽泛种子关键词检索（keywords="" 仅返回精选少部分商家，绝不能跳过全盘检索）
+        # 4. 执行全盘关键词发现（默认用 goods_no 前缀 'G' 不变量一次拉穿全部可检索商品；若返回 0 则自动回落兜底关键词）
         seeds = [str(s) for s in (seed_keywords or ()) if str(s)]
         cap_pages = max(1, int(max_pages_per_seed or _MAX_DISCOVERY_PAGES_PER_SEED))
-        est_total_pages = stats["discovery_pages"] + len(seeds) * cap_pages
-        for kw in seeds:
-            if stop_event is not None and stop_event.is_set():
-                break
-            for pg in range(1, cap_pages + 1):
+
+        def _run_seed_scan(seed_list: Sequence[str]) -> int:
+            rows_hit = 0
+            est_total_pages = stats["discovery_pages"] + len(seed_list) * cap_pages
+            for kw in seed_list:
                 if stop_event is not None and stop_event.is_set():
                     break
-                rows, tot = self.search_source_goods_page(
-                    page=pg,
-                    page_size=_DISCOVERY_PAGE_SIZE,
-                    keywords=kw,
-                    stop_event=stop_event,
-                )
-                stats["discovery_pages"] += 1
-                if not rows:
-                    break
-                for item in rows:
-                    m_obj = item.get("merchant") if isinstance(item.get("merchant"), Mapping) else {}
-                    _record_mno(clean_text(m_obj.get("merchant_no")), "square_search", True, goods_no=clean_text(item.get("goods_no")))
-                if page_cb is not None:
-                    page_cb(stats["discovery_pages"], est_total_pages, len(discovered_meta), len(rows))
-                if len(rows) < _DISCOVERY_PAGE_SIZE or (tot > 0 and pg * _DISCOVERY_PAGE_SIZE >= tot):
-                    break
+                for pg in range(1, cap_pages + 1):
+                    if stop_event is not None and stop_event.is_set():
+                        break
+                    rows, tot = self.search_source_goods_page(
+                        page=pg,
+                        page_size=_DISCOVERY_PAGE_SIZE,
+                        keywords=kw,
+                        stop_event=stop_event,
+                    )
+                    stats["discovery_pages"] += 1
+                    if not rows:
+                        break
+                    rows_hit += len(rows)
+                    for item in rows:
+                        m_obj = item.get("merchant") if isinstance(item.get("merchant"), Mapping) else {}
+                        _record_mno(clean_text(m_obj.get("merchant_no")), "square_search", True, goods_no=clean_text(item.get("goods_no")))
+                    if page_cb is not None:
+                        cur_est = min(est_total_pages, max(stats["discovery_pages"], ((tot + _DISCOVERY_PAGE_SIZE - 1) // _DISCOVERY_PAGE_SIZE) if tot > 0 else est_total_pages))
+                        page_cb(stats["discovery_pages"], cur_est, len(discovered_meta), len(rows))
+                    if len(rows) < _DISCOVERY_PAGE_SIZE or (tot > 0 and pg * _DISCOVERY_PAGE_SIZE >= tot):
+                        break
+            return rows_hit
+
+        hit_cnt = _run_seed_scan(seeds)
+        if hit_cnt == 0 and seeds == list(_DEFAULT_SEARCH_DISCOVERY_SEEDS) and (stop_event is None or not stop_event.is_set()):
+            _run_seed_scan(_FALLBACK_SEARCH_DISCOVERY_SEEDS)
 
         stats["discovered_merchant_nos"] = len(discovered_meta)
 

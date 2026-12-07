@@ -573,6 +573,52 @@ class TestFaka16688ShopsAndParsers(unittest.TestCase):
         r_dup = cli.apply_agent("M_ALREADY")
         self.assertTrue(r_dup["ok"] and r_dup["already"])
 
+    def test_default_g_invariant_discovery_and_fallback_when_empty(self) -> None:
+        seen_kws: list[str] = []
+
+        def handler_g(url: str, hdrs: dict[str, str], body: Any) -> HttpResponse:
+            if url.endswith("/merchantApi/SourceMerchant/supplyList"):
+                return _json_resp(url, {"code": 1, "data": {"total": 0, "list": []}})
+            if url.endswith("/merchantApi/SourceGoods/leaderboardCards"):
+                return _json_resp(url, {"code": 1, "data": {"list": []}})
+            if url.endswith("/merchantApi/SourceGoods/list"):
+                kw = (body or {}).get("keywords") or ""
+                seen_kws.append(kw)
+                if kw == "G":
+                    return _json_resp(url, {"code": 1, "data": {"total": 1, "list": [{"goods_no": "G100", "merchant": {"merchant_no": "M_G1"}}]}})
+                return _json_resp(url, {"code": 1, "data": {"total": 0, "list": []}})
+            if url.endswith("/merchantApi/SourceMerchant/detail"):
+                return _json_resp(url, {"code": 1, "data": {"merchant_no": "M_G1", "nickname": "G店"}})
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        cli_g = Faka16688Client(token="tok_ok", http_client=_StubHttpClient(handler_g), request_interval_seconds=0.15)
+        merchants_g, _ = cli_g.discover_square_merchants()
+        self.assertEqual([m.merchant_no for m in merchants_g], ["M_G1"])
+        self.assertEqual(seen_kws, ["", "G"])
+
+        seen_fb: list[str] = []
+
+        def handler_fb(url: str, hdrs: dict[str, str], body: Any) -> HttpResponse:
+            if url.endswith("/merchantApi/SourceMerchant/supplyList"):
+                return _json_resp(url, {"code": 1, "data": {"total": 0, "list": []}})
+            if url.endswith("/merchantApi/SourceGoods/leaderboardCards"):
+                return _json_resp(url, {"code": 1, "data": {"list": []}})
+            if url.endswith("/merchantApi/SourceGoods/list"):
+                kw = (body or {}).get("keywords") or ""
+                seen_fb.append(kw)
+                if kw == "0":
+                    return _json_resp(url, {"code": 1, "data": {"total": 1, "list": [{"goods_no": "X1", "merchant": {"merchant_no": "M_FB0"}}]}})
+                return _json_resp(url, {"code": 1, "data": {"total": 0, "list": []}})
+            if url.endswith("/merchantApi/SourceMerchant/detail"):
+                return _json_resp(url, {"code": 1, "data": {"merchant_no": "M_FB0", "nickname": "兜底店"}})
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        cli_fb = Faka16688Client(token="tok_ok", http_client=_StubHttpClient(handler_fb), request_interval_seconds=0.15)
+        merchants_fb, _ = cli_fb.discover_square_merchants()
+        self.assertEqual([m.merchant_no for m in merchants_fb], ["M_FB0"])
+        self.assertEqual(seen_fb[:2], ["", "G"])
+        self.assertIn("0", seen_fb)
+
 
 class TestFaka16688SyncUnifiedMongoAndWorkbench(unittest.TestCase):
     _TEST_DB = "virtual_shop_test_dock_unified_tmp"
