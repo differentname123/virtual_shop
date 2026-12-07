@@ -714,6 +714,61 @@ def sync_faka_16688_shops(
                 s.shop_slug_key: s
                 for s in (store.list_dock_shops_for_sync(platform="faka_16688") if not dry_run else [])
             }
+            alias_to_canon = {
+                es.shop_alias.lower(): es.shop_slug_key
+                for es in existing_known.values()
+                if es.shop_alias and es.shop_alias.lower() != es.shop_slug_key
+            }
+
+            def _fold_known_aliases(raw_seeds: list[DockShop]) -> list[DockShop]:
+                if not alias_to_canon:
+                    return raw_seeds
+                merged_map: dict[str, DockShop] = {}
+                for sh in raw_seeds:
+                    canon_key = alias_to_canon.get(sh.shop_slug_key, sh.shop_slug_key)
+                    target = merged_map.get(canon_key)
+                    if target is None:
+                        if canon_key != sh.shop_slug_key:
+                            ex = existing_known.get(canon_key)
+                            base_slug = ex.shop_slug if ex and ex.shop_slug else canon_key.upper()
+                            target = DockShop(
+                                platform="faka_16688",
+                                shop_slug_key=canon_key,
+                                shop_slug=base_slug,
+                                shop_alias=(ex.shop_alias if ex else sh.shop_slug),
+                                shop_url=build_faka_16688_shop_url(base_slug, base_url),
+                                nickname=(ex.nickname if ex and ex.nickname else sh.nickname),
+                                in_square=bool((ex.in_square if ex else False) or sh.in_square),
+                                agent_key=(ex.agent_key if ex and ex.agent_key else sh.agent_key),
+                                agent_key_source=(ex.agent_key_source if ex and ex.agent_key_source else sh.agent_key_source),
+                                discovered_sources=list(sh.discovered_sources or []),
+                                wide_shop_names=list(sh.wide_shop_names or []),
+                                wide_offer_count=int(sh.wide_offer_count or 0),
+                                sample_goods_no=sh.sample_goods_no or (ex.sample_goods_no if ex else ""),
+                                seed_updated_at=sh.seed_updated_at,
+                            )
+                        else:
+                            target = sh
+                        merged_map[canon_key] = target
+                    else:
+                        merged_map[canon_key] = target.model_copy(
+                            update={
+                                "in_square": bool(target.in_square or sh.in_square),
+                                "agent_key": target.agent_key or sh.agent_key,
+                                "agent_key_source": target.agent_key_source or sh.agent_key_source,
+                                "nickname": target.nickname or sh.nickname,
+                                "discovered_sources": list(dict.fromkeys([*(target.discovered_sources or []), *(sh.discovered_sources or [])])),
+                                "wide_shop_names": list(dict.fromkeys([*(target.wide_shop_names or []), *(sh.wide_shop_names or [])]))[:_WIDE_NAME_CAP_PER_SHOP],
+                                "wide_offer_count": int(target.wide_offer_count or 0) + int(sh.wide_offer_count or 0),
+                                "sample_goods_no": target.sample_goods_no or sh.sample_goods_no,
+                            }
+                        )
+                out_list = list(merged_map.values())
+                out_list.sort(key=lambda s: (0 if not s.agent_key else 1, -int(s.wide_offer_count or 0), s.shop_slug_key))
+                return out_list
+
+            seeds = _fold_known_aliases(seeds)
+
             existing_names: set[str] = set()
             existing_goods_nos: set[str] = set()
             for es in existing_known.values():
@@ -743,7 +798,7 @@ def sync_faka_16688_shops(
                         consecutive_transport_errors = 0
                         if sno:
                             state["goods_fallback_resolved"] += 1
-                            sk = sno.lower()
+                            sk = alias_to_canon.get(sno.lower(), sno.lower())
                             ent = seed_by_key.get(sk)
                             if ent is None:
                                 ent = DockShop(

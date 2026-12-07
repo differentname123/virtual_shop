@@ -479,6 +479,57 @@ class TestFaka16688ShopsAndParsers(unittest.TestCase):
         with self.assertRaises(Faka16688ApiError):
             cli.fetch_merchant_goods("M10001")
 
+    def test_discover_square_always_runs_keyword_search_even_when_empty_kw_nonempty(self) -> None:
+        observed_page_sizes: list[int] = []
+
+        def handler(url: str, hdrs: dict[str, str], body: Any) -> HttpResponse:
+            if url.endswith("/merchantApi/SourceMerchant/supplyList"):
+                return _json_resp(url, {"code": 1, "data": {"total": 0, "list": []}})
+            if url.endswith("/merchantApi/SourceGoods/leaderboardCards"):
+                return _json_resp(url, {"code": 1, "data": {"list": []}})
+            if url.endswith("/merchantApi/SourceGoods/list"):
+                observed_page_sizes.append(int((body or {}).get("page_size") or 0))
+                kw = (body or {}).get("keywords") or ""
+                if kw == "":
+                    return _json_resp(
+                        url,
+                        {
+                            "code": 1,
+                            "data": {
+                                "total": 1,
+                                "list": [{"goods_no": "G_SHOW1", "merchant": {"merchant_no": "M_SHOW"}}],
+                            },
+                        },
+                    )
+                if kw == "0":
+                    return _json_resp(
+                        url,
+                        {
+                            "code": 1,
+                            "data": {
+                                "total": 2,
+                                "list": [
+                                    {"goods_no": "G_KW1", "merchant": {"merchant_no": "M_KW"}},
+                                    {"goods_no": "G_KW2", "merchant": {"merchant_no": "M_KW"}},
+                                ],
+                            },
+                        },
+                    )
+                return _json_resp(url, {"code": 1, "data": {"total": 0, "list": []}})
+            if url.endswith("/merchantApi/SourceMerchant/detail"):
+                mno = (body or {}).get("merchant_no")
+                return _json_resp(url, {"code": 1, "data": {"merchant_no": mno, "nickname": f"商家{mno}"}})
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        cli = Faka16688Client(token="tok_ok", http_client=_StubHttpClient(handler), request_interval_seconds=0.15)
+        merchants, disc_stats = cli.discover_square_merchants(seed_keywords=("0",), max_pages_per_seed=1)
+        by_mno = {m.merchant_no: m for m in merchants}
+        self.assertIn("M_SHOW", by_mno)
+        self.assertIn("M_KW", by_mno)
+        self.assertEqual(by_mno["M_KW"].goods_count, 2)
+        self.assertGreaterEqual(disc_stats["discovery_pages"], 2)
+        self.assertTrue(all(ps == 200 for ps in observed_page_sizes))
+
 
 class TestFaka16688SyncUnifiedMongoAndWorkbench(unittest.TestCase):
     _TEST_DB = "virtual_shop_test_dock_unified_tmp"
@@ -855,6 +906,71 @@ class TestFaka16688SyncUnifiedMongoAndWorkbench(unittest.TestCase):
             self.assertTrue(res_upper["ok"])
             self.assertIsNone(store._dock_merchants.find_one({"platform": "faka_16688", "agent_key": "harvey"}))
             self.assertIsNotNone(store._dock_merchants.find_one({"platform": "faka_16688", "agent_key": "HARVEY"}))
+        finally:
+            store.close()
+
+    def test_sync_faka_16688_shops_folds_known_alias_before_upsert_zero_refetch(self) -> None:
+        store = self._new_clean_store()
+        try:
+            # Canonical s343514 already synced in DB with shop_alias='HARVEY'
+            store.upsert_dock_shop_seeds(
+                [
+                    DockShop(
+                        platform="faka_16688",
+                        shop_slug_key="s343514",
+                        shop_slug="S343514",
+                        shop_alias="HARVEY",
+                        shop_url="https://www.16688.com.cn/shop/S343514",
+                        nickname="派大星",
+                        agent_key="HARVEY",
+                        shop_status="active",
+                    )
+                ],
+                platform="faka_16688",
+            )
+            store.update_dock_shop_info(
+                "s343514",
+                platform="faka_16688",
+                shop_alias="HARVEY",
+                shop_status="active",
+                info_synced_at="2026-12-06T00:00:00Z",
+            )
+            # Wide aggregator offer points to alias URL /shop/harvey
+            store.upsert_offers(
+                "nine_aipay",
+                [
+                    SupplyOffer(
+                        source_id="nine_aipay",
+                        external_id="agg_alias_1",
+                        title="别名跳转测试品",
+                        price=9.9,
+                        url="https://www.16688.com.cn/shop/harvey",
+                        shop_name="派大星",
+                        origin_platform="faka_16688",
+                        origin_domain="www.16688.com.cn",
+                        fetched_at="2026-12-06T00:00:00Z",
+                    )
+                ],
+            )
+            http_calls: list[str] = []
+
+            def fail_if_called(url: str, hdrs: dict[str, str], body: Any) -> HttpResponse:
+                http_calls.append(url)
+                raise AssertionError(f"Alias should have folded locally without HTTP call: {url}")
+
+            res = sync_faka_16688_shops(
+                store,
+                only_new_shops=True,
+                request_interval_seconds=0.15,
+                http_client=_StubHttpClient(fail_if_called),
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["shops_processed"], 0)
+            self.assertEqual(http_calls, [])
+            self.assertIsNone(store._dock_shops.find_one({"platform": "faka_16688", "shop_slug_key": "harvey"}))
+            canon = store._dock_shops.find_one({"platform": "faka_16688", "shop_slug_key": "s343514"})
+            self.assertIsNotNone(canon)
+            self.assertEqual(canon["wide_offer_count"], 1)
         finally:
             store.close()
 

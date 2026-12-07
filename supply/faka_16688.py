@@ -52,9 +52,15 @@ _DELIVERY_METHOD_MAP: dict[int, tuple[str, str, str]] = {
 }
 
 _DEFAULT_PAGE_SIZE = 20
-# 当后台 system/config.other.source_center_open=0 时默认货源广场网格隐藏，但 SourceGoods/list 关键词搜索与榜单仍开放；
-# 使用少量宽泛种子低频检索以发现更多活跃供货商 merchant_no
-_DEFAULT_SEARCH_DISCOVERY_SEEDS: tuple[str, ...] = ("1", "a", "AI", "会员", "卡")
+# 16688 /merchantApi/SourceGoods/list 实测原生支持 page_size=100~200，放大每页条数以大幅减少分页请求次数
+_DISCOVERY_PAGE_SIZE = 200
+_GOODS_PAGE_SIZE = 100
+# 当后台 system/config.other.source_center_open=0 时，keywords="" 仅返回 36 条精选商品；
+# 实测非空单字关键词可检索全盘货源（如 "0" 2497 条、"2" 2358 条、"o" 1902 条等），使用高召回正交种子全面发现供货商
+_DEFAULT_SEARCH_DISCOVERY_SEEDS: tuple[str, ...] = (
+    "0", "1", "2", "3", "o", "e", "a", "i",
+    "号", "卡", "充", "月", "天", "AI", "邮", "员",
+)
 # 每个发现种子最多翻 15 页（300 条），避免高频刷搜触发频控，同时覆盖主流活跃供货商
 _MAX_DISCOVERY_PAGES_PER_SEED = 15
 # 单商家最多抓取 200 页（4,000 件），防止异常大店拖死整轮任务
@@ -973,22 +979,33 @@ class Faka16688Client:
             "detail_failed": 0,
         }
 
-        def _record_mno(mno: str, src: str, in_sq: bool, approx_goods: int = 0) -> None:
+        def _record_mno(
+            mno: str,
+            src: str,
+            in_sq: bool,
+            approx_goods: int = 0,
+            goods_no: str = "",
+        ) -> None:
             m_clean = clean_text(mno)
             if not m_clean:
                 return
             ent = discovered_meta.get(m_clean)
             if ent is None:
-                discovered_meta[m_clean] = {
+                ent = {
                     "source": src,
                     "in_square": in_sq,
                     "goods_hint": approx_goods,
+                    "goods_nos": set(),
                 }
+                discovered_meta[m_clean] = ent
             else:
                 if src == "my_supply":
                     ent["source"] = "my_supply"
                 ent["in_square"] = bool(ent["in_square"] or in_sq)
                 ent["goods_hint"] = max(int(ent["goods_hint"]), approx_goods)
+            if goods_no:
+                ent["goods_nos"].add(goods_no)
+                ent["goods_hint"] = max(int(ent["goods_hint"]), len(ent["goods_nos"]))
 
         # 1. 已关联的我的货源商
         try:
@@ -997,13 +1014,13 @@ class Faka16688Client:
             for row in my_rows:
                 mno = clean_text(row.get("merchant_no"))
                 if mno:
-                    _record_mno(mno, "my_supply", True)
+                    _record_mno(mno, "my_supply", True, approx_goods=_to_int(row.get("goods_count"), default=0) or 0)
         except (Faka16688AuthError, Faka16688ChallengeError):
             raise
         except Faka16688Error as exc:
             logger.debug("[faka_16688] supplyList 跳过: %s", exc)
 
-        # 2. 尝试榜单卡片（若后台开启广场则返回热门榜单）
+        # 2. 尝试榜单卡片（热销榜/飙升榜/新品榜等）
         try:
             cards = self.fetch_leaderboard_cards(stop_event=stop_event)
             stats["leaderboard_cards"] = len(cards)
@@ -1015,55 +1032,70 @@ class Faka16688Client:
                 for item in b_rows:
                     m_obj = item.get("merchant") if isinstance(item.get("merchant"), Mapping) else {}
                     mno = clean_text(m_obj.get("merchant_no") or item.get("merchant_no"))
-                    _record_mno(mno, "square", True)
+                    _record_mno(mno, "square", True, goods_no=clean_text(item.get("goods_no")))
         except (Faka16688AuthError, Faka16688ChallengeError):
             raise
         except Faka16688Error as exc:
             logger.debug("[faka_16688] leaderboard 跳过: %s", exc)
 
-        # 3. 尝试空关键词全量探测；若返回 0（source_center_open=0 常见），回落宽泛发现种子检索
-        probe_rows, probe_total = self.search_source_goods_page(page=1, keywords="", stop_event=stop_event)
+        # 3. 探测空关键词默认展示列表（source_center_open=0 时通常仅 36 条精选，不完整）
+        probe_rows, probe_total = self.search_source_goods_page(
+            page=1,
+            page_size=_DISCOVERY_PAGE_SIZE,
+            keywords="",
+            stop_event=stop_event,
+        )
         stats["discovery_pages"] += 1
         if probe_rows:
             for item in probe_rows:
                 m_obj = item.get("merchant") if isinstance(item.get("merchant"), Mapping) else {}
-                _record_mno(clean_text(m_obj.get("merchant_no")), "square", True)
-            max_empty_pg = min(20, max(1, int(max_pages_per_seed or _MAX_DISCOVERY_PAGES_PER_SEED)))
-            pg = 2
-            while pg <= max_empty_pg and (probe_total == 0 or (pg - 1) * _DEFAULT_PAGE_SIZE < probe_total):
-                if stop_event is not None and stop_event.is_set():
-                    break
-                rows, _ = self.search_source_goods_page(page=pg, keywords="", stop_event=stop_event)
-                stats["discovery_pages"] += 1
-                if not rows:
-                    break
-                for item in rows:
-                    m_obj = item.get("merchant") if isinstance(item.get("merchant"), Mapping) else {}
-                    _record_mno(clean_text(m_obj.get("merchant_no")), "square", True)
-                if page_cb is not None:
-                    page_cb(stats["discovery_pages"], max_empty_pg, len(discovered_meta), len(rows))
-                pg += 1
-        else:
-            seeds = [str(s) for s in (seed_keywords or ()) if str(s)]
-            cap_pages = max(1, int(max_pages_per_seed or _MAX_DISCOVERY_PAGES_PER_SEED))
-            est_total_pages = len(seeds) * cap_pages
-            for kw in seeds:
-                if stop_event is not None and stop_event.is_set():
-                    break
-                for pg in range(1, cap_pages + 1):
+                _record_mno(clean_text(m_obj.get("merchant_no")), "square", True, goods_no=clean_text(item.get("goods_no")))
+            if len(probe_rows) >= _DISCOVERY_PAGE_SIZE and (probe_total == 0 or _DISCOVERY_PAGE_SIZE < probe_total):
+                max_empty_pg = min(20, max(1, int(max_pages_per_seed or _MAX_DISCOVERY_PAGES_PER_SEED)))
+                pg = 2
+                while pg <= max_empty_pg and (probe_total == 0 or (pg - 1) * _DISCOVERY_PAGE_SIZE < probe_total):
                     if stop_event is not None and stop_event.is_set():
                         break
-                    rows, tot = self.search_source_goods_page(page=pg, keywords=kw, stop_event=stop_event)
+                    rows, _ = self.search_source_goods_page(
+                        page=pg,
+                        page_size=_DISCOVERY_PAGE_SIZE,
+                        keywords="",
+                        stop_event=stop_event,
+                    )
                     stats["discovery_pages"] += 1
                     if not rows:
                         break
                     for item in rows:
                         m_obj = item.get("merchant") if isinstance(item.get("merchant"), Mapping) else {}
-                        _record_mno(clean_text(m_obj.get("merchant_no")), "square_search", True)
-                    if page_cb is not None:
-                        page_cb(stats["discovery_pages"], est_total_pages, len(discovered_meta), len(rows))
-                    if len(rows) < _DEFAULT_PAGE_SIZE or (tot > 0 and pg * _DEFAULT_PAGE_SIZE >= tot):
-                        break
+                        _record_mno(clean_text(m_obj.get("merchant_no")), "square", True, goods_no=clean_text(item.get("goods_no")))
+                    pg += 1
+
+        # 4. 始终执行宽泛种子关键词检索（keywords="" 仅返回精选少部分商家，绝不能跳过全盘检索）
+        seeds = [str(s) for s in (seed_keywords or ()) if str(s)]
+        cap_pages = max(1, int(max_pages_per_seed or _MAX_DISCOVERY_PAGES_PER_SEED))
+        est_total_pages = stats["discovery_pages"] + len(seeds) * cap_pages
+        for kw in seeds:
+            if stop_event is not None and stop_event.is_set():
+                break
+            for pg in range(1, cap_pages + 1):
+                if stop_event is not None and stop_event.is_set():
+                    break
+                rows, tot = self.search_source_goods_page(
+                    page=pg,
+                    page_size=_DISCOVERY_PAGE_SIZE,
+                    keywords=kw,
+                    stop_event=stop_event,
+                )
+                stats["discovery_pages"] += 1
+                if not rows:
+                    break
+                for item in rows:
+                    m_obj = item.get("merchant") if isinstance(item.get("merchant"), Mapping) else {}
+                    _record_mno(clean_text(m_obj.get("merchant_no")), "square_search", True, goods_no=clean_text(item.get("goods_no")))
+                if page_cb is not None:
+                    page_cb(stats["discovery_pages"], est_total_pages, len(discovered_meta), len(rows))
+                if len(rows) < _DISCOVERY_PAGE_SIZE or (tot > 0 and pg * _DISCOVERY_PAGE_SIZE >= tot):
+                    break
 
         stats["discovered_merchant_nos"] = len(discovered_meta)
 
@@ -1126,7 +1158,7 @@ class Faka16688Client:
                 break
             raw_list, total = self.search_source_goods_page(
                 page=page,
-                page_size=_DEFAULT_PAGE_SIZE,
+                page_size=_GOODS_PAGE_SIZE,
                 merchant_no=mno,
                 stop_event=stop_event,
             )
@@ -1147,7 +1179,7 @@ class Faka16688Client:
                     seen_nos.add(offer.external_id)
                     offers.append(offer)
                     added_this_page += 1
-            if len(raw_list) < _DEFAULT_PAGE_SIZE or added_this_page == 0 or (total > 0 and page * _DEFAULT_PAGE_SIZE >= total):
+            if len(raw_list) < _GOODS_PAGE_SIZE or added_this_page == 0 or (total > 0 and page * _GOODS_PAGE_SIZE >= total):
                 break
             page += 1
         return offers
@@ -2227,6 +2259,7 @@ def sync_faka_16688_square(
                         stale_deactivated += deact
                         stats = summarize_merchant_goods(offers, synced_at=item_ts)
                         stats["merchant_no"] = mno
+                        stats["goods_count"] = len(offers)
                         store.update_dock_merchant_goods_stats(m.agent_key, platform="faka_16688", **stats)
                 else:
                     collected_offers_preview.extend(offers)

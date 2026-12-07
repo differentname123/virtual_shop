@@ -1522,6 +1522,7 @@ class SupplyStore:
             "dock_page_url",
             "avatar",
             "merchant_no",
+            "goods_count",
             "deposit_money",
             "sales_count",
             "agent_count",
