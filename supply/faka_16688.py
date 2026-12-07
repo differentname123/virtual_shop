@@ -2344,6 +2344,13 @@ def sync_faka_16688_square(
                     pass
 
             if bound_dock_by_mno:
+                alias_to_canon_shop: dict[str, str] = {}
+                known_shop_keys: set[str] = set()
+                if store is not None:
+                    for existing_sh in store.list_dock_shops_for_sync(platform="faka_16688"):
+                        known_shop_keys.add(existing_sh.shop_slug_key)
+                        if existing_sh.shop_alias and existing_sh.shop_alias.lower() != existing_sh.shop_slug_key:
+                            alias_to_canon_shop[existing_sh.shop_alias.lower()] = existing_sh.shop_slug_key
                 upgraded_merchants: list[DockMerchant] = []
                 for qi, qm in enumerate(sync_queue):
                     qm_mno = clean_text(qm.merchant_no) or (qm.agent_key.upper() if _MERCHANT_NO_RE.match(qm.agent_key) else "")
@@ -2352,17 +2359,18 @@ def sync_faka_16688_square(
                         new_qm = qm.model_copy(update={"agent_key": real_dc, "merchant_no": qm_mno})
                         sync_queue[qi] = new_qm
                         upgraded_merchants.append(new_qm)
-                        if store is not None:
-                            s_slug = extract_faka_16688_shop_slug(qm.shop_url).lower()
-                            if s_slug:
-                                store.update_dock_shop_info(
-                                    s_slug,
-                                    platform="faka_16688",
-                                    agent_key=real_dc,
-                                    agent_key_source="supply_list",
-                                    agent_key_verified=True,
-                                    merchant_no=qm_mno,
-                                )
+                    if real_dc and store is not None:
+                        s_slug = extract_faka_16688_shop_slug(qm.shop_url).lower()
+                        target_slug = alias_to_canon_shop.get(s_slug, s_slug)
+                        if target_slug and target_slug in known_shop_keys:
+                            store.update_dock_shop_info(
+                                target_slug,
+                                platform="faka_16688",
+                                agent_key=real_dc,
+                                agent_key_source="supply_list",
+                                agent_key_verified=True,
+                                merchant_no=qm_mno,
+                            )
                 if upgraded_merchants and store is not None:
                     store.upsert_dock_merchants(upgraded_merchants, platform="faka_16688", mark_missing_square_inactive=False)
 
