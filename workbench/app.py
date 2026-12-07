@@ -2163,6 +2163,9 @@ def create_workbench_app(
                 "llm_keys_verified": 0,
                 "llm_merchants_added": 0,
                 "llm_model_used": "",
+                "agents_applied": 0,
+                "agents_already": 0,
+                "agents_failed": 0,
                 "current_merchant": "",
                 "stopped": False,
                 "status": "running",
@@ -2206,6 +2209,9 @@ def create_workbench_app(
                     "llm_keys_verified",
                     "llm_merchants_added",
                     "llm_model_used",
+                    "agents_applied",
+                    "agents_already",
+                    "agents_failed",
                     "current_merchant",
                     "stopped",
                     "error",
@@ -2232,6 +2238,7 @@ def create_workbench_app(
                         http_client=http_cli,
                         profile_dir=cfg_snap["profile_dir"],
                         auto_headless_auth=True,
+                        auto_apply_agent=bool(payload.get("auto_apply_agent", False)),
                     )
                 else:
                     res = sync_ldxp_square(

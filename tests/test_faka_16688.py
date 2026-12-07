@@ -530,6 +530,49 @@ class TestFaka16688ShopsAndParsers(unittest.TestCase):
         self.assertGreaterEqual(disc_stats["discovery_pages"], 2)
         self.assertTrue(all(ps == 200 for ps in observed_page_sizes))
 
+    def test_supply_list_nested_identity_and_apply_agent(self) -> None:
+        def handler(url: str, hdrs: dict[str, str], body: Any) -> HttpResponse:
+            if url.endswith("/merchantApi/SourceMerchant/supplyList"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {
+                                    "status": 1,
+                                    "merchant": {"merchant_no": "M12526061"},
+                                    "supply": {"nickname": "派大星", "dock_code": "HARVEY"},
+                                }
+                            ],
+                        },
+                    },
+                )
+            if url.endswith("/merchantApi/SourceGoods/leaderboardCards"):
+                return _json_resp(url, {"code": 1, "data": {"list": []}})
+            if url.endswith("/merchantApi/SourceGoods/list"):
+                return _json_resp(url, {"code": 1, "data": {"total": 0, "list": []}})
+            if url.endswith("/merchantApi/SourceMerchant/detail"):
+                return _json_resp(url, {"code": 1, "data": {"merchant_no": "M12526061", "nickname": "派大星"}})
+            if url.endswith("/merchantApi/SourceMerchant/applyAgent"):
+                mno = (body or {}).get("merchant_no")
+                if mno == "M_ALREADY":
+                    return _json_resp(url, {"code": 0, "msg": "您已是该货源商的代理", "data": None})
+                return _json_resp(url, {"code": 1, "msg": "操作成功", "data": {"status": 1}})
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        cli = Faka16688Client(token="tok_ok", http_client=_StubHttpClient(handler), request_interval_seconds=0.15)
+        merchants, _ = cli.discover_square_merchants(seed_keywords=(), max_pages_per_seed=1)
+        self.assertEqual(len(merchants), 1)
+        self.assertEqual(merchants[0].merchant_no, "M12526061")
+        self.assertEqual(merchants[0].agent_key, "HARVEY")
+
+        r_new = cli.apply_agent("M_NEW")
+        self.assertTrue(r_new["ok"] and not r_new["already"])
+        r_dup = cli.apply_agent("M_ALREADY")
+        self.assertTrue(r_dup["ok"] and r_dup["already"])
+
 
 class TestFaka16688SyncUnifiedMongoAndWorkbench(unittest.TestCase):
     _TEST_DB = "virtual_shop_test_dock_unified_tmp"
@@ -971,6 +1014,128 @@ class TestFaka16688SyncUnifiedMongoAndWorkbench(unittest.TestCase):
             canon = store._dock_shops.find_one({"platform": "faka_16688", "shop_slug_key": "s343514"})
             self.assertIsNotNone(canon)
             self.assertEqual(canon["wide_offer_count"], 1)
+        finally:
+            store.close()
+
+    def test_auto_apply_agent_opt_in_default_off_and_upgrades_dock_codes(self) -> None:
+        store = self._new_clean_store()
+        try:
+            store.upsert_dock_shop_seeds(
+                [
+                    DockShop(
+                        platform="faka_16688",
+                        shop_slug_key="s2002",
+                        shop_slug="S2002",
+                        nickname="未带码店铺",
+                        shop_url="https://www.16688.com.cn/shop/S2002",
+                        shop_status="active",
+                    )
+                ],
+                platform="faka_16688",
+            )
+            store.update_dock_shop_info("s2002", platform="faka_16688", shop_status="active", info_synced_at="2026-12-06T00:00:00Z")
+
+            apply_calls: list[str] = []
+            bound_mnos: set[str] = {"M1001"}
+
+            def m_http(url: str, hdrs: dict[str, str], body: Any) -> HttpResponse:
+                if url.endswith("/merchantApi/SourceMerchant/supplyList"):
+                    rows = [{"status": 1, "merchant": {"merchant_no": "M1001"}, "supply": {"dock_code": "CODE1"}}]
+                    if "M2002" in bound_mnos:
+                        rows.append({"status": 1, "merchant": {"merchant_no": "M2002"}, "supply": {"dock_code": "CODE2"}})
+                    return _json_resp(url, {"code": 1, "data": {"total": len(rows), "list": rows}})
+                if url.endswith("/merchantApi/SourceGoods/leaderboardCards"):
+                    return _json_resp(url, {"code": 1, "data": {"list": []}})
+                if url.endswith("/merchantApi/SourceGoods/list"):
+                    kw = (body or {}).get("keywords") or ""
+                    mno = (body or {}).get("merchant_no") or ""
+                    if kw == "" and not mno:
+                        return _json_resp(
+                            url,
+                            {
+                                "code": 1,
+                                "data": {
+                                    "total": 2,
+                                    "list": [
+                                        {"goods_no": "G1", "merchant": {"merchant_no": "M1001"}},
+                                        {"goods_no": "G2", "merchant": {"merchant_no": "M2002"}},
+                                    ],
+                                },
+                            },
+                        )
+                    if mno == "M2002" and "M2002" in bound_mnos:
+                        return _json_resp(
+                            url,
+                            {
+                                "code": 1,
+                                "data": {
+                                    "total": 1,
+                                    "list": [{"id": 2, "goods_no": "G_PRIV2", "name": "私密商品2", "agent_price": "12", "price": "20", "status": 1}],
+                                },
+                            },
+                        )
+                    return _json_resp(url, {"code": 1, "data": {"total": 0, "list": []}})
+                if url.endswith("/merchantApi/SourceMerchant/detail"):
+                    mno = (body or {}).get("merchant_no")
+                    return _json_resp(
+                        url,
+                        {
+                            "code": 1,
+                            "data": {
+                                "merchant_no": mno,
+                                "nickname": f"店{mno}",
+                                "shop_url": "https://www.16688.com.cn/shop/S2002" if mno == "M2002" else "",
+                            },
+                        },
+                    )
+                if url.endswith("/merchantApi/SourceMerchant/applyAgent"):
+                    mno = (body or {}).get("merchant_no") or ""
+                    apply_calls.append(mno)
+                    if mno == "M2002":
+                        bound_mnos.add("M2002")
+                        return _json_resp(url, {"code": 1, "msg": "操作成功", "data": {"status": 1}})
+                    return _json_resp(url, {"code": 0, "msg": "已达上限", "data": None})
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            # 1. Default auto_apply_agent=False -> never calls applyAgent
+            res_default = sync_faka_16688_square(
+                store,
+                {"token": "tok_ok", "skip_recent_minutes": 0},
+                include_shop_discovery=False,
+                enrich_public_stock=False,
+                max_discovery_pages=1,
+                request_interval_seconds=0.15,
+                http_client=_StubHttpClient(m_http),
+                auto_headless_auth=False,
+            )
+            self.assertTrue(res_default["ok"])
+            self.assertEqual(apply_calls, [])
+
+            # 2. Explicit auto_apply_agent=True -> skips M1001, binds M2002, upgrades M2002 -> CODE2 and pulls G_PRIV2
+            res_optin = sync_faka_16688_square(
+                store,
+                {"token": "tok_ok", "skip_recent_minutes": 0},
+                include_shop_discovery=False,
+                enrich_public_stock=False,
+                max_discovery_pages=1,
+                request_interval_seconds=0.15,
+                http_client=_StubHttpClient(m_http),
+                auto_headless_auth=False,
+                auto_apply_agent=True,
+            )
+            self.assertTrue(res_optin["ok"])
+            self.assertEqual(apply_calls, ["M2002"])
+            self.assertEqual(res_optin["agents_applied"], 1)
+            self.assertEqual(res_optin["agents_already"], 1)
+            self.assertIsNone(store._dock_merchants.find_one({"platform": "faka_16688", "agent_key": "M2002"}))
+            m2 = store._dock_merchants.find_one({"platform": "faka_16688", "agent_key": "CODE2"})
+            self.assertIsNotNone(m2)
+            self.assertEqual(m2["fetched_goods_count"], 1)
+            s2 = store._dock_shops.find_one({"platform": "faka_16688", "shop_slug_key": "s2002"})
+            self.assertEqual(s2["agent_key"], "CODE2")
+            g2 = store._offers.find_one({"source_id": "faka_16688", "external_id": "G_PRIV2"})
+            self.assertIsNotNone(g2)
+            self.assertEqual(g2["specs"]["agent_key"], "CODE2")
         finally:
             store.close()
 

@@ -43,6 +43,7 @@ virtual_shop/
 ├── gateway/                    # Layer 3: 公开意图承接与转化网关层（前端展示 + SEO/JSON-LD + 外跳统计）
 ├── telemetry/                  # Layer 4: 按日浏览与外跳转化统计层（MongoDB telemetry_daily）
 ├── workbench/                  # 本地内部运营工作台（仅限本机 127.0.0.1:8889：比价/代码生成/毛利巡检/告警）
+├── channels/                   # 双平台（16688 / 链动小铺）统一货架运维底座（建品/改价/急停下架/自动补码/代理开关）
 ├── prompts/                    # 全仓 LLM 提示词模板单一真源（严禁硬编码在业务代码里）
 │
 ├── tools/                      # 独立实用工具区（与主商店进程及重依赖物理隔离）
@@ -69,7 +70,8 @@ virtual_shop/
    - `core/`（含 `core/ai/`）**严禁**导入 `supply/`、`catalog/`、`gateway/`、`telemetry/`、`workbench/` 或 `tools/`。
 2. **主业务四层保持单向依赖，严禁混入 `tools/` 或 `workbench/`**：
    - 依赖方向严格单向：`supply` $\rightarrow$ `catalog` $\rightarrow$ `gateway`（`gateway` 可写 `telemetry`；下层可调用 `core/`，绝不逆向污染上层）；
-   - `supply`/`catalog`/`gateway`/`telemetry` **严禁**反向导入 `workbench/` 或 `tools/`；`workbench/` 仅在本地 `127.0.0.1` 启动，用于运营查价、看告警与生成配置。
+   - `channels/` 作为渠道卖货货架运维外设层，可单向依赖 `core/` 并只读复用 `supply/` 的登录凭证与传输 helper，严禁逆向污染 `supply/`；
+   - `supply`/`catalog`/`gateway`/`telemetry` **严禁**反向导入 `workbench/`、`channels/` 或 `tools/`；`workbench/` 仅在本地 `127.0.0.1` 启动，用于运营查价、看告警与生成配置。
 3. **新增独立小工具统一放 `tools/<tool_name>/`**：
    - 以后每新增一个独立工具（如 2FA 取码器、IP 纯净度检测、某平台核验工具），均在 `tools/` 下建独立子包与独立启动入口，必要时复用 `core/` 或 `tools/_browser_lock.py`，互不耦合。
 4. **LLM 提示词统一放 `prompts/`**：

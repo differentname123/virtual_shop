@@ -870,17 +870,19 @@ class Faka16688Client:
     def fetch_my_supply_merchants(
         self,
         *,
-        max_pages: int = 20,
+        max_pages: int = 30,
+        page_size: int = _GOODS_PAGE_SIZE,
         stop_event: Optional[threading.Event] = None,
     ) -> list[dict[str, Any]]:
         """拉取当前商户已关联的货源商列表 (`/merchantApi/SourceMerchant/supplyList`)。"""
         out: list[dict[str, Any]] = []
         page = 1
-        cap = max(1, int(max_pages or 20))
+        cap = max(1, int(max_pages or 30))
+        safe_ps = max(1, min(200, int(page_size or _GOODS_PAGE_SIZE)))
         while page <= cap:
             data = self._post_api(
                 "/merchantApi/SourceMerchant/supplyList",
-                {"page_no": page, "page_size": _DEFAULT_PAGE_SIZE},
+                {"page_no": page, "page_size": safe_ps},
                 stop_event=stop_event,
             )
             rows = data.get("list") if isinstance(data.get("list"), list) else []
@@ -888,10 +890,53 @@ class Faka16688Client:
                 break
             out.extend([dict(r) for r in rows if isinstance(r, Mapping)])
             total = _to_int(data.get("total"), default=0) or 0
-            if len(rows) < _DEFAULT_PAGE_SIZE or (total > 0 and page * _DEFAULT_PAGE_SIZE >= total):
+            if len(rows) < safe_ps or (total > 0 and page * safe_ps >= total):
                 break
             page += 1
         return out
+
+    def check_agent(
+        self,
+        merchant_no: str,
+        *,
+        stop_event: Optional[threading.Event] = None,
+    ) -> dict[str, Any]:
+        """查询当前商户与目标供货商的代理关联状态 (`/merchantApi/SourceMerchant/checkAgent`)。"""
+        mno = str(merchant_no or "").strip()
+        if not mno:
+            raise ValueError("merchant_no 不能为空")
+        return self._post_api(
+            "/merchantApi/SourceMerchant/checkAgent",
+            {"merchant_no": mno},
+            stop_event=stop_event,
+        )
+
+    def apply_agent(
+        self,
+        merchant_no: str,
+        *,
+        stop_event: Optional[threading.Event] = None,
+    ) -> dict[str, Any]:
+        """申请成为目标 16688 供货商的代理 (`/merchantApi/SourceMerchant/applyAgent`，仅绑定代理关系，绝不上架商品)。"""
+        mno = str(merchant_no or "").strip()
+        if not mno:
+            raise ValueError("merchant_no 不能为空")
+        try:
+            data = self._post_api(
+                "/merchantApi/SourceMerchant/applyAgent",
+                {"merchant_no": mno},
+                stop_event=stop_event,
+            )
+            return {
+                "ok": True,
+                "already": False,
+                "status": _to_int(data.get("status"), default=1),
+                "msg": "",
+            }
+        except Faka16688ApiError as exc:
+            if any(k in exc.msg for k in ("已是", "已申请", "已存在", "重复")):
+                return {"ok": True, "already": True, "status": None, "msg": exc.msg}
+            raise
 
     def fetch_leaderboard_cards(self, *, stop_event: Optional[threading.Event] = None) -> list[dict[str, Any]]:
         """探活货源广场榜单卡片 (`/merchantApi/SourceGoods/leaderboardCards`)。"""
@@ -979,12 +1024,22 @@ class Faka16688Client:
             "detail_failed": 0,
         }
 
+        def _extract_supply_row_identity(row: Mapping[str, Any]) -> tuple[str, str]:
+            m_sub = row.get("merchant") if isinstance(row.get("merchant"), Mapping) else {}
+            s_sub = row.get("supply") if isinstance(row.get("supply"), Mapping) else {}
+            mno_val = clean_text(m_sub.get("merchant_no") or row.get("merchant_no"))
+            dc_val = clean_text(s_sub.get("dock_code") or row.get("dock_code"))
+            if dc_val and not _DOCK_CODE_RE.match(dc_val):
+                dc_val = ""
+            return (mno_val, dc_val)
+
         def _record_mno(
             mno: str,
             src: str,
             in_sq: bool,
             approx_goods: int = 0,
             goods_no: str = "",
+            dock_code: str = "",
         ) -> None:
             m_clean = clean_text(mno)
             if not m_clean:
@@ -996,6 +1051,7 @@ class Faka16688Client:
                     "in_square": in_sq,
                     "goods_hint": approx_goods,
                     "goods_nos": set(),
+                    "dock_code": dock_code,
                 }
                 discovered_meta[m_clean] = ent
             else:
@@ -1003,18 +1059,26 @@ class Faka16688Client:
                     ent["source"] = "my_supply"
                 ent["in_square"] = bool(ent["in_square"] or in_sq)
                 ent["goods_hint"] = max(int(ent["goods_hint"]), approx_goods)
+                if dock_code and not ent.get("dock_code"):
+                    ent["dock_code"] = dock_code
             if goods_no:
                 ent["goods_nos"].add(goods_no)
                 ent["goods_hint"] = max(int(ent["goods_hint"]), len(ent["goods_nos"]))
 
-        # 1. 已关联的我的货源商
+        # 1. 已关联的我的货源商（嵌套 merchant.merchant_no + supply.dock_code）
         try:
             my_rows = self.fetch_my_supply_merchants(stop_event=stop_event)
             stats["my_supply_merchants"] = len(my_rows)
             for row in my_rows:
-                mno = clean_text(row.get("merchant_no"))
+                mno, dc = _extract_supply_row_identity(row)
                 if mno:
-                    _record_mno(mno, "my_supply", True, approx_goods=_to_int(row.get("goods_count"), default=0) or 0)
+                    _record_mno(
+                        mno,
+                        "my_supply",
+                        True,
+                        approx_goods=_to_int(row.get("goods_count"), default=0) or 0,
+                        dock_code=dc,
+                    )
         except (Faka16688AuthError, Faka16688ChallengeError):
             raise
         except Faka16688Error as exc:
@@ -1104,7 +1168,7 @@ class Faka16688Client:
         for mno, meta in discovered_meta.items():
             if stop_event is not None and stop_event.is_set():
                 break
-            known_ak = (existing_key_by_mno or {}).get(mno, "")
+            known_ak = (existing_key_by_mno or {}).get(mno, "") or str(meta.get("dock_code") or "")
             try:
                 m = self.fetch_merchant_detail(
                     mno,
@@ -1565,6 +1629,9 @@ def _build_16688_discovery_state(
         "llm_keys_verified": 0,
         "llm_merchants_added": 0,
         "llm_model_used": "",
+        "agents_applied": 0,
+        "agents_already": 0,
+        "agents_failed": 0,
         "current_merchant": "",
         "stopped": False,
         "ok": False,
@@ -1597,6 +1664,7 @@ def sync_faka_16688_square(
     llm_caller: Optional[Callable[..., tuple[Optional[Any], dict[str, Any]]]] = None,
     profile_dir: Optional[Path] = None,
     auto_headless_auth: bool = True,
+    auto_apply_agent: bool = False,
 ) -> dict[str, Any]:
     """
     16688 卡网两阶段全量同步编排器（对标链动小铺 `sync_ldxp_square`）：
@@ -2183,6 +2251,121 @@ def sync_faka_16688_square(
         if int(max_merchants or 0) > 0:
             sync_queue = sync_queue[: int(max_merchants)]
 
+        # 可选显式开启：在拉取商品前为未关联商家一键申请代理，并通过 supplyList 回收官方对接码（绝不上架至个人店铺）
+        if auto_apply_agent and not dry_run and sync_queue:
+            state["phase"] = "apply_agent"
+            state["current_merchant"] = ""
+            _emit(state)
+
+            def _parse_bound_rows(rows: Sequence[Mapping[str, Any]]) -> tuple[set[str], dict[str, str]]:
+                mnos: set[str] = set()
+                dc_map: dict[str, str] = {}
+                for r in rows:
+                    m_sub = r.get("merchant") if isinstance(r.get("merchant"), Mapping) else {}
+                    s_sub = r.get("supply") if isinstance(r.get("supply"), Mapping) else {}
+                    mno_v = clean_text(m_sub.get("merchant_no") or r.get("merchant_no"))
+                    dc_v = clean_text(s_sub.get("dock_code") or r.get("dock_code"))
+                    if mno_v:
+                        mnos.add(mno_v)
+                        if dc_v and _DOCK_CODE_RE.match(dc_v):
+                            dc_map[mno_v] = dc_v
+                return mnos, dc_map
+
+            already_bound_mnos: set[str] = set()
+            bound_dock_by_mno: dict[str, str] = {}
+            try:
+                already_bound_mnos, bound_dock_by_mno = _parse_bound_rows(
+                    client.fetch_my_supply_merchants(max_pages=30, stop_event=stop_event)
+                )
+            except Faka16688AuthError as exc:
+                fatal_status = FetchStatus.AUTH_REQUIRED.value
+                state["error"] = str(exc)
+            except Faka16688ChallengeError as exc:
+                state["recent_errors"] = (state["recent_errors"] + [f"supplyList限流: {exc}"])[-10:]
+            except Faka16688Error as exc:
+                state["recent_errors"] = (state["recent_errors"] + [f"supplyList跳过: {exc}"])[-10:]
+
+            apply_halted = bool(fatal_status)
+            for m in sync_queue:
+                if stop_event is not None and stop_event.is_set():
+                    state["stopped"] = True
+                    break
+                if apply_halted:
+                    break
+                mno = clean_text(m.merchant_no) or (m.agent_key.upper() if _MERCHANT_NO_RE.match(m.agent_key) else "")
+                if not mno or mno in already_bound_mnos:
+                    if mno in already_bound_mnos:
+                        state["agents_already"] += 1
+                    continue
+                state["current_merchant"] = f"申请代理 {m.nickname or mno}"
+                _emit(state)
+                try:
+                    app_res = client.apply_agent(mno, stop_event=stop_event)
+                    already_bound_mnos.add(mno)
+                    if app_res.get("already"):
+                        state["agents_already"] += 1
+                    else:
+                        state["agents_applied"] += 1
+                except Faka16688AuthError as exc:
+                    fatal_status = FetchStatus.AUTH_REQUIRED.value
+                    state["error"] = str(exc)
+                    apply_halted = True
+                    break
+                except Faka16688ChallengeError as exc:
+                    apply_halted = True
+                    state["recent_errors"] = (state["recent_errors"] + [f"申请代理遇限流暂停 ({mno}): {exc}"])[-10:]
+                    break
+                except Faka16688ApiError as exc:
+                    if any(k in exc.msg for k in ("上限", "最多", "限制")):
+                        apply_halted = True
+                        state["recent_errors"] = (state["recent_errors"] + [f"申请代理触顶停止 ({mno}): {exc.msg}"])[-10:]
+                        break
+                    state["agents_failed"] += 1
+                    state["recent_errors"] = (state["recent_errors"] + [f"applyAgent({mno}): {exc.msg}"])[-10:]
+
+            if fatal_status or state["stopped"]:
+                res = {
+                    **state,
+                    "ok": False,
+                    "status": fatal_status or FetchStatus.PARTIAL.value,
+                    "finished_at": utc_now_iso(),
+                    "duration_ms": int((time.monotonic() - start_mono) * 1000),
+                }
+                _emit(res)
+                return res
+
+            if state["agents_applied"] > 0:
+                try:
+                    _, post_dc_map = _parse_bound_rows(
+                        client.fetch_my_supply_merchants(max_pages=30, stop_event=stop_event)
+                    )
+                    bound_dock_by_mno.update(post_dc_map)
+                except Faka16688Error:
+                    pass
+
+            if bound_dock_by_mno:
+                upgraded_merchants: list[DockMerchant] = []
+                for qi, qm in enumerate(sync_queue):
+                    qm_mno = clean_text(qm.merchant_no) or (qm.agent_key.upper() if _MERCHANT_NO_RE.match(qm.agent_key) else "")
+                    real_dc = bound_dock_by_mno.get(qm_mno, "")
+                    if real_dc and qm.agent_key != real_dc:
+                        new_qm = qm.model_copy(update={"agent_key": real_dc, "merchant_no": qm_mno})
+                        sync_queue[qi] = new_qm
+                        upgraded_merchants.append(new_qm)
+                        if store is not None:
+                            s_slug = extract_faka_16688_shop_slug(qm.shop_url).lower()
+                            if s_slug:
+                                store.update_dock_shop_info(
+                                    s_slug,
+                                    platform="faka_16688",
+                                    agent_key=real_dc,
+                                    agent_key_source="supply_list",
+                                    agent_key_verified=True,
+                                    merchant_no=qm_mno,
+                                )
+                if upgraded_merchants and store is not None:
+                    store.upsert_dock_merchants(upgraded_merchants, platform="faka_16688", mark_missing_square_inactive=False)
+
         state["phase"] = "goods"
         state["merchants_total"] = len(sync_queue)
         state["current_merchant"] = ""
@@ -2554,6 +2737,7 @@ def run_faka_16688_task(
     request_interval_seconds: Optional[float] = None,
     extra_agent_keys: Optional[Sequence[str]] = None,
     auto_headless_auth: bool = True,
+    auto_apply_agent: bool = False,
     dry_run: bool = False,
 ) -> int:
     """
@@ -2712,6 +2896,7 @@ def run_faka_16688_task(
             "last_shop_done": -1,
             "llm_banner": False,
             "last_llm_batch": -1,
+            "apply_banner": False,
             "goods_banner": False,
             "last_goods_done": -1,
         }
@@ -2764,11 +2949,21 @@ def run_faka_16688_task(
                         f"[1C 模型批次 {done_b}/{tot_b}] 提取对接码={st.get('llm_keys_found', 0)}",
                         flush=True,
                     )
+            elif phase == "apply_agent":
+                if not track["apply_banner"]:
+                    track["apply_banner"] = True
+                    print("[1D 关联代理] 正在为未关联供货商申请代理并回收官方对接码...", flush=True)
             elif phase == "goods":
                 tot = int(st.get("merchants_total") or 0)
                 done = int(st.get("merchants_processed") or 0) + int(st.get("merchants_failed") or 0)
                 if not track["goods_banner"]:
                     track["goods_banner"] = True
+                    if auto_apply_agent:
+                        print(
+                            f"[1D 关联代理完成] 新申请={st.get('agents_applied', 0)} "
+                            f"已关联={st.get('agents_already', 0)} 失败={st.get('agents_failed', 0)}",
+                            flush=True,
+                        )
                     print(
                         f"[2/2 增量拉取商品] 待拉取 {tot} 家商家（跳过近期 {st.get('merchants_recent_skipped', 0)} 家）...",
                         flush=True,
@@ -2790,6 +2985,7 @@ def run_faka_16688_task(
             progress_cb=_on_progress,
             profile_dir=pdir,
             auto_headless_auth=auto_headless_auth,
+            auto_apply_agent=auto_apply_agent,
         )
         print(
             f"[faka_16688] 完成 status={summary.get('status')} | 发现商家={summary.get('merchants_square_total')} | "

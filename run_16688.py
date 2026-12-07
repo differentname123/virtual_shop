@@ -32,6 +32,9 @@ REQUEST_INTERVAL_SECONDS = 0.4
 # 5. 额外补充的私人对接码或商户号列表（如 ["harvey", "99999"]）
 EXTRA_AGENT_KEYS: list[str] = []
 
+# 6. 是否自动申请成为供货商代理（默认关闭；开启后仅绑定供货商代理关系以解锁潜在私密货源并回收官方对接码，绝不上架商品至您的店铺）
+AUTO_APPLY_AGENT = False
+
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="16688 卡网货源广场登录、店铺提码与全量拉取")
@@ -58,6 +61,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default=REQUEST_INTERVAL_SECONDS,
         help="请求间隔秒数（最低 0.15s）",
     )
+    parser.add_argument(
+        "--auto-apply-agent",
+        action="store_true",
+        default=AUTO_APPLY_AGENT,
+        help="显式启用：自动为未关联的 16688 供货商申请代理（仅关联供货商，绝不上架至个人店铺）",
+    )
     args = parser.parse_args(argv)
     return run_faka_16688_task(
         mode=args.mode,
@@ -65,6 +74,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         profile_dir=args.profile_dir,
         request_interval_seconds=args.interval,
         extra_agent_keys=EXTRA_AGENT_KEYS,
+        auto_apply_agent=bool(args.auto_apply_agent),
     )
 
 

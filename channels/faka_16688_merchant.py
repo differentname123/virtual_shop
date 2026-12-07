@@ -576,7 +576,7 @@ class Faka16688MerchantChannel(ChannelClient):
                     platform=self.platform,
                     goods_id=gid,
                     card_id=str(r.get("id") or ""),
-                    content=str(r.get("secret_code") or r.get("content") or ""),
+                    content=str(r.get("secret") or r.get("secret_code") or r.get("content") or ""),
                     status_code=st_code,
                     status_label=_CARD_ITEM_STATUS_LABELS.get(st_code, "unknown") if st_code is not None else "unknown",
                     first=_to_int(r.get("first"), default=0) == 1,

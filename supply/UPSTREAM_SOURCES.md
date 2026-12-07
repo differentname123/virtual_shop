@@ -372,7 +372,7 @@
       1. **空关键词仅返 36 条精选的坑**：`/merchantApi/Auth/merchantInfo` 返回 `source_center_open: 0` 时，`POST /merchantApi/SourceGoods/list` 传 `keywords=""` 并非返回 0 条，而是只返回 **36 条**（约 14 家商家）精选展示货源；传非空单字高频种子（`0/1/2/3/o/e/a/i/号/卡/充/月/天/AI/邮/员`）且单页支持 `page_size=200`，方可拉通全盘货源（实测跃升发现 `700` 家货源商、`965` 家全网店铺）。
       2. **`merchant_no` 与 `dock_code` 分离与格式铁律**：供货商 `M...` 编号不等同于对接码，`SourceMerchant/detail` 不直接返还 `dock_code`，且自定义 `shop_alias` 也未必是有效对接码，必须经过 `POST /merchantApi/Supply/resolveDockCode` 严格验真；实测官方硬规则为 **仅允许大写字母、数字与连字符，4～32 位**（`^[A-Za-z0-9-]{4,32}$`，服务端统一转大写返回），非法格式（如 `TON_`）或业务报错均统一返回 `code=0`（不可将所有 `code=0` 误判为登录态失效，仅以 `code=401` 或鉴权文案判定失效）。
       3. **免加代理先拉货，但缺实时库存**：`POST /merchantApi/SourceGoods/list` 对 `new_agent_audit=0/1` 均在成为代理前直接返回商品列表与 `agent_price`，但响应体不含库存字段；拉取时自动联查公开 `/shopApi/goods/list` 补齐 `stock_count` 与真实分类（未联查到库存时不猜有货，`in_stock=None`）。
-      4. **官方 Open API（`/openApi/*`）41 接口实测边界（2026-12-07 登录核验）**：2026-10-11 起全面开放免加白，全部 41 个 HMAC-SHA256 POST 接口覆盖卖家商品（`create`/`changeStatus`/`delete`，无 `update` 改价）、卡密库存、订单发货/退款与买方采购查单/投诉，**不含买方下单 `purchase/create`、不含 Webhook 推送与 IM 发消息接口**，且无法替代 `/merchantApi` 的全网发现与未代理商品检索。
+      4. **官方 Open API（`/openApi/*`）41 接口实测边界与当前停运实证（2026-12-07 实测）**：文档标明覆盖卖家商品（`create`/`changeStatus`/`delete`，无 `update` 改价）、卡密库存、订单发货/退款与买方采购查单/投诉（**不含买方下单 `purchase/create`、不含 Webhook 推送与 IM 发消息接口**）；但 2026-12-07 实调 `/openApi/merchant/balance`、`goods/list`、`goodsCategory/list`、`sourceCategory/tree` 全部返回 `HTTP 200, code=0, msg="系统长时间因爬虫、AI自动化操作OpenApi超负载，已影响平台稳定性，短时间OpenAPI不再恢复"`，故卖家商品建品/改价/急停下架/自动补码/代理开关统一通过 [`channels/`](../channels) 走 `/merchantApi/*` 实盘闭环跑通。
     - **多平台统一标准底座与实盘迁移**：[`supply/store.py`](store.py) 将原 `supply_ldxp_merchants` / `supply_ldxp_shops` 升级为标准化统一集合 `supply_dock_merchants` / `supply_dock_shops`（按 `(platform, agent_key)` 与 `(platform, shop_slug_key)` 建复合唯一索引），完成线上存量 `1,487` 家链动商家与 `2,054` 家店铺 100% 校验无损迁移；[`prompts/dock_extract_agent_key.md`](../prompts/dock_extract_agent_key.md) 与 [`supply/dock_common.py`](dock_common.py) 实现官网名、宽泛历史店名、自定义导航按钮、公告四源联合大模型提码。
     - **实盘 `run_16688.py --mode shops` + `--mode pull` 闭环结果**：全量 16 种子深挖发现 **`700`** 家广场货源商；全网店铺汇总归集 **`965`** 家唯一 16688 店铺（已 100% 同步 `965/965`，`active=928`、`closed=33`、`not_found=4`、`0` 失败），经大模型提码与 `resolveDockCode` 官方验真落地 **`316`** 家带公开对接码店铺；共 **`680`** 家有效供货商全量完成拉取（`638` 家有直供货源商品，`0` 失败），入库 **`3,070`** 条可对接货源商品（其中 **`2,526`** 条经公开库存接口确认有货，`card=2,034` / `manual=963` / `resource=73`）。
 
@@ -392,7 +392,7 @@
 
 | 平台名称 | 官方与接入全链接 | 主营货盘与规模 | 下单 / 查单接口与门槛 |
 | :--- | :--- | :--- | :--- |
-| **16688 卡网（鲸软官方）** | 官网：https://www.16688.com.cn （镜像：https://www.16688.store ）<br>商家注册：https://www.16688.com.cn/merchant/register<br>商家登录：https://www.16688.com.cn/merchant/login<br>开店指引：https://haofutech.feishu.cn/docx/ESdldD1FXouYQlxdcZycXxx2nOf | AI 订阅、账号、CDK、卡密全品类（库内 23,758 条） | 2026-12-07 商家后台实测：0 元个人实名即可开店并默认启用开放平台（41 个 HMAC-SHA256 POST 接口，覆盖卖家商品/卡密/订单/投诉与买方采购查单/投诉，**但实测无买方下单 `purchase/create`、无改价 `goods/update`、无 Webhook/IM 接口**）；作为卖货收款与 B2B2C 代理分销承接端时，平台聚合支付宝 H5 默认可用（服务费 2.8% 可设买家承担、支付后 24h 解冻、满 ¥10 整数提现、个人支付宝/银行卡提现 0 手续费），**首期采用 [`BLUEPRINT.md`](../BLUEPRINT.md) 第八节第 6 条的「0 API 自生成兑换码」极简零囤货方案落地，无需接入 16688 卖家 API**。 |
+| **16688 卡网（鲸软官方）** | 官网：https://www.16688.com.cn （镜像：https://www.16688.store ）<br>商家注册：https://www.16688.com.cn/merchant/register<br>商家登录：https://www.16688.com.cn/merchant/login<br>开店指引：https://haofutech.feishu.cn/docx/ESdldD1FXouYQlxdcZycXxx2nOf | AI 订阅、账号、CDK、卡密全品类（库内 23,758 条） | 2026-12-07 商家后台与真实调用实测：0 元个人实名即可开店；官方 `/openApi/*` 当前全站停运（返回`短时间OpenAPI不再恢复`），且文档本身无买方下单 `purchase/create`、无改价/Webhook/IM；作为卖货收款与 B2B2C 代理分销承接端时，平台聚合支付宝 H5 默认可用（服务费 2.8% 可设买家承担、支付后 24h 解冻、满 ¥10 整数提现、个人支付宝/银行卡提现 0 手续费），首期按 [`BLUEPRINT.md`](../BLUEPRINT.md) 第八节第 6 条走「自生成兑换码」方案，并通过 [`channels/`](../channels) 走 `/merchantApi/*` 实现建品/改价/急停下架/自动补码/代理开关全自动运维。 |
 
 #### B. 海外 / 跨境标准 REST 采购 API 源头（4 个，无派生关系）
 
@@ -456,7 +456,7 @@
 | 平台 / 生态 | 官网与入口链接 | 库内规模 | 站内自动对接机制与已知源头线索 |
 | :--- | :--- | :---: | :--- |
 | **链动小铺 (`ldxp`)** | https://wzyp.cn<br>https://pay.ldxp.cn<br>https://www.ldxp.cn | 93,873 条 | **无公开外部采购 OpenAPI**；仅限在自开链动店铺后台通过货源广场或对接码一键铺货，买家在自有链动店付款后自动扣款发货。已沉淀一线底端对接码：`mouli`（牟利ai）、`j36cecfg`（天才程序员）、`guai`（怪兽源头小铺）、`ym1000`、`0000001`、`n9k3wzqz`、`12580`、`easyeverything`。 |
-| **16688 卡网 (`faka_16688`)** | https://www.16688.com.cn<br>https://www.16688.store | 23,758 条 | **双模式通吃**：既可在 16688 后台货源广场一键铺货/代理密价对接，开放平台 41 接口支持卖家商品/卡密/订单管理与采购查单售后（**无买方 `purchase/create` 下单接口**）；作卖货与代理分销承接端时，按 [`BLUEPRINT.md`](../BLUEPRINT.md) 第八节第 6 条走 0 API 兑换码闭环。 |
+| **16688 卡网 (`faka_16688`)** | https://www.16688.com.cn<br>https://www.16688.store | 23,758 条 | **双模式通吃**：既可在 16688 后台货源广场一键铺货/代理密价对接；官方 `/openApi/*` 当前停运（返回`短时间OpenAPI不再恢复`），作卖货与代理分销承接端时，按 [`BLUEPRINT.md`](../BLUEPRINT.md) 第八节第 6 条走自生成兑换码闭环，并由 [`channels/`](../channels) 走 `/merchantApi/*` 负责建品、改价、急停下架、自动补码与代理开关。 |
 | **云猫寄售 (`catfk`)** | https://catfk.com | 4,700 条 | **无公开外部采购 OpenAPI**（`doc.catfk.com` 无解析、`/open` 404），仅限云猫商户后台体系内发卡对接。 |
 | **ACG-Faka 共享店铺体系** | 见 6.1 C 节 8 个母站（https://ai1hc.com 等） | 2,388 条 | 自建 ACG-Faka 站点后台填入上游域名与 `app_id`/`app_key` 即可实现无感知自动进货、库存同步与发卡。 |
 | **Dujiao-Next 上下游连接** | 见 6.1 D 节 14 个独立站（https://maihao.ai 等） | 3,645 条 | 自建 Dujiao-Next 后台「集成管理 → 连接管理」选择 `Dujiao OpenAPI` 即可同步分类/SKU 并自动扣余额发货。 |
