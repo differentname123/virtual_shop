@@ -1081,11 +1081,11 @@
             <span class="action-badge"><span class="pulse-dot"></span>需要您点击</span>
             <span id="captcha-countdown" class="countdown-badge hidden"></span>
           </div>
-          <div class="status-title">请完成人机验证</div>
+          <div id="captcha-title" class="status-title">请完成人机验证</div>
           <div id="captcha-msg" class="action-prompt">请直接点击下方验证区域</div>
           <div class="zoom-tip">觉得画面偏小或看不清？可用<span class="hl-danger">双指放大/缩小网页</span>，或点下方右侧<span class="hl-blue">放大按钮</span>后拖动查看</div>
           <div class="captcha-action-bar">
-            <span>请直接在下方画面中点击对应位置</span>
+            <span id="captcha-bar-tip">请直接在下方画面中点击对应位置</span>
             <div class="zoom-controls" aria-label="画面缩放">
               <button type="button" class="zoom-btn active" data-zoom="1">1x</button>
               <button type="button" class="zoom-btn" data-zoom="1.6">1.6x</button>
@@ -1120,14 +1120,14 @@
           </div>
         </div>
 
-        <!-- 白名单 3：短信验证码 / 2FA 实时验证码（短信阶段按需展示接收号码参考截图） -->
+        <!-- 白名单 3：验证码 / 辅助邮箱 / 2FA 实时输入（按需展示对应参考截图） -->
         <div id="view-sms" class="status-box status-box-action hidden">
           <div class="action-head">
-            <span class="action-badge"><span class="pulse-dot"></span>需要验证码</span>
+            <span class="action-badge"><span class="pulse-dot"></span><span id="sms-badge-text">需要验证码</span></span>
             <span id="sms-countdown" class="countdown-badge hidden"></span>
           </div>
           <div id="sms-title" class="status-title">请输入短信验证码</div>
-          <div id="sms-msg" class="action-prompt">填写手机收到的验证码后提交</div>
+          <div id="sms-msg" class="action-prompt">填写收到的验证码后提交</div>
           <img id="sms-shot" class="shot-preview shot-context hidden" alt="接收验证码参考截图" />
           <form id="sms-form" class="inline-form">
             <input id="sms-input" type="text" placeholder="请输入短信验证码" />
@@ -1135,6 +1135,7 @@
           </form>
           <div id="sms-error" class="form-error"></div>
           <div class="actions actions-left">
+            <button id="sms-alt-method-btn" type="button" class="btn btn-secondary">换其他验证方式</button>
             <button id="cancel-sms-btn" type="button" class="btn btn-secondary">取消</button>
           </div>
         </div>
@@ -1310,6 +1311,8 @@
       failed: document.getElementById("view-failed"),
     };
 
+    const captchaTitle = document.getElementById("captcha-title");
+    const captchaBarTip = document.getElementById("captcha-bar-tip");
     const captchaStage = document.getElementById("captcha-stage");
     const captchaImg = document.getElementById("captcha-img");
     const captchaLoading = document.getElementById("captcha-loading");
@@ -1318,9 +1321,11 @@
     const phoneInput = document.getElementById("phone-input");
     const phoneError = document.getElementById("phone-error");
     const phoneSubmitBtn = document.getElementById("phone-submit-btn");
+    const smsBadgeText = document.getElementById("sms-badge-text");
     const smsInput = document.getElementById("sms-input");
     const smsError = document.getElementById("sms-error");
     const smsSubmitBtn = document.getElementById("sms-submit-btn");
+    const smsAltMethodBtn = document.getElementById("sms-alt-method-btn");
     const devicePromptNumberBox = document.getElementById("device-prompt-number");
     const devicePromptNumberVal = document.getElementById("device-prompt-number-val");
     const devicePromptError = document.getElementById("device-prompt-error");
@@ -1329,7 +1334,11 @@
     const failedShot = document.getElementById("failed-shot");
     const defaultTitle = "Google 账号验证";
     const DEFAULT_CAPTCHA_TIP = "提示：点击上方对应位置即可，如出现新图片请继续点击。";
+    const DEFAULT_SELECTION_TIP = "提示：请在上方画面中直接点击您想使用的验证方式（如邮箱验证码、备用码等）。";
+    const DEFAULT_MANUAL_TIP = "提示：请按页面提示直接点击对应选项或按钮，画面会自动跟随跳转。";
     const ACTIVE_TASK_KEY = "gverify_active_task_id";
+
+    let captchaInteractMode = "captcha";
 
     let currentTaskId = null;
     let pollTimer = null;
@@ -1555,7 +1564,12 @@
       smsInput.value = "";
       phoneSubmitBtn.disabled = false;
       smsSubmitBtn.disabled = false;
+      if (smsAltMethodBtn) smsAltMethodBtn.disabled = false;
       altMethodBtn.disabled = false;
+      captchaInteractMode = "captcha";
+      if (captchaTitle) captchaTitle.textContent = "请完成人机验证";
+      if (captchaBarTip) captchaBarTip.textContent = "请直接在下方画面中点击对应位置";
+      if (smsBadgeText) smsBadgeText.textContent = "需要验证码";
       phoneError.style.display = "none";
       smsError.style.display = "none";
       devicePromptError.style.display = "none";
@@ -1624,6 +1638,15 @@
         }
         showOnlyView("running");
       } else if (st === "need_captcha") {
+        const cMsg = data.message || "请直接点击下方验证区域";
+        const nextMode = /验证方式|登录方式/.test(cMsg)
+          ? "selection"
+          : (/手动操作|对应选项或按钮/.test(cMsg) ? "manual" : "captcha");
+        const modeChanged = nextMode !== captchaInteractMode;
+        captchaInteractMode = nextMode;
+        const modeTip = nextMode === "selection"
+          ? DEFAULT_SELECTION_TIP
+          : (nextMode === "manual" ? DEFAULT_MANUAL_TIP : DEFAULT_CAPTCHA_TIP);
         if (enteredNewState) {
           clickCount = 0;
           loadedFrameSeq = 0;
@@ -1631,9 +1654,22 @@
           inFlightFrameSeq = 0;
           setCaptchaZoom(1, false);
           captchaFeedback.classList.remove("is-clicked");
-          captchaFeedback.textContent = DEFAULT_CAPTCHA_TIP;
+          captchaFeedback.textContent = modeTip;
+        } else if (modeChanged && clickCount === 0) {
+          captchaFeedback.classList.remove("is-clicked");
+          captchaFeedback.textContent = modeTip;
         }
-        document.getElementById("captcha-msg").textContent = data.message || "请直接点击下方验证区域";
+        if (captchaTitle) {
+          captchaTitle.textContent = nextMode === "selection"
+            ? "请选择验证方式"
+            : (nextMode === "manual" ? "请按页面提示点击验证" : "请完成人机验证");
+        }
+        if (captchaBarTip) {
+          captchaBarTip.textContent = nextMode === "selection"
+            ? "请在下方直接点击可用的验证方式"
+            : "请直接在下方画面中点击对应位置";
+        }
+        document.getElementById("captcha-msg").textContent = cMsg;
         syncCountdown("captcha-countdown", "请在", data.remaining_sec);
         showOnlyView("captcha");
         if (!wsOpen && data.has_live_frame && data.frame_seq && data.frame_seq !== loadedFrameSeq) {
@@ -1659,16 +1695,43 @@
         stopFramePolling();
         const sMsg = data.message || "请输入收到的短信验证码";
         const isWebSecCode = /g\.co\/sc/i.test(sMsg);
+        const isRecoveryEmail = /辅助邮箱/.test(sMsg);
+        const isBackupCode = /备用验证码/.test(sMsg);
+        const isEmailCode = /邮箱验证码/.test(sMsg);
         const isSecCode = !isWebSecCode && /安全码/.test(sMsg);
         const smsTitleEl = document.getElementById("sms-title");
         if (smsTitleEl) {
-          smsTitleEl.textContent = isWebSecCode ? "请输入一次性验证码" : (isSecCode ? "请输入设备安全码" : "请输入短信验证码");
+          smsTitleEl.textContent = isWebSecCode
+            ? "请输入一次性验证码"
+            : (isSecCode
+              ? "请输入设备安全码"
+              : (isRecoveryEmail
+                ? "请确认辅助邮箱"
+                : (isBackupCode
+                  ? "请输入 8 位备用验证码"
+                  : (isEmailCode ? "请输入邮箱验证码" : "请输入短信验证码"))));
         }
-        smsInput.placeholder = isWebSecCode ? "请输入 g.co/sc 获取的验证码" : (isSecCode ? "请输入 10 位设备安全码" : "请输入短信验证码");
+        if (smsBadgeText) {
+          smsBadgeText.textContent = isRecoveryEmail ? "需要确认邮箱" : "需要验证码";
+        }
+        smsInput.placeholder = isWebSecCode
+          ? "请输入 g.co/sc 获取的验证码"
+          : (isSecCode
+            ? "请输入 10 位设备安全码"
+            : (isRecoveryEmail
+              ? "请输入完整的辅助邮箱地址"
+              : (isBackupCode
+                ? "请输入 8 位备用验证码"
+                : (isEmailCode ? "请输入邮箱收到的验证码" : "请输入短信验证码"))));
         const smsMsgEl = document.getElementById("sms-msg");
         smsMsgEl.textContent = sMsg;
-        const isSmsWarn = /错误|有误|不正确|位数|未通过|重新输入/.test(sMsg);
+        const isSmsWarn = /错误|有误|不正确|位数|未通过|重新输入|未提供其他验证方式/.test(sMsg);
         smsMsgEl.className = isSmsWarn ? "action-prompt status-msg-warn" : "action-prompt";
+        smsError.style.display = "none";
+        if (smsAltMethodBtn) {
+          smsAltMethodBtn.classList.remove("hidden");
+          smsAltMethodBtn.disabled = false;
+        }
         if (data.has_screenshot) {
           const shotKey = `${currentTaskId}:${sMsg}`;
           if (enteredNewState || shotKey !== lastSmsShotKey || smsShot.classList.contains("hidden")) {
@@ -1684,10 +1747,16 @@
         if (enteredNewState) smsInput.focus();
       } else if (st === "need_totp") {
         stopFramePolling();
+        clearSmsShot();
         const tMsg = data.message || "请输入验证器当前显示的 6 位验证码（或 2FA 密钥）";
         const smsTitleEl = document.getElementById("sms-title");
         if (smsTitleEl) smsTitleEl.textContent = "请输入两步验证码 (2FA)";
+        if (smsBadgeText) smsBadgeText.textContent = "需要两步验证";
         smsInput.placeholder = "请输入验证器当前 6 位数字（或 2FA 密钥）";
+        if (smsAltMethodBtn) {
+          smsAltMethodBtn.classList.add("hidden");
+          smsAltMethodBtn.disabled = true;
+        }
         const smsMsgEl = document.getElementById("sms-msg");
         smsMsgEl.textContent = tMsg;
         const isTotpWarn = /过期|错误|有误|不正确|格式|失败|重新输入/.test(tMsg);
@@ -1921,7 +1990,11 @@
       const countNow = clickCount;
       burstUntilMs = Date.now() + 3500;
       captchaFeedback.classList.add("is-clicked");
-      captchaFeedback.textContent = `✓ 已点击第 ${countNow} 次，请留意画面变化（如出现新图片请继续点击）`;
+      captchaFeedback.textContent = captchaInteractMode === "selection"
+        ? `✓ 已点击第 ${countNow} 次，正在等待页面跳转（如未响应可稍候再点）`
+        : (captchaInteractMode === "manual"
+          ? `✓ 已点击第 ${countNow} 次，请留意画面变化`
+          : `✓ 已点击第 ${countNow} 次，请留意画面变化（如出现新图片请继续点击）`);
 
       if (ws && ws.readyState === WebSocket.OPEN) {
         try {
@@ -1996,7 +2069,7 @@
         }
         smsInput.value = "";
         burstUntilMs = Date.now() + 4000;
-        showImmediateRunning("正在验证 · 请勿离开", isTotpStage ? "已提交两步验证码，正在校验..." : "已提交短信验证码，正在校验...");
+        showImmediateRunning("正在验证 · 请勿离开", isTotpStage ? "已提交两步验证码，正在校验..." : "已提交验证信息，正在校验...");
         if (!wsOpen) scheduleNextPoll(200);
       } catch (_err) {
         smsError.textContent = "网络提交异常，请重试";
@@ -2005,6 +2078,34 @@
         smsSubmitBtn.disabled = false;
       }
     });
+
+    if (smsAltMethodBtn) {
+      smsAltMethodBtn.addEventListener("click", async () => {
+        if (!currentTaskId || smsAltMethodBtn.disabled) return;
+        smsError.style.display = "none";
+        smsAltMethodBtn.disabled = true;
+        try {
+          const resp = await fetch(`/api/tasks/${currentTaskId}/alt_method`, {
+            method: "POST",
+          });
+          if (!resp.ok) {
+            const data = await resp.json().catch(() => ({}));
+            smsError.textContent = data.detail || "切换验证方式失败";
+            smsError.style.display = "block";
+            return;
+          }
+          smsInput.value = "";
+          burstUntilMs = Date.now() + 4000;
+          showImmediateRunning("正在验证 · 请勿离开", "正在尝试切换其他验证方式...");
+          if (!wsOpen) scheduleNextPoll(200);
+        } catch (_err) {
+          smsError.textContent = "网络请求异常，请重试";
+          smsError.style.display = "block";
+        } finally {
+          smsAltMethodBtn.disabled = false;
+        }
+      });
+    }
 
     altMethodBtn.addEventListener("click", async () => {
       if (!currentTaskId || altMethodBtn.disabled) return;

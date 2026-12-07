@@ -707,9 +707,9 @@ def create_app(task_manager: Optional[LoginTaskManager] = None) -> FastAPI:
         ctrl = _get_manager().get_controller(task_id)
         code = str(req.code or "").strip()
         if not code:
-            raise HTTPException(status_code=400, detail="短信验证码不能为空")
+            raise HTTPException(status_code=400, detail="验证信息不能为空")
         if not ctrl.push_input("need_sms_code", "sms_code", code):
-            raise HTTPException(status_code=409, detail="当前阶段不需要提交短信验证码")
+            raise HTTPException(status_code=409, detail="当前阶段不需要提交验证信息")
         return {"ok": True}
 
     @fastapi_app.post("/api/tasks/{task_id}/totp_code")
@@ -725,7 +725,10 @@ def create_app(task_manager: Optional[LoginTaskManager] = None) -> FastAPI:
     @fastapi_app.post("/api/tasks/{task_id}/alt_method")
     def post_task_alt_method(task_id: str) -> Dict[str, bool]:
         ctrl = _get_manager().get_controller(task_id)
-        if not ctrl.push_input("need_device_prompt", "device_prompt_action", "try_another_way"):
+        if not (
+            ctrl.push_input("need_device_prompt", "device_prompt_action", "try_another_way")
+            or ctrl.push_input("need_sms_code", "sms_action", "try_another_way")
+        ):
             raise HTTPException(status_code=409, detail="当前阶段不支持切换其他方式")
         return {"ok": True}
 

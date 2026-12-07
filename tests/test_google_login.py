@@ -3014,6 +3014,12 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
                 "Continue",
                 "Add a selfie, just in case Take a short video of your face",
             ),
+            (
+                "https://accounts.google.com/v3/signin/challenge/onboarding",
+                "Not now",
+                "Continue",
+                "Take a selfie, add a way to sign in Take a short video of your face",
+            ),
         ):
             ctx = _FakeContext()
             clicked_targets = []
@@ -3576,8 +3582,9 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
                 manager._executor.shutdown(wait=True)
 
     def test_challenge_selection_with_qr_and_sms_auto_clicks_sms_and_exposes_context_screenshot(self):
-        # 1. 选择登录方式页：同时出现“通过 ••• ••• ••58 接收验证码”和“使用您 iPhone 的相机扫描二维码”时，
-        #    不得误判 qr_verify，应自动点击接收验证码、保留选择页参考截图并允许在 need_sms_code 拉取 /screenshot
+        # 1. Web 交互模式下，选择登录方式页同时出现短信/来电/扫码/确认手机等选项时：
+        #    不得误判 qr_verify，应开放受控实时点击选择画面（need_captcha），用户点击短信选项后
+        #    自动带入选择页尾号与参考截图进入 need_sms_code 并可成功提交通关
         zh_selection = (
             "验证身份 选择您想要使用的登录方式：\n"
             "通过 ••• ••• ••58 接收验证码 辅助电话号码 需要按标准费率支付费用\n"
@@ -3597,20 +3604,19 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
             ("Get a verification code", en_selection, "Enter the code sent to ••• ••• ••58"),
         ):
             ctx = _FakeContext()
-            captured_shots = []
 
             def make_handler(lbl, sel_body, code_body):
-                def handler(p: _FakePage, event: str, target: str):
+                def handler(p: _FakePage, event: str, target):
                     if event == "goto":
                         p.url = "https://accounts.google.com/v3/signin/challenge/selection"
                         p.visible_buttons = {lbl: True, "接听来电": True, "试试其他方式": True}
                         p.body_text = sel_body
-                    elif event == "click" and lbl.lower() in target.lower():
+                    elif event in ("mouse_click", "click") and (event == "mouse_click" or lbl.lower() in str(target).lower()):
                         p.url = "https://accounts.google.com/v3/signin/challenge/ipp"
                         p.visible_buttons = {}
                         p.visible_selectors = {"input#idvPin", "#idvPreregisteredPhoneNext button"}
                         p.body_text = code_body
-                    elif event == "click" and "#idvPreregisteredPhoneNext" in target:
+                    elif event == "click" and "#idvPreregisteredPhoneNext" in str(target):
                         ctx.cookie_list = self._auth_cookies()
                         p.url = GOOGLE_VERIFY_URL
                         p.visible_selectors = set()
@@ -3646,6 +3652,16 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
                     self.assertEqual(created.status_code, 200)
                     tid = created.json()["task_id"]
 
+                    sel_snap = None
+                    for _ in range(100):
+                        sel_snap = client.get(f"/api/tasks/{tid}").json()
+                        if sel_snap["state"] == "need_captcha" and sel_snap["has_live_frame"]:
+                            break
+                        time.sleep(0.01)
+                    self.assertEqual(sel_snap["state"], "need_captcha")
+                    self.assertIn("验证方式", sel_snap["message"])
+                    self.assertEqual(client.post(f"/api/tasks/{tid}/click", json={"nx": 0.45, "ny": 0.35}).status_code, 200)
+
                     snap = None
                     for _ in range(100):
                         snap = client.get(f"/api/tasks/{tid}").json()
@@ -3664,8 +3680,7 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
                     shot_resp = client.get(f"/api/tasks/{tid}/screenshot")
                     self.assertEqual(shot_resp.status_code, 200)
                     self.assertIn(shot_resp.headers["content-type"], ("image/png", "image/jpeg"))
-                    captured_shots.append(shot_resp.content)
-                    self.assertGreater(len(captured_shots[0]), 5)
+                    self.assertGreater(len(shot_resp.content), 5)
 
                     # 提交短信验证码完成验证，终态 success 后参考截图自动清理不可再拉取
                     sub = client.post(f"/api/tasks/{tid}/sms_code", json={"code": "359120"})
@@ -3685,7 +3700,7 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
                 finally:
                     manager._executor.shutdown(wait=True)
 
-        # 2. 若选择页没有任何受支持入口（无 TOTP 也无短信接收验证码）且只有扫码选项，仍保持 qr_verify 快速失败
+        # 2. 若选择页没有任何受支持入口（无 TOTP、无短信/邮箱/备用码等任何可用非扫码选项）且只有扫码选项，仍保持 qr_verify 快速失败
         ctx_qr = _FakeContext()
         page_qr = _FakePage(ctx_qr)
         page_qr.url = "https://accounts.google.com/v3/signin/challenge/selection"
@@ -3843,6 +3858,383 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
         page_dis._texts['[data-challengetype="6"]'] = "从 Google 身份验证器应用获取验证码 不可用"
         page_dis.body_text = "选择您想要使用的登录方式： 暂时无法访问设备 不可用"
         self.assertEqual(_classify_page(page_dis)[0], "other_challenge")
+
+    def test_chenghao_email_code_selection_not_mislabeled_as_sms(self):
+        # chenghao5114 线上场景：选择页出现“通过 217•••••••@qq.com 接收验证码” + 扫码 + 确认辅助邮箱：
+        # 1. 不得把邮箱选项误归类为短信入口；
+        # 2. 开放实时点击选方式；用户点选邮箱验证码后进入 /challenge/iae，明确提示“邮箱验证码”并带当前页截图
+        ctx_probe = _FakeContext()
+        probe = _FakePage(ctx_probe)
+        probe.url = "https://accounts.google.com/v3/signin/challenge/selection"
+        probe.visible_buttons = {
+            "通过 217•••••••@qq.com 接收验证码": True,
+            "接收验证码": True,
+            "使用您的 iPhone 的相机扫描二维码": True,
+            "确认您的辅助邮箱": True,
+            "试试其他方式": True,
+        }
+        probe._texts['role:link:.*'] = "通过 217•••••••@qq.com 接收验证码"
+        probe.body_text = (
+            "验证身份 选择您想要使用的登录方式：\n"
+            "通过 217•••••••@qq.com 接收验证码\n"
+            "使用您的 iPhone 的相机扫描二维码\n"
+            "确认您的辅助邮箱\n"
+            "试试其他方式"
+        )
+        self.assertEqual(_classify_page(probe)[0], "challenge_selection")
+
+        ctx = _FakeContext()
+
+        def handler(p: _FakePage, event: str, target):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/selection"
+                p.visible_buttons = {"接收验证码": True, "确认您的辅助邮箱": True, "试试其他方式": True}
+                p.body_text = probe.body_text
+            elif event == "mouse_click":
+                p.url = "https://accounts.google.com/v3/signin/challenge/iae"
+                p.visible_buttons = {"试试其他方式": True, "下一步": True}
+                p.visible_selectors = {"input#idvPin"}
+                p.body_text = "验证码刚刚已通过电子邮件发送到了 217•••••••@qq.com\n输入验证码"
+            elif event == "click" and "下一步" in str(target):
+                ctx.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_buttons = {}
+                p.visible_selectors = set()
+                p.body_text = "chenghao5114@gmail.com"
+
+        page = _FakePage(ctx, step_handler=handler)
+        ctrl = LoginInteractionController("chenghao5114@gmail.com")
+        seen_sms_prompts = []
+
+        def user_sim():
+            clicked = False
+            sent_code = False
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                snap = ctrl.snapshot()
+                if snap["state"] == "need_captcha" and not clicked:
+                    clicked = ctrl.push_click(0.55, 0.35)
+                elif snap["state"] == "need_sms_code" and not sent_code:
+                    seen_sms_prompts.append((snap["message"], snap["has_screenshot"]))
+                    sent_code = ctrl.push_input("need_sms_code", "sms_code", "849201")
+                    return
+                time.sleep(0.01)
+
+        t = threading.Thread(target=user_sim, daemon=True)
+        t.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx, page)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            res = login_google_account("chenghao5114@gmail.com", "pw", profile_base_dir=tmp, controller=ctrl)
+        t.join(timeout=2.0)
+
+        self.assertTrue(res.success)
+        self.assertTrue(seen_sms_prompts)
+        self.assertIn("邮箱验证码", seen_sms_prompts[0][0])
+        self.assertIn("217", seen_sms_prompts[0][0])
+        self.assertNotIn("短信", seen_sms_prompts[0][0])
+        self.assertTrue(seen_sms_prompts[0][1])
+        self.assertEqual(page._input_values.get("input#idvPin"), "849201")
+
+    def test_statican_selection_disabled_sms_and_backup_code_succeeds(self):
+        # statican710 线上场景：选择页中“短信”灰色不可用，但“点按是”和“8 位数备用验证码”可用：
+        # 不得提前判 unsupported_challenge，应开放实时点击选方式；用户选 8 位备用码后在 need_sms_code 输入完成验证
+        ctx = _FakeContext()
+
+        def handler(p: _FakePage, event: str, target):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/selection"
+                p.visible_buttons = {"备用验证码": True, "试试其他方式": True}
+                p.body_text = (
+                    "两步验证 选择您想要使用的登录方式：\n"
+                    '点按手机或平板电脑上的"是"\n'
+                    "通过 ••• •••• ••37 接收验证码 Google 无法找到符合要求的备选电话号码\n"
+                    "请输入您的其中一个 8 位数备用验证码\n"
+                    "试试其他方式"
+                )
+            elif event == "mouse_click":
+                p.url = "https://accounts.google.com/v3/signin/challenge/bc"
+                p.visible_buttons = {"下一步": True, "试试其他方式": True}
+                p.visible_selectors = {"input#backupCodePin"}
+                p.body_text = "输入您的其中一个 8 位数备用验证码"
+            elif event == "click" and "下一步" in str(target):
+                ctx.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_buttons = {}
+                p.visible_selectors = set()
+                p.body_text = "statican710@gmail.com"
+
+        page = _FakePage(ctx, step_handler=handler)
+        ctrl = LoginInteractionController("statican710@gmail.com")
+        seen_prompts = []
+
+        def user_sim():
+            clicked = False
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                snap = ctrl.snapshot()
+                if snap["state"] == "need_captcha" and not clicked:
+                    clicked = ctrl.push_click(0.55, 0.58)
+                elif snap["state"] == "need_sms_code":
+                    seen_prompts.append(snap["message"])
+                    ctrl.push_input("need_sms_code", "sms_code", "1234-5678")
+                    return
+                time.sleep(0.01)
+
+        t = threading.Thread(target=user_sim, daemon=True)
+        t.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx, page)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            res = login_google_account("statican710@gmail.com", "pw", profile_base_dir=tmp, controller=ctrl)
+        t.join(timeout=2.0)
+
+        self.assertTrue(res.success)
+        self.assertTrue(seen_prompts and "8 位备用验证码" in seen_prompts[0])
+        self.assertEqual(page._input_values.get("input#backupCodePin"), "12345678")
+
+    def test_recovery_email_kpe_not_hijacked_as_login_email_and_preserves_hyphens(self):
+        # /challenge/kpe 含 <input type="email"> 时，绝不能误判为登录首页 email_input 而自动重填主 Gmail；
+        # 应准确归类为 recovery_email_input，通过 need_sms_code 收集完整辅助邮箱且保留连字符与前缀
+        ctx = _FakeContext()
+
+        def handler(p: _FakePage, event: str, target):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/kpe"
+                p.visible_selectors = {'input[type="email"]', "input#knowledge-preregistered-email-response"}
+                p._attributes['input[type="email"]'] = [
+                    {"id": "knowledge-preregistered-email-response", "type": "email"}
+                ]
+                p.visible_buttons = {"下一步": True, "试试其他方式": True}
+                p.body_text = "确认您的辅助邮箱 输入您在账号安全设置中添加的辅助邮箱地址 217•••••••@qq.com"
+            elif event == "click" and "下一步" in str(target):
+                ctx.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.visible_buttons = {}
+                p.body_text = "user_kpe@gmail.com"
+
+        page = _FakePage(ctx, step_handler=handler)
+        handler(page, "goto", "")
+        self.assertEqual(_classify_page(page)[0], "recovery_email_input")
+
+        ctrl = LoginInteractionController("user_kpe@gmail.com")
+        seen_msgs = []
+
+        def user_sim():
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                snap = ctrl.snapshot()
+                if snap["state"] == "need_sms_code":
+                    seen_msgs.append(snap["message"])
+                    ctrl.push_input("need_sms_code", "sms_code", "g-my-helper@qq.com")
+                    return
+                time.sleep(0.01)
+
+        t = threading.Thread(target=user_sim, daemon=True)
+        t.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx, page)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            res = login_google_account("user_kpe@gmail.com", "pw", profile_base_dir=tmp, controller=ctrl)
+        t.join(timeout=2.0)
+
+        self.assertTrue(res.success)
+        self.assertTrue(seen_msgs and "辅助邮箱" in seen_msgs[0])
+        self.assertEqual(page._input_values.get("input#knowledge-preregistered-email-response"), "g-my-helper@qq.com")
+
+    def test_sms_code_alt_method_switches_back_to_selection_and_handles_missing_alt_gracefully(self):
+        # 1. need_sms_code 阶段用户点击“换其他验证方式” -> 触发 /alt_method -> 点击页面“试试其他方式”回到选择页 -> 选备用码通关
+        ctx1 = _FakeContext()
+
+        def h1(p: _FakePage, event: str, target):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/iae"
+                p.visible_selectors = {"input#idvPin"}
+                p.visible_buttons = {"试试其他方式": True, "下一步": True}
+                p.body_text = "验证码刚刚已通过电子邮件发送到了 217•••••••@qq.com"
+            elif event == "click" and "试试其他方式" in str(target):
+                p.url = "https://accounts.google.com/v3/signin/challenge/selection"
+                p.visible_selectors = set()
+                p.visible_buttons = {"备用验证码": True, "试试其他方式": True}
+                p.body_text = "选择您想要使用的登录方式： 请输入您的其中一个 8 位数备用验证码"
+            elif event == "mouse_click":
+                p.url = "https://accounts.google.com/v3/signin/challenge/bc"
+                p.visible_selectors = {"input#backupCodePin"}
+                p.visible_buttons = {"下一步": True}
+                p.body_text = "请输入您的其中一个 8 位数备用验证码"
+            elif event == "click" and "下一步" in str(target):
+                ctx1.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.visible_buttons = {}
+                p.body_text = "altflow@gmail.com"
+
+        page1 = _FakePage(ctx1, step_handler=h1)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = KeyStore(Path(tmp) / "audit.db")
+            store.create_keys(count=0, max_attempts=2, custom_keys=["GV-ALT-SMS"])
+
+            def runner(**kwargs):
+                with patch(
+                    "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx1, page1)
+                ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+                    return login_google_account(
+                        "altflow@gmail.com", "pw", profile_base_dir=tmp, controller=kwargs.get("controller")
+                    )
+
+            manager = LoginTaskManager(key_store=store, profile_base_dir=tmp, task_runner=runner)
+            client = TestClient(create_app(manager))
+            try:
+                tid = client.post(
+                    "/api/tasks",
+                    json={"access_key": "GV-ALT-SMS", "email": "altflow@gmail.com", "password": "pw"},
+                ).json()["task_id"]
+
+                for _ in range(80):
+                    if client.get(f"/api/tasks/{tid}").json()["state"] == "need_sms_code":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(client.post(f"/api/tasks/{tid}/alt_method").status_code, 200)
+
+                for _ in range(80):
+                    s2 = client.get(f"/api/tasks/{tid}").json()
+                    if s2["state"] == "need_captcha" and s2["has_live_frame"]:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(client.post(f"/api/tasks/{tid}/click", json={"nx": 0.5, "ny": 0.45}).status_code, 200)
+
+                for _ in range(80):
+                    s3 = client.get(f"/api/tasks/{tid}").json()
+                    if s3["state"] == "need_sms_code" and "备用验证码" in s3["message"]:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(client.post(f"/api/tasks/{tid}/sms_code", json={"code": "87654321"}).status_code, 200)
+
+                end_s = None
+                for _ in range(80):
+                    end_s = client.get(f"/api/tasks/{tid}").json()
+                    if end_s["state"] == "success":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(end_s["state"], "success")
+            finally:
+                manager._executor.shutdown(wait=True)
+
+        # 2. 若当前页没有“试试其他方式”按钮，点击 alt_method 不得报错杀死任务，应提示回当前输码页继续
+        ctx2 = _FakeContext()
+
+        def h2(p: _FakePage, event: str, target):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/iae"
+                p.visible_selectors = {"input#idvPin"}
+                p.visible_buttons = {"下一步": True}
+                p.body_text = "验证码刚刚已通过电子邮件发送到了 217•••••••@qq.com"
+            elif event == "click" and "下一步" in str(target):
+                ctx2.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "noalt@gmail.com"
+
+        page2 = _FakePage(ctx2, step_handler=h2)
+        ctrl2 = LoginInteractionController("noalt@gmail.com")
+        seen_notices = []
+
+        def sim2():
+            sent_alt = False
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                snap = ctrl2.snapshot()
+                if snap["state"] == "need_sms_code":
+                    if not sent_alt:
+                        sent_alt = ctrl2.push_input("need_sms_code", "sms_action", "try_another_way")
+                    elif "未提供其他验证方式" in snap["message"]:
+                        seen_notices.append(snap["message"])
+                        ctrl2.push_input("need_sms_code", "sms_code", "556677")
+                        return
+                time.sleep(0.01)
+
+        t2 = threading.Thread(target=sim2, daemon=True)
+        t2.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx2, page2)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            r2 = login_google_account("noalt@gmail.com", "pw", profile_base_dir=tmp, controller=ctrl2)
+        t2.join(timeout=2.0)
+        self.assertTrue(r2.success)
+        self.assertTrue(seen_notices)
+
+    def test_other_challenge_controlled_live_click_rate_limit_and_url_boundaries(self):
+        # 1. URL 安全边界：仅允许 accounts.google.com 非密码 /challenge/ 页面开放实时点击
+        self.assertTrue(_login_mod._is_safe_live_challenge_url("https://accounts.google.com/v3/signin/challenge/selection"))
+        self.assertTrue(_login_mod._is_safe_live_challenge_url("https://accounts.google.com/v3/signin/challenge/custom"))
+        self.assertFalse(_login_mod._is_safe_live_challenge_url("https://accounts.google.com/v3/signin/challenge/pwd"))
+        self.assertFalse(_login_mod._is_safe_live_challenge_url("https://accounts.google.com/v3/signin/identifier"))
+        self.assertFalse(_login_mod._is_safe_live_challenge_url("https://myaccount.google.com/personal-info"))
+        self.assertFalse(_login_mod._is_safe_live_challenge_url("https://evil.example.com/challenge/foo"))
+
+        # 2. 明确频控锁定页面不得空等或瞎点，应快速收敛为 rate_limited 失败
+        ctx_rl = _FakeContext()
+
+        def h_rl(p: _FakePage, event: str, _t):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/az"
+                p.body_text = "由于您尝试的失败次数过多，此验证方式暂不可用，请等待几小时后再试"
+
+        page_rl = _FakePage(ctx_rl, step_handler=h_rl)
+        ctrl_rl = LoginInteractionController("rl@gmail.com")
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx_rl, page_rl)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.06)), patch(
+            "tools.google_login.login.SCREENSHOT_DIR", Path(tmp) / "shots"
+        ):
+            res_rl = login_google_account("rl@gmail.com", "pw", profile_base_dir=tmp, controller=ctrl_rl)
+        self.assertFalse(res_rl.success)
+        self.assertEqual(res_rl.error_tag, "rate_limited")
+
+        # 3. 未知可交互 /challenge/custom 页面在 Web 交互模式下受控开放实时点击后可完成验证
+        ctx_unk = _FakeContext()
+
+        def h_unk(p: _FakePage, event: str, _t):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/custom"
+                p.body_text = "请点击继续以确认是您本人"
+            elif event == "mouse_click":
+                ctx_unk.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.body_text = "custom_ok@gmail.com"
+
+        page_unk = _FakePage(ctx_unk, step_handler=h_unk)
+        ctrl_unk = LoginInteractionController("custom_ok@gmail.com")
+        seen_manual_msg = []
+
+        def sim_unk():
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                snap = ctrl_unk.snapshot()
+                if snap["state"] == "need_captcha":
+                    seen_manual_msg.append(snap["message"])
+                    ctrl_unk.push_click(0.5, 0.5)
+                    return
+                time.sleep(0.01)
+
+        t_unk = threading.Thread(target=sim_unk, daemon=True)
+        t_unk.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx_unk, page_unk)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.05)):
+            res_unk = login_google_account("custom_ok@gmail.com", "pw", profile_base_dir=tmp, controller=ctrl_unk)
+        t_unk.join(timeout=2.0)
+        self.assertTrue(res_unk.success)
+        self.assertTrue(seen_manual_msg and "手动操作" in seen_manual_msg[0])
+
+    def test_frontend_html_supports_selection_email_backup_recovery_and_zero_forbidden_words(self):
+        html_path = Path(_login_mod.__file__).resolve().parent / "static" / "index.html"
+        html = html_path.read_text(encoding="utf-8")
+        for tok in ('id="captcha-title"', 'id="sms-alt-method-btn"', "邮箱验证码", "备用验证码", "辅助邮箱"):
+            self.assertIn(tok, html)
+        for forbidden in ("Chrome", "Patchright", "Playwright", "Cookies", "Screencast", "代理", "脚本"):
+            self.assertNotIn(forbidden, html)
 
 
 if __name__ == "__main__":
