@@ -1789,7 +1789,20 @@ def _wait_state_change(
         if (time.monotonic() - start) >= 0.8:
             err_txt = _extract_google_error_text(page, ignore_texts=ignore_alerts)
             if err_txt:
-                return kind, payload, err_txt
+                re_kind, re_payload = _classify_page(page, context, email)
+                if re_kind != from_kind and re_kind not in ("loading", "phone_unknown"):
+                    return re_kind, re_payload, ""
+                if from_kind == "totp_input":
+                    # Material SPA 跳转过渡期内，旧页 input#totpPin 可能与新页提示短暂并存；
+                    # 稍等片刻再复核，避免把已经跳往手机验证页的正常提交误判成 2FA 过期。
+                    _human_pause(350, 450, page=page)
+                    re_kind, re_payload = _classify_page(page, context, email)
+                    if re_kind != from_kind and re_kind not in ("loading", "phone_unknown"):
+                        return re_kind, re_payload, ""
+                    err_txt = _extract_google_error_text(page, ignore_texts=ignore_alerts)
+                    if not err_txt:
+                        continue
+                return re_kind, re_payload, err_txt
         _human_pause(150, 240, page=page)
     if _is_deadline_exceeded(task_deadline) or (controller is not None and controller.is_timed_out()):
         return "task_timeout", None, ""
@@ -2115,12 +2128,24 @@ def _wait_user_input_any(
     timeout_sec: float,
     *,
     deadline_mono: Optional[float] = None,
+    should_abort: Optional[Callable[[], bool]] = None,
+    abort_check_interval_sec: float = 0.3,
 ) -> Optional[Tuple[str, str]]:
     expected = set(expected_kinds)
     deadline = deadline_mono if deadline_mono is not None else (time.monotonic() + timeout_sec)
+    check_interval = max(0.05, float(abort_check_interval_sec))
+    next_abort_check = time.monotonic() + check_interval
     while time.monotonic() < deadline:
         if controller.is_cancelled() or controller.is_timed_out():
             return None
+        now = time.monotonic()
+        if should_abort is not None and now >= next_abort_check:
+            try:
+                if should_abort():
+                    return None
+            except Exception:
+                pass
+            next_abort_check = time.monotonic() + check_interval
         rem = max(0.02, min(0.25, deadline - time.monotonic()))
         try:
             kind, val = controller.input_queue.get(timeout=rem)
@@ -2137,8 +2162,17 @@ def _wait_user_input(
     timeout_sec: float,
     *,
     deadline_mono: Optional[float] = None,
+    should_abort: Optional[Callable[[], bool]] = None,
+    abort_check_interval_sec: float = 0.3,
 ) -> Optional[str]:
-    item = _wait_user_input_any(controller, (expected_kind,), timeout_sec, deadline_mono=deadline_mono)
+    item = _wait_user_input_any(
+        controller,
+        (expected_kind,),
+        timeout_sec,
+        deadline_mono=deadline_mono,
+        should_abort=should_abort,
+        abort_check_interval_sec=abort_check_interval_sec,
+    )
     return item[1] if item is not None else None
 
 
@@ -2344,7 +2378,13 @@ def _interact_phone_input(
         pre_alerts = _snapshot_alert_texts(page)
         if is_china:
             _select_china_country(page)
-            phone_loc = _first_visible(page, _PHONE_SELECTORS, timeout_ms=2000) or phone_loc
+        # 用户等待期间页面可能已自动跳转，提交前必须重新获取可见手机号输入框
+        phone_loc = _first_visible(page, _PHONE_SELECTORS, timeout_ms=2000)
+        if phone_loc is None:
+            cur_kind, _ = _classify_page(page, context, email)
+            if cur_kind not in ("phone_input", "loading"):
+                return None
+            return "phone_input_missing", "当前页面需要手机或身份验证，请查看下方截图"
         _human_type(page, phone_loc, phone_number)
         _human_pause(220, 420, page=page)
 
@@ -2548,6 +2588,13 @@ def _interact_code_input(
         controller.set_state("running", running_msg)
 
         pre_alerts = _snapshot_alert_texts(page)
+        # 提交前重新探测验证码输入框，防止等待期间页面已跳走导致对旧句柄超时报错
+        sms_loc = _find_active_input()
+        if sms_loc is None:
+            cur_kind, _ = _classify_page(page, context, email)
+            if cur_kind not in (*code_kinds, "loading"):
+                return None
+            return "sms_input_missing", "未能识别输入框，请查看下方截图"
         _human_type(page, sms_loc, clean_code)
         _human_pause(220, 420, page=page)
 
@@ -2672,6 +2719,10 @@ def _interact_totp_input(
     if task_deadline is not None:
         stage_deadline = min(stage_deadline, float(task_deadline))
 
+    def _page_left_totp() -> bool:
+        cur_kind, _ = _classify_page(page, context, email)
+        return cur_kind not in ("totp_input", "invalid_totp", "loading")
+
     attempts_used = 0
     prior_err_active = bool(had_prior_error)
     while attempts_used < _MAX_CODE_ATTEMPTS:
@@ -2689,12 +2740,21 @@ def _interact_totp_input(
 
         controller.set_action_deadline_until(stage_deadline)
         controller.set_state("need_totp", prompt_msg)
-        raw_totp = _wait_user_input(controller, "totp_code", timeout_sec, deadline_mono=stage_deadline)
+        raw_totp = _wait_user_input(
+            controller,
+            "totp_code",
+            timeout_sec,
+            deadline_mono=stage_deadline,
+            should_abort=_page_left_totp,
+        )
         if not raw_totp:
             if controller.is_timed_out() or _is_deadline_exceeded(task_deadline):
                 return "task_timeout", timeout_msg
             if controller.is_cancelled():
                 return "cancelled", "页面已关闭或已取消验证"
+            if _page_left_totp():
+                controller.set_state("running", "页面已自动跳转，正在继续...")
+                return None
             return "totp_timeout", "等待输入两步验证码超时"
 
         try:
@@ -2702,6 +2762,13 @@ def _interact_totp_input(
         except ValueError as exc:
             prompt_msg = f"{exc}，请直接输入验证器当前 6 位数字或有效的 Base32 密钥"
             continue
+
+        # 等待用户输入期间页面可能已完成向手机页或主页的 SPA 跳转，输入前重查当前输入框
+        totp_loc = _first_visible(page, ("input#totpPin", 'input[name="totpPin"]'), timeout_ms=1000)
+        if totp_loc is None:
+            if _page_left_totp():
+                return None
+            return "invalid_totp", "未能识别两步验证码输入框，请查看下方截图"
 
         attempts_used += 1
         controller.record_audit("totp_submit", f"第{attempts_used}次提交2FA({ '6位码' if is_direct else '密钥算码' })")
@@ -2947,6 +3014,22 @@ def login_google_account(
             controller.set_state("failed", cn_msg, screenshot_path=shot)
         return GoogleLoginResult(False, cn_msg, profile_dir, shot, error_tag=tag)
 
+    exception_shot = ""
+
+    @contextmanager
+    def _capture_exception_shot(active_page: Any) -> Iterator[None]:
+        nonlocal exception_shot
+        try:
+            yield
+        except Exception:
+            if (
+                not force_killed.is_set()
+                and not timeout_triggered.is_set()
+                and not _is_deadline_exceeded(task_deadline)
+            ):
+                exception_shot = _save_screenshot(active_page, clean_email, "exception")
+            raise
+
     try:
         lock_budget = _remaining_budget(task_deadline, float(USER_DATA_LOCK_TIMEOUT_SEC))
         if lock_budget <= 0:
@@ -2956,7 +3039,7 @@ def login_google_account(
         if lock_budget < float(USER_DATA_LOCK_TIMEOUT_SEC):
             open_kwargs["lock_timeout_sec"] = lock_budget
 
-        with _open_safe_chrome(profile_dir, proxy, **open_kwargs) as (context, page):
+        with _open_safe_chrome(profile_dir, proxy, **open_kwargs) as (context, page), _capture_exception_shot(page):
             current_page = page
             if timeout_triggered.is_set() or _is_deadline_exceeded(task_deadline):
                 return _finish_timeout()
@@ -3788,8 +3871,8 @@ def login_google_account(
     except Exception as exc:
         if timeout_triggered.is_set() or _is_deadline_exceeded(task_deadline):
             return _finish_timeout()
-        shot = ""
-        if not force_killed.is_set():
+        shot = exception_shot
+        if not shot and not force_killed.is_set():
             shot = _save_screenshot(current_page, clean_email, "exception")
         logger.exception(f"[GoogleLogin] 核验过程发生异常: {exc} | 截图={shot}")
         ui_msg = "验证过程出现临时异常，请稍后重试"

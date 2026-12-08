@@ -4309,6 +4309,210 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
         self.assertTrue(res_unk.success)
         self.assertTrue(seen_manual_msg and "手动操作" in seen_manual_msg[0])
 
+    def test_totp_spa_transition_stale_locator_recovery_and_exception_screenshot(self):
+        secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+
+        # 1. 自动提交 2FA 后处于 SPA 跳转过渡期（旧 input#totpPin 暂存且出现瞬态提示，随即切到手机验证页）：
+        #    不得误判成 need_totp，应无缝进入 need_phone 并最终登录成功
+        ctx1 = _FakeContext()
+        pause_calls = {"after_totp": 0}
+
+        class _SpaTransitionPage(_FakePage):
+            def __init__(self, context: _FakeContext, step_handler=None) -> None:
+                super().__init__(context, step_handler=step_handler)
+                self.totp_submitted = False
+                self.transitioned_to_phone = False
+
+        p1 = _SpaTransitionPage(ctx1)
+
+        def h1(p: _SpaTransitionPage, event: str, target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/totp"
+                p.visible_selectors = {"input#totpPin", "#totpNext button"}
+                p.body_text = "输入验证码"
+            elif event == "click" and "#totpNext" in target:
+                p.totp_submitted = True
+                # 过渡瞬间：旧框仍在且出现疑似错误提示，但页面即将完成向 phone_input 的切换
+                p.visible_selectors = {"input#totpPin", "#totpNext button", ".Ekjuhf"}
+                p._texts[".Ekjuhf"] = "验证码出错，请重试"
+                p.body_text = "验证码出错，请重试"
+            elif event == "click" and "#idvanyphonecollectNext" in target:
+                ctx1.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p._texts.clear()
+                p.body_text = "spa_ok@gmail.com"
+
+        p1._step_handler = h1
+        ctrl1 = LoginInteractionController("spa_ok@gmail.com")
+        seen_states = []
+        ctrl1.add_listener(lambda _k: seen_states.append(ctrl1.snapshot()["state"]))
+
+        def fake_pause1(*args, **_k):
+            if (
+                p1.totp_submitted
+                and not p1.transitioned_to_phone
+                and len(args) >= 2
+                and args[0] == 350
+                and args[1] == 450
+            ):
+                p1.transitioned_to_phone = True
+                p1.url = "https://accounts.google.com/v3/signin/challenge/iap"
+                p1.visible_selectors = {"input#phoneNumberId", "#idvanyphonecollectNext button"}
+                p1._texts.clear()
+                p1.body_text = "请输入电话号码，以便通过短信接收验证码"
+            time.sleep(0.05)
+
+        def sim1():
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if ctrl1.snapshot()["state"] == "need_phone":
+                    ctrl1.push_input("need_phone", "phone", "13800138000")
+                    return
+                time.sleep(0.01)
+
+        t1 = threading.Thread(target=sim1, daemon=True)
+        t1.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx1, p1)
+        ), patch("tools.google_login.login._human_pause", side_effect=fake_pause1):
+            r1 = login_google_account("spa_ok@gmail.com", "pw", secret, profile_base_dir=tmp, controller=ctrl1)
+        t1.join(timeout=2.0)
+        self.assertTrue(r1.success)
+        self.assertNotIn("need_totp", seen_states)
+        self.assertIn("need_phone", seen_states)
+
+        # 2. 进入 need_totp 等待用户输入期间，后台页面自动跳转离开 TOTP 页 -> 自动中止等待并继续完成登录
+        ctx2 = _FakeContext()
+
+        def h2(p: _FakePage, event: str, _target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/totp"
+                p.visible_selectors = {"input#totpPin", "#totpNext button"}
+                p.body_text = "输入验证码"
+
+        p2 = _FakePage(ctx2, step_handler=h2)
+        ctrl2 = LoginInteractionController("auto_abort@gmail.com")
+
+        def sim2():
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if ctrl2.snapshot()["state"] == "need_totp":
+                    time.sleep(0.02)
+                    ctx2.cookie_list = self._auth_cookies()
+                    p2.url = GOOGLE_VERIFY_URL
+                    p2.visible_selectors = set()
+                    p2.body_text = "auto_abort@gmail.com"
+                    return
+                time.sleep(0.01)
+
+        t2 = threading.Thread(target=sim2, daemon=True)
+        t2.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx2, p2)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            r2 = login_google_account("auto_abort@gmail.com", "pw", "", profile_base_dir=tmp, controller=ctrl2)
+        t2.join(timeout=2.0)
+        self.assertTrue(r2.success)
+
+        # 3a. 用户提交 2FA 验证码的一瞬间页面已跳走（input#totpPin 已消失）-> 不得抛 TimeoutError 报临时异常
+        ctx3a = _FakeContext()
+        p3a = _FakePage(ctx3a, step_handler=h2)
+        ctrl3a = LoginInteractionController("stale_totp@gmail.com")
+
+        def sim3a():
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if ctrl3a.snapshot()["state"] == "need_totp":
+                    ctx3a.cookie_list = self._auth_cookies()
+                    p3a.url = GOOGLE_VERIFY_URL
+                    p3a.visible_selectors = set()
+                    p3a.body_text = "stale_totp@gmail.com"
+                    ctrl3a.push_input("need_totp", "totp_code", "654321")
+                    return
+                time.sleep(0.01)
+
+        t3a = threading.Thread(target=sim3a, daemon=True)
+        t3a.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx3a, p3a)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            r3a = login_google_account("stale_totp@gmail.com", "pw", "", profile_base_dir=tmp, controller=ctrl3a)
+        t3a.join(timeout=2.0)
+        self.assertTrue(r3a.success)
+
+        # 3b. 用户提交手机号的一瞬间页面已跳走（input#phoneNumberId 已消失）-> 不得抛 TimeoutError
+        ctx3b = _FakeContext()
+
+        def h3b(p: _FakePage, event: str, _target: str):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/iap"
+                p.visible_selectors = {"input#phoneNumberId", "#idvanyphonecollectNext button"}
+                p.body_text = "请输入电话号码"
+
+        p3b = _FakePage(ctx3b, step_handler=h3b)
+        ctrl3b = LoginInteractionController("stale_phone@gmail.com")
+
+        def sim3b():
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if ctrl3b.snapshot()["state"] == "need_phone":
+                    ctx3b.cookie_list = self._auth_cookies()
+                    p3b.url = GOOGLE_VERIFY_URL
+                    p3b.visible_selectors = set()
+                    p3b.body_text = "stale_phone@gmail.com"
+                    ctrl3b.push_input("need_phone", "phone", "13800138000")
+                    return
+                time.sleep(0.01)
+
+        t3b = threading.Thread(target=sim3b, daemon=True)
+        t3b.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx3b, p3b)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            r3b = login_google_account("stale_phone@gmail.com", "pw", "", profile_base_dir=tmp, controller=ctrl3b)
+        t3b.join(timeout=2.0)
+        self.assertTrue(r3b.success)
+
+        # 4. 未预期异常发生时，必须在浏览器关闭前抢先保存现场截图
+        ctx4 = _FakeContext()
+
+        class _ClosingFakePage(_FakePage):
+            def __init__(self, context: _FakeContext, step_handler=None) -> None:
+                super().__init__(context, step_handler=step_handler)
+                self.closed = False
+
+            def is_closed(self) -> bool:
+                return self.closed
+
+            def screenshot(self, path: str = None, full_page: bool = False, **kwargs):
+                if self.closed:
+                    raise RuntimeError("Target page, context or browser has been closed")
+                return super().screenshot(path=path, full_page=full_page, **kwargs)
+
+        def h4(_p: _FakePage, event: str, _target: str):
+            if event == "goto":
+                raise RuntimeError("boom")
+
+        p4 = _ClosingFakePage(ctx4, step_handler=h4)
+
+        @contextmanager
+        def closing_chrome_cm(*_a, **_kw):
+            try:
+                yield ctx4, p4
+            finally:
+                p4.closed = True
+
+        ctrl4 = LoginInteractionController("boom@gmail.com")
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=closing_chrome_cm
+        ), patch("tools.google_login.login.SCREENSHOT_DIR", Path(tmp) / "shots"):
+            r4 = login_google_account("boom@gmail.com", "pw", profile_base_dir=tmp, controller=ctrl4)
+            self.assertFalse(r4.success)
+            self.assertEqual(r4.error_tag, "exception")
+            self.assertTrue(r4.screenshot_path)
+            self.assertTrue(Path(r4.screenshot_path).is_file())
+
     def test_frontend_html_supports_selection_email_backup_recovery_and_zero_forbidden_words(self):
         html_path = Path(_login_mod.__file__).resolve().parent / "static" / "index.html"
         html = html_path.read_text(encoding="utf-8")
