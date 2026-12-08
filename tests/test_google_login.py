@@ -4849,6 +4849,110 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
         self.assertTrue(r2.success, msg=f"expected success after loading ticks, got {r2}")
         self.assertGreater(poll_count, 50)
 
+    def test_qr_verify_ignores_spa_transition_stale_dom_from_selection_to_email_code(self):
+        # 1. /challenge/ipe/verify 页面即便残留“扫描二维码”旧文案，绝不误判为 qr_verify
+        ctx1 = _FakeContext()
+        p1 = _FakePage(ctx1)
+        p1.url = "https://accounts.google.com/v3/signin/challenge/ipe/verify?TL=123"
+        p1.body_text = "使用您的手机扫描二维码\n验证码刚刚已通过电子邮件发送到了 pok***@gmail.com"
+        p1.visible_selectors = {"input#idvPin"}
+        self.assertEqual(_classify_page(p1, ctx1, "tereseanita686@gmail.com")[0], "email_code_input")
+
+        p1.visible_selectors = set()
+        self.assertNotEqual(_classify_page(p1, ctx1, "tereseanita686@gmail.com")[0], "qr_verify")
+
+        # 2. 从 /challenge/selection 点选邮箱验证后，SPA 瞬态置灰导致短暂命中非强特征 qr_verify ->
+        #    经过稳定复核后成功过渡到 /challenge/ipe/verify 并完成邮箱验证码输入，不再直接驳回
+        ctx2 = _FakeContext()
+        transitioned_to_disabled = False
+        finished_to_ipe = False
+
+        def h2(p: _FakePage, event: str, target):
+            nonlocal transitioned_to_disabled
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/selection"
+                p._attributes = {"[data-challengetype]": [{"data-challengetype": "4"}]}
+                p._texts = {"[data-challengetype]": "通过电子邮件接收验证码 pok***@gmail.com"}
+                p.body_text = "选择您想要使用的登录方式： 使用您的手机扫描二维码 通过电子邮件接收验证码 pok***@gmail.com"
+            elif event == "mouse_click":
+                transitioned_to_disabled = True
+                # 瞬态：旧选择项刚被置灰（aria-disabled=true）但页面尚未切到 ipe/verify
+                p._attributes = {"[data-challengetype]": [{"data-challengetype": "4", "aria-disabled": "true"}]}
+                p._texts = {}
+                p.body_text = "选择您想要使用的登录方式： 使用您的手机扫描二维码"
+            elif event == "click" and "下一步" in str(target):
+                ctx2.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.visible_buttons = {}
+                p.body_text = "tereseanita686@gmail.com"
+
+        p2 = _FakePage(ctx2, step_handler=h2)
+        ctrl2 = LoginInteractionController("tereseanita686@gmail.com")
+
+        def fake_pause2(min_ms, max_ms, page=None):
+            nonlocal finished_to_ipe
+            if transitioned_to_disabled and not finished_to_ipe and int(min_ms) == 350 and int(max_ms) == 450:
+                finished_to_ipe = True
+                p2.url = "https://accounts.google.com/v3/signin/challenge/ipe/verify"
+                p2._attributes = {}
+                p2.visible_selectors = {"input#idvPin"}
+                p2.visible_buttons = {"下一步": True}
+                p2.body_text = "验证码刚刚已通过电子邮件发送到了 pok***@gmail.com"
+            time.sleep(0.005)
+
+        def sim2():
+            deadline = time.monotonic() + 4.0
+            clicked_sel = False
+            sent_code = False
+            while time.monotonic() < deadline:
+                snap = ctrl2.snapshot()
+                st = snap["state"]
+                if st == "need_captcha" and not clicked_sel:
+                    clicked_sel = ctrl2.push_click(0.5, 0.5)
+                elif st == "need_sms_code" and not sent_code:
+                    sent_code = ctrl2.push_input("need_sms_code", "sms_code", "123456")
+                elif st in ("success", "failed"):
+                    return
+                time.sleep(0.01)
+
+        t2 = threading.Thread(target=sim2, daemon=True)
+        t2.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx2, p2)
+        ), patch("tools.google_login.login._human_pause", side_effect=fake_pause2):
+            r2 = login_google_account("tereseanita686@gmail.com", "pw123", profile_base_dir=tmp, controller=ctrl2)
+        t2.join(timeout=2.0)
+        self.assertTrue(r2.success, msg=f"expected email code flow success, got {r2}")
+        self.assertTrue(finished_to_ipe)
+
+        # 3a. 强特征扫码 URL (/challenge/ipp/qrcode) 立即快速失败，无需多余复核等待
+        ctx3a = _FakeContext()
+        p3a = _FakePage(ctx3a)
+        p3a.url = "https://accounts.google.com/v3/signin/challenge/ipp/qrcode"
+        p3a.body_text = "请使用手机"
+        self.assertEqual(_classify_page(p3a, ctx3a, "qr@gmail.com")[0], "qr_verify")
+
+        # 3b. 持续稳定在纯扫码选择页时，经过复核后仍严格拦截为 qr_verify
+        ctx3b = _FakeContext()
+        p3b = _FakePage(
+            ctx3b,
+            step_handler=lambda p, e, _t: (
+                setattr(p, "url", "https://accounts.google.com/v3/signin/challenge/selection"),
+                setattr(p, "body_text", "选择您想要使用的登录方式： 使用您的手机扫描二维码"),
+            )
+            if e == "goto"
+            else None,
+        )
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx3b, p3b)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.002)), patch(
+            "tools.google_login.login.SCREENSHOT_DIR", Path(tmp) / "shots"
+        ):
+            r3b = login_google_account("qr@gmail.com", "pw123", profile_base_dir=tmp)
+            self.assertFalse(r3b.success)
+            self.assertEqual(r3b.error_tag, "qr_verify")
+
     def test_frontend_html_supports_selection_email_backup_recovery_and_zero_forbidden_words(self):
         html_path = Path(_login_mod.__file__).resolve().parent / "static" / "index.html"
         html = html_path.read_text(encoding="utf-8")

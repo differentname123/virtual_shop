@@ -107,6 +107,21 @@ _QR_OR_META_CHOICE_RE = re.compile(
     r"(?:二维码|二維碼|\bqr\b|尝试其他方式|试试其他方式|try another way)",
     re.IGNORECASE,
 )
+# 明确属于非扫码输入/交互型挑战的 URL 路径：在 Google Material SPA 切页过渡瞬间，
+# URL 可能已切到这些路径而旧选择页 DOM 仍残存“扫描二维码”文案，必须以目标挑战路径为准，防止误杀为 qr_verify。
+_NON_QR_CHALLENGE_URL_HINTS = (
+    "/challenge/ipe",
+    "/challenge/iae",
+    "/challenge/iap",
+    "/challenge/totp",
+    "/challenge/bc",
+    "/challenge/kpe",
+    "/challenge/pwd",
+    "/challenge/dp",
+    "/challenge/ootp",
+    "/challenge/captcha",
+    "/challenge/recaptcha",
+)
 _USABLE_NON_QR_NO_TOTP_RE = re.compile(
     r"(?:接收验证码|获取验证码|发送验证码|接收短信|接收驗證碼|取得驗證碼|獲取驗證碼"
     r"|get a verification code|text a verification code|verification code|send.{0,18}code"
@@ -1290,8 +1305,8 @@ def _is_rate_limited_challenge(low_body: str) -> bool:
 
 
 def _is_email_code_page(low_url: str, low_body: str) -> bool:
-    """识别向辅助邮箱发送验证码后的输码页（如 /challenge/iae），区别于短信验证码页。"""
-    if "/challenge/iae" in low_url:
+    """识别向辅助邮箱发送验证码后的输码页（如 /challenge/iae 或 /challenge/ipe/verify），区别于短信验证码页。"""
+    if "/challenge/iae" in low_url or "/challenge/ipe/verify" in low_url:
         return True
     has_send_hint = any(
         h in low_body
@@ -1397,9 +1412,16 @@ def _is_web_security_code_page(low_body: str) -> bool:
     return "g.co/sc" in low_body
 
 
+def _is_strong_qr_verify_page(low_url: str, low_body: str) -> bool:
+    """明确且不可误判的强扫码页特征：URL 含 /qrcode 或正文出现 g.co/verify/ 短链。"""
+    return "/qrcode" in low_url or "g.co/verify/" in low_body
+
+
 def _is_qr_verify_page(low_url: str, low_body: str) -> bool:
-    if "g.co/verify/" in low_body:
+    if _is_strong_qr_verify_page(low_url, low_body):
         return True
+    if any(h in low_url for h in _NON_QR_CHALLENGE_URL_HINTS):
+        return False
     return any(
         h in low_body
         for h in (
@@ -1670,11 +1692,29 @@ def _classify_page(
         )
     )
 
-    # 2. 扫码验证直接失败交售后（明确出现 g.co/verify 扫码页，或选择页无任何可用非扫码入口时触发）
-    if (
-        "g.co/verify/" in low_body
-        or (not selection_mode and _is_qr_verify_page(low_url, low_body))
-        or (selection_mode and not has_usable_non_qr and _is_qr_verify_page(low_url, low_body))
+    # 2. 扫码验证直接失败交售后（明确出现 /qrcode 或 g.co/verify 强特征，或无可见输入框时命中扫码文案/纯扫码选择页）
+    strong_qr = _is_strong_qr_verify_page(low_url, low_body)
+    weak_qr = (
+        not strong_qr
+        and _is_qr_verify_page(low_url, low_body)
+        and (not selection_mode or not has_usable_non_qr)
+    )
+    if strong_qr or (
+        weak_qr
+        and pwd_loc is None
+        and _first_visible(
+            page,
+            (
+                "input#totpPin",
+                'input[name="totpPin"]',
+                "input#idvPin",
+                'input[name="idvPin"]',
+                "input#backupCodePin",
+                "input#phoneNumberId",
+                "input#knowledge-preregistered-email-response",
+            ),
+        )
+        is None
     ):
         return "qr_verify", "当前账号触发手机扫码验证，系统暂不支持自动处理，请联系售后协助"
 
@@ -3372,6 +3412,28 @@ def login_google_account(
                         if r_tag == "task_timeout":
                             return _finish_timeout()
                         return _fail_with_shot(r_tag, r_msg)
+
+                if kind == "qr_verify":
+                    cur_low_url = str(getattr(page, "url", "") or "").lower()
+                    cur_low_body = _normalize_text(_body_text(page))
+                    if not _is_strong_qr_verify_page(cur_low_url, cur_low_body):
+                        # 非强特征扫码页（无 /qrcode URL 且无 g.co/verify/ 短链）可能是从 /challenge/selection
+                        # 点击其他验证方式后的 SPA 过渡帧（旧菜单瞬间置灰或旧文案未卸载）；短暂稳定复核 2 次再终局拦截，
+                        # 避免误杀邮箱验证码/短信验证等正常跳转。
+                        stayed_qr = True
+                        for _ in range(2):
+                            if timeout_triggered.is_set() or _is_deadline_exceeded(task_deadline):
+                                return _finish_timeout()
+                            if controller is not None and controller.is_cancelled():
+                                return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
+                            _human_pause(350, 450, page=page)
+                            re_kind, _re_payload = _classify_page(page, context, clean_email)
+                            if re_kind != "qr_verify":
+                                stayed_qr = False
+                                break
+                        if not stayed_qr:
+                            pending_kind = ""
+                            continue
 
                 if kind in ("account_disabled", "browser_rejected", "account_not_found", "wrong_password", "invalid_totp", "qr_verify"):
                     return _fail_with_shot(kind, str(payload), wait_render=(kind in ("account_disabled", "browser_rejected")))
