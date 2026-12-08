@@ -640,6 +640,54 @@ class KeyStore:
         audit_logger.info(f"[Audit/补次] key={clean_key} | +{add_attempts} | note={note or '-'}")
         return self.inspect_key(clean_key)
 
+    def reset_key(self, access_key: str, *, reason: str = "manual_reset") -> Optional[Dict[str, Any]]:
+        """售后重置未结单密钥为未使用态（清空绑定邮箱与已用次数，保留 verify_logs 留痕）；已成功/进行中/已作废的码拒绝重置。"""
+        clean_key = str(access_key or "").strip()
+        clean_reason = str(reason or "manual_reset").strip() or "manual_reset"
+        now = _now_iso()
+        prev_email = ""
+        prev_used = 0
+        max_attempts = 0
+        changed = False
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(
+                        "SELECT * FROM access_keys WHERE access_key = ?",
+                        (clean_key,),
+                    ).fetchone()
+                    if row is None:
+                        conn.execute("ROLLBACK")
+                        return None
+                    if row["status"] in ("succeeded", "revoked", "in_progress") or str(row["active_task_id"] or "").strip():
+                        conn.execute("ROLLBACK")
+                        return dict(row)
+                    prev_email = str(row["bound_email"] or "")
+                    prev_used = int(row["used_attempts"])
+                    max_attempts = int(row["max_attempts"])
+                    new_note = f"{row['note']} | {clean_reason}".strip(" |")
+                    conn.execute(
+                        """
+                        UPDATE access_keys
+                        SET bound_email = '', used_attempts = 0, status = 'unused',
+                            active_task_id = '', last_error = '', note = ?, updated_at = ?
+                        WHERE access_key = ?
+                        """,
+                        (new_note, now, clean_key),
+                    )
+                    conn.execute("COMMIT")
+                    changed = True
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+        if changed:
+            audit_logger.info(
+                f"[Audit/重置] key={clean_key} | prev_email={prev_email or '-'} "
+                f"| prev_used={prev_used}/{max_attempts} | reason={clean_reason}"
+            )
+        return self.inspect_key(clean_key)
+
     def revoke_key(self, access_key: str, reason: str = "manual_revoke") -> bool:
         """作废指定密钥。"""
         clean_key = str(access_key or "").strip()

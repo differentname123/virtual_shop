@@ -20,7 +20,7 @@ import re
 import sys
 import threading
 import time
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import urlparse
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +53,16 @@ _AUTH_COOKIE_NAMES = frozenset(
     {"SID", "HSID", "SSID", "SAPISID", "__Secure-1PSID", "__Secure-3PSID"}
 )
 _CORE_SID_COOKIES = frozenset({"SID", "__Secure-1PSID", "__Secure-3PSID"})
+_AUTH_COOKIE_DOMAINS = frozenset({"google.com", "accounts.google.com", "myaccount.google.com"})
+# Google 短信核验 (/challenge/iap/verify) 通过后常见只下发 myaccount.google.com 的 OSID/__Secure-OSID
+# （部分节点还将 SID 落在区域 ccTLD 如 .google.com.ar 而非 .google.com），需单独识别以防误判短信失败。
+_MYACCOUNT_OSID_COOKIES = frozenset({"OSID", "__Secure-OSID"})
+_MYACCOUNT_OSID_DOMAINS = frozenset({"myaccount.google.com"})
+# myaccount.google.com 下需排除的非已登录终态路径：
+# - /intro: 未登录落地页
+# - /verification/: 登录后自拍/安全引导页（如 /verification/selfie/precollection），需先点“Not now”跳过
+# - /accounts/: SetOSID 等跳转中间端点
+_MYACCOUNT_NON_LOGGED_IN_PREFIXES = ("/intro", "/verification/", "/accounts/")
 _EMAIL_RE = re.compile(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", re.IGNORECASE)
 _TRY_ANOTHER_WAY_RE = re.compile(r"(尝试其他方式|试试其他方式|try another way)", re.IGNORECASE)
 _DISMISS_RE = re.compile(
@@ -157,7 +167,12 @@ _SMS_CODE_SELECTORS = (
     'input[name*="idvPin" i]',
     'input[id*="idvPin" i]',
 )
-_DISMISS_INTERSTITIAL_HINTS = ("passkeyenrollment", "/interstitials", "gds.google.com/web/")
+_DISMISS_INTERSTITIAL_HINTS = (
+    "passkeyenrollment",
+    "/interstitials",
+    "gds.google.com/web/",
+    "/verification/selfie",
+)
 _SELFIE_BODY_HINTS = (
     "添加人脸视频",
     "面部短视频",
@@ -1436,17 +1451,48 @@ def _extract_masked_phone_tail(body_text: str) -> str:
     return m2.group(1) if m2 else ""
 
 
-def _has_auth_cookies(context: Any) -> bool:
+def _cookie_names_for_domains(
+    context: Any,
+    urls: Sequence[str],
+    allowed_domains: FrozenSet[str],
+) -> Set[str]:
+    """读取上下文在指定域名集合内的非空 Cookie 名称（兼容测试桩未带 domain 字段的简化字典）。"""
     try:
-        cookies = list(context.cookies(["https://accounts.google.com", "https://myaccount.google.com"]) or [])
+        cookies = list(context.cookies(list(urls)) or [])
     except TypeError:
         cookies = list(context.cookies() or [])
     except Exception:
         cookies = []
 
-    names = {str(c.get("name") or "") for c in cookies if isinstance(c, dict) and str(c.get("value") or "").strip()}
+    names: Set[str] = set()
+    for c in cookies:
+        if not isinstance(c, dict) or not str(c.get("value") or "").strip():
+            continue
+        domain = str(c.get("domain") or "").strip().lower().lstrip(".")
+        if domain and domain not in allowed_domains:
+            continue
+        names.add(str(c.get("name") or ""))
+    return names
+
+
+def _has_auth_cookies(context: Any) -> bool:
+    names = _cookie_names_for_domains(
+        context,
+        ("https://accounts.google.com", "https://myaccount.google.com"),
+        _AUTH_COOKIE_DOMAINS,
+    )
     auth_names = names & _AUTH_COOKIE_NAMES
     return len(auth_names) >= 2 and bool(auth_names & _CORE_SID_COOKIES)
+
+
+def _has_myaccount_osid_cookies(context: Any) -> bool:
+    """检查浏览器上下文是否已持有 myaccount.google.com 的完整 OSID + __Secure-OSID 会话 Cookie。"""
+    names = _cookie_names_for_domains(
+        context,
+        ("https://myaccount.google.com",),
+        _MYACCOUNT_OSID_DOMAINS,
+    )
+    return _MYACCOUNT_OSID_COOKIES.issubset(names)
 
 
 def _canonical_email(email: str) -> str:
@@ -1502,18 +1548,17 @@ def _extract_device_prompt_info(body_text: str) -> Tuple[str, str]:
     return device, number
 
 
-def _is_logged_in(page: Any, context: Any, email: str) -> bool:
-    url = str(getattr(page, "url", "") or "")
-    parsed = urlparse(url)
+def _is_myaccount_authenticated_url(url: str) -> bool:
+    parsed = urlparse(str(url or ""))
     if parsed.netloc.lower() != "myaccount.google.com":
         return False
-    if parsed.path.lower().startswith("/intro"):
-        return False
+    return not parsed.path.lower().startswith(_MYACCOUNT_NON_LOGGED_IN_PREFIXES)
 
-    if not _has_auth_cookies(context):
-        return False
 
-    target = email.strip().lower()
+def _page_matches_account_email(page: Any, email: str) -> bool:
+    target = str(email or "").strip().lower()
+    if not target:
+        return False
     target_canon = _canonical_email(target)
     body_low = _body_text(page).lower()
     if target in body_low:
@@ -1536,6 +1581,23 @@ def _is_logged_in(page: Any, context: Any, email: str) -> bool:
     return False
 
 
+def _is_logged_in(page: Any, context: Any, email: str) -> bool:
+    if not _is_myaccount_authenticated_url(str(getattr(page, "url", "") or "")):
+        return False
+    if not _has_auth_cookies(context):
+        return False
+    return _page_matches_account_email(page, email)
+
+
+def _is_osid_logged_in(page: Any, context: Any, email: str) -> bool:
+    """识别已进入 myaccount 个人页且账号匹配、但暂仅持有 OSID/__Secure-OSID（缺 .google.com SID）的已登录态。"""
+    if not _is_myaccount_authenticated_url(str(getattr(page, "url", "") or "")):
+        return False
+    if not _has_myaccount_osid_cookies(context):
+        return False
+    return _page_matches_account_email(page, email)
+
+
 def _classify_page(
     page: Any,
     context: Any = None,
@@ -1554,6 +1616,9 @@ def _classify_page(
 
     if context is not None and email and _is_logged_in(page, context, email):
         return "logged_in", None
+
+    if context is not None and email and _is_osid_logged_in(page, context, email):
+        return "logged_in_osid_only", None
 
     # 1. 终局拦截（不可自动通过，需明确提示并截图交给售后）
     if "/disabled" in low_url or any(
@@ -1622,7 +1687,7 @@ def _classify_page(
             and any(h in low_body for h in _DISMISS_BODY_HINTS)
         )
         or (
-            host in ("accounts.google.com", "gds.google.com")
+            host in ("accounts.google.com", "gds.google.com", "myaccount.google.com")
             and "/challenge/selection" not in low_url
             and any(h in low_body for h in _SELFIE_BODY_HINTS)
         )
@@ -1658,6 +1723,9 @@ def _classify_page(
 
     if "/accountchooser" in low_url or _first_visible(page, ("[data-identifier]",)) is not None:
         return "account_chooser", None
+
+    if host == "accounts.google.com" and "/confirmidentifier" in low_url:
+        return "confirm_identifier", None
 
     if auth_tile is not None:
         return "totp_selection", auth_tile
@@ -1813,17 +1881,17 @@ def _wait_state_change(
 
 def _is_saved_session_page_active(page: Any, context: Any) -> bool:
     """判断页面是否处于带登录 Cookie 的有效 Google 已登录页面（不依赖邮箱文本精确匹配）。"""
-    if not _has_auth_cookies(context):
-        return False
     url = str(getattr(page, "url", "") or "").lower()
     parsed = urlparse(url)
     if not parsed.netloc:
         return False
     if "accounts.google.com" in parsed.netloc:
         return False
-    if parsed.netloc == "myaccount.google.com" and parsed.path.startswith("/intro"):
+    if parsed.netloc == "myaccount.google.com" and parsed.path.startswith(_MYACCOUNT_NON_LOGGED_IN_PREFIXES):
         return False
-    return True
+    if _has_auth_cookies(context):
+        return True
+    return parsed.netloc == "myaccount.google.com" and _has_myaccount_osid_cookies(context)
 
 
 def _wait_until_browser_closed(context: Any, page: Any, email: str = "") -> bool:
@@ -2059,7 +2127,7 @@ def _interact_live_challenge(
                 next_dom_check_mono = now_mono + CAPTCHA_DOM_CHECK_INTERVAL_SEC
 
                 kind, _payload = _classify_page(page, context, email)
-                if kind == "logged_in":
+                if kind in ("logged_in", "logged_in_osid_only"):
                     controller.set_state("running", done_prompt)
                     return None
                 if kind not in allowed_stay:
@@ -2993,8 +3061,20 @@ def login_google_account(
     )
 
     current_page: Any = None
+    osid_verified_once = False
+    osid_upgrade_started = False
+
+    def _succeed_login(local_msg: str = "登录成功，会话已保存到指定目录") -> GoogleLoginResult:
+        _notify_controller(controller, "success", "验证已通过，现在您可以自行登录该账号了")
+        logger.info(f"[GoogleLogin] {local_msg} | email={clean_email} | dir={profile_dir}")
+        return GoogleLoginResult(True, local_msg, profile_dir)
 
     def _finish_timeout() -> GoogleLoginResult:
+        if osid_verified_once:
+            logger.info(
+                f"[GoogleLogin] 已确认 myaccount OSID 登录有效，补齐主域 Cookie 超时直接按成功返回 | email={clean_email}"
+            )
+            return _succeed_login()
         shot = ""
         if not force_killed.is_set() and current_page is not None:
             shot = _save_screenshot(current_page, clean_email, "task_timeout", timeout_ms=2500)
@@ -3004,6 +3084,11 @@ def login_google_account(
         return GoogleLoginResult(False, timeout_msg, profile_dir, shot, error_tag="task_timeout")
 
     def _fail_with_shot(tag: str, cn_msg: str, *, wait_render: bool = False) -> GoogleLoginResult:
+        if osid_verified_once and tag != "cancelled":
+            logger.info(
+                f"[GoogleLogin] 已确认 myaccount OSID 登录有效，跳过退化失败 ({tag}) 直接按成功返回 | email={clean_email}"
+            )
+            return _succeed_login()
         if tag != "cancelled":
             if wait_render:
                 _wait_screenshot_ready(current_page, tag, task_deadline=task_deadline)
@@ -3072,6 +3157,7 @@ def login_google_account(
             totp_submits = 0
             used_initial_totp = False
             chooser_clicks = 0
+            confirm_identifier_clicks = 0
             totp_selection_clicks = 0
             try_another_way_clicks = 0
             phone_choice_clicks = 0
@@ -3197,7 +3283,10 @@ def login_google_account(
                 pending_kind = ""
                 return None
 
-            for _step in range(50):
+            action_steps = 0
+            # 单次核验最多执行 50 步有效状态动作（不含纯 loading 轮询，loading 由 15s pending_since 超时独立兜底），
+            # 外层 400 次总循环上限防止异常页面在 loading 与其他状态间高频抖动导致无限循环。
+            for _loop in range(400):
                 if timeout_triggered.is_set() or _is_deadline_exceeded(task_deadline):
                     return _finish_timeout()
                 if controller is not None and controller.is_cancelled():
@@ -3206,10 +3295,62 @@ def login_google_account(
                 kind, payload = _classify_page(page, context, clean_email)
 
                 if kind == "logged_in":
-                    local_msg = "登录成功，会话已保存到指定目录"
-                    _notify_controller(controller, "success", "验证已通过，现在您可以自行登录该账号了")
-                    logger.info(f"[GoogleLogin] {local_msg} | email={clean_email} | dir={profile_dir}")
-                    return GoogleLoginResult(True, local_msg, profile_dir)
+                    return _succeed_login()
+
+                if kind == "logged_in_osid_only":
+                    osid_verified_once = True
+                    # 仅在首次遇到 OSID-only 且剩余总预算充足（>=20s，避免临近总时限补 Cookie 引发超时）时，
+                    # 执行 1 次静默 ServiceLogin 补齐 .google.com 主域 SID/LSID Cookie；任何阻力均立刻按已验证成功返回。
+                    if (
+                        not osid_upgrade_started
+                        and clean_password
+                        and _remaining_budget(task_deadline, 30.0) >= 20.0
+                    ):
+                        osid_upgrade_started = True
+                        email_submits = 0
+                        pwd_submits = 0
+                        chooser_clicks = 0
+                        confirm_identifier_clicks = 0
+                        intro_clicks = 0
+                        pending_kind = ""
+                        _notify_controller(controller, "running", "验证已通过，正在同步登录状态...")
+                        logger.info(
+                            f"[GoogleLogin] 检测到 myaccount OSID 已登录态，执行 1 次静默登录补齐主域 Cookie | email={clean_email}"
+                        )
+                        try:
+                            nav_ms = int(min(15.0, max(1.0, _remaining_budget(task_deadline, 15.0))) * 1000)
+                            page.goto(GOOGLE_LOGIN_URL, wait_until="domcontentloaded", timeout=nav_ms)
+                            _human_pause(300, 500, page=page)
+                            continue
+                        except Exception as exc:
+                            logger.warning(
+                                f"[GoogleLogin] OSID 静默补齐主域 Cookie 导航异常，直接按已登录成功返回 | email={clean_email} | err={exc}"
+                            )
+                            return _succeed_login()
+                    return _succeed_login()
+
+                # 一旦已在 myaccount 确认 OSID 有效登录，静默补 Cookie 阶段仅允许无交互步骤继续；
+                # 若遇任何交互挑战或异常状态，绝不打扰/降级已通过核验的用户，直接返回成功。
+                _OSID_UPGRADE_SILENT_KINDS = (
+                    "loading",
+                    "intro_unauth",
+                    "account_chooser",
+                    "confirm_identifier",
+                    "email_input",
+                    "password_input",
+                    "interstitial_dismiss",
+                    "interstitial_speedbump",
+                )
+                if osid_verified_once and kind not in _OSID_UPGRADE_SILENT_KINDS:
+                    logger.info(
+                        f"[GoogleLogin] OSID 静默补 Cookie 遇到非静默状态 ({kind})，直接按已登录成功返回 | email={clean_email}"
+                    )
+                    return _succeed_login()
+
+                if kind != "loading":
+                    action_steps += 1
+                    if action_steps > 50:
+                        break
 
                 if kind == "invalid_totp" and controller is not None:
                     if _first_visible(page, ("input#totpPin", 'input[name="totpPin"]'), timeout_ms=400) is not None:
@@ -3302,7 +3443,11 @@ def login_google_account(
                     if intro_clicks >= 2:
                         logger.warning(f"[GoogleLogin] email_timeout | url={page.url}")
                         return _fail_with_shot("email_timeout", "验证页面加载超时，请重试")
-                    _notify_controller(controller, "running", "正在打开登录页面...")
+                    _notify_controller(
+                        controller,
+                        "running",
+                        "验证已通过，正在同步登录状态..." if osid_upgrade_started else "正在打开登录页面...",
+                    )
                     signin_link = _first_visible(page, ('a[href*="accounts.google.com/ServiceLogin"]',), timeout_ms=800)
                     if signin_link is not None:
                         _safe_click(page, signin_link, desc="intro_signin")
@@ -3317,7 +3462,11 @@ def login_google_account(
                     if chooser_clicks >= 3:
                         logger.warning(f"[GoogleLogin] email_timeout | url={page.url}")
                         return _fail_with_shot("email_timeout", "验证页面加载超时，请重试")
-                    _notify_controller(controller, "running", "正在提交账号...")
+                    _notify_controller(
+                        controller,
+                        "running",
+                        "验证已通过，正在同步登录状态..." if osid_upgrade_started else "正在提交账号...",
+                    )
                     items = page.locator("[data-identifier]")
                     clicked = False
                     target_canon = _canonical_email(clean_email)
@@ -3354,11 +3503,63 @@ def login_google_account(
                         _human_pause(350, 600, page=page)
                     continue
 
+                if kind == "confirm_identifier":
+                    # 同一会话最多点击 2 次 confirmidentifier 重登确认页，防止页面无响应形成死循环。
+                    if confirm_identifier_clicks >= 2:
+                        logger.warning(f"[GoogleLogin] email_timeout(confirm_identifier) | url={page.url}")
+                        return _fail_with_shot("email_timeout", "验证页面加载超时，请重试")
+                    body_emails = _EMAIL_RE.findall(_body_text(page).lower())
+                    target_canon = _canonical_email(clean_email)
+                    if body_emails and not any(_canonical_email(found) == target_canon for found in body_emails):
+                        # 确认页显示的不是目标账号时，不点击确认，改为跳转标准登录页重新选择/输入目标邮箱
+                        _notify_controller(
+                            controller,
+                            "running",
+                            "验证已通过，正在同步登录状态..." if osid_upgrade_started else "正在切换目标账号...",
+                        )
+                        nav_ms = int(max(1.0, _remaining_budget(task_deadline, 30.0)) * 1000)
+                        page.goto(GOOGLE_LOGIN_URL, wait_until="domcontentloaded", timeout=nav_ms)
+                        confirm_identifier_clicks += 1
+                        _human_pause(350, 600, page=page)
+                        pending_kind = ""
+                        continue
+                    _notify_controller(
+                        controller,
+                        "running",
+                        "验证已通过，正在同步登录状态..." if osid_upgrade_started else "正在确认账号信息...",
+                    )
+                    next_btn = _first_visible(
+                        page, ("#identifierNext button", "#identifierNext"), timeout_ms=800
+                    ) or _visible_button(page, re.compile(r"^\s*(下一步|继续|next|continue)\s*$", re.IGNORECASE))
+                    confirm_identifier_clicks += 1
+                    if next_btn is not None and _safe_click(page, next_btn, desc="confirm_identifier_next"):
+                        new_kind, _np, _err = _wait_state_change(
+                            page,
+                            context,
+                            clean_email,
+                            "confirm_identifier",
+                            timeout_sec=12.0,
+                            controller=controller,
+                            task_deadline=task_deadline,
+                        )
+                        if new_kind == "task_timeout":
+                            return _finish_timeout()
+                        if new_kind == "cancelled":
+                            return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
+                        pending_kind = ""
+                    else:
+                        _human_pause(350, 600, page=page)
+                    continue
+
                 if kind == "email_input":
                     if email_submits >= 2:
                         logger.warning(f"[GoogleLogin] after_email_timeout | url={page.url}")
                         return _fail_with_shot("after_email_timeout", "账号信息验证超时，请重试")
-                    _notify_controller(controller, "running", "正在提交账号...")
+                    _notify_controller(
+                        controller,
+                        "running",
+                        "验证已通过，正在同步登录状态..." if osid_upgrade_started else "正在提交账号...",
+                    )
                     logger.info(f"[GoogleLogin] 正在输入邮箱: {clean_email}")
                     pre_alerts = _snapshot_alert_texts(page)
                     _human_type(page, payload, clean_email)
@@ -3395,7 +3596,11 @@ def login_google_account(
                     if pwd_submits >= 2:
                         logger.warning(f"[GoogleLogin] password_timeout | url={page.url}")
                         return _fail_with_shot("password_timeout", "密码验证页面超时，请重试")
-                    _notify_controller(controller, "running", "正在校验密码...")
+                    _notify_controller(
+                        controller,
+                        "running",
+                        "验证已通过，正在同步登录状态..." if osid_upgrade_started else "正在校验密码...",
+                    )
                     logger.info(f"[GoogleLogin] 正在输入密码: {clean_email}")
                     pre_alerts = _snapshot_alert_texts(page)
                     _human_type(page, payload, clean_password)
@@ -3869,6 +4074,11 @@ def login_google_account(
 
             return _fail_with_shot("max_rounds", "多次尝试后仍未完成验证，请查看下方截图")
     except Exception as exc:
+        if osid_verified_once:
+            logger.warning(
+                f"[GoogleLogin] 已确认 myaccount OSID 登录有效，忽略补 Cookie 阶段异常并按成功返回 | email={clean_email} | err={exc}"
+            )
+            return _succeed_login()
         if timeout_triggered.is_set() or _is_deadline_exceeded(task_deadline):
             return _finish_timeout()
         shot = exception_shot
@@ -4031,7 +4241,7 @@ def open_saved_profile_browser(
                 print(f"页面打开失败（请检查代理或网络）：{exc}")
 
             initial_active = _is_saved_session_page_active(page, context)
-            has_cookies = _has_auth_cookies(context)
+            has_cookies = _has_auth_cookies(context) or _has_myaccount_osid_cookies(context)
             if initial_active:
                 status_tip = "当前目录检测到有效登录态，浏览器窗口将保持打开；关闭全部窗口后自动保存并退出。"
             elif has_cookies:

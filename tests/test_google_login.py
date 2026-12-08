@@ -1380,6 +1380,40 @@ class TestKeyStore(unittest.TestCase):
                 self.assertNotIn(secret, report_text)
                 self.assertNotIn(secret, report_json)
 
+    def test_reset_key_unbinds_retryable_and_refuses_succeeded_or_in_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = KeyStore(Path(tmp) / "audit.db")
+            store.create_keys(count=0, max_attempts=5, custom_keys=["GV-RST-01", "GV-RST-BUSY", "GV-RST-OK", "GV-RST-REV"])
+
+            # 1. retryable 1/5 -> reset_key 恢复为 unused 且保留原留痕日志，可重新绑定新邮箱
+            store.acquire_for_task("GV-RST-01", "old@gmail.com", "t-old-1", client_ip="1.1.1.1")
+            self.assertEqual(store.finish_task("GV-RST-01", "t-old-1", success=False, message="误判失败"), "retryable")
+            reset_info = store.reset_key("GV-RST-01", reason="OSID误判重置")
+            self.assertIsNotNone(reset_info)
+            self.assertEqual(reset_info["status"], "unused")
+            self.assertEqual(reset_info["bound_email"], "")
+            self.assertEqual(reset_info["used_attempts"], 0)
+            self.assertEqual(reset_info["last_error"], "")
+            self.assertIn("OSID误判重置", reset_info["note"])
+            self.assertEqual(len(reset_info["logs"]), 1)
+            self.assertEqual(store.acquire_for_task("GV-RST-01", "new@gmail.com", "t-new-1"), 1)
+
+            # 2. in_progress / succeeded / revoked 均严格拒绝重置（Fail-Closed）
+            store.acquire_for_task("GV-RST-BUSY", "busy@gmail.com", "t-busy")
+            busy_after = store.reset_key("GV-RST-BUSY", reason="不应重置")
+            self.assertEqual(busy_after["status"], "in_progress")
+            self.assertEqual(busy_after["bound_email"], "busy@gmail.com")
+
+            store.acquire_for_task("GV-RST-OK", "ok@gmail.com", "t-ok")
+            store.finish_task("GV-RST-OK", "t-ok", success=True, message="ok")
+            ok_after = store.reset_key("GV-RST-OK", reason="不应重置")
+            self.assertEqual(ok_after["status"], "succeeded")
+            self.assertEqual(ok_after["bound_email"], "ok@gmail.com")
+
+            store.revoke_key("GV-RST-REV", reason="作废")
+            rev_after = store.reset_key("GV-RST-REV", reason="不应重置")
+            self.assertEqual(rev_after["status"], "revoked")
+
 
 class TestWebServer(unittest.TestCase):
     def test_index_key_validation_and_whitelist_endpoints(self):
@@ -4512,6 +4546,308 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
             self.assertEqual(r4.error_tag, "exception")
             self.assertTrue(r4.screenshot_path)
             self.assertTrue(Path(r4.screenshot_path).is_file())
+
+    def test_osid_only_after_sms_silently_upgrades_to_full_sid_and_falls_back_safely(self):
+        # 1. Happy path: 短信提交后停在 myaccount.google.com/personal-info，仅持 OSID+__Secure-OSID（无 .google.com SID）
+        #    -> 不应误判短信失败；应静默走 1 次 ServiceLogin -> account_chooser -> password 补齐主域 SID 并成功
+        ctx1 = _FakeContext()
+        events1 = []
+        sync_started = False
+        goto_count1 = 0
+
+        def h1(p: _FakePage, event: str, target: str):
+            nonlocal sync_started, goto_count1
+            if event == "goto":
+                goto_count1 += 1
+                if goto_count1 == 1:
+                    p.url = "https://accounts.google.com/v3/signin/challenge/iap/verify"
+                    p.visible_selectors = {"input#idvPin", "#idvPreregisteredPhoneNext button"}
+                    p.body_text = "输入验证码"
+                elif target == GOOGLE_LOGIN_URL:
+                    sync_started = True
+                    p.url = "https://accounts.google.com/ServiceLogin?accountchooser"
+                    p._attributes = {"[data-identifier]": [{"data-identifier": "osiduser@gmail.com"}]}
+                    p.body_text = "Choose an account"
+            elif event == "click" and "#idvPreregisteredPhoneNext" in target:
+                # Google 只给 myaccount 下发 OSID/__Secure-OSID，把 SID 下发到区域 ccTLD .google.com.ar（.google.com 无 SID）
+                ctx1.cookie_list = [
+                    {"name": "OSID", "value": "osid_1", "domain": "myaccount.google.com"},
+                    {"name": "__Secure-OSID", "value": "osid_2", "domain": "myaccount.google.com"},
+                    {"name": "SID", "value": "ar_sid", "domain": ".google.com.ar"},
+                    {"name": "__Secure-1PSID", "value": "ar_1psid", "domain": ".google.com.ar"},
+                ]
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "Personal info osiduser@gmail.com"
+            elif event == "click" and "data-identifier" in target:
+                p._attributes = {}
+                p.url = "https://accounts.google.com/v3/signin/challenge/pwd"
+                p.visible_selectors = {'input[name="Passwd"]', "#passwordNext button"}
+                p.body_text = "Enter your password"
+            elif event == "click" and "#passwordNext" in target:
+                ctx1.cookie_list = self._auth_cookies() + ctx1.cookie_list
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "Personal info osiduser@gmail.com"
+
+        p1 = _FakePage(ctx1, step_handler=h1)
+        ctrl1 = LoginInteractionController("osiduser@gmail.com", on_event=lambda s, m: events1.append((s, m)))
+
+        def sim1():
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if ctrl1.snapshot()["state"] == "need_sms_code":
+                    ctrl1.push_input("need_sms_code", "sms_code", "123456")
+                    return
+                time.sleep(0.01)
+
+        t1 = threading.Thread(target=sim1, daemon=True)
+        t1.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx1, p1)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            r1 = login_google_account("osiduser@gmail.com", "pw123", profile_base_dir=tmp, controller=ctrl1)
+        t1.join(timeout=2.0)
+
+        self.assertTrue(r1.success, msg=f"expected success, got {r1}")
+        self.assertTrue(sync_started)
+        self.assertTrue(_login_mod._has_auth_cookies(ctx1))
+        sync_idx = next(i for i, (_s, m) in enumerate(events1) if "同步登录状态" in m)
+        post_sync_msgs = [m for _s, m in events1[sync_idx:]]
+        self.assertNotIn("正在校验密码...", post_sync_msgs)
+        self.assertNotIn("正在提交账号...", post_sync_msgs)
+
+        # 2a. Fail-safe 兜底：若静默补 Cookie 期间意外弹人机验证，绝不弹窗或降级失败，立即按成功返回
+        ctx2a = _FakeContext()
+        events2a = []
+        goto_count2a = 0
+
+        def h2a(p: _FakePage, event: str, target: str):
+            nonlocal goto_count2a
+            if event == "goto":
+                goto_count2a += 1
+                if goto_count2a == 1:
+                    p.url = "https://accounts.google.com/v3/signin/challenge/iap/verify"
+                    p.visible_selectors = {"input#idvPin", "#idvPreregisteredPhoneNext button"}
+                    p.body_text = "输入验证码"
+                elif target == GOOGLE_LOGIN_URL:
+                    p.url = "https://accounts.google.com/v3/signin/challenge/captcha"
+                    p.visible_selectors = {'iframe[src*="recaptcha"]'}
+                    p.body_text = "Confirm you're not a robot"
+            elif event == "click" and "#idvPreregisteredPhoneNext" in target:
+                ctx2a.cookie_list = [
+                    {"name": "OSID", "value": "o1", "domain": "myaccount.google.com"},
+                    {"name": "__Secure-OSID", "value": "o2", "domain": "myaccount.google.com"},
+                ]
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "osidfallback@gmail.com"
+
+        p2a = _FakePage(ctx2a, step_handler=h2a)
+        ctrl2a = LoginInteractionController("osidfallback@gmail.com", on_event=lambda s, m: events2a.append((s, m)))
+
+        def sim2a():
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if ctrl2a.snapshot()["state"] == "need_sms_code":
+                    ctrl2a.push_input("need_sms_code", "sms_code", "654321")
+                    return
+                time.sleep(0.01)
+
+        t2a = threading.Thread(target=sim2a, daemon=True)
+        t2a.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx2a, p2a)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            r2a = login_google_account("osidfallback@gmail.com", "pw123", profile_base_dir=tmp, controller=ctrl2a)
+        t2a.join(timeout=2.0)
+
+        self.assertTrue(r2a.success, msg=f"expected fail-safe success, got {r2a}")
+        self.assertFalse(any(s == "need_captcha" for s, _m in events2a))
+
+        # 2b. Fail-safe 兜底：若静默补 Cookie 跑完后仍只有 OSID（仍无 .google.com SID），直接按成功返回且不死循环
+        ctx2b = _FakeContext()
+        sync2b_count = 0
+
+        def h2b(p: _FakePage, event: str, target: str):
+            nonlocal sync2b_count
+            if event == "goto" and target == GOOGLE_LOGIN_URL:
+                sync2b_count += 1
+                ctx2b.cookie_list = [
+                    {"name": "OSID", "value": "o1", "domain": "myaccount.google.com"},
+                    {"name": "__Secure-OSID", "value": "o2", "domain": "myaccount.google.com"},
+                ]
+                p.url = GOOGLE_VERIFY_URL
+                p.body_text = "osidloop@gmail.com"
+
+        p2b = _FakePage(ctx2b, step_handler=h2b)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx2b, p2b)
+        ), patch("tools.google_login.login._human_pause", return_value=None):
+            r2b = login_google_account("osidloop@gmail.com", "pw123", profile_base_dir=tmp)
+        self.assertTrue(r2b.success)
+        self.assertEqual(sync2b_count, 2)  # 初始打开 1 次 + 静默补齐最多 1 次
+
+        # 3. Fail-Closed 严格性：绝不误放未登录 / 自拍引导页 / 错号 / 缺 Cookie / 异域 Cookie
+        ctx3 = _FakeContext()
+        p3 = _FakePage(ctx3)
+        osid_cookies = [
+            {"name": "OSID", "value": "o1", "domain": "myaccount.google.com"},
+            {"name": "__Secure-OSID", "value": "o2", "domain": "myaccount.google.com"},
+        ]
+
+        ctx3.cookie_list = list(osid_cookies)
+        p3.url = "https://myaccount.google.com/intro/personal-info"
+        p3.body_text = "alice@gmail.com"
+        self.assertFalse(_login_mod._is_osid_logged_in(p3, ctx3, "alice@gmail.com"))
+
+        p3.url = "https://myaccount.google.com/verification/selfie/precollection?ef=2"
+        p3.body_text = "Take a selfie, add a way to sign in alice@gmail.com"
+        self.assertFalse(_login_mod._is_osid_logged_in(p3, ctx3, "alice@gmail.com"))
+        self.assertEqual(_classify_page(p3, ctx3, "alice@gmail.com")[0], "interstitial_dismiss")
+
+        p3.url = GOOGLE_VERIFY_URL
+        p3.body_text = "bob@gmail.com"
+        self.assertFalse(_login_mod._is_osid_logged_in(p3, ctx3, "alice@gmail.com"))
+
+        ctx3.cookie_list = [{"name": "OSID", "value": "o1", "domain": "myaccount.google.com"}]
+        p3.body_text = "alice@gmail.com"
+        self.assertFalse(_login_mod._is_osid_logged_in(p3, ctx3, "alice@gmail.com"))
+
+        ctx3.cookie_list = [
+            {"name": "OSID", "value": "o1", "domain": "evil.com"},
+            {"name": "__Secure-OSID", "value": "o2", "domain": "evil.com"},
+        ]
+        self.assertFalse(_login_mod._is_osid_logged_in(p3, ctx3, "alice@gmail.com"))
+
+    def test_confirm_identifier_reauth_clicks_next_and_handles_wrong_email(self):
+        # 1. confirmidentifier 页面显示目标邮箱与“下一步”按钮（无输入框）-> 自动点击“下一步”后进密码页并成功
+        ctx1 = _FakeContext()
+        clicked_next = False
+
+        def h1(p: _FakePage, event: str, target: str):
+            nonlocal clicked_next
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/confirmidentifier?authuser=0&continue=https://myaccount.google.com/personal-info"
+                p.visible_selectors = {"#identifierNext button"}
+                p.body_text = "验证身份 target@gmail.com 下一步"
+            elif event == "click" and "#identifierNext" in target:
+                clicked_next = True
+                p.url = "https://accounts.google.com/v3/signin/challenge/pwd"
+                p.visible_selectors = {'input[name="Passwd"]', "#passwordNext button"}
+                p.body_text = "欢迎"
+            elif event == "click" and "#passwordNext" in target:
+                ctx1.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "target@gmail.com"
+
+        p1 = _FakePage(ctx1, step_handler=h1)
+        self.assertEqual(
+            _classify_page(_FakePage(ctx1, step_handler=lambda p, e, t: None), ctx1, "target@gmail.com")[0],
+            "loading",
+        )
+        p1.goto(GOOGLE_LOGIN_URL)
+        self.assertEqual(_classify_page(p1, ctx1, "target@gmail.com")[0], "confirm_identifier")
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx1, p1)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            r1 = login_google_account("target@gmail.com", "pw123", profile_base_dir=tmp)
+        self.assertTrue(r1.success, msg=f"expected success, got {r1}")
+        self.assertTrue(clicked_next)
+
+        # 2. confirmidentifier 显示的是错误邮箱 -> 不点击确认，改为跳转标准登录页重输目标账号
+        ctx2 = _FakeContext()
+        clicked_wrong_confirm = False
+        relogin_navs = 0
+
+        def h2(p: _FakePage, event: str, target: str):
+            nonlocal clicked_wrong_confirm, relogin_navs
+            if event == "goto" and relogin_navs == 0:
+                relogin_navs += 1
+                p.url = "https://accounts.google.com/v3/signin/confirmidentifier?authuser=0"
+                p.visible_selectors = {"#identifierNext button"}
+                p.body_text = "验证身份 other@gmail.com 下一步"
+            elif event == "goto" and target == GOOGLE_LOGIN_URL:
+                relogin_navs += 1
+                p.url = "https://accounts.google.com/v3/signin/identifier"
+                p.visible_selectors = {"input#identifierId", "#identifierNext button"}
+                p.body_text = "登录"
+            elif event == "click" and "#identifierNext" in target:
+                if "confirmidentifier" in p.url:
+                    clicked_wrong_confirm = True
+                p.url = "https://accounts.google.com/v3/signin/challenge/pwd"
+                p.visible_selectors = {'input[name="Passwd"]', "#passwordNext button"}
+                p.body_text = "欢迎"
+            elif event == "click" and "#passwordNext" in target:
+                ctx2.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.body_text = "target@gmail.com"
+
+        p2 = _FakePage(ctx2, step_handler=h2)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx2, p2)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            r2 = login_google_account("target@gmail.com", "pw123", profile_base_dir=tmp)
+        self.assertTrue(r2.success, msg=f"expected success, got {r2}")
+        self.assertFalse(clicked_wrong_confirm)
+        self.assertGreaterEqual(relogin_navs, 2)
+
+    def test_myaccount_selfie_precollection_dismissed_and_loading_ticks_do_not_exhaust_action_steps(self):
+        # 1. myaccount.google.com/verification/selfie/precollection 带 OSID 且页面含当前邮箱 -> 优先识别为 interstitial_dismiss，点 Not now 后成功
+        ctx1 = _FakeContext()
+        dismissed_clicked = []
+
+        def h1(p: _FakePage, event: str, target: str):
+            if event == "goto":
+                ctx1.cookie_list = [
+                    {"name": "OSID", "value": "o1", "domain": "myaccount.google.com"},
+                    {"name": "__Secure-OSID", "value": "o2", "domain": "myaccount.google.com"},
+                ]
+                p.url = "https://myaccount.google.com/verification/selfie/precollection?ef=2&immf=false&hl=en"
+                p.visible_buttons = {"Not now": True, "Continue": True}
+                p.body_text = "Take a selfie, add a way to sign in selfie@gmail.com"
+            elif event == "click":
+                dismissed_clicked.append(target)
+                if "not now" in target.lower():
+                    ctx1.cookie_list = self._auth_cookies()
+                    p.url = GOOGLE_VERIFY_URL
+                    p.visible_buttons = {}
+                    p.body_text = "Personal info selfie@gmail.com"
+
+        p1 = _FakePage(ctx1, step_handler=h1)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx1, p1)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            r1 = login_google_account("selfie@gmail.com", "pw123", profile_base_dir=tmp)
+        self.assertTrue(r1.success, msg=f"expected success, got {r1}")
+        self.assertTrue(any("not now" in t.lower() for t in dismissed_clicked))
+
+        # 2. loading 轮询超过 50 轮（只要单阶段未超过 15s）不会误消耗有效步数触发 max_rounds
+        ctx2 = _FakeContext()
+        page2 = _FakePage(ctx2)
+        poll_count = 0
+
+        def fake_classify(page, context=None, email=""):
+            nonlocal poll_count
+            poll_count += 1
+            if poll_count <= 60:
+                return "loading", None
+            ctx2.cookie_list = self._auth_cookies()
+            page2.url = GOOGLE_VERIFY_URL
+            page2.body_text = "loadingok@gmail.com"
+            return "logged_in", None
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx2, page2)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.001)), patch(
+            "tools.google_login.login._classify_page", side_effect=fake_classify
+        ):
+            r2 = login_google_account("loadingok@gmail.com", "pw123", profile_base_dir=tmp)
+        self.assertTrue(r2.success, msg=f"expected success after loading ticks, got {r2}")
+        self.assertGreater(poll_count, 50)
 
     def test_frontend_html_supports_selection_email_backup_recovery_and_zero_forbidden_words(self):
         html_path = Path(_login_mod.__file__).resolve().parent / "static" / "index.html"
