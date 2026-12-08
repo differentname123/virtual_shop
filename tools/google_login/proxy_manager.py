@@ -11,6 +11,7 @@ Google 核验服务专用独立代理守护与节点测活工具 (`google_login/
 import argparse
 import concurrent.futures
 import copy
+import errno
 import json
 from pathlib import Path
 import shutil
@@ -60,6 +61,13 @@ _VIRTUAL_NIC_HINTS = (
     "wireguard",
 )
 _HEALTH_CHECK_URL = "https://www.gstatic.com/generate_204"
+# 探针默认参数（SSOT）：闲置代理首次 TLS 握手偶发超过 3s，放宽到 4s 并允许自动补测 1 次，
+# 同时缩短失败缓存冷却至 3s，避免用户短时间内重试被旧缓存秒拒；真断网仍严格 Fail-Closed。
+DEFAULT_PROBE_TIMEOUT_SEC = 4.0
+DEFAULT_PROBE_ATTEMPTS = 2
+DEFAULT_PROBE_RETRY_DELAY_SEC = 0.25
+DEFAULT_HEALTHY_TTL_SEC = 5.0
+DEFAULT_UNHEALTHY_TTL_SEC = 3.0
 
 
 def _is_virtual_nic(name: str, desc: str = "") -> bool:
@@ -215,35 +223,72 @@ def build_runtime_clash_config(
     return cfg
 
 
+def _is_connection_refused_error(exc: BaseException) -> bool:
+    """判断异常链是否明确为本地/对端拒绝连接（端口未监听时无需重复重试白等）。"""
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, ConnectionRefusedError):
+            return True
+        if getattr(cur, "errno", None) in (errno.ECONNREFUSED, 10061):
+            return True
+        if getattr(cur, "winerror", None) == 10061:
+            return True
+        reason = getattr(cur, "reason", None)
+        if isinstance(reason, BaseException):
+            cur = reason
+        else:
+            cur = cur.__cause__ or cur.__context__
+    return False
+
+
 def probe_proxy_connectivity(
     proxy_url: Optional[str],
     *,
-    timeout_sec: float = 3.0,
+    timeout_sec: float = DEFAULT_PROBE_TIMEOUT_SEC,
+    max_attempts: int = DEFAULT_PROBE_ATTEMPTS,
+    retry_delay_sec: float = DEFAULT_PROBE_RETRY_DELAY_SEC,
 ) -> Tuple[bool, int, str]:
-    """探测指定代理（或直连）访问 Google 连通性检查端点的可用性与耗时。"""
+    """探测指定代理（或直连）访问 Google 连通性检查端点的可用性与耗时（瞬态超时自动补测一次）。"""
     clean_proxy = str(proxy_url or "").strip()
-    handlers = (
-        urllib.request.ProxyHandler({"http": clean_proxy, "https": clean_proxy})
-        if clean_proxy
-        else urllib.request.ProxyHandler({})
-    )
-    opener = urllib.request.build_opener(handlers)
-    t0 = time.monotonic()
-    try:
-        resp = opener.open(_HEALTH_CHECK_URL, timeout=max(0.5, float(timeout_sec)))
-        ms = int((time.monotonic() - t0) * 1000)
-        ok = 200 <= getattr(resp, "status", 0) < 400
-        return ok, ms, "" if ok else f"HTTP {getattr(resp, 'status', 0)}"
-    except Exception as exc:
-        return False, -1, str(exc)
+    attempts = max(1, int(max_attempts))
+    per_timeout = max(0.5, float(timeout_sec))
+    retry_delay = max(0.0, float(retry_delay_sec))
+    last_err = ""
+
+    for attempt in range(1, attempts + 1):
+        # 每次探测新建 opener，避免重试复用半开或异常连接
+        handlers = (
+            urllib.request.ProxyHandler({"http": clean_proxy, "https": clean_proxy})
+            if clean_proxy
+            else urllib.request.ProxyHandler({})
+        )
+        opener = urllib.request.build_opener(handlers)
+        t0 = time.monotonic()
+        try:
+            with opener.open(_HEALTH_CHECK_URL, timeout=per_timeout) as resp:
+                ms = int((time.monotonic() - t0) * 1000)
+                status = int(getattr(resp, "status", 0) or 0)
+                if 200 <= status < 400:
+                    return True, ms, ""
+                last_err = f"HTTP {status}"
+        except Exception as exc:
+            last_err = str(exc)
+            if _is_connection_refused_error(exc):
+                return False, -1, last_err
+        if attempt < attempts and retry_delay > 0:
+            time.sleep(retry_delay)
+
+    return False, -1, last_err
 
 
 def make_cached_proxy_checker(
     proxy_url: Optional[str],
     *,
-    timeout_sec: float = 3.0,
-    healthy_ttl_sec: float = 5.0,
-    unhealthy_ttl_sec: float = 8.0,
+    timeout_sec: float = DEFAULT_PROBE_TIMEOUT_SEC,
+    healthy_ttl_sec: float = DEFAULT_HEALTHY_TTL_SEC,
+    unhealthy_ttl_sec: float = DEFAULT_UNHEALTHY_TTL_SEC,
 ) -> Callable[[], Tuple[bool, str]]:
     """构造带短时缓存与冷却自愈能力的代理可用性检查函数。"""
     lock = threading.Lock()
@@ -514,9 +559,9 @@ class DedicatedProxySupervisor:
     def check_available(
         self,
         *,
-        timeout_sec: float = 3.0,
-        healthy_ttl_sec: float = 5.0,
-        unhealthy_ttl_sec: float = 8.0,
+        timeout_sec: float = DEFAULT_PROBE_TIMEOUT_SEC,
+        healthy_ttl_sec: float = DEFAULT_HEALTHY_TTL_SEC,
+        unhealthy_ttl_sec: float = DEFAULT_UNHEALTHY_TTL_SEC,
     ) -> Tuple[bool, str]:
         """供提交入口调用的轻量可用性检查（带短时缓存避免并发重复探测与失败自愈恢复）。"""
         with self._probe_lock:

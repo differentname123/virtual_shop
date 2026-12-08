@@ -332,7 +332,7 @@ class LoginTaskManager:
                 )
                 raise HTTPException(
                     status_code=503,
-                    detail="当前验证服务暂不可用，请联系客服（QQ：2912883162）处理（本次不扣次数）",
+                    detail="当前验证通道繁忙或暂时波动，请稍等几秒后重试；若多次失败请联系客服（QQ：2912883162）处理（本次不扣次数）",
                 )
 
         try:

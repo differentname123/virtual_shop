@@ -2796,6 +2796,86 @@ class TestProxyManager(unittest.TestCase):
             self.assertEqual(checker(), (True, ""))
             self.assertEqual(probe_calls["cnt"], 3)
 
+    def test_probe_proxy_connectivity_retries_transient_timeout_and_fast_fails_refused(self):
+        import urllib.error
+        from tools.google_login.proxy_manager import probe_proxy_connectivity
+
+        class _DummyResp:
+            def __init__(self, status=204):
+                self.status = status
+                self.closed = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                self.closed = True
+                return False
+
+        # 1. 首次握手超时、第二次恢复 -> 自动补测成功且正确释放响应句柄
+        resp_ok = _DummyResp(204)
+        open_calls = {"cnt": 0}
+
+        class _OpenerTransient:
+            def open(self, _url, timeout=0.0):
+                open_calls["cnt"] += 1
+                if open_calls["cnt"] == 1:
+                    raise urllib.error.URLError(TimeoutError("_ssl.c:993: The handshake operation timed out"))
+                return resp_ok
+
+        with patch("urllib.request.build_opener", return_value=_OpenerTransient()):
+            ok, ms, err = probe_proxy_connectivity(
+                "http://127.0.0.1:7891",
+                timeout_sec=1.0,
+                max_attempts=2,
+                retry_delay_sec=0.0,
+            )
+        self.assertTrue(ok)
+        self.assertGreaterEqual(ms, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(open_calls["cnt"], 2)
+        self.assertTrue(resp_ok.closed)
+
+        # 2. 本地代理端口未监听 (ConnectionRefusedError / 10061) -> 立即快速失败不重复等待
+        refused_calls = {"cnt": 0}
+
+        class _OpenerRefused:
+            def open(self, _url, timeout=0.0):
+                refused_calls["cnt"] += 1
+                raise urllib.error.URLError(ConnectionRefusedError(10061, "refused"))
+
+        with patch("urllib.request.build_opener", return_value=_OpenerRefused()):
+            ok_r, ms_r, err_r = probe_proxy_connectivity(
+                "http://127.0.0.1:7891",
+                timeout_sec=1.0,
+                max_attempts=2,
+                retry_delay_sec=0.0,
+            )
+        self.assertFalse(ok_r)
+        self.assertEqual(ms_r, -1)
+        self.assertIn("10061", err_r)
+        self.assertEqual(refused_calls["cnt"], 1)
+
+        # 3. 连续超时 -> 耗尽次数后 Fail-Closed 返回失败
+        timeout_calls = {"cnt": 0}
+
+        class _OpenerTimeout:
+            def open(self, _url, timeout=0.0):
+                timeout_calls["cnt"] += 1
+                raise TimeoutError("The read operation timed out")
+
+        with patch("urllib.request.build_opener", return_value=_OpenerTimeout()):
+            ok_t, ms_t, err_t = probe_proxy_connectivity(
+                "http://127.0.0.1:7891",
+                timeout_sec=1.0,
+                max_attempts=2,
+                retry_delay_sec=0.0,
+            )
+        self.assertFalse(ok_t)
+        self.assertEqual(ms_t, -1)
+        self.assertIn("timed out", err_t)
+        self.assertEqual(timeout_calls["cnt"], 2)
+
     def test_submit_blocked_with_support_contact_when_proxy_unavailable(self):
         health_state = {"ok": False, "err": "ERR_CONNECTION_RESET"}
 
@@ -2825,6 +2905,7 @@ class TestProxyManager(unittest.TestCase):
                 )
                 self.assertEqual(resp_down.status_code, 503)
                 detail = resp_down.json()["detail"]
+                self.assertIn("重试", detail)
                 self.assertIn("联系客服", detail)
                 self.assertIn("2912883162", detail)
                 self.assertIn("不扣次数", detail)
