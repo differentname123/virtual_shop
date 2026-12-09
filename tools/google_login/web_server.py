@@ -33,11 +33,12 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel
 import uvicorn
 
 from core.config_loader import get_proxy_url
+from core.paths import DEFAULT_LOG_DIR
 from tools.google_login.key_store import KeyRejectedError, KeyStore, audit_logger
 from tools.google_login.proxy_manager import (
     DEFAULT_CLASH_EXE,
@@ -88,6 +89,10 @@ TUNNEL_DIR = Path(__file__).resolve().parent / "tunnel"
 FRPC_EXE_PATH = TUNNEL_DIR / ("frpc.exe" if sys.platform == "win32" else "frpc")
 FRPC_CONFIG_PATH = TUNNEL_DIR / "frpc.toml"
 PUBLIC_VERIFY_URL = "https://ai.easyeverything.cn"
+AUDIT_LOG_PATH = DEFAULT_LOG_DIR / "google_login_audit.log"
+# 运维直链下载审计日志路径（留空 "" 关闭入口；不展示在主页面，把链接直接发给运维即可下载）
+AUDIT_LOG_DOWNLOAD_PATH = "/audit-log-7k9m2x4p"
+_AUDIT_ROTATED_SUFFIX_RE = re.compile(r"^[0-9A-Za-z_-]{1,32}$")
 
 # 核验专用独立代理配置（仅当上面 PROXY = None 时启用；直连 7891 独立客户端时保持 False 即可）
 DEDICATED_PROXY_ENABLED = False
@@ -608,7 +613,46 @@ def build_shop_redirect_url(pos: str = "", keyword: str = "") -> Tuple[str, str]
     return f"{SHOP_BASE_URL}/?from={from_tag}", clean_pos
 
 
-def create_app(task_manager: Optional[LoginTaskManager] = None) -> FastAPI:
+def _collect_audit_log_files(audit_log_path: Path) -> List[Path]:
+    """收集全部历史切分归档与当前活跃审计日志，按从旧到新顺序排列（排除软链与无关文件）。"""
+    log_dir = audit_log_path.parent
+    if not log_dir.is_dir():
+        return []
+    base_name = audit_log_path.name
+    prefix = base_name + "."
+    matched: List[Tuple[Tuple[int, float, str], Path]] = []
+    for entry in log_dir.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        name = entry.name
+        if name == base_name:
+            sort_key = (2, 0.0, "")
+        elif name.startswith(prefix):
+            suffix = name[len(prefix) :]
+            if not _AUDIT_ROTATED_SUFFIX_RE.fullmatch(suffix):
+                continue
+            if suffix.isdigit():
+                # RotatingFileHandler 编号越大越早（.5 -> .2 -> .1）
+                sort_key = (1, float(-int(suffix)), suffix)
+            else:
+                try:
+                    mtime = float(entry.stat().st_mtime)
+                except OSError:
+                    mtime = 0.0
+                sort_key = (0, mtime, suffix)
+        else:
+            continue
+        matched.append((sort_key, entry))
+    matched.sort(key=lambda pair: pair[0])
+    return [item[1] for item in matched]
+
+
+def create_app(
+    task_manager: Optional[LoginTaskManager] = None,
+    *,
+    audit_log_path: Optional[Path] = None,
+    audit_log_download_path: Optional[str] = None,
+) -> FastAPI:
     holder: Dict[str, Optional[LoginTaskManager]] = {"mgr": task_manager}
     mgr_lock = threading.Lock()
     ws_conn_lock = threading.Lock()
@@ -958,6 +1002,54 @@ def create_app(task_manager: Optional[LoginTaskManager] = None) -> FastAPI:
                 else:
                     ws_conns_by_ip[ws_ip] = rem
 
+    download_route = (
+        AUDIT_LOG_DOWNLOAD_PATH
+        if audit_log_download_path is None
+        else str(audit_log_download_path).strip()
+    )
+    if download_route:
+        if not download_route.startswith("/"):
+            download_route = "/" + download_route
+        target_audit_log = Path(audit_log_path) if audit_log_path is not None else AUDIT_LOG_PATH
+
+        @fastapi_app.get(download_route)
+        def download_audit_log() -> StreamingResponse:
+            files = _collect_audit_log_files(target_audit_log)
+            if not files:
+                raise HTTPException(status_code=404, detail="审计日志文件暂不存在")
+
+            def _iter_chunks():
+                need_sep = False
+                for path in files:
+                    last_byte = b""
+                    try:
+                        with path.open("rb") as fh:
+                            first_chunk = True
+                            while True:
+                                chunk = fh.read(65536)
+                                if not chunk:
+                                    break
+                                if first_chunk:
+                                    if need_sep:
+                                        yield b"\n"
+                                    first_chunk = False
+                                last_byte = chunk[-1:]
+                                yield chunk
+                    except OSError:
+                        continue
+                    if last_byte:
+                        need_sep = last_byte != b"\n"
+
+            return StreamingResponse(
+                _iter_chunks(),
+                media_type="text/plain; charset=utf-8",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{target_audit_log.name}"',
+                    "Cache-Control": "no-store",
+                    "X-Robots-Tag": "noindex, nofollow",
+                },
+            )
+
     return fastapi_app
 
 
@@ -1219,6 +1311,11 @@ if __name__ == "__main__":
 
     display_host = "127.0.0.1" if HOST in ("0.0.0.0", "::", "") else HOST
     print(f"[google_login] 本机页面（点击访问）: http://{display_host}:{PORT}")
+    if AUDIT_LOG_DOWNLOAD_PATH:
+        dl_route = AUDIT_LOG_DOWNLOAD_PATH if AUDIT_LOG_DOWNLOAD_PATH.startswith("/") else f"/{AUDIT_LOG_DOWNLOAD_PATH}"
+        print(f"[google_login] 审计日志下载直链（仅内部使用）: http://{display_host}:{PORT}{dl_route}")
+        if PUBLIC_VERIFY_URL:
+            print(f"[google_login] 公网审计日志下载直链: {PUBLIC_VERIFY_URL.rstrip('/')}{dl_route}")
     try:
         uvicorn.run(run_app, host=HOST, port=PORT, workers=1)
     finally:

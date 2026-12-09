@@ -29,7 +29,7 @@ from tools.google_login.login import (
 )
 import tools.google_login.login as _login_mod
 from tools.google_login.totp import get_totp_code, normalize_totp_secret
-from tools.google_login.web_server import LoginTaskManager, TunnelSupervisor, _resolve_client_ip, create_app, get_lan_ipv4_addresses
+from tools.google_login.web_server import AUDIT_LOG_DOWNLOAD_PATH, LoginTaskManager, TunnelSupervisor, _resolve_client_ip, create_app, get_lan_ipv4_addresses
 
 _ORIG_LOGGER_STATES = []
 
@@ -4960,6 +4960,77 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
             self.assertIn(tok, html)
         for forbidden in ("Chrome", "Patchright", "Playwright", "Cookies", "Screencast", "代理", "脚本"):
             self.assertNotIn(forbidden, html)
+        self.assertNotIn(AUDIT_LOG_DOWNLOAD_PATH, html)
+
+    def test_audit_log_direct_download_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "google_verify_audit.db"
+            log_dir = root / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = log_dir / "google_login_audit.log"
+
+            # 1. 日期切分归档（故意不带末尾换行，验证拼接时自动补换行）+ 数字轮转归档（.2 -> .1）+ 当前活跃日志
+            (log_dir / "google_login_audit.log.2026-12-01").write_text(
+                "2026-12-01 09:00:00 [INFO] old-dated-entry",
+                encoding="utf-8",
+            )
+            (log_dir / "google_login_audit.log.2").write_text(
+                "2026-12-02 09:00:00 [INFO] rotated-2-entry\n",
+                encoding="utf-8",
+            )
+            (log_dir / "google_login_audit.log.1").write_text(
+                "2026-12-03 09:00:00 [INFO] rotated-1-entry\n",
+                encoding="utf-8",
+            )
+            log_path.write_text(
+                "2026-12-09 10:00:00 [INFO] [Audit/领码] key=GV-OK01-0001-AAAA | email=alice@gmail.com | ip=203.0.113.10\n"
+                "2026-12-09 10:01:00 [INFO] [Audit/结单] key=GV-OK01-0001-AAAA | result=success\n",
+                encoding="utf-8",
+            )
+            # 同目录无关或敏感文件绝不能被合并进去
+            (log_dir / "google_login.log").write_text("runtime-log-must-not-appear\n", encoding="utf-8")
+            (log_dir / "google_verify_audit.db").write_text("sqlite-must-not-appear\n", encoding="utf-8")
+            (log_dir / "generated_keys_20261204.txt").write_text("unused-keys-must-not-appear\n", encoding="utf-8")
+            (log_dir / "google_login_audit.log.tmp.bad").write_text("bad-suffix-must-not-appear\n", encoding="utf-8")
+
+            mgr = LoginTaskManager(key_store=KeyStore(db_path=db_path), task_runner=lambda **_kw: GoogleLoginResult(True, "ok", ""))
+            client = TestClient(create_app(mgr, audit_log_path=log_path))
+
+            res = client.get(AUDIT_LOG_DOWNLOAD_PATH)
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.headers.get("x-robots-tag"), "noindex, nofollow")
+            self.assertEqual(res.headers.get("cache-control"), "no-store")
+            self.assertIn('filename="google_login_audit.log"', res.headers.get("content-disposition", ""))
+
+            lines = res.text.splitlines()
+            self.assertEqual(
+                lines,
+                [
+                    "2026-12-01 09:00:00 [INFO] old-dated-entry",
+                    "2026-12-02 09:00:00 [INFO] rotated-2-entry",
+                    "2026-12-03 09:00:00 [INFO] rotated-1-entry",
+                    "2026-12-09 10:00:00 [INFO] [Audit/领码] key=GV-OK01-0001-AAAA | email=alice@gmail.com | ip=203.0.113.10",
+                    "2026-12-09 10:01:00 [INFO] [Audit/结单] key=GV-OK01-0001-AAAA | result=success",
+                ],
+            )
+            for forbidden in (
+                "runtime-log-must-not-appear",
+                "sqlite-must-not-appear",
+                "unused-keys-must-not-appear",
+                "bad-suffix-must-not-appear",
+            ):
+                self.assertNotIn(forbidden, res.text)
+
+            # 文件不存在时返回 404
+            empty_dir = root / "empty_logs"
+            empty_dir.mkdir(parents=True, exist_ok=True)
+            missing_client = TestClient(create_app(mgr, audit_log_path=empty_dir / "google_login_audit.log"))
+            self.assertEqual(missing_client.get(AUDIT_LOG_DOWNLOAD_PATH).status_code, 404)
+
+            # 置空路由时关闭入口
+            disabled_client = TestClient(create_app(mgr, audit_log_path=log_path, audit_log_download_path=""))
+            self.assertEqual(disabled_client.get(AUDIT_LOG_DOWNLOAD_PATH).status_code, 404)
 
 
 if __name__ == "__main__":
