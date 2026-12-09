@@ -33,6 +33,7 @@ from core.config_loader import (
     save_cps_source,
     save_supply_source_credentials,
 )
+from core.runtime_io import CrossProcessFileLock
 from core.search_utils import build_mongo_token_clauses
 from supply.fulfillment import (
     API_AUTO_SOURCE_IDS,
@@ -51,6 +52,7 @@ from supply.dock_common import (
     GOODS_TYPE_LABELS as DOCK_GOODS_TYPE_LABELS,
     export_dock_csv_text,
     export_dock_shops_csv_text,
+    get_dock_sync_lock_path,
 )
 from supply.faka_16688 import (
     FAKA_16688_DEFAULT_BASE_URL,
@@ -371,6 +373,13 @@ def _safe_settings_snapshot(settings_module: Any, request: Optional[Request] = N
 
     cps_merged = load_cps_sources(settings_module)
     enabled_sources = [str(s) for s in getattr(settings_module, "ENABLED_SOURCES", []) if str(s).strip()]
+    dock_sync_enabled = bool(getattr(settings_module, "AUTO_DOCK_SYNC_ENABLED", False))
+    raw_dock_plats = getattr(settings_module, "AUTO_DOCK_SYNC_PLATFORMS", []) if dock_sync_enabled else []
+    dock_sync_platforms = (
+        [str(s).strip().lower() for s in raw_dock_plats if str(s).strip()]
+        if isinstance(raw_dock_plats, (list, tuple, set))
+        else []
+    )
     publish_mode = str(getattr(settings_module, "PUBLISH_MODE", "preview_all") or "preview_all").strip()
     raw_host = str(getattr(settings_module, "HOST", "127.0.0.1") or "127.0.0.1").strip()
     raw_port = int(getattr(settings_module, "PORT", 8888) or 8888)
@@ -395,6 +404,7 @@ def _safe_settings_snapshot(settings_module: Any, request: Optional[Request] = N
         "shop_listings": listings,
         "cps_sources": cps_merged,
         "enabled_sources": enabled_sources,
+        "dock_sync_platforms": dock_sync_platforms,
     }
 
 
@@ -1030,6 +1040,8 @@ def create_workbench_app(
     async def stats_page(request: Request, days: int = 7, status_filter: str = "all") -> HTMLResponse:
         ctx = _ctx_base("stats", request)
         enabled_set = set(ctx["cfg"]["enabled_sources"])
+        dock_set = set(ctx["cfg"].get("dock_sync_platforms") or [])
+        monitored_set = enabled_set | dock_set
         all_source_statuses = []
         recent_runs = []
         recent_classify_runs = []
@@ -1039,8 +1051,8 @@ def create_workbench_app(
         try:
             all_statuses = active_supply.list_source_statuses()
             all_source_statuses = (
-                [s for s in all_statuses if s.source_id in enabled_set]
-                if enabled_set
+                [s for s in all_statuses if s.source_id in monitored_set]
+                if monitored_set
                 else all_statuses
             )
             supply_stats = active_supply.get_offer_stats()
@@ -1054,7 +1066,13 @@ def create_workbench_app(
             error_msg = str(exc)
 
         def _is_failed(rec: Any) -> bool:
-            return bool(rec.anomalies) or rec.fetched_count == 0 or rec.status.value in (
+            is_cooldown_skip = (
+                rec.status.value == "ok"
+                and bool(getattr(rec, "is_complete_snapshot", False))
+                and int(getattr(rec, "active_db_count", 0) or 0) > 0
+                and not rec.anomalies
+            )
+            return bool(rec.anomalies) or (rec.fetched_count == 0 and not is_cooldown_skip) or rec.status.value in (
                 "error",
                 "unreachable",
                 "challenge_blocked",
@@ -2118,12 +2136,26 @@ def create_workbench_app(
         lock = dock_locks[plat]
         stop_ev = dock_stop_events[plat]
         state = dock_states[plat]
+        dock_file_lock: Optional[CrossProcessFileLock] = None
 
         with lock:
             if state["running"]:
                 return JSONResponse(
                     {"ok": False, "started": False, "platform": plat, "status": "running", "message": f"{plat_label}后台任务正在进行中"},
                 )
+            if supply_store is None and not agent_keys:
+                candidate_lock = CrossProcessFileLock(get_dock_sync_lock_path(plat), blocking=False)
+                if not candidate_lock.acquire():
+                    return JSONResponse(
+                        {
+                            "ok": False,
+                            "started": False,
+                            "platform": plat,
+                            "status": "running",
+                            "message": f"{plat_label}正在另一同步进程（如 run_sync.py）中拉取，请稍候查看结果",
+                        },
+                    )
+                dock_file_lock = candidate_lock
             stop_ev.clear()
             state.update({
                 "platform": plat,
@@ -2271,11 +2303,20 @@ def create_workbench_app(
             finally:
                 if hasattr(http_cli, "close"):
                     http_cli.close()
+                if dock_file_lock is not None:
+                    dock_file_lock.release()
                 with lock:
                     state["running"] = False
                     state["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
-        threading.Thread(target=_bg, name=f"workbench-{plat}-sync", daemon=True).start()
+        try:
+            threading.Thread(target=_bg, name=f"workbench-{plat}-sync", daemon=True).start()
+        except Exception:
+            if dock_file_lock is not None:
+                dock_file_lock.release()
+            with lock:
+                state["running"] = False
+            raise
         return JSONResponse({
             "ok": True,
             "started": True,

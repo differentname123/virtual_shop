@@ -15,6 +15,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from core.config_loader import get_config, mask_secret, save_supply_source_credentials
 from core.logging_utils import configure_console_encoding
+from core.runtime_io import CrossProcessFileLock, SyncLockBusyError
 from supply.base import (
     BaseSourceAdapter,
     clean_text,
@@ -24,6 +25,8 @@ from supply.base import (
 )
 from supply.dock_common import (
     export_dock_csv_text as export_faka_16688_csv_text,
+    get_dock_sync_lock_path,
+    persist_dock_source_status,
     summarize_merchant_goods,
 )
 from supply.http_client import SupplyHttpClient, detect_challenge
@@ -1716,6 +1719,28 @@ def sync_faka_16688_square(
             except Exception:
                 pass
 
+    def _finish(res: dict[str, Any], *, is_clean_full: bool = False) -> dict[str, Any]:
+        out = dict(res)
+        if not out.get("finished_at"):
+            out["finished_at"] = utc_now_iso()
+        if not out.get("duration_ms"):
+            out["duration_ms"] = int((time.monotonic() - start_mono) * 1000)
+        if store is not None and not dry_run and not explicit_keys:
+            try:
+                persist_dock_source_status(
+                    store,
+                    platform="faka_16688",
+                    meta=Faka16688SourceAdapter.meta,
+                    result=out,
+                    method="faka_16688_square_sync",
+                    is_complete_snapshot=is_clean_full,
+                    enabled_effective=bool(cfg["enabled"]) if "enabled" in cfg else None,
+                )
+            except Exception as exc:
+                logger.warning("[faka_16688] 保存状态摘要失败: %s", exc)
+        _emit(out)
+        return out
+
     token = normalize_faka_16688_token(cfg.get("token"))
     cookie = str(cfg.get("cookie") or "").strip()
     device_key = str(cfg.get("device_key") or "").strip()
@@ -1762,7 +1787,7 @@ def sync_faka_16688_square(
                 "正在从持久化浏览器无头提取 16688 凭证..."
             )
             if not token and not cookie:
-                res = {
+                return _finish({
                     **state,
                     "ok": False,
                     "status": err_st,
@@ -1770,12 +1795,10 @@ def sync_faka_16688_square(
                     "duration_ms": int((time.monotonic() - start_mono) * 1000),
                     "error": err_msg,
                     "recent_errors": [err_msg],
-                }
-                _emit(res)
-                return res
+                })
         else:
             msg = "尚未登录 16688，请先打开浏览器登录并保存凭证后再拉取。"
-            res = {
+            return _finish({
                 **state,
                 "ok": False,
                 "status": FetchStatus.AUTH_REQUIRED.value,
@@ -1783,9 +1806,7 @@ def sync_faka_16688_square(
                 "duration_ms": int((time.monotonic() - start_mono) * 1000),
                 "error": msg,
                 "recent_errors": [msg],
-            }
-            _emit(res)
-            return res
+            })
 
     if store is not None and not dry_run:
         store.ensure_indexes()
@@ -1939,27 +1960,23 @@ def sync_faka_16688_square(
 
             if fatal_status:
                 state["stopped"] = bool(stop_event is not None and stop_event.is_set())
-                res = {
+                return _finish({
                     **state,
                     "ok": False,
                     "status": fatal_status,
                     "finished_at": utc_now_iso(),
                     "duration_ms": int((time.monotonic() - start_mono) * 1000),
-                }
-                _emit(res)
-                return res
+                })
 
             if stop_event is not None and stop_event.is_set():
                 state["stopped"] = True
-                res = {
+                return _finish({
                     **state,
                     "ok": False,
                     "status": FetchStatus.PARTIAL.value,
                     "finished_at": utc_now_iso(),
                     "duration_ms": int((time.monotonic() - start_mono) * 1000),
-                }
-                _emit(res)
-                return res
+                })
 
             # 阶段 1B + 1C: 补齐公开店铺档案 + 低档大模型提码 + resolveDockCode 严格验真
             if include_shop_discovery and store is not None and not dry_run:
@@ -1999,15 +2016,13 @@ def sync_faka_16688_square(
                 )
                 if shop_res.get("stopped"):
                     state["stopped"] = True
-                    res = {
+                    return _finish({
                         **state,
                         "ok": False,
                         "status": FetchStatus.PARTIAL.value,
                         "finished_at": utc_now_iso(),
                         "duration_ms": int((time.monotonic() - start_mono) * 1000),
-                    }
-                    _emit(res)
-                    return res
+                    })
                 if shop_res.get("error"):
                     state["recent_errors"] = (state["recent_errors"] + [f"1B店铺档案: {shop_res['error']}"])[-10:]
 
@@ -2039,15 +2054,13 @@ def sync_faka_16688_square(
                 )
                 if llm_res.get("stopped"):
                     state["stopped"] = True
-                    res = {
+                    return _finish({
                         **state,
                         "ok": False,
                         "status": FetchStatus.PARTIAL.value,
                         "finished_at": utc_now_iso(),
                         "duration_ms": int((time.monotonic() - start_mono) * 1000),
-                    }
-                    _emit(res)
-                    return res
+                    })
                 if llm_res.get("llm_errors"):
                     state["recent_errors"] = (state["recent_errors"] + [f"1C模型提码: {llm_res['llm_errors'][-1]}"])[-10:]
 
@@ -2163,25 +2176,21 @@ def sync_faka_16688_square(
                     state["llm_merchants_added"] += len(verified_merchants)
 
                 if fatal_status:
-                    res = {
+                    return _finish({
                         **state,
                         "ok": False,
                         "status": fatal_status,
                         "finished_at": utc_now_iso(),
                         "duration_ms": int((time.monotonic() - start_mono) * 1000),
-                    }
-                    _emit(res)
-                    return res
+                    })
                 if state["stopped"]:
-                    res = {
+                    return _finish({
                         **state,
                         "ok": False,
                         "status": FetchStatus.PARTIAL.value,
                         "finished_at": utc_now_iso(),
                         "duration_ms": int((time.monotonic() - start_mono) * 1000),
-                    }
-                    _emit(res)
-                    return res
+                    })
 
         # 阶段 2: 逐供货商增量拉取商品目录 + 公开店铺库存补齐
         if not explicit_keys:
@@ -2207,15 +2216,13 @@ def sync_faka_16688_square(
                     except Faka16688Error as exc:
                         state["recent_errors"] = (state["recent_errors"] + [f"manual({ek}): {exc}"])[-10:]
                 if fatal_status:
-                    res = {
+                    return _finish({
                         **state,
                         "ok": False,
                         "status": fatal_status,
                         "finished_at": utc_now_iso(),
                         "duration_ms": int((time.monotonic() - start_mono) * 1000),
-                    }
-                    _emit(res)
-                    return res
+                    })
                 if resolved_explicit:
                     store.upsert_dock_merchants(resolved_explicit, platform="faka_16688", mark_missing_square_inactive=False)
                     target_keys = [m.agent_key for m in resolved_explicit]
@@ -2333,15 +2340,13 @@ def sync_faka_16688_square(
                     state["recent_errors"] = (state["recent_errors"] + [f"applyAgent({mno}): {exc.msg}"])[-10:]
 
             if fatal_status or state["stopped"]:
-                res = {
+                return _finish({
                     **state,
                     "ok": False,
                     "status": fatal_status or FetchStatus.PARTIAL.value,
                     "finished_at": utc_now_iso(),
                     "duration_ms": int((time.monotonic() - start_mono) * 1000),
-                }
-                _emit(res)
-                return res
+                })
 
             if state["agents_applied"] > 0:
                 try:
@@ -2547,42 +2552,6 @@ def sync_faka_16688_square(
         finished_at = utc_now_iso()
         duration_ms = int((time.monotonic() - start_mono) * 1000)
 
-        if store is not None and not dry_run:
-            adapter = Faka16688SourceAdapter()
-            active_cnt = store.count_active_offers("faka_16688")
-            rec = SourceStatusRecord(
-                source_id="faka_16688",
-                display_name=adapter.meta.display_name,
-                section=adapter.meta.section,
-                section_name=adapter.meta.section_name,
-                homepage=adapter.meta.homepage,
-                monetization_mode=adapter.meta.monetization_mode,
-                compliance_zone=adapter.meta.compliance_zone,
-                default_enabled=adapter.meta.default_enabled,
-                enabled_effective=bool(cfg.get("enabled", False)),
-                value_tier=adapter.meta.value_tier,
-                exclusion_reason=adapter.meta.exclusion_reason,
-                requires_proxy=adapter.meta.requires_proxy,
-                requires_auth=True,
-                auth_fields=list(adapter.meta.auth_fields),
-                notes=adapter.meta.notes,
-                status=FetchStatus(final_status),
-                method="faka_16688_square_sync",
-                duration_ms=duration_ms,
-                is_complete_snapshot=is_clean_full,
-                fetched_count=int(state["offers_upserted"]),
-                upserted_count=int(state["offers_upserted"]),
-                deactivated_count=stale_deactivated,
-                active_db_count=active_cnt,
-                blocker_type=final_status if fatal_status else "",
-                blocker_detail=str(state["error"] or ""),
-                fetched_at=finished_at,
-                last_success_at=finished_at if ok else "",
-                last_error_at=finished_at if not ok else "",
-                stale_deactivated_count=stale_deactivated,
-            )
-            store.save_source_status(rec)
-
         result = {
             **state,
             "ok": ok,
@@ -2595,8 +2564,7 @@ def sync_faka_16688_square(
         }
         if dry_run:
             result["preview_offers_count"] = len(collected_offers_preview)
-        _emit(result)
-        return result
+        return _finish(result, is_clean_full=is_clean_full)
     finally:
         client.close()
         pub_shop_client.close()
@@ -2863,166 +2831,178 @@ def run_faka_16688_task(
         )
         return 1
 
-    store = None if dry_run else SupplyStore()
-    try:
-        if store is not None:
-            store.ping()
+    def _run_pull_with_store() -> int:
+        store = None if dry_run else SupplyStore()
+        try:
+            if store is not None:
+                store.ping()
 
-        if eff_mode == "shops":
-            from supply.faka_16688_shops import (
-                extract_faka_16688_shop_agent_keys_with_llm,
-                sync_faka_16688_shops,
-            )
+            if eff_mode == "shops":
+                from supply.faka_16688_shops import (
+                    extract_faka_16688_shop_agent_keys_with_llm,
+                    sync_faka_16688_shops,
+                )
 
-            shop_res = sync_faka_16688_shops(
+                shop_res = sync_faka_16688_shops(
+                    store,
+                    cfg,
+                    only_without_agent_key=False,
+                    only_new_shops=True,
+                    skip_recent_minutes=skip_recent_minutes,
+                    request_interval_seconds=request_interval_seconds,
+                    dry_run=dry_run,
+                )
+                print(
+                    f"[16688 1B 店铺档案] 总发现={shop_res.get('shops_total_discovered')} | "
+                    f"商品反查={shop_res.get('goods_fallback_resolved', 0)}/{shop_res.get('goods_fallback_candidates', 0)} | "
+                    f"拉取={shop_res.get('shops_processed')}/{shop_res.get('shops_total')} "
+                    f"(active={shop_res.get('shops_active')}, closed={shop_res.get('shops_closed', 0)}, "
+                    f"not_found={shop_res.get('shops_not_found')}, merged={shop_res.get('shops_merged_aliases', 0)})",
+                    flush=True,
+                )
+                if store is not None and not dry_run:
+                    llm_res = extract_faka_16688_shop_agent_keys_with_llm(
+                        store,
+                        base_url=base,
+                        preset_model_group="low",
+                        auto_add_merchants=True,
+                    )
+                    print(
+                        f"[16688 1C 模型提码] 待提={llm_res.get('llm_pending_total')} (缓存跳过={llm_res.get('llm_skipped_cached')}) | "
+                        f"提取对接码={llm_res.get('llm_keys_found')} | 新增商家={llm_res.get('llm_merchants_added')} "
+                        f"(model={llm_res.get('llm_model_used') or 'low'})",
+                        flush=True,
+                    )
+                return 0 if shop_res.get("ok") else 1
+
+            track: dict[str, Any] = {
+                "auth_printed": False,
+                "last_m_page": 0,
+                "shops_banner": False,
+                "last_shop_done": -1,
+                "llm_banner": False,
+                "last_llm_batch": -1,
+                "apply_banner": False,
+                "goods_banner": False,
+                "last_goods_done": -1,
+            }
+
+            def _on_progress(st: dict[str, Any]) -> None:
+                phase = st.get("phase")
+                if phase == "auth" and st.get("current_merchant") and not track["auth_printed"]:
+                    track["auth_printed"] = True
+                    print(f"[0/2 凭证准备] {st['current_merchant']}", flush=True)
+                elif phase == "merchants":
+                    pg = int(st.get("merchant_pages_done") or 0)
+                    tot_pg = int(st.get("merchant_pages_total") or 0)
+                    if pg > track["last_m_page"] and (pg == 1 or pg % 10 == 0 or (tot_pg > 0 and pg == tot_pg)):
+                        track["last_m_page"] = pg
+                        print(
+                            f"[1A 货源发现] 第 {pg}/{tot_pg or '?'} 页 | 已发现商家={st.get('merchants_square_total', 0)}",
+                            flush=True,
+                        )
+                elif phase == "shops":
+                    tot = int(st.get("shops_total") or 0)
+                    done = int(st.get("shops_processed") or 0) + int(st.get("shops_failed") or 0)
+                    if not track["shops_banner"]:
+                        track["shops_banner"] = True
+                        print(
+                            f"[1B 全网店铺] 累计 {st.get('shops_total_discovered', 0)} 家，"
+                            f"跳过历史 {st.get('shops_recent_skipped', 0)} 家，本次拉取 {tot} 家...",
+                            flush=True,
+                        )
+                    if tot > 0 and done > track["last_shop_done"] and (done % 25 == 0 or done == tot):
+                        track["last_shop_done"] = done
+                        print(
+                            f"[1B 店铺档案 {done}/{tot}] active={st.get('shops_active', 0)} "
+                            f"closed={st.get('shops_closed', 0)} not_found={st.get('shops_not_found', 0)} "
+                            f"失败={st.get('shops_failed', 0)}",
+                            flush=True,
+                        )
+                elif phase == "llm_extract":
+                    pend = int(st.get("llm_pending_total") or 0)
+                    tot_b = int(st.get("llm_batches_total") or 0)
+                    done_b = int(st.get("llm_batches_done") or 0) + int(st.get("llm_batches_failed") or 0)
+                    if not track["llm_banner"]:
+                        track["llm_banner"] = True
+                        if pend == 0:
+                            print(f"[1C 模型提码] 全部命中缓存 ({st.get('llm_skipped_cached', 0)} 家)，跳过", flush=True)
+                        else:
+                            print(f"[1C 模型提码] 待提取 {pend} 家，分 {tot_b} 批调用低档模型...", flush=True)
+                    if tot_b > 0 and done_b > track["last_llm_batch"] and done_b > 0:
+                        track["last_llm_batch"] = done_b
+                        print(
+                            f"[1C 模型批次 {done_b}/{tot_b}] 提取对接码={st.get('llm_keys_found', 0)}",
+                            flush=True,
+                        )
+                elif phase == "apply_agent":
+                    if not track["apply_banner"]:
+                        track["apply_banner"] = True
+                        print("[1D 关联代理] 正在为未关联供货商申请代理并回收官方对接码...", flush=True)
+                elif phase == "goods":
+                    tot = int(st.get("merchants_total") or 0)
+                    done = int(st.get("merchants_processed") or 0) + int(st.get("merchants_failed") or 0)
+                    if not track["goods_banner"]:
+                        track["goods_banner"] = True
+                        if auto_apply_agent:
+                            print(
+                                f"[1D 关联代理完成] 新申请={st.get('agents_applied', 0)} "
+                                f"已关联={st.get('agents_already', 0)} 失败={st.get('agents_failed', 0)}",
+                                flush=True,
+                            )
+                        print(
+                            f"[2/2 增量拉取商品] 待拉取 {tot} 家商家（跳过近期 {st.get('merchants_recent_skipped', 0)} 家）...",
+                            flush=True,
+                        )
+                    if tot > 0 and done > track["last_goods_done"] and (done % 10 == 0 or done == tot):
+                        track["last_goods_done"] = done
+                        print(
+                            f"[2/2 商品进度 {done}/{tot}] 累计入库商品={st.get('offers_upserted', 0)} "
+                            f"失败={st.get('merchants_failed', 0)}",
+                            flush=True,
+                        )
+
+            summary = sync_faka_16688_square(
                 store,
                 cfg,
-                only_without_agent_key=False,
-                only_new_shops=True,
                 skip_recent_minutes=skip_recent_minutes,
                 request_interval_seconds=request_interval_seconds,
                 dry_run=dry_run,
+                progress_cb=_on_progress,
+                profile_dir=pdir,
+                auto_headless_auth=auto_headless_auth,
+                auto_apply_agent=auto_apply_agent,
             )
             print(
-                f"[16688 1B 店铺档案] 总发现={shop_res.get('shops_total_discovered')} | "
-                f"商品反查={shop_res.get('goods_fallback_resolved', 0)}/{shop_res.get('goods_fallback_candidates', 0)} | "
-                f"拉取={shop_res.get('shops_processed')}/{shop_res.get('shops_total')} "
-                f"(active={shop_res.get('shops_active')}, closed={shop_res.get('shops_closed', 0)}, "
-                f"not_found={shop_res.get('shops_not_found')}, merged={shop_res.get('shops_merged_aliases', 0)})",
+                f"[faka_16688] 完成 status={summary.get('status')} | 发现商家={summary.get('merchants_square_total')} | "
+                f"新店铺档案={summary.get('shops_processed', 0)}/{summary.get('shops_total', 0)} | "
+                f"模型提码={summary.get('llm_keys_found', 0)}(验真={summary.get('llm_keys_verified', 0)}) | "
+                f"商品拉取={summary.get('merchants_processed')}/{summary.get('merchants_total')} | "
+                f"入库商品={summary.get('offers_upserted')}",
                 flush=True,
             )
-            if store is not None and not dry_run:
-                llm_res = extract_faka_16688_shop_agent_keys_with_llm(
-                    store,
-                    base_url=base,
-                    preset_model_group="low",
-                    auto_add_merchants=True,
-                )
-                print(
-                    f"[16688 1C 模型提码] 待提={llm_res.get('llm_pending_total')} (缓存跳过={llm_res.get('llm_skipped_cached')}) | "
-                    f"提取对接码={llm_res.get('llm_keys_found')} | 新增商家={llm_res.get('llm_merchants_added')} "
-                    f"(model={llm_res.get('llm_model_used') or 'low'})",
-                    flush=True,
-                )
-            return 0 if shop_res.get("ok") else 1
+            if summary.get("error"):
+                print(f"[faka_16688] 中断/错误: {summary['error']}", file=sys.stderr)
+            elif summary.get("recent_errors"):
+                print(f"[faka_16688] 局部警告: {summary['recent_errors'][-1]}", file=sys.stderr)
+            return 0 if summary.get("ok") else 1
+        except (SupplyStoreError, ValueError) as exc:
+            print(f"[faka_16688] 执行失败: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            if store is not None:
+                store.close()
 
-        track: dict[str, Any] = {
-            "auth_printed": False,
-            "last_m_page": 0,
-            "shops_banner": False,
-            "last_shop_done": -1,
-            "llm_banner": False,
-            "last_llm_batch": -1,
-            "apply_banner": False,
-            "goods_banner": False,
-            "last_goods_done": -1,
-        }
+    if eff_mode == "pull" and not dry_run:
+        lock = CrossProcessFileLock(get_dock_sync_lock_path("faka_16688"), blocking=False)
+        try:
+            with lock:
+                return _run_pull_with_store()
+        except SyncLockBusyError:
+            print("[faka_16688] 检测到另一同步进程（如 run_sync.py 或工作台）正在拉取 16688，本次已跳过。", flush=True)
+            return 0
 
-        def _on_progress(st: dict[str, Any]) -> None:
-            phase = st.get("phase")
-            if phase == "auth" and st.get("current_merchant") and not track["auth_printed"]:
-                track["auth_printed"] = True
-                print(f"[0/2 凭证准备] {st['current_merchant']}", flush=True)
-            elif phase == "merchants":
-                pg = int(st.get("merchant_pages_done") or 0)
-                tot_pg = int(st.get("merchant_pages_total") or 0)
-                if pg > track["last_m_page"] and (pg == 1 or pg % 10 == 0 or (tot_pg > 0 and pg == tot_pg)):
-                    track["last_m_page"] = pg
-                    print(
-                        f"[1A 货源发现] 第 {pg}/{tot_pg or '?'} 页 | 已发现商家={st.get('merchants_square_total', 0)}",
-                        flush=True,
-                    )
-            elif phase == "shops":
-                tot = int(st.get("shops_total") or 0)
-                done = int(st.get("shops_processed") or 0) + int(st.get("shops_failed") or 0)
-                if not track["shops_banner"]:
-                    track["shops_banner"] = True
-                    print(
-                        f"[1B 全网店铺] 累计 {st.get('shops_total_discovered', 0)} 家，"
-                        f"跳过历史 {st.get('shops_recent_skipped', 0)} 家，本次拉取 {tot} 家...",
-                        flush=True,
-                    )
-                if tot > 0 and done > track["last_shop_done"] and (done % 25 == 0 or done == tot):
-                    track["last_shop_done"] = done
-                    print(
-                        f"[1B 店铺档案 {done}/{tot}] active={st.get('shops_active', 0)} "
-                        f"closed={st.get('shops_closed', 0)} not_found={st.get('shops_not_found', 0)} "
-                        f"失败={st.get('shops_failed', 0)}",
-                        flush=True,
-                    )
-            elif phase == "llm_extract":
-                pend = int(st.get("llm_pending_total") or 0)
-                tot_b = int(st.get("llm_batches_total") or 0)
-                done_b = int(st.get("llm_batches_done") or 0) + int(st.get("llm_batches_failed") or 0)
-                if not track["llm_banner"]:
-                    track["llm_banner"] = True
-                    if pend == 0:
-                        print(f"[1C 模型提码] 全部命中缓存 ({st.get('llm_skipped_cached', 0)} 家)，跳过", flush=True)
-                    else:
-                        print(f"[1C 模型提码] 待提取 {pend} 家，分 {tot_b} 批调用低档模型...", flush=True)
-                if tot_b > 0 and done_b > track["last_llm_batch"] and done_b > 0:
-                    track["last_llm_batch"] = done_b
-                    print(
-                        f"[1C 模型批次 {done_b}/{tot_b}] 提取对接码={st.get('llm_keys_found', 0)}",
-                        flush=True,
-                    )
-            elif phase == "apply_agent":
-                if not track["apply_banner"]:
-                    track["apply_banner"] = True
-                    print("[1D 关联代理] 正在为未关联供货商申请代理并回收官方对接码...", flush=True)
-            elif phase == "goods":
-                tot = int(st.get("merchants_total") or 0)
-                done = int(st.get("merchants_processed") or 0) + int(st.get("merchants_failed") or 0)
-                if not track["goods_banner"]:
-                    track["goods_banner"] = True
-                    if auto_apply_agent:
-                        print(
-                            f"[1D 关联代理完成] 新申请={st.get('agents_applied', 0)} "
-                            f"已关联={st.get('agents_already', 0)} 失败={st.get('agents_failed', 0)}",
-                            flush=True,
-                        )
-                    print(
-                        f"[2/2 增量拉取商品] 待拉取 {tot} 家商家（跳过近期 {st.get('merchants_recent_skipped', 0)} 家）...",
-                        flush=True,
-                    )
-                if tot > 0 and done > track["last_goods_done"] and (done % 10 == 0 or done == tot):
-                    track["last_goods_done"] = done
-                    print(
-                        f"[2/2 商品进度 {done}/{tot}] 累计入库商品={st.get('offers_upserted', 0)} "
-                        f"失败={st.get('merchants_failed', 0)}",
-                        flush=True,
-                    )
-
-        summary = sync_faka_16688_square(
-            store,
-            cfg,
-            skip_recent_minutes=skip_recent_minutes,
-            request_interval_seconds=request_interval_seconds,
-            dry_run=dry_run,
-            progress_cb=_on_progress,
-            profile_dir=pdir,
-            auto_headless_auth=auto_headless_auth,
-            auto_apply_agent=auto_apply_agent,
-        )
-        print(
-            f"[faka_16688] 完成 status={summary.get('status')} | 发现商家={summary.get('merchants_square_total')} | "
-            f"新店铺档案={summary.get('shops_processed', 0)}/{summary.get('shops_total', 0)} | "
-            f"模型提码={summary.get('llm_keys_found', 0)}(验真={summary.get('llm_keys_verified', 0)}) | "
-            f"商品拉取={summary.get('merchants_processed')}/{summary.get('merchants_total')} | "
-            f"入库商品={summary.get('offers_upserted')}",
-            flush=True,
-        )
-        if summary.get("error"):
-            print(f"[faka_16688] 中断/错误: {summary['error']}", file=sys.stderr)
-        elif summary.get("recent_errors"):
-            print(f"[faka_16688] 局部警告: {summary['recent_errors'][-1]}", file=sys.stderr)
-        return 0 if summary.get("ok") else 1
-    except (SupplyStoreError, ValueError) as exc:
-        print(f"[faka_16688] 执行失败: {exc}", file=sys.stderr)
-        return 1
-    finally:
-        if store is not None:
-            store.close()
+    return _run_pull_with_store()
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from core.config_loader import get_config, get_proxy_url, mask_secret, save_supply_source_credentials
 from core.logging_utils import configure_console_encoding
+from core.runtime_io import CrossProcessFileLock, SyncLockBusyError
 from supply.base import (
     BaseSourceAdapter,
     clean_text,
@@ -26,6 +27,8 @@ from supply.base import (
 from supply.dock_common import (
     CSV_MAX_ROWS as _CSV_MAX_ROWS,
     export_dock_csv_text as export_ldxp_csv_text,
+    get_dock_sync_lock_path,
+    persist_dock_source_status,
     sanitize_csv_cell,
     summarize_merchant_goods,
 )
@@ -1401,6 +1404,28 @@ def sync_ldxp_square(
             except Exception:
                 pass
 
+    def _finish(res: dict[str, Any], *, is_clean_full: bool = False) -> dict[str, Any]:
+        out = dict(res)
+        if not out.get("finished_at"):
+            out["finished_at"] = utc_now_iso()
+        if not out.get("duration_ms"):
+            out["duration_ms"] = int((time.monotonic() - start_mono) * 1000)
+        if store is not None and not dry_run and not explicit_keys:
+            try:
+                persist_dock_source_status(
+                    store,
+                    platform="ldxp",
+                    meta=LdxpSourceSquareAdapter.meta,
+                    result=out,
+                    method="ldxp_square_sync",
+                    is_complete_snapshot=is_clean_full,
+                    enabled_effective=bool(cfg["enabled"]) if "enabled" in cfg else None,
+                )
+            except Exception as exc:
+                logger.warning("[ldxp] 保存状态摘要失败: %s", exc)
+        _emit(out)
+        return out
+
     def _can_headless_auth() -> bool:
         return bool(
             auto_headless_auth
@@ -1442,29 +1467,25 @@ def sync_ldxp_square(
             if new_tok or new_ck:
                 token, cookie = new_tok, new_ck
             else:
-                res = {
+                return _finish({
                     **state,
                     "ok": False,
                     "status": err_st,
                     "finished_at": utc_now_iso(),
                     "error": err_msg,
                     "recent_errors": [err_msg],
-                }
-                _emit(res)
-                return res
+                })
 
     if not token and not cookie:
         msg = "尚未登录链动小铺，请先点击「1. 打开浏览器登录」或将 run_ldxp.py 的 MODE 设为 'login' 运行完成登录。"
-        res = {
+        return _finish({
             **state,
             "ok": False,
             "status": FetchStatus.AUTH_REQUIRED.value,
             "finished_at": utc_now_iso(),
             "error": msg,
             "recent_errors": [msg],
-        }
-        _emit(res)
-        return res
+        })
 
     if store is not None and not dry_run:
         store.ensure_indexes()
@@ -1545,16 +1566,11 @@ def sync_ldxp_square(
 
             if fatal_status:
                 state["stopped"] = bool(stop_event is not None and stop_event.is_set())
-                finished_at = utc_now_iso()
-                res = {**state, "ok": False, "status": fatal_status, "finished_at": finished_at}
-                _emit(res)
-                return res
+                return _finish({**state, "ok": False, "status": fatal_status, "finished_at": utc_now_iso()})
 
             if stop_event is not None and stop_event.is_set():
                 state["stopped"] = True
-                res = {**state, "ok": False, "status": FetchStatus.PARTIAL.value, "finished_at": utc_now_iso()}
-                _emit(res)
-                return res
+                return _finish({**state, "ok": False, "status": FetchStatus.PARTIAL.value, "finished_at": utc_now_iso()})
 
             # 阶段 1B + 1C：补齐非广场新店铺公开档案并用低档大模型批量提码汇入商家库
             if (
@@ -1601,9 +1617,7 @@ def sync_ldxp_square(
                 )
                 if shop_res.get("stopped"):
                     state["stopped"] = True
-                    res = {**state, "ok": False, "status": FetchStatus.PARTIAL.value, "finished_at": utc_now_iso()}
-                    _emit(res)
-                    return res
+                    return _finish({**state, "ok": False, "status": FetchStatus.PARTIAL.value, "finished_at": utc_now_iso()})
                 if shop_res.get("error"):
                     state["recent_errors"] = (state["recent_errors"] + [f"1B店铺档案: {shop_res['error']}"])[-10:]
 
@@ -1636,9 +1650,7 @@ def sync_ldxp_square(
                     )
                     if llm_res.get("stopped"):
                         state["stopped"] = True
-                        res = {**state, "ok": False, "status": FetchStatus.PARTIAL.value, "finished_at": utc_now_iso()}
-                        _emit(res)
-                        return res
+                        return _finish({**state, "ok": False, "status": FetchStatus.PARTIAL.value, "finished_at": utc_now_iso()})
                     if llm_res.get("llm_errors"):
                         state["recent_errors"] = (state["recent_errors"] + [f"1C模型提码: {llm_res['llm_errors'][-1]}"])[-10:]
 
@@ -1835,42 +1847,6 @@ def sync_ldxp_square(
         finished_at = utc_now_iso()
         duration_ms = int((time.monotonic() - start_mono) * 1000)
 
-        if store is not None and not dry_run:
-            adapter = LdxpSourceSquareAdapter()
-            active_cnt = store.count_active_offers("ldxp")
-            rec = SourceStatusRecord(
-                source_id="ldxp",
-                display_name=adapter.meta.display_name,
-                section=adapter.meta.section,
-                section_name=adapter.meta.section_name,
-                homepage=adapter.meta.homepage,
-                monetization_mode=adapter.meta.monetization_mode,
-                compliance_zone=adapter.meta.compliance_zone,
-                default_enabled=adapter.meta.default_enabled,
-                enabled_effective=bool(cfg.get("enabled", False)),
-                value_tier=adapter.meta.value_tier,
-                exclusion_reason=adapter.meta.exclusion_reason,
-                requires_proxy=adapter.meta.requires_proxy,
-                requires_auth=True,
-                auth_fields=list(adapter.meta.auth_fields),
-                notes=adapter.meta.notes,
-                status=FetchStatus(final_status),
-                method="ldxp_square_sync",
-                duration_ms=duration_ms,
-                is_complete_snapshot=is_clean_full,
-                fetched_count=int(state["offers_upserted"]),
-                upserted_count=int(state["offers_upserted"]),
-                deactivated_count=stale_deactivated,
-                active_db_count=active_cnt,
-                blocker_type=final_status if fatal_status else "",
-                blocker_detail=str(state["error"] or ""),
-                fetched_at=finished_at,
-                last_success_at=finished_at if ok else "",
-                last_error_at=finished_at if not ok else "",
-                stale_deactivated_count=stale_deactivated,
-            )
-            store.save_source_status(rec)
-
         result = {
             **state,
             "ok": ok,
@@ -1883,8 +1859,7 @@ def sync_ldxp_square(
         }
         if dry_run:
             result["preview_offers_count"] = len(collected_offers_preview)
-        _emit(result)
-        return result
+        return _finish(result, is_clean_full=is_clean_full)
     finally:
         client.close()
 
@@ -2054,125 +2029,137 @@ def run_ldxp_task(
         print(f"[ldxp_square] 登录未完成 ({login_res.get('status')}): {login_res.get('error', '未知原因')}", file=sys.stderr)
         return 1
 
-    store = None if dry_run else SupplyStore()
-    track: dict[str, Any] = {
-        "auth_printed": False,
-        "last_m_page": 0,
-        "shops_banner": False,
-        "last_shop_done": -1,
-        "llm_banner": False,
-        "last_llm_batch": -1,
-        "goods_banner": False,
-        "last_goods_done": -1,
-    }
-    try:
-        if store is not None:
-            store.ping()
+    def _run_pull_with_store() -> int:
+        store = None if dry_run else SupplyStore()
+        track: dict[str, Any] = {
+            "auth_printed": False,
+            "last_m_page": 0,
+            "shops_banner": False,
+            "last_shop_done": -1,
+            "llm_banner": False,
+            "last_llm_batch": -1,
+            "goods_banner": False,
+            "last_goods_done": -1,
+        }
+        try:
+            if store is not None:
+                store.ping()
 
-        def _on_progress(st: dict[str, Any]) -> None:
-            phase = st.get("phase")
-            if phase == "auth" and st.get("current_merchant") and not track["auth_printed"]:
-                track["auth_printed"] = True
-                print(f"[0/2 凭证准备] {st['current_merchant']}", flush=True)
-            elif phase == "merchants":
-                pg = int(st.get("merchant_pages_done") or 0)
-                tot_pg = int(st.get("merchant_pages_total") or 0)
-                if pg > track["last_m_page"] and (pg == 1 or pg % 20 == 0 or (tot_pg > 0 and pg == tot_pg)):
-                    track["last_m_page"] = pg
-                    print(
-                        f"[1A 广场名录] 第 {pg}/{tot_pg or '?'} 页 | 广场商家={st.get('merchants_square_total', 0)}",
-                        flush=True,
-                    )
-            elif phase == "shops":
-                tot = int(st.get("shops_total") or 0)
-                done = int(st.get("shops_processed") or 0) + int(st.get("shops_failed") or 0)
-                if not track["shops_banner"]:
-                    track["shops_banner"] = True
-                    print(
-                        f"[1B 非广场店铺] 全网 {st.get('shops_total_discovered', 0)} 家"
-                        f"（缺码 {st.get('shops_without_agent_key', 0)} 家），已跳过历史同步 {st.get('shops_recent_skipped', 0)} 家，"
-                        f"本次拉取新店 {tot} 家...",
-                        flush=True,
-                    )
-                if tot > 0 and done > track["last_shop_done"] and (done % 25 == 0 or done == tot):
-                    track["last_shop_done"] = done
-                    print(
-                        f"[1B 店铺档案 {done}/{tot}] 有效={st.get('shops_active', 0)} "
-                        f"不存在={st.get('shops_not_found', 0)} 防火墙跳过={st.get('shops_waf_blocked', 0)} "
-                        f"失败={st.get('shops_failed', 0)}",
-                        flush=True,
-                    )
-            elif phase == "llm_extract":
-                pend = int(st.get("llm_pending_total") or 0)
-                tot_b = int(st.get("llm_batches_total") or 0)
-                done_b = int(st.get("llm_batches_done") or 0) + int(st.get("llm_batches_failed") or 0)
-                if not track["llm_banner"]:
-                    track["llm_banner"] = True
-                    if pend == 0:
+            def _on_progress(st: dict[str, Any]) -> None:
+                phase = st.get("phase")
+                if phase == "auth" and st.get("current_merchant") and not track["auth_printed"]:
+                    track["auth_printed"] = True
+                    print(f"[0/2 凭证准备] {st['current_merchant']}", flush=True)
+                elif phase == "merchants":
+                    pg = int(st.get("merchant_pages_done") or 0)
+                    tot_pg = int(st.get("merchant_pages_total") or 0)
+                    if pg > track["last_m_page"] and (pg == 1 or pg % 20 == 0 or (tot_pg > 0 and pg == tot_pg)):
+                        track["last_m_page"] = pg
                         print(
-                            f"[1C 低档模型提码] 全部候选已缓存（命中 {st.get('llm_skipped_cached', 0)} 家），跳过调用",
+                            f"[1A 广场名录] 第 {pg}/{tot_pg or '?'} 页 | 广场商家={st.get('merchants_square_total', 0)}",
                             flush=True,
                         )
-                    else:
+                elif phase == "shops":
+                    tot = int(st.get("shops_total") or 0)
+                    done = int(st.get("shops_processed") or 0) + int(st.get("shops_failed") or 0)
+                    if not track["shops_banner"]:
+                        track["shops_banner"] = True
                         print(
-                            f"[1C 低档模型提码] 待提取 {pend} 家（缓存跳过 {st.get('llm_skipped_cached', 0)} 家），"
-                            f"分 {tot_b} 批调用低档模型...",
+                            f"[1B 非广场店铺] 全网 {st.get('shops_total_discovered', 0)} 家"
+                            f"（缺码 {st.get('shops_without_agent_key', 0)} 家），已跳过历史同步 {st.get('shops_recent_skipped', 0)} 家，"
+                            f"本次拉取新店 {tot} 家...",
                             flush=True,
                         )
-                if tot_b > 0 and done_b > track["last_llm_batch"] and done_b > 0:
-                    track["last_llm_batch"] = done_b
-                    print(
-                        f"[1C 模型批次 {done_b}/{tot_b}] 提取对接码={st.get('llm_keys_found', 0)} 个，"
-                        f"新增商家={st.get('llm_merchants_added', 0)} 家 (model={st.get('llm_model_used') or 'low'})",
-                        flush=True,
-                    )
-            elif phase == "goods":
-                tot = int(st.get("merchants_total") or 0)
-                done = int(st.get("merchants_processed") or 0) + int(st.get("merchants_failed") or 0)
-                if not track["goods_banner"]:
-                    track["goods_banner"] = True
-                    print(
-                        f"[2/2 增量拉取商品] 广场 {st.get('merchants_square_total', 0)} 家（跳过空店 {st.get('merchants_empty_skipped', 0)}、"
-                        f"{st.get('skip_recent_minutes', 30):g} 分钟内已拉 {st.get('merchants_recent_skipped', 0)} 家），"
-                        f"本次拉取 {tot} 家商家...",
-                        flush=True,
-                    )
-                if tot > 0 and done > track["last_goods_done"] and (done % 25 == 0 or done == tot):
-                    track["last_goods_done"] = done
-                    print(
-                        f"[2/2 商品进度 {done}/{tot}] 累计入库商品={st.get('offers_upserted', 0)} "
-                        f"失败={st.get('merchants_failed', 0)}",
-                        flush=True,
-                    )
+                    if tot > 0 and done > track["last_shop_done"] and (done % 25 == 0 or done == tot):
+                        track["last_shop_done"] = done
+                        print(
+                            f"[1B 店铺档案 {done}/{tot}] 有效={st.get('shops_active', 0)} "
+                            f"不存在={st.get('shops_not_found', 0)} 防火墙跳过={st.get('shops_waf_blocked', 0)} "
+                            f"失败={st.get('shops_failed', 0)}",
+                            flush=True,
+                        )
+                elif phase == "llm_extract":
+                    pend = int(st.get("llm_pending_total") or 0)
+                    tot_b = int(st.get("llm_batches_total") or 0)
+                    done_b = int(st.get("llm_batches_done") or 0) + int(st.get("llm_batches_failed") or 0)
+                    if not track["llm_banner"]:
+                        track["llm_banner"] = True
+                        if pend == 0:
+                            print(
+                                f"[1C 低档模型提码] 全部候选已缓存（命中 {st.get('llm_skipped_cached', 0)} 家），跳过调用",
+                                flush=True,
+                            )
+                        else:
+                            print(
+                                f"[1C 低档模型提码] 待提取 {pend} 家（缓存跳过 {st.get('llm_skipped_cached', 0)} 家），"
+                                f"分 {tot_b} 批调用低档模型...",
+                                flush=True,
+                            )
+                    if tot_b > 0 and done_b > track["last_llm_batch"] and done_b > 0:
+                        track["last_llm_batch"] = done_b
+                        print(
+                            f"[1C 模型批次 {done_b}/{tot_b}] 提取对接码={st.get('llm_keys_found', 0)} 个，"
+                            f"新增商家={st.get('llm_merchants_added', 0)} 家 (model={st.get('llm_model_used') or 'low'})",
+                            flush=True,
+                        )
+                elif phase == "goods":
+                    tot = int(st.get("merchants_total") or 0)
+                    done = int(st.get("merchants_processed") or 0) + int(st.get("merchants_failed") or 0)
+                    if not track["goods_banner"]:
+                        track["goods_banner"] = True
+                        print(
+                            f"[2/2 增量拉取商品] 广场 {st.get('merchants_square_total', 0)} 家（跳过空店 {st.get('merchants_empty_skipped', 0)}、"
+                            f"{st.get('skip_recent_minutes', 30):g} 分钟内已拉 {st.get('merchants_recent_skipped', 0)} 家），"
+                            f"本次拉取 {tot} 家商家...",
+                            flush=True,
+                        )
+                    if tot > 0 and done > track["last_goods_done"] and (done % 25 == 0 or done == tot):
+                        track["last_goods_done"] = done
+                        print(
+                            f"[2/2 商品进度 {done}/{tot}] 累计入库商品={st.get('offers_upserted', 0)} "
+                            f"失败={st.get('merchants_failed', 0)}",
+                            flush=True,
+                        )
 
-        summary = sync_ldxp_square(
-            store,
-            cfg,
-            skip_recent_minutes=skip_recent_minutes,
-            request_interval_seconds=request_interval_seconds,
-            dry_run=dry_run,
-            progress_cb=_on_progress,
-            profile_dir=pdir,
-            auto_headless_auth=auto_headless_auth,
-        )
-        print(
-            f"[ldxp] 完成 status={summary.get('status')} | 广场商家={summary.get('merchants_square_total')} | "
-            f"新店铺档案={summary.get('shops_processed', 0)}/{summary.get('shops_total', 0)} | "
-            f"模型新提对接码={summary.get('llm_keys_found', 0)}(新增商家={summary.get('llm_merchants_added', 0)}) | "
-            f"商品拉取={summary.get('merchants_processed')}/{summary.get('merchants_total')}(跳过近期={summary.get('merchants_recent_skipped', 0)}, 失败={summary.get('merchants_failed')}) | "
-            f"入库商品={summary.get('offers_upserted')}"
-        )
-        if summary.get("error"):
-            print(f"[ldxp] 中断/错误: {summary['error']}", file=sys.stderr)
-        elif summary.get("recent_errors"):
-            print(f"[ldxp] 局部警告: {summary['recent_errors'][-1]}", file=sys.stderr)
-        return 0 if summary.get("ok") else 1
-    except (SupplyStoreError, ValueError) as exc:
-        print(f"[ldxp_square] 执行失败: {exc}", file=sys.stderr)
-        return 1
-    finally:
-        if store is not None:
-            store.close()
+            summary = sync_ldxp_square(
+                store,
+                cfg,
+                skip_recent_minutes=skip_recent_minutes,
+                request_interval_seconds=request_interval_seconds,
+                dry_run=dry_run,
+                progress_cb=_on_progress,
+                profile_dir=pdir,
+                auto_headless_auth=auto_headless_auth,
+            )
+            print(
+                f"[ldxp] 完成 status={summary.get('status')} | 广场商家={summary.get('merchants_square_total')} | "
+                f"新店铺档案={summary.get('shops_processed', 0)}/{summary.get('shops_total', 0)} | "
+                f"模型新提对接码={summary.get('llm_keys_found', 0)}(新增商家={summary.get('llm_merchants_added', 0)}) | "
+                f"商品拉取={summary.get('merchants_processed')}/{summary.get('merchants_total')}(跳过近期={summary.get('merchants_recent_skipped', 0)}, 失败={summary.get('merchants_failed')}) | "
+                f"入库商品={summary.get('offers_upserted')}"
+            )
+            if summary.get("error"):
+                print(f"[ldxp] 中断/错误: {summary['error']}", file=sys.stderr)
+            elif summary.get("recent_errors"):
+                print(f"[ldxp] 局部警告: {summary['recent_errors'][-1]}", file=sys.stderr)
+            return 0 if summary.get("ok") else 1
+        except (SupplyStoreError, ValueError) as exc:
+            print(f"[ldxp_square] 执行失败: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            if store is not None:
+                store.close()
+
+    if not dry_run:
+        lock = CrossProcessFileLock(get_dock_sync_lock_path("ldxp"), blocking=False)
+        try:
+            with lock:
+                return _run_pull_with_store()
+        except SyncLockBusyError:
+            print("[ldxp] 检测到另一同步进程（如 run_sync.py 或工作台）正在拉取链动小铺，本次已跳过。", flush=True)
+            return 0
+
+    return _run_pull_with_store()
 
 
 if __name__ == "__main__":

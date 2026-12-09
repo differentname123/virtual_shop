@@ -524,7 +524,13 @@ def generate_markdown_report(
             continue
         if rec is None:
             continue
-        if rec.anomalies or rec.fetched_count == 0:
+        is_cooldown_skip = (
+            rec.status == FetchStatus.OK
+            and rec.is_complete_snapshot
+            and rec.active_db_count > 0
+            and not rec.anomalies
+        )
+        if rec.anomalies or (rec.fetched_count == 0 and not is_cooldown_skip):
             anomaly_records.append(rec)
         delta_txt = f" ({rec.delta_count:+d})" if rec.delta_count is not None else ""
         note_cell = ("; ".join(rec.anomalies) if rec.anomalies else rec.price_range_summary or rec.data_quality_notes or "-")

@@ -12,6 +12,7 @@ from core.paths import PROJECT_ROOT
 from core.runtime_io import atomic_write_json
 
 _CACHE_LOCK = threading.Lock()
+_WRITE_LOCK = threading.Lock()
 _CONFIG_CACHE: Dict[str, Any] = {"key": None, "data": {}}
 _MISSING = object()
 
@@ -229,21 +230,22 @@ def save_cps_source(source_id: str, params: Mapping[str, Any]) -> str:
         raise ValueError("source_id 不能为空")
 
     cfg_path = resolve_config_path()
-    data = _read_raw_local_config(cfg_path)
-    cps_block = dict(data.get("cps_sources")) if isinstance(data.get("cps_sources"), dict) else {}
-    cleaned = _clean_param_map(params)
-    if cleaned:
-        cps_block[sid] = cleaned
-    else:
-        cps_block.pop(sid, None)
+    with _WRITE_LOCK:
+        data = _read_raw_local_config(cfg_path)
+        cps_block = dict(data.get("cps_sources")) if isinstance(data.get("cps_sources"), dict) else {}
+        cleaned = _clean_param_map(params)
+        if cleaned:
+            cps_block[sid] = cleaned
+        else:
+            cps_block.pop(sid, None)
 
-    if cps_block:
-        data["cps_sources"] = cps_block
-    else:
-        data.pop("cps_sources", None)
+        if cps_block:
+            data["cps_sources"] = cps_block
+        else:
+            data.pop("cps_sources", None)
 
-    atomic_write_json(cfg_path, data)
-    invalidate_config_cache()
+        atomic_write_json(cfg_path, data)
+        invalidate_config_cache()
     return str(cfg_path)
 
 
@@ -259,29 +261,30 @@ def save_supply_source_credentials(
         raise ValueError("source_id 不能为空")
 
     cfg_path = resolve_config_path()
-    data = _read_raw_local_config(cfg_path)
-    supply_block = dict(data.get("supply")) if isinstance(data.get("supply"), dict) else {}
-    sources_block = dict(supply_block.get("sources")) if isinstance(supply_block.get("sources"), dict) else {}
-    entry = dict(sources_block.get(sid)) if isinstance(sources_block.get(sid), dict) else {}
+    with _WRITE_LOCK:
+        data = _read_raw_local_config(cfg_path)
+        supply_block = dict(data.get("supply")) if isinstance(data.get("supply"), dict) else {}
+        sources_block = dict(supply_block.get("sources")) if isinstance(supply_block.get("sources"), dict) else {}
+        entry = dict(sources_block.get(sid)) if isinstance(sources_block.get(sid), dict) else {}
 
-    if clear:
-        for raw_k in fields.keys():
-            entry.pop(str(raw_k).strip(), None)
-        if not entry:
-            sources_block.pop(sid, None)
+        if clear:
+            for raw_k in fields.keys():
+                entry.pop(str(raw_k).strip(), None)
+            if not entry:
+                sources_block.pop(sid, None)
+            else:
+                sources_block[sid] = entry
         else:
-            sources_block[sid] = entry
-    else:
-        for raw_k, raw_v in fields.items():
-            k = str(raw_k).strip()
-            v = str(raw_v or "").strip()
-            if k and v:
-                entry[k] = v
-        if entry:
-            sources_block[sid] = entry
+            for raw_k, raw_v in fields.items():
+                k = str(raw_k).strip()
+                v = str(raw_v or "").strip()
+                if k and v:
+                    entry[k] = v
+            if entry:
+                sources_block[sid] = entry
 
-    supply_block["sources"] = sources_block
-    data["supply"] = supply_block
-    atomic_write_json(cfg_path, data)
-    invalidate_config_cache()
+        supply_block["sources"] = sources_block
+        data["supply"] = supply_block
+        atomic_write_json(cfg_path, data)
+        invalidate_config_cache()
     return str(cfg_path)

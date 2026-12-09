@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-脚本 3 · 链动小铺 (wzyp.cn) 登录与全量拉取脚本（python run_ldxp.py）。
+脚本 3 · 链动小铺 (wzyp.cn) 专用登录与手动全量拉取脚本（python run_ldxp.py）。
+
+说明：常规全量定时同步已统一收口至 `run_sync.py`（见 `settings.AUTO_DOCK_SYNC_PLATFORMS`）；
+本脚本保留用于交互式登录（`MODE = "login"`）与手动单次全量拉取。
 
 直接修改下方 5 个核心变量即可运行：
 - MODE = "login" : 弹出专用浏览器窗口登录一次，关闭窗口即自动保存会话与凭证；

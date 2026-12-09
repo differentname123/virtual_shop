@@ -35,6 +35,15 @@ AUTO_SYNC_INTERVAL_MINUTES: int = 120     # 定时拉取间隔（分钟）
 AUTO_SYNC_WORKERS: int = 10               # 并发抓取线程数（无头浏览器仍由内部 Semaphore(2) 严格限流）
 AUTO_SYNC_TIMEOUT_SECONDS: float = 20.0   # 单请求超时（秒）
 
+# 货源广场登录态定时拉取任务（16688 卡网 / 链动小铺：各自独立线程、独立跨进程锁与故障域，不阻塞上方 76 源采集）
+AUTO_DOCK_SYNC_ENABLED: bool = True                           # 是否随 run_sync.py 自动定时同步下方货源广场平台
+AUTO_DOCK_SYNC_PLATFORMS: list[str] = ["faka_16688", "ldxp"]  # 纳入 run_sync.py 定时同步的货源广场平台（支持 "faka_16688" / "ldxp"）
+AUTO_DOCK_SYNC_INTERVAL_MINUTES: int = 180                    # 单平台每轮拉取完成后的等待间隔（分钟；单轮全量约 10~20 分钟）
+AUTO_DOCK_SYNC_SKIP_RECENT_MINUTES: float = 30.0              # 单店增量冷却分钟数（断点续拉防重复刷店；30 分钟内已拉商家自动跳过）
+AUTO_DOCK_SYNC_REQUEST_INTERVAL_SECONDS: float = 0.4          # 单请求礼貌间隔秒数（最低 0.15s，防触发上游 429 频控）
+AUTO_DOCK_SYNC_INCLUDE_SHOP_DISCOVERY: bool = True            # 是否自动执行 1B 公开店铺补齐与 1C 低档模型提码（已有缓存自动跳过）
+AUTO_DOCK_SYNC_AUTO_APPLY_AGENT: bool = False                 # 16688 是否自动为未关联供货商申请代理（Fail-Closed 默认关闭）
+
 # 并行清洗打标与同品分组定时任务（独立锁运行，不阻塞上方采集循环；启动即处理库内历史数据，拉取后自动唤醒）
 AUTO_CLASSIFY_ENABLED: bool = False       # 已暂停自动清洗打标分组定时任务（run_sync.py 仅执行拉取；改回 True 或手动 --classify-only 可恢复）
 AUTO_CLASSIFY_INTERVAL_MINUTES: int = 15  # 定时巡检未打标数据的间隔（分钟）
@@ -295,8 +304,8 @@ EXCLUDED_SOURCES: dict[str, str] = {
     "vast_ai": "实测 91.4% 实例已被 gpuprice 收录同店价格",
     "airalo": "实测 87.1% 套餐与目的地已被 eSIMs.io 覆盖",
     "aliyun_bailian": "实测与 aliyun 抓取同一通用活动页，100% 重复且无价差",
-    "ldxp": "单站遇 WAF 需登录，但 openprice/aiapiprice/quanqusou 已直接收其 2,108 条商品",
-    "faka_16688": "单站货源中心需商户登录（请使用专用 run_16688.py 或工作台 1c 同步），公开池已有 openprice/aiprice_club/nine_aipay/quanqusou 聚合收录",
+    "ldxp": "不走通用单次适配器；已纳入 run_sync.py 的 AUTO_DOCK_SYNC_PLATFORMS 独立定时同步，亦可用专用 run_ldxp.py 或工作台 1c",
+    "faka_16688": "不走通用单次适配器；已纳入 run_sync.py 的 AUTO_DOCK_SYNC_PLATFORMS 独立定时同步，亦可用专用 run_16688.py 或工作台 1c",
     "ccdawang": "单站遇 CF 盾 0 条，但 aiapiprice/quanqusou 已收录其报价",
     "burstpro": "域名 DNS 失效，且 aiguangchang 已收录其报价",
     "closeai": "单站需登录 0 条，且 tokenprice 已收录",

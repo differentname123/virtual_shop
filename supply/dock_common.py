@@ -9,16 +9,26 @@ import json
 import logging
 import re
 import threading
+from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from core.ai.llm_gateway import call_llm_json, render_prompt_template
+from core.paths import DEFAULT_LOG_DIR
 from supply.base import clean_text, utc_now_iso
 from supply.origin import ORIGIN_PLATFORM_LABELS
-from supply.schema import DockMerchant, DockShop, SupplyOffer
+from supply.schema import (
+    DockMerchant,
+    DockShop,
+    FetchStatus,
+    SourceMeta,
+    SourceStatusRecord,
+    SupplyOffer,
+)
 
 logger = logging.getLogger("virtual_shop.supply.dock_common")
 
 DOCK_LLM_EXTRACT_PROMPT_FILENAME = "dock_extract_agent_key.md"
+SUPPORTED_DOCK_PLATFORMS: tuple[str, ...] = ("faka_16688", "ldxp")
 _LLM_EXTRACT_BATCH_SIZE = 40
 # 扩展至 1500 字，覆盖店铺公告末尾常见的分销/对接码段落
 _LLM_NOTICE_MAX_CHARS = 1500
@@ -574,3 +584,213 @@ def export_dock_shops_csv_text(rows: Sequence[Any]) -> str:
             sanitize_csv_cell(s.last_info_error),
         ])
     return buf.getvalue()
+
+
+def get_dock_sync_lock_path(platform: str) -> Path:
+    """获取指定货源广场平台的跨进程独占文件锁路径（SSOT）。"""
+    plat = str(platform or "").strip().lower()
+    if plat not in SUPPORTED_DOCK_PLATFORMS:
+        raise ValueError(f"不支持的货源广场平台: {platform!r}")
+    return DEFAULT_LOG_DIR / f".supply_dock_{plat}.lock"
+
+
+def normalize_dock_status(raw_status: Any) -> FetchStatus:
+    """将货源广场任务内部状态字符串统一映射为合法 `FetchStatus` 枚举。"""
+    raw = str(raw_status or "").strip().lower()
+    if raw == "profile_missing":
+        return FetchStatus.AUTH_REQUIRED
+    if raw in ("browser_busy", "browser_unavailable"):
+        return FetchStatus.ERROR
+    for st in FetchStatus:
+        if st.value == raw:
+            return st
+    return FetchStatus.ERROR
+
+
+def _resolve_dock_enabled_effective(platform: str) -> bool:
+    try:
+        import settings as app_settings  # type: ignore[import-not-found]
+
+        dock_on = bool(getattr(app_settings, "AUTO_DOCK_SYNC_ENABLED", False))
+        raw_plats = getattr(app_settings, "AUTO_DOCK_SYNC_PLATFORMS", []) or []
+        plats = {str(x).strip().lower() for x in raw_plats if str(x).strip()}
+        return dock_on and (platform in plats)
+    except Exception:
+        return False
+
+
+def persist_dock_source_status(
+    store: Any,
+    *,
+    platform: str,
+    meta: SourceMeta,
+    result: Mapping[str, Any],
+    method: str,
+    is_complete_snapshot: bool = False,
+    enabled_effective: Optional[bool] = None,
+) -> Optional[SourceStatusRecord]:
+    """统一将 16688 / 链动小铺同步结果（含提前鉴权/风控/异常）持久化到 `supply_sources`（SSOT）。"""
+    if store is None or not hasattr(store, "save_source_status"):
+        return None
+
+    plat = str(platform or meta.source_id or "").strip().lower() or meta.source_id
+    prev_rec: Optional[SourceStatusRecord] = None
+    if hasattr(store, "list_source_statuses"):
+        try:
+            for item in store.list_source_statuses():
+                if getattr(item, "source_id", "") == plat:
+                    prev_rec = item
+                    break
+        except Exception:
+            prev_rec = None
+
+    active_db = 0
+    if hasattr(store, "count_active_offers"):
+        try:
+            active_db = int(store.count_active_offers(plat))
+        except Exception:
+            active_db = 0
+
+    status = normalize_dock_status(result.get("status"))
+    fetched_count = int(result.get("offers_upserted") or 0)
+    stale_deactivated = int(result.get("stale_deactivated") or 0)
+    duration_ms = int(result.get("duration_ms") or 0)
+    finished_at = str(result.get("finished_at") or "").strip() or utc_now_iso()
+    error_msg = str(result.get("error") or "").strip()
+    recent_errors = [str(x).strip() for x in (result.get("recent_errors") or []) if str(x).strip()]
+    recent_skipped = int(result.get("merchants_recent_skipped") or 0)
+    stopped = bool(result.get("stopped", False))
+
+    merchants_square_total = int(result.get("merchants_square_total") or 0)
+    merchants_processed = int(result.get("merchants_processed") or 0)
+    merchants_total = int(result.get("merchants_total") or 0)
+    merchants_failed = int(result.get("merchants_failed") or 0)
+    shops_processed = int(result.get("shops_processed") or 0)
+    shops_total = int(result.get("shops_total") or 0)
+    llm_keys_found = int(result.get("llm_keys_found") or 0)
+    llm_keys_verified = int(result.get("llm_keys_verified") or 0)
+    llm_merchants_added = int(result.get("llm_merchants_added") or 0)
+
+    is_healthy = (status == FetchStatus.OK) or (
+        status == FetchStatus.PARTIAL
+        and not stopped
+        and (fetched_count > 0 or recent_skipped > 0)
+    )
+
+    anomalies: list[str] = []
+    if status not in (FetchStatus.OK, FetchStatus.PARTIAL):
+        detail = error_msg or (recent_errors[-1] if recent_errors else "未返回成功状态")
+        anomalies.append(f"状态异常={status.value}: {detail[:120]}")
+    elif status == FetchStatus.PARTIAL and stopped:
+        anomalies.append("任务中途被停止，仅完成部分同步")
+    elif status == FetchStatus.PARTIAL and not is_healthy:
+        detail = error_msg or (recent_errors[-1] if recent_errors else "未拉取到商品")
+        anomalies.append(f"状态异常=partial: {detail[:120]}")
+    elif (
+        status == FetchStatus.OK
+        and recent_skipped == 0
+        and prev_rec is not None
+        and prev_rec.fetched_count >= 10
+        and fetched_count < prev_rec.fetched_count * 0.5
+    ):
+        anomalies.append(f"数量骤降：{prev_rec.fetched_count} -> {fetched_count} 条（跌幅超 50%）")
+
+    if status == FetchStatus.AUTH_REQUIRED:
+        if plat == "faka_16688":
+            req_unblock = (
+                "16688 登录态缺失或已过期，请在工作台「1c. 货源广场」切至 16688 重新打开浏览器登录，"
+                "或运行 python run_16688.py --mode login。"
+            )
+        else:
+            req_unblock = (
+                "链动小铺登录态缺失或已过期，请在工作台「1c. 货源广场」重新打开浏览器登录，"
+                "或运行 python run_ldxp.py（设 MODE='login'）。"
+            )
+    elif status == FetchStatus.CHALLENGE_BLOCKED:
+        req_unblock = "命中上游风控/限流拦截，已按故障域隔离退避，请等待冷却后自动重试或人工排查。"
+    elif status == FetchStatus.UNREACHABLE:
+        req_unblock = "上游网络连续失败触发熔断，请检查本机网络/代理连通性及目标站可用性。"
+    elif not is_healthy or anomalies:
+        req_unblock = "检查 logs/supply_sync.log 与 logs/supply_dock_runs.jsonl 获取详细报错信息。"
+    else:
+        req_unblock = ""
+
+    prev_fetched = prev_rec.fetched_count if prev_rec is not None else None
+    prev_active = prev_rec.active_db_count if prev_rec is not None else None
+    delta_count = (
+        (fetched_count - prev_fetched)
+        if (prev_fetched is not None and recent_skipped == 0 and is_healthy)
+        else None
+    )
+
+    prev_fail_cnt = prev_rec.consecutive_failures if prev_rec is not None else 0
+    prev_ok_at = prev_rec.last_success_at if prev_rec is not None else ""
+    prev_err_at = prev_rec.last_error_at if prev_rec is not None else ""
+    if is_healthy:
+        consec_failures = 0
+        last_success_at = finished_at
+        last_error_at = prev_err_at
+    else:
+        consec_failures = prev_fail_cnt + 1
+        last_success_at = prev_ok_at
+        last_error_at = finished_at
+
+    blocker_type = ""
+    blocker_detail = ""
+    if not is_healthy:
+        blocker_type = status.value
+        blocker_detail = error_msg or ("; ".join(recent_errors[-3:]) if recent_errors else "")
+    elif merchants_failed > 0 and recent_errors:
+        blocker_type = "partial_merchant_error"
+        blocker_detail = "; ".join(recent_errors[-3:])
+
+    notes_parts = [
+        f"广场/发现商家={merchants_square_total}",
+        f"商品拉取={merchants_processed}/{merchants_total}(跳过近期={recent_skipped}, 失败={merchants_failed})",
+        f"新店铺档案={shops_processed}/{shops_total}",
+        f"模型提码={llm_keys_found}(验真={llm_keys_verified}, 新增商家={llm_merchants_added})",
+    ]
+    data_quality_notes = " | ".join(notes_parts)
+
+    eff_enabled = _resolve_dock_enabled_effective(plat) if enabled_effective is None else bool(enabled_effective)
+
+    rec = SourceStatusRecord(
+        source_id=plat,
+        display_name=meta.display_name,
+        section=meta.section,
+        section_name=meta.section_name,
+        homepage=meta.homepage,
+        monetization_mode=meta.monetization_mode,
+        compliance_zone=meta.compliance_zone,
+        default_enabled=meta.default_enabled,
+        enabled_effective=eff_enabled,
+        value_tier=meta.value_tier,
+        exclusion_reason=meta.exclusion_reason,
+        requires_proxy=meta.requires_proxy,
+        requires_auth=True,
+        auth_fields=list(meta.auth_fields),
+        notes=meta.notes,
+        status=status,
+        method=method,
+        duration_ms=duration_ms,
+        is_complete_snapshot=bool(is_complete_snapshot),
+        fetched_count=fetched_count,
+        upserted_count=fetched_count,
+        deactivated_count=stale_deactivated,
+        active_db_count=active_db,
+        prev_fetched_count=prev_fetched,
+        prev_active_count=prev_active,
+        delta_count=delta_count,
+        anomalies=anomalies,
+        requirements_to_unblock=req_unblock,
+        data_quality_notes=data_quality_notes,
+        blocker_type=blocker_type,
+        blocker_detail=blocker_detail,
+        fetched_at=finished_at,
+        consecutive_failures=consec_failures,
+        last_success_at=last_success_at,
+        last_error_at=last_error_at,
+        stale_deactivated_count=stale_deactivated,
+    )
+    store.save_source_status(rec)
+    return rec
