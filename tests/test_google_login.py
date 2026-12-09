@@ -4956,11 +4956,333 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
     def test_frontend_html_supports_selection_email_backup_recovery_and_zero_forbidden_words(self):
         html_path = Path(_login_mod.__file__).resolve().parent / "static" / "index.html"
         html = html_path.read_text(encoding="utf-8")
-        for tok in ('id="captcha-title"', 'id="sms-alt-method-btn"', "邮箱验证码", "备用验证码", "辅助邮箱"):
+        for tok in (
+            'id="captcha-title"',
+            'id="sms-alt-method-btn"',
+            'id="phone-shot"',
+            'id="sms-shot"',
+            'id="device-prompt-shot"',
+            "syncContextShot",
+            "邮箱验证码",
+            "备用验证码",
+            "辅助邮箱",
+        ):
             self.assertIn(tok, html)
         for forbidden in ("Chrome", "Patchright", "Playwright", "Cookies", "Screencast", "代理", "脚本"):
             self.assertNotIn(forbidden, html)
         self.assertNotIn(AUDIT_LOG_DOWNLOAD_PATH, html)
+
+    def test_interactive_wait_states_expose_context_screenshots_including_retries(self):
+        # 1. need_phone 首次输入与“号码次数过多”被拒后重试，均实时暴露原始页面参考截图；完成后自动清除
+        with tempfile.TemporaryDirectory() as tmp:
+            store = KeyStore(db_path=Path(tmp) / "keys.db")
+            store.create_keys(custom_keys=["GV-SHOT-PHONE"])
+            ctx = _FakeContext()
+            phone_submits = 0
+            shot_calls = 0
+
+            def phone_handler(p: _FakePage, event: str, target: str):
+                nonlocal phone_submits
+                if event == "goto":
+                    p.url = "https://accounts.google.com/v3/signin/challenge/iap"
+                    p.visible_selectors = {"input#phoneNumberId"}
+                    p.visible_buttons = {"下一步": True}
+                    p.body_text = "验证您的电话号码"
+                elif event == "click" and ("下一步" in str(target) or "idvanyphonecollectNext" in str(target)):
+                    phone_submits += 1
+                    if phone_submits == 1:
+                        p.body_text = "此号码用于验证的次数过多。请换个电话号码"
+                    else:
+                        ctx.cookie_list = self._auth_cookies()
+                        p.url = GOOGLE_VERIFY_URL
+                        p.visible_selectors = set()
+                        p.visible_buttons = {}
+                        p.body_text = "phoneshot@gmail.com"
+
+            page = _FakePage(ctx, step_handler=phone_handler)
+
+            def fake_shot(path=None, full_page=False, **kwargs):
+                nonlocal shot_calls
+                if path:
+                    Path(path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n")
+                    return b"\x89PNG\r\n\x1a\n"
+                shot_calls += 1
+                return b"\xff\xd8SHOT_PHONE_1" if shot_calls == 1 else b"\xff\xd8SHOT_PHONE_RETRY"
+
+            page.screenshot = fake_shot
+
+            def runner(**kwargs):
+                with patch(
+                    "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx, page)
+                ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+                    return login_google_account(
+                        "phoneshot@gmail.com",
+                        "pw",
+                        profile_base_dir=tmp,
+                        controller=kwargs.get("controller"),
+                        interaction_timeout_sec=5.0,
+                        max_task_duration_sec=10.0,
+                    )
+
+            manager = LoginTaskManager(key_store=store, profile_base_dir=tmp, task_runner=runner)
+            client = TestClient(create_app(manager))
+            try:
+                tid = client.post(
+                    "/api/tasks",
+                    json={"access_key": "GV-SHOT-PHONE", "email": "phoneshot@gmail.com", "password": "pw"},
+                ).json()["task_id"]
+
+                snap1 = None
+                for _ in range(100):
+                    snap1 = client.get(f"/api/tasks/{tid}").json()
+                    if snap1["state"] == "need_phone":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(snap1["state"], "need_phone")
+                self.assertTrue(snap1["has_screenshot"])
+                self.assertEqual(snap1["screenshot_seq"], 1)
+                self.assertEqual(client.get(f"/api/tasks/{tid}/frame").status_code, 404)
+                r1 = client.get(f"/api/tasks/{tid}/screenshot")
+                self.assertEqual(r1.status_code, 200)
+                self.assertEqual(r1.content, b"\xff\xd8SHOT_PHONE_1")
+
+                self.assertEqual(client.post(f"/api/tasks/{tid}/phone", json={"phone": "13800138001"}).status_code, 200)
+
+                snap2 = None
+                for _ in range(100):
+                    snap2 = client.get(f"/api/tasks/{tid}").json()
+                    if snap2["state"] == "need_phone" and snap2["screenshot_seq"] >= 2:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(snap2["state"], "need_phone")
+                self.assertIn("次数过多", snap2["message"])
+                self.assertTrue(snap2["has_screenshot"])
+                self.assertGreater(snap2["screenshot_seq"], snap1["screenshot_seq"])
+                r2 = client.get(f"/api/tasks/{tid}/screenshot")
+                self.assertEqual(r2.status_code, 200)
+                self.assertEqual(r2.content, b"\xff\xd8SHOT_PHONE_RETRY")
+
+                self.assertEqual(client.post(f"/api/tasks/{tid}/phone", json={"phone": "13900139002"}).status_code, 200)
+
+                end_snap = None
+                for _ in range(100):
+                    end_snap = client.get(f"/api/tasks/{tid}").json()
+                    if end_snap["state"] == "success":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(end_snap["state"], "success")
+                self.assertFalse(end_snap["has_screenshot"])
+                self.assertEqual(end_snap["screenshot_seq"], 0)
+                self.assertEqual(client.get(f"/api/tasks/{tid}/screenshot").status_code, 404)
+                self.assertEqual(manager.get_controller(tid).get_context_screenshot_bytes(), b"")
+            finally:
+                manager._executor.shutdown(wait=True)
+
+        # 2. need_totp 首次与重输、need_device_prompt 首次与数字刷新、need_sms_code 重试均刷新当前页截图
+        with tempfile.TemporaryDirectory() as tmp:
+            # 2a. need_totp
+            ctx_totp = _FakeContext()
+            totp_submits = 0
+            totp_shots = 0
+
+            def totp_handler(p: _FakePage, event: str, target: str):
+                nonlocal totp_submits
+                if event == "goto":
+                    p.url = "https://accounts.google.com/v3/signin/challenge/totp"
+                    p.visible_selectors = {"input#totpPin", "#totpNext button"}
+                    p.body_text = "两步验证 身份验证器应用"
+                elif event == "click" and "#totpNext" in str(target):
+                    totp_submits += 1
+                    if totp_submits == 1:
+                        p.visible_selectors = {"input#totpPin", "#totpNext button", ".Ekjuhf"}
+                        p._texts[".Ekjuhf"] = "验证码有误。请重试。"
+                        p.body_text = "验证码有误。请重试。"
+                    else:
+                        ctx_totp.cookie_list = self._auth_cookies()
+                        p.url = GOOGLE_VERIFY_URL
+                        p.visible_selectors = set()
+                        p._texts.clear()
+                        p.body_text = "totpshot@gmail.com"
+
+            p_totp = _FakePage(ctx_totp, step_handler=totp_handler)
+
+            def fake_totp_shot(path=None, full_page=False, **kwargs):
+                nonlocal totp_shots
+                totp_shots += 1
+                return b"\xff\xd8TOTP_1" if totp_shots == 1 else b"\xff\xd8TOTP_2"
+
+            p_totp.screenshot = fake_totp_shot
+            ctrl_totp = LoginInteractionController("totpshot@gmail.com")
+            totp_snaps = []
+
+            def sim_totp():
+                sent = 0
+                last_seq = 0
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline:
+                    snap = ctrl_totp.snapshot()
+                    if snap["state"] == "need_totp" and snap["screenshot_seq"] > last_seq:
+                        last_seq = snap["screenshot_seq"]
+                        totp_snaps.append((dict(snap), ctrl_totp.get_context_screenshot_bytes()))
+                        sent += 1
+                        ctrl_totp.push_input("need_totp", "totp_code", "111111" if sent == 1 else "222222")
+                        if sent >= 2:
+                            return
+                    time.sleep(0.01)
+
+            t_totp = threading.Thread(target=sim_totp, daemon=True)
+            t_totp.start()
+            with patch(
+                "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx_totp, p_totp)
+            ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+                res_totp = login_google_account(
+                    "totpshot@gmail.com",
+                    "pw",
+                    profile_base_dir=tmp,
+                    controller=ctrl_totp,
+                    interaction_timeout_sec=5.0,
+                    max_task_duration_sec=10.0,
+                )
+            t_totp.join(timeout=2.0)
+            self.assertTrue(res_totp.success)
+            self.assertEqual(len(totp_snaps), 2)
+            self.assertTrue(totp_snaps[0][0]["has_screenshot"])
+            self.assertEqual(totp_snaps[0][1], b"\xff\xd8TOTP_1")
+            self.assertEqual(totp_snaps[1][1], b"\xff\xd8TOTP_2")
+            self.assertGreater(totp_snaps[1][0]["screenshot_seq"], totp_snaps[0][0]["screenshot_seq"])
+
+            # 2b. need_device_prompt 首次与数字更新
+            ctx_dp = _FakeContext()
+            dp_polls = 0
+            dp_shots = 0
+
+            def dp_handler(p: _FakePage, event: str, target: str):
+                if event == "goto":
+                    p.url = "https://accounts.google.com/v3/signin/challenge/dp"
+                    p.body_text = "请打开手机 Pixel 8，在收到的通知中点按“是”，然后点按 43"
+
+            p_dp = _FakePage(ctx_dp, step_handler=dp_handler)
+
+            def fake_dp_shot(path=None, full_page=False, **kwargs):
+                nonlocal dp_shots
+                dp_shots += 1
+                return b"\xff\xd8DP_43" if dp_shots == 1 else b"\xff\xd8DP_71"
+
+            p_dp.screenshot = fake_dp_shot
+            ctrl_dp = LoginInteractionController("dpshot@gmail.com")
+            dp_snaps = []
+
+            def sim_dp():
+                nonlocal dp_polls
+                last_seq = 0
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline:
+                    snap = ctrl_dp.snapshot()
+                    if snap["state"] == "need_device_prompt" and snap["screenshot_seq"] > last_seq:
+                        last_seq = snap["screenshot_seq"]
+                        dp_snaps.append((dict(snap), ctrl_dp.get_context_screenshot_bytes()))
+                        if len(dp_snaps) == 1:
+                            p_dp.body_text = "请打开手机 Pixel 8，在收到的通知中点按“是”，然后点按 71"
+                        elif len(dp_snaps) >= 2:
+                            ctx_dp.cookie_list = self._auth_cookies()
+                            p_dp.url = GOOGLE_VERIFY_URL
+                            p_dp.body_text = "dpshot@gmail.com"
+                            return
+                    dp_polls += 1
+                    time.sleep(0.01)
+
+            t_dp = threading.Thread(target=sim_dp, daemon=True)
+            t_dp.start()
+            with patch(
+                "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx_dp, p_dp)
+            ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+                res_dp = login_google_account(
+                    "dpshot@gmail.com",
+                    "pw",
+                    profile_base_dir=tmp,
+                    controller=ctrl_dp,
+                    interaction_timeout_sec=5.0,
+                    max_task_duration_sec=10.0,
+                )
+            t_dp.join(timeout=2.0)
+            self.assertTrue(res_dp.success)
+            self.assertEqual(len(dp_snaps), 2)
+            self.assertEqual(dp_snaps[0][1], b"\xff\xd8DP_43")
+            self.assertEqual(dp_snaps[1][1], b"\xff\xd8DP_71")
+            self.assertIn("71", dp_snaps[1][0]["message"])
+
+            # 2c. need_sms_code 重试时刷新为当前报错页面截图（即便初始传入过 context_screenshot_bytes）
+            ctx_sms = _FakeContext()
+            sms_submits = 0
+            sms_shots = 0
+
+            def sms_handler(p: _FakePage, event: str, target: str):
+                nonlocal sms_submits
+                if event == "goto":
+                    p.url = "https://accounts.google.com/v3/signin/challenge/iap/verify"
+                    p.visible_selectors = {"input#idvPin"}
+                    p.visible_buttons = {"下一步": True}
+                    p.body_text = "请输入收到的验证码"
+                elif event == "click" and ("下一步" in str(target) or "idvanyphoneverifyNext" in str(target)):
+                    sms_submits += 1
+                    if sms_submits == 1:
+                        p.body_text = "验证码错误，请重试。"
+                    else:
+                        ctx_sms.cookie_list = self._auth_cookies()
+                        p.url = GOOGLE_VERIFY_URL
+                        p.visible_selectors = set()
+                        p.visible_buttons = {}
+                        p.body_text = "smsshot@gmail.com"
+
+            p_sms = _FakePage(ctx_sms, step_handler=sms_handler)
+            p_sms.url = "https://accounts.google.com/v3/signin/challenge/iap/verify"
+            p_sms.visible_selectors = {"input#idvPin"}
+            p_sms.visible_buttons = {"下一步": True}
+            p_sms.body_text = "请输入收到的验证码"
+
+            def fake_sms_shot(path=None, full_page=False, **kwargs):
+                nonlocal sms_shots
+                sms_shots += 1
+                return b"\xff\xd8SMS_RETRY_ERROR"
+
+            p_sms.screenshot = fake_sms_shot
+            ctrl_sms = LoginInteractionController("smsshot@gmail.com")
+            sms_snaps = []
+
+            def sim_sms():
+                sent = 0
+                last_seq = 0
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline:
+                    snap = ctrl_sms.snapshot()
+                    if snap["state"] == "need_sms_code" and snap["screenshot_seq"] > last_seq:
+                        last_seq = snap["screenshot_seq"]
+                        sms_snaps.append((dict(snap), ctrl_sms.get_context_screenshot_bytes()))
+                        sent += 1
+                        ctrl_sms.push_input("need_sms_code", "sms_code", "000000" if sent == 1 else "123456")
+                        if sent >= 2:
+                            return
+                    time.sleep(0.01)
+
+            t_sms = threading.Thread(target=sim_sms, daemon=True)
+            t_sms.start()
+            with patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+                res_sms = _login_mod._interact_code_input(
+                    p_sms,
+                    ctx_sms,
+                    "smsshot@gmail.com",
+                    ctrl_sms,
+                    context_screenshot_bytes=b"\xff\xd8SMS_INITIAL_SEL",
+                    fallback_phone_tail="88",
+                    timeout_sec=5.0,
+                )
+            t_sms.join(timeout=2.0)
+            self.assertIsNone(res_sms)
+            self.assertEqual(len(sms_snaps), 2)
+            self.assertEqual(sms_snaps[0][1], b"\xff\xd8SMS_INITIAL_SEL")
+            self.assertEqual(sms_snaps[1][1], b"\xff\xd8SMS_RETRY_ERROR")
+            self.assertGreater(sms_snaps[1][0]["screenshot_seq"], sms_snaps[0][0]["screenshot_seq"])
 
     def test_audit_log_direct_download_route(self):
         with tempfile.TemporaryDirectory() as tmp:

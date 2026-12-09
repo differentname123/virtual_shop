@@ -1102,7 +1102,7 @@
           </div>
         </div>
 
-        <!-- 白名单 2：手机号核验（不展示后台画面） -->
+        <!-- 白名单 2：手机号核验（按需展示当前验证页参考截图） -->
         <div id="view-phone" class="status-box status-box-action hidden">
           <div class="action-head">
             <span class="action-badge"><span class="pulse-dot"></span>需要手机号</span>
@@ -1110,6 +1110,7 @@
           </div>
           <div class="status-title">请填写接收短信的手机号</div>
           <div id="phone-msg" class="action-prompt">默认 +86，直接填 11 位手机号；其他国家加 +区号</div>
+          <img id="phone-shot" class="shot-preview shot-context hidden" alt="手机号验证参考截图" />
           <form id="phone-form" class="inline-form">
             <input id="phone-input" type="text" placeholder="直接填手机号（默认 +86）" />
             <button id="phone-submit-btn" type="submit" class="btn btn-primary btn-inline">提交</button>
@@ -1140,7 +1141,7 @@
           </div>
         </div>
 
-        <!-- 白名单 4：手机端点击 Google 通知确认（不展示后台画面） -->
+        <!-- 白名单 4：手机端点击 Google 通知确认（按需展示当前验证页参考截图） -->
         <div id="view-device-prompt" class="status-box status-box-action hidden">
           <div class="action-head">
             <span class="action-badge"><span class="pulse-dot"></span>需要手机确认</span>
@@ -1152,6 +1153,7 @@
             <div id="device-prompt-number-val" class="prompt-number-val"></div>
           </div>
           <div id="device-prompt-msg" class="action-prompt">请打开已登录手机收到的 Google 通知并点按「是」</div>
+          <img id="device-prompt-shot" class="shot-preview shot-context hidden" alt="手机确认参考截图" />
           <div id="device-prompt-error" class="form-error"></div>
           <div class="actions actions-left">
             <button id="alt-method-btn" type="button" class="btn btn-primary btn-inline">收不到通知，换其他方式</button>
@@ -1330,7 +1332,10 @@
     const devicePromptNumberVal = document.getElementById("device-prompt-number-val");
     const devicePromptError = document.getElementById("device-prompt-error");
     const altMethodBtn = document.getElementById("alt-method-btn");
+    const phoneShot = document.getElementById("phone-shot");
     const smsShot = document.getElementById("sms-shot");
+    const devicePromptShot = document.getElementById("device-prompt-shot");
+    const contextShots = [phoneShot, smsShot, devicePromptShot].filter(Boolean);
     const failedShot = document.getElementById("failed-shot");
     const defaultTitle = "Google 账号验证";
     const DEFAULT_CAPTCHA_TIP = "提示：点击上方对应位置即可，如出现新图片请继续点击。";
@@ -1359,7 +1364,6 @@
     let burstUntilMs = 0;
     let currentFrameObjectUrl = null;
     let pendingObjectUrl = null;
-    let lastSmsShotKey = "";
 
     let countdownTargetElId = "";
     let countdownPrefix = "";
@@ -1520,23 +1524,39 @@
       captchaLoading.classList.remove("hidden");
     }
 
-    function clearSmsShot() {
-      lastSmsShotKey = "";
-      if (smsShot) {
-        smsShot.removeAttribute("src");
-        smsShot.classList.add("hidden");
-      }
-    }
-
-    if (smsShot) {
-      smsShot.addEventListener("error", () => {
-        smsShot.classList.add("hidden");
+    function clearContextShots(exceptEl = null) {
+      contextShots.forEach((imgEl) => {
+        if (imgEl === exceptEl) return;
+        imgEl.dataset.shotKey = "";
+        imgEl.removeAttribute("src");
+        imgEl.classList.add("hidden");
       });
     }
 
+    function syncContextShot(imgEl, data, enteredNewState) {
+      clearContextShots(imgEl);
+      if (!imgEl || !data || !data.has_screenshot) {
+        clearContextShots();
+        return;
+      }
+      const shotKey = `${currentTaskId}:${data.state}:${data.screenshot_seq || ""}:${data.message || ""}`;
+      if (enteredNewState || imgEl.dataset.shotKey !== shotKey || imgEl.classList.contains("hidden")) {
+        imgEl.dataset.shotKey = shotKey;
+        const ver = encodeURIComponent(String(data.screenshot_seq || Date.now()));
+        imgEl.src = `/api/tasks/${currentTaskId}/screenshot?v=${ver}&t=${Date.now()}`;
+        imgEl.classList.remove("hidden");
+      }
+    }
+
+    contextShots.forEach((imgEl) => {
+      imgEl.addEventListener("error", () => {
+        imgEl.classList.add("hidden");
+      });
+    });
+
     function showImmediateRunning(title, msg, isQueued = false) {
       stopFramePolling();
-      clearSmsShot();
+      clearContextShots();
       lastState = isQueued ? "queued" : "running";
       verifyForm.classList.add("hidden");
       taskPanel.classList.remove("hidden");
@@ -1555,7 +1575,7 @@
       clickCount = 0;
       burstUntilMs = 0;
       stopFramePolling();
-      clearSmsShot();
+      clearContextShots();
       document.title = defaultTitle;
       captchaFeedback.textContent = DEFAULT_CAPTCHA_TIP;
       failedShot.removeAttribute("src");
@@ -1621,8 +1641,8 @@
         document.title = defaultTitle;
       }
 
-      if (st !== "need_sms_code") {
-        clearSmsShot();
+      if (st !== "need_phone" && st !== "need_sms_code" && st !== "need_totp" && st !== "need_device_prompt") {
+        clearContextShots();
       }
 
       if (st === "queued" || st === "running") {
@@ -1688,6 +1708,7 @@
         phoneMsgEl.textContent = pMsg;
         const isRetryWarn = /次数过多|换一个|无法|无效|错误/.test(pMsg);
         phoneMsgEl.className = isRetryWarn ? "action-prompt status-msg-warn" : "action-prompt";
+        syncContextShot(phoneShot, data, enteredNewState);
         syncCountdown("phone-countdown", "请在", data.remaining_sec);
         showOnlyView("phone");
         if (enteredNewState) phoneInput.focus();
@@ -1732,22 +1753,12 @@
           smsAltMethodBtn.classList.remove("hidden");
           smsAltMethodBtn.disabled = false;
         }
-        if (data.has_screenshot) {
-          const shotKey = `${currentTaskId}:${sMsg}`;
-          if (enteredNewState || shotKey !== lastSmsShotKey || smsShot.classList.contains("hidden")) {
-            lastSmsShotKey = shotKey;
-            smsShot.src = `/api/tasks/${currentTaskId}/screenshot?t=${Date.now()}`;
-            smsShot.classList.remove("hidden");
-          }
-        } else {
-          clearSmsShot();
-        }
+        syncContextShot(smsShot, data, enteredNewState);
         syncCountdown("sms-countdown", "请在", data.remaining_sec);
         showOnlyView("sms");
         if (enteredNewState) smsInput.focus();
       } else if (st === "need_totp") {
         stopFramePolling();
-        clearSmsShot();
         const tMsg = data.message || "请输入验证器当前显示的 6 位验证码（或 2FA 密钥）";
         const smsTitleEl = document.getElementById("sms-title");
         if (smsTitleEl) smsTitleEl.textContent = "请输入两步验证码 (2FA)";
@@ -1762,6 +1773,7 @@
         const isTotpWarn = /过期|错误|有误|不正确|格式|失败|重新输入/.test(tMsg);
         smsMsgEl.className = isTotpWarn ? "action-prompt status-msg-warn" : "action-prompt";
         smsError.style.display = "none";
+        syncContextShot(smsShot, data, enteredNewState);
         syncCountdown("sms-countdown", "请在", data.remaining_sec);
         showOnlyView("sms");
         if (enteredNewState) smsInput.focus();
@@ -1779,6 +1791,7 @@
         }
         devicePromptError.style.display = "none";
         altMethodBtn.disabled = false;
+        syncContextShot(devicePromptShot, data, enteredNewState);
         syncCountdown("device-prompt-countdown", "请在", data.remaining_sec);
         showOnlyView("devicePrompt");
       } else if (st === "success") {

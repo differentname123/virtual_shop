@@ -787,7 +787,7 @@ def create_app(
         ctrl = _get_manager().get_controller(task_id)
         snap = ctrl.snapshot()
         state = snap.get("state")
-        if state == "need_sms_code":
+        if state != "failed":
             ctx_bytes = ctrl.get_context_screenshot_bytes()
             if not ctx_bytes:
                 raise HTTPException(status_code=404, detail="当前无可用的参考截图")
@@ -798,7 +798,7 @@ def create_app(
                 headers={"Cache-Control": "no-store"},
             )
         shot_path = ctrl.screenshot_path
-        if state != "failed" or not shot_path or not Path(shot_path).is_file():
+        if not shot_path or not Path(shot_path).is_file():
             raise HTTPException(status_code=404, detail="当前无可用的失败截图")
         return FileResponse(
             path=shot_path,
@@ -874,6 +874,7 @@ def create_app(
                         snap.get("message"),
                         snap.get("has_live_frame"),
                         snap.get("has_screenshot"),
+                        snap.get("screenshot_seq"),
                         snap.get("queue_ahead"),
                         snap.get("timed_out"),
                     )

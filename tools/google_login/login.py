@@ -431,6 +431,7 @@ class LoginInteractionController:
         self.profile_dir = profile_dir
         self.screenshot_path = ""
         self.context_screenshot_bytes = b""
+        self.context_screenshot_seq = 0
         self.live_frame_bytes = b""
         self.frame_seq = 0
         self.frame_format = "jpeg"
@@ -582,9 +583,11 @@ class LoginInteractionController:
                     self.profile_dir = profile_dir
                 if screenshot_path is not None:
                     self.screenshot_path = screenshot_path
-                if state == "need_sms_code":
+                if state in _EXTERNAL_WAIT_STATES:
                     if context_screenshot_bytes is not None:
                         self.context_screenshot_bytes = bytes(context_screenshot_bytes)
+                        if self.context_screenshot_bytes:
+                            self.context_screenshot_seq += 1
                 else:
                     self.context_screenshot_bytes = b""
                 if clear_frame and state != "need_captcha":
@@ -597,7 +600,7 @@ class LoginInteractionController:
 
     def get_context_screenshot_bytes(self) -> bytes:
         with self._lock:
-            if self.state != "need_sms_code":
+            if self.state not in _EXTERNAL_WAIT_STATES:
                 return b""
             return self.context_screenshot_bytes
 
@@ -703,7 +706,12 @@ class LoginInteractionController:
                 "frame_format": self.frame_format,
                 "has_screenshot": bool(
                     (self.state == "failed" and self.screenshot_path)
-                    or (self.state == "need_sms_code" and self.context_screenshot_bytes)
+                    or (self.state in _EXTERNAL_WAIT_STATES and self.context_screenshot_bytes)
+                ),
+                "screenshot_seq": (
+                    self.context_screenshot_seq
+                    if (self.state in _EXTERNAL_WAIT_STATES and self.context_screenshot_bytes)
+                    else 0
                 ),
                 "remaining_sec": remaining_sec,
                 "task_remaining_sec": task_remaining_sec,
@@ -758,7 +766,7 @@ def _save_screenshot(page: Any, email: str, tag: str, timeout_ms: int = 4000) ->
 
 
 def _capture_screenshot_bytes(page: Any, timeout_ms: int = 4000) -> bytes:
-    """采集当前页面内存截图字节（不落盘），供需用户输入短信验证码时展示接收号码或参考界面。"""
+    """采集当前页面内存截图字节（不落盘），供需用户配合输入或确认时展示原始页面参考截图。"""
     if page is None:
         return b""
     try:
@@ -2462,8 +2470,9 @@ def _interact_phone_input(
                 return None
             return "phone_input_missing", "当前页面需要手机或身份验证，请查看下方截图"
 
+        shot_bytes = _capture_screenshot_bytes(page)
         controller.set_action_deadline_until(stage_deadline)
-        controller.set_state("need_phone", prompt_msg)
+        controller.set_state("need_phone", prompt_msg, context_screenshot_bytes=shot_bytes)
         raw_phone = _wait_user_input(controller, "phone", timeout_sec, deadline_mono=stage_deadline)
         if not raw_phone:
             if controller.is_timed_out() or _is_deadline_exceeded(task_deadline):
@@ -2664,14 +2673,7 @@ def _interact_code_input(
             return "sms_input_missing", "未能识别输入框，请查看下方截图"
 
         if attempt > 1:
-            if mode == "sms":
-                refreshed_tail = _extract_masked_phone_tail(_body_text(page))
-                if refreshed_tail or not context_screenshot_bytes:
-                    shot_bytes = _capture_screenshot_bytes(page) or shot_bytes
-                else:
-                    shot_bytes = context_screenshot_bytes
-            else:
-                shot_bytes = _capture_screenshot_bytes(page) or shot_bytes
+            shot_bytes = _capture_screenshot_bytes(page) or shot_bytes
 
         controller.set_action_deadline_until(stage_deadline)
         controller.set_state("need_sms_code", prompt_msg, context_screenshot_bytes=shot_bytes)
@@ -2846,8 +2848,9 @@ def _interact_totp_input(
                 return None
             return "invalid_totp", "未能识别两步验证码输入框，请查看下方截图"
 
+        shot_bytes = _capture_screenshot_bytes(page)
         controller.set_action_deadline_until(stage_deadline)
-        controller.set_state("need_totp", prompt_msg)
+        controller.set_state("need_totp", prompt_msg, context_screenshot_bytes=shot_bytes)
         raw_totp = _wait_user_input(
             controller,
             "totp_code",
@@ -2974,8 +2977,9 @@ def _interact_device_prompt(
 
     dev, num = _extract_device_prompt_info(_body_text(page))
     last_msg = _format_device_prompt_message(dev, num)
+    shot_bytes = _capture_screenshot_bytes(page)
     controller.set_action_deadline_until(stage_deadline)
-    controller.set_state("need_device_prompt", last_msg)
+    controller.set_state("need_device_prompt", last_msg, context_screenshot_bytes=shot_bytes)
 
     while time.monotonic() < stage_deadline:
         if controller.is_timed_out() or _is_deadline_exceeded(task_deadline):
@@ -3001,7 +3005,11 @@ def _interact_device_prompt(
             cur_msg = _format_device_prompt_message(cur_dev, cur_num)
             if cur_msg != last_msg:
                 last_msg = cur_msg
-                controller.set_state("need_device_prompt", cur_msg)
+                controller.set_state(
+                    "need_device_prompt",
+                    cur_msg,
+                    context_screenshot_bytes=_capture_screenshot_bytes(page),
+                )
 
         _human_pause(220, 340, page=page)
 
