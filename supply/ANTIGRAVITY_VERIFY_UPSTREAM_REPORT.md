@@ -5,6 +5,13 @@
 > **配套知识库**：[`GOOGLE_ECOSYSTEM_UPSTREAM_MAP.md`](./GOOGLE_ECOSYSTEM_UPSTREAM_MAP.md) · [`GOOGLE_CHEAPEST_LINKS.md`](./GOOGLE_CHEAPEST_LINKS.md)  
 > **证据等级说明**：`[库内实测]`（MongoDB 全量统计）· `[实时探活]`（本轮 HTTP 200 实访 API/页面）· `[开源实证]`（GitHub 源码与 README）· `[遇盾未直连]`（遇 Cloudflare/WAF 依规未绕过）。
 
+> [!CAUTION]
+> **2026-12-11 紧急实证失效预警（一验自助降级通道已拉闸，切勿下单或对接分销）**
+> 1. **Tier-0 开源底层实锤失效**：`Dgkncn/google-qr-sms-auto-helper` 于 `2026-12-10` 发布 `v2.5.2`（`1355ba3`）状态公告，实测确认 Google 服务端已对二维码→短信降级 RPC（`MypxBd`）返回 `HTTP 400` 拒绝；上游 `havenicec/google-qr-sms-helper` Issue `#102` 等及 `Dgkncn` `#16~#27` 亦集中爆发拉闸反馈，纯客户端降级插件已无法绕过。
+> 2. **Tier-1 源头与多业务中枢状态撕裂**：4 天前在线的操盘源头 **`以太 AI`（`https://google7676.top/item/34`）** 今日实测已返回 `{"code":0,"msg":"该商品暂未上架"}`；另一底座 **`86ai.one`** 因属「订阅+绑卡 / 优惠链接 / 反重力过扫码」一卡三用共享台，`/site-settings` 仍返回 `recharge_enabled: true` 且公告为空（未关总闸），导致下游 30+ 链动代理店仍在自动发卡，沦为“僵尸在售品”。
+> 3. **库内市场微结构（僵尸清仓盘口）**：`supply_offers` 中 `只过反重力扫码` 在 `aiapiprice`（15/15，100%）、`openprice`（106/121，87.6%）、`biwu_ai`（37/53，70%）已大面积下架；`supply_events` 在 2026-12-08 ~ 12-10 出现 **151 次 `price_down` vs 仅 10 次 `price_up`** 的单边甩卖跳水（如 ¥5.0→¥4.0、¥55→¥40），属典型失效清仓陷阱。
+> 4. **教程陷阱仍在售**：`llid.me` `SKU-1`（¥3.90）今日仍正常售卖包含该失效插件的图文教程且标明不退不换，严禁踩坑。
+
 ---
 
 ## 一、最终结论速览：按场景看“谁最便宜 + 直达链接”
@@ -15,11 +22,11 @@
 
 | 采购/使用场景 | 实证最便宜源头 | 实测价格（单次折算） | 库存与核验状态 | 链动对接码 / 源头联系 | 直达链接 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1. 单次直购最低**（一验自助零售） | **牟利ai** (`LDXP / 2VWX76A4`) | **¥4.50 / 次** | `[实时探活]` 今日在线 **810**（公开比价链底端，**实测亦为 `is_proxy=1` 一级代理，不可二次对接**，仅限直买） | 对接码 `mouli`（仅店內其他自营品可用）<br>QQ `2076377879` · 1群 `1071721052` | [https://wzyp.cn/item/zl3bf3](https://wzyp.cn/item/zl3bf3) |
-| **2. 批量次卡最低**（一验自助零售） | **LDXP / qingwaAA** (50次包) <br>**链动小铺 / youzhi** (10次包) | **¥4.18 / 次** (¥209/50次)<br>**¥4.40 / 次** (¥44/10次) | `[库内实测]` 49 / 71（**实测 `qingwaAA` 亦为代理商品，不可二次对接**；今日实时 10次已调至 ¥55） | `qingwaAA` 对接码 `qingwaAA`（QQ群 `424311895`）<br>`youzhi` QQ2群 `853962296` | [50次包](https://wzyp.cn/item/xd2pwb) · [10次包](https://wzyp.cn/item/8g4toa) |
-| **3. 独立站直采 / 百起批发 & 自助后台源头**（Tier-1） | **以太 AI (`google7676.top`)** → **`antigravityup.top`**<br>**`86ai.one` (Pixel API v1)** | 单次 **¥5.00** / 10次 **¥50.00**<br>（**百起批发价私聊；累计消费 ¥3,000 一件也是最低价**） | `[实时探活]` HTTP 200 在线，已售 **955**，实时库存 **102**，支持单批 1,000 条提 RT | TG: [https://t.me/yitaierc20](https://t.me/yitaierc20)<br>频道: [https://t.me/EthGemini](https://t.me/EthGemini)<br>微信: `deepseek_76` | [独立站直购](https://google7676.top/item/34) · [过码台](https://antigravityup.top/) · [86ai后台](https://86ai.one/) |
-| **4. 真人二验 / 谷歌登录扫码代过**（一验过不了时） | **星聚ai**（链动最底）<br>**llid.me SKU-2**（人工远程包过）<br>**Token6 / ACG-Faka 集群** | **¥20.00 / 次**<br>**¥21.90 / 次**<br>¥40~¥54 | `[库内实测]` 星聚库存 1~3（8 店克隆底端）<br>`[实时探活]` llid.me API 实时库存 **77**；`lxyai.top/?cid=629` **¥54** | 均支持独立/单次直拍（无需对接码） | [星聚ai](https://wzyp.cn/item/mnoidk) · [llid.me人工档](https://www.llid.me/products/Antigravity) · [lxyai](https://lxyai.top/?cid=629) |
-| **5. Tier-0 终极源头**（自己动手 DIY / 工作室生产底价） | **自有手机 Google/YouTube App 联动**<br>**开源降级插件 + 5sim 实时接码** | **¥0.00**<br>**¥0.30 ~ ¥1.23 / 次**（纯接码+约 ¥0.02~¥0.08 住宅流量） | `[开源实证]` + `[实时探活]` 5sim Google 接码：印尼 `$0.0445` (**¥0.30**)、越南 `$0.1756` (**¥1.17**)、英国 `$0.185` (**¥1.23**) | MIT 开源扩展，直接自建免抽水 | [手动插件](https://github.com/havenicec/google-qr-sms-helper) · [全自动插件](https://github.com/Dgkncn/google-qr-sms-auto-helper) · [5sim实时价](https://5sim.net/prices) |
+| **1. 单次直购最低**（一验自助零售） | **牟利ai** (`LDXP / 2VWX76A4`) | **¥4.50 / 次** | `[2026-12-11 实证失效/慎拍]`（历史：`[实时探活]` 今日在线 **810**，`is_proxy=1` 不可二次对接） | 对接码 `mouli`（仅店內其他自营品可用）<br>QQ `2076377879` · 1群 `1071721052` | [https://wzyp.cn/item/zl3bf3](https://wzyp.cn/item/zl3bf3) |
+| **2. 批量次卡最低**（一验自助零售） | **LDXP / qingwaAA** (50次包) <br>**链动小铺 / youzhi** (10次包) | **¥4.18 / 次** (¥209/50次)<br>**¥4.40 / 次** (¥44/10次) | `[2026-12-11 实证失效/慎拍]`（历史：`[库内实测]` 49 / 71，`qingwaAA` 不可二次对接；实时 10次曾调至 ¥55） | `qingwaAA` 对接码 `qingwaAA`（QQ群 `424311895`）<br>`youzhi` QQ2群 `853962296` | [50次包](https://wzyp.cn/item/xd2pwb) · [10次包](https://wzyp.cn/item/8g4toa) |
+| **3. 独立站直采 / 百起批发 & 自助后台源头**（Tier-1） | **以太 AI (`google7676.top`)** → **`antigravityup.top`**<br>**`86ai.one` (Pixel API v1)** | 单次 **¥5.00** / 10次 **¥50.00**<br>（**百起批发价私聊；累计消费 ¥3,000 一件也是最低价**） | `[2026-12-11 源头已下架：该商品暂未上架]`（`google7676.top/item/34` 已下架；`86ai.one` 一卡三用未关总闸；2026-12-07 曾售 955/库存 102） | TG: [https://t.me/yitaierc20](https://t.me/yitaierc20)<br>频道: [https://t.me/EthGemini](https://t.me/EthGemini)<br>微信: `deepseek_76` | [独立站直购](https://google7676.top/item/34) · [过码台](https://antigravityup.top/) · [86ai后台](https://86ai.one/) |
+| **4. 真人二验 / 谷歌登录扫码代过**（一验过不了时） | **星聚ai**（链动最底）<br>**llid.me SKU-2**（人工远程包过）<br>**Token6 / ACG-Faka 集群** | **¥20.00 / 次**<br>**¥21.90 / 次**<br>¥40~¥54 | `[受风控加剧影响，下单前必先咨询核实]`（历史：`[库内实测]` 星聚库存 1~3；`[实时探活]` llid.me SKU-2 库存 77；`lxyai.top/?cid=629` ¥54） | 均支持独立/单次直拍（无需对接码） | [星聚ai](https://wzyp.cn/item/mnoidk) · [llid.me人工档](https://www.llid.me/products/Antigravity) · [lxyai](https://lxyai.top/?cid=629) |
+| **5. Tier-0 终极源头**（自己动手 DIY / 工作室生产底价） | **自有手机 Google/YouTube App 联动**<br>**开源降级插件 + 5sim 实时接码** | **¥0.00**<br>**¥0.30 ~ ¥1.23 / 次**（纯接码+约 ¥0.02~¥0.08 住宅流量） | `[2026-12-11 实证失效/慎拍]`（开源降级插件因服务端 `MypxBd HTTP 400` 封禁已失效） | MIT 开源扩展，直接自建免抽水 | [手动插件](https://github.com/havenicec/google-qr-sms-helper) · [全自动插件](https://github.com/Dgkncn/google-qr-sms-auto-helper) · [5sim实时价](https://5sim.net/prices) |
 
 ---
 
@@ -141,6 +148,8 @@ flowchart TD
 ---
 
 ## 五、给你的实操采购 & 代理避坑建议（直接解决你之前的痛点）
+
+0. **[2026-12-11 停用警告]** 下方 2026-12-07 撰写的一验自助代过（¥4.18~¥5.00）与开源降级插件方案，均已因 Google 服务端于 12 月上旬封禁降级 RPC（`MypxBd HTTP 400`）而失效，`google7676.top/item/34` 已下架。**当前禁止采购、禁止囤卡、禁止在链动/16688 对接分销**，以下原文仅作供应链历史复盘样本保留。
 
 1. **只是自己/少量用，且会一点电脑操作（成本 ¥0 ~ ¥1.23）**：
    - **优先试 ¥0 方案**：电脑与手机挂**同一个海外干净节点的 TUN 全局模式**，手机提前登录好官方 **Google App** 与 **YouTube App**（登录同一个号），然后用 Google App 扫码，大多数一验可直接通过。

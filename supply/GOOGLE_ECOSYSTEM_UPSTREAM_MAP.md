@@ -169,7 +169,7 @@ flowchart TD
 
 #### 支柱 C：Google Antigravity（反重力）专项生态（2 个原子商品，共 181 条报价）
 16. **`C1_ANTIGRAVITY_FREE_ACCOUNT`（Antigravity 资格白号）**：库内 53 条，**¥13~¥44**。本质是不含 Pro/Ultra 付费会员、但已过地区限制（非中港澳俄）、18+ 年龄及手机/风控校验，并由号商脚本通过 OAuth Loopback 流程**预先提取出长期有效 `Refresh Token (RT)`** 的 Gmail 成品号（可直接导入 Antigravity-Manager 等多号面板或用于开 Ultra 家庭组子号）。
-17. **`C2_ANTIGRAVITY_VERIFY_SERVICE`（Antigravity 过验证与提 RT 服务）**：库内 128 条，**¥3.9~¥15.9（单次） / ¥44~¥63（10 次卡）**。底层由 `antigravityup.top`、`86ai.one` 等协议提交台驱动：买家输入卡密 + 谷歌账密 + 2FA，后端利用纯净住宅 IP + 接码池自动过风控并返回 RT。
+17. **`C2_ANTIGRAVITY_VERIFY_SERVICE`（Antigravity 过验证与提 RT 服务）**：库内 128 条，**¥3.9~¥15.9（单次） / ¥44~¥63（10 次卡）**。底层由 `antigravityup.top`、`86ai.one` 等协议提交台驱动：买家输入卡密 + 谷歌账密 + 2FA，后端利用纯净住宅 IP + 接码池自动过风控并返回 RT。【2026-12-11 实证更新：一验降级通道已遭 Google 服务端 `MypxBd HTTP 400` 封禁，`google7676.top/item/34` 已下架，现存 ¥4~¥5 链动在售品多为失效僵尸清仓，详见 [`ANTIGRAVITY_VERIFY_UPSTREAM_REPORT.md`](./ANTIGRAVITY_VERIFY_UPSTREAM_REPORT.md)】
 
 #### 支柱 D：YouTube 账号、频道资产与 Premium 会员（5 个原子商品，共 130 条报价）
 18. **`D1_YTB_PREMIUM_INDIVIDUAL`（YouTube Premium 个人会员）**：69 条。低价区基准（尼日利亚 $1.24 = ¥8.27、埃及 $1.29 = ¥8.60、印度 $1.55 = ¥10.34）；国内 YTB 试用号 **¥7.68**（可列卡网）、兑换 CDK/代充 **¥15~¥88**；Plati 1 个月官方促销码 **$3.73（¥24.9）**。
@@ -212,7 +212,7 @@ flowchart TD
 | **`B7_GOOGLE_AI_ULTRA_20X_OWNER`** | 官方美区 $199.99 (¥1,334)，25,000 Flow 积分 + 30TB | **Plati `Digital Grocery` $30起 / `Super Man` $78.88**；正价质保 `1Subs` $197.99 | `怪兽源头 (guai)` Admin CDK **¥608**；iOS 渠道母号 **¥579~¥760** | 注意辨别“低价黑卡/零元购”与“质保 30 天 Admin CDK/iOS 正充” |
 | **`B8_GOOGLE_AI_ULTRA_20X_SEAT`** | 20x 母号 ¥608 ÷ 4~5 席 = **¥122~¥152/席**（若含独享 2.5w 积分或全额反重力，母号仅能卖给 1 人 = ¥500+） | 同上（母号自拆为最优源头） | `RISA AI` (`cdstools.shop`) **¥150**；`doroai` **¥158**；`pchen1901` 2.5w积分席 **¥170** | **0 积分席 ¥150~¥200 vs 独享反重力席 ¥500~¥580**，绝不可混同 |
 | **`C1_ANTIGRAVITY_FREE_ACCOUNT`** | 干净老/新 Gmail + 1 次低成本 SMS 过验证（成本 ~¥1~¥5）+ OAuth 脚本提 RT | `antigravityup.top`（CDK 批量提 RT 工具） | `yh-mo.xyz` **¥13.0**；`google7676.top` **¥15.0**；`llid.me` / 链动各店 **¥20~¥35** | `antigravityup.top` + `A3` 邮箱可自行批量低成本生产 |
-| **`C2_ANTIGRAVITY_VERIFY_SERVICE`** | 1 次干净接码 + 住宅代理过风控自动化（单次边际成本 < ¥1~¥2） | `antigravityup.top` / `86ai.one` 自助协议端 | `llid.me` **¥3.90**；`牟利ai` (`wzyp.cn`) **¥4.50**（29 店克隆底端） | 下游翻倍卖 ¥9~¥15.88；直接对接 `牟利ai` 或采购 CDK 站母码 |
+| **`C2_ANTIGRAVITY_VERIFY_SERVICE`** | 1 次干净接码 + 住宅代理过风控自动化（单次边际成本 < ¥1~¥2） | `antigravityup.top` / `86ai.one` 自助协议端 | `llid.me` **¥3.90**；`牟利ai` (`wzyp.cn`) **¥4.50**（29 店克隆底端） | 下游翻倍卖 ¥9~¥15.88；直接对接 `牟利ai` 或采购 CDK 站母码；**⚠️ 2026-12-11 实证一验通道已封禁失效，`google7676.top/item/34` 已下架，勿再对接/盲拍** |
 | **`D1_YTB_PREMIUM_INDIVIDUAL`** | **官方最低区（`geopriced` 实测）**：**NG $1.24 (¥8.27) / EG $1.29 (¥8.60) / IN $1.55 (¥10.34) / TR $1.69 (¥11.27)** | **Plati `kostet624` 官方促销码 $3.73 (¥24.9, 2215单)**；`The Cheap One` $4.5 (¥30, 4493单)；GamsGo 年付 ~$49 | `123456787kelie.top` 试用号 **¥7.68**；国内代充/CDK 常见 **¥40~¥88** | 跨区自充受当地实体银行卡限制，**Plati 官方促销码与 GamsGo 极具性价比** |
 | **`D2_YTB_PREMIUM_FAMILY`** | 低价区家庭组 ÷ 5~6 人（若埃及/印区/港台拼车，单人成本约 **¥6~¥25/月**） | `nf.video`（年卡约 ¥150~200）；Plati `WallStreat` 家庭 1 月 $11.38 (¥75.9, 2178单) | `virtual自由市场` (`shop.auto-subscribe.com`) **¥30**；`888.xykj888.org` **¥36.41** | Google 严查跨区家庭组同住验证，需防掉组 |
 | **`D3_YTB_CHANNEL_BASIC_AGED`** | 批量 Gmail 开设频道 + 手机验证（或收购 2010-2019 历史闲置 Gmail） | 俄系 `Retriv.store/category/youtube-accounts` / `AccsMarket` / 越南 MMO | `青桔AI` **¥2.20**（60天美验证）；`axinid.com` **¥3.99**；`zhanghaoya` 2010-19 老频道 **¥21.98~¥44.28** | 2010-2013 老频道买来即高权重，价格随年份跃升 |

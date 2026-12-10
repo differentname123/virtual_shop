@@ -326,6 +326,10 @@
 | `Tier-2 专科站` | 以太 AI（google7676.top，Antigravity 白号/Pro 号源头店） | ¥15.00 | [https://google7676.top/](https://google7676.top/) |
 
 ### `C2_ANTIGRAVITY_VERIFY_SERVICE` · Google Antigravity 自助/人工过验证与提 RT 服务
+
+> [!CAUTION]
+> **2026-12-11 实证失效预警**：一验自助代过（含下方 Top 5 链动代理链接、`google7676.top/item/34`、`86ai.one` 反重力功能及 `google-qr-sms-helper` 开源插件）已因 Google 服务端对 `MypxBd` 返回 `HTTP 400` 封禁而大面积失效，`google7676.top/item/34` 已下架；当前库内 ¥4.00 等低价属于下游代理清仓僵尸链接，切勿盲拍。详见 [`ANTIGRAVITY_VERIFY_UPSTREAM_REPORT.md`](./ANTIGRAVITY_VERIFY_UPSTREAM_REPORT.md)。
+
 > **底层实质**：针对触发 Antigravity 验证的账号，通过协议降级台（一验自助 CDK，只过一验不能过谷歌登录二维码）或真人远程/实体卡（二验/244 扫码）完成验证并提取 RT。详见专项深度溯源报告：[`ANTIGRAVITY_VERIFY_UPSTREAM_REPORT.md`](./ANTIGRAVITY_VERIFY_UPSTREAM_REPORT.md)。  
 > **库内行情**：共 141 条有效报价（一验单次 128 条 ¥4.50 起 · 批量次卡 13 条折合 ¥4.18/次 起 · 真人二验 13 条 ¥20.00 起）；注：原 #1 `llid.me` ¥3.90 (SKU-1) 与 16688 `#024` ¥1.90~¥3.63 经 API 实查确认为**开源插件图文教程**（其真实人工包过档 SKU-2 为 **¥21.90**），已剔出代过榜。
 
