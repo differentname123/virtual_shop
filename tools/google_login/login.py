@@ -39,7 +39,8 @@ from core.paths import (
 from tools._browser_lock import USER_DATA_LOCK_TIMEOUT_SEC, _user_data_dir_lock
 from tools.google_login.totp import extract_direct_totp_code, resolve_totp_code
 
-logger = setup_logger(app_name="google_login")
+_LOGIN_LOG_APP_NAME = os.environ.get("GOOGLE_LOGIN_LOG_NAME", "").strip() or "google_login"
+logger = setup_logger(app_name=_LOGIN_LOG_APP_NAME)
 
 GOOGLE_VERIFY_URL = "https://myaccount.google.com/personal-info"
 GOOGLE_LOGIN_URL = (
@@ -47,7 +48,10 @@ GOOGLE_LOGIN_URL = (
     "?continue=https%3A%2F%2Fmyaccount.google.com%2Fpersonal-info"
 )
 DEFAULT_PROFILE_BASE_DIR = r"W:\temp\google_accounts"
-SCREENSHOT_DIR = DEFAULT_LOG_DIR / "google_login_screenshots"
+_LOGIN_SCREENSHOT_DIR_NAME = (
+    os.environ.get("GOOGLE_LOGIN_SCREENSHOT_DIR_NAME", "").strip() or "google_login_screenshots"
+)
+SCREENSHOT_DIR = DEFAULT_LOG_DIR / _LOGIN_SCREENSHOT_DIR_NAME
 
 _AUTH_COOKIE_NAMES = frozenset(
     {"SID", "HSID", "SSID", "SAPISID", "__Secure-1PSID", "__Secure-3PSID"}

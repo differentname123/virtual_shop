@@ -56,5 +56,8 @@ generated_keys_*.txt
 tools/google_login/tunnel/*
 !tools/google_login/tunnel/frpc.example.toml
 tools/google_login/proxy/
+tools/google_checkin/tunnel/*
+!tools/google_checkin/tunnel/frpc.example.toml
+tools/google_checkin/proxy/
 *.exe
 *.mmdb

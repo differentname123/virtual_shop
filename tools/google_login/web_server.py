@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 import inspect
 import ipaddress
 import json
+import logging
 from pathlib import Path
 import re
 import socket
@@ -158,6 +159,8 @@ class LoginTaskManager:
         heartbeat_timeout_sec: float = HEARTBEAT_TIMEOUT_SEC,
         task_runner: Optional[Callable[..., Any]] = None,
         proxy_health_checker: Optional[Callable[[], Tuple[bool, str]]] = None,
+        support_contact: str = "QQ：2912883162",
+        controller_factory: Optional[Callable[..., LoginInteractionController]] = None,
     ) -> None:
         self.key_store = key_store or KeyStore()
         self.key_store.recover_stale_tasks()
@@ -172,6 +175,8 @@ class LoginTaskManager:
         self.heartbeat_timeout_sec = float(heartbeat_timeout_sec)
         self._task_runner = task_runner or login_google_account
         self._proxy_health_checker = proxy_health_checker
+        self.support_contact = str(support_contact or "QQ：2912883162").strip() or "QQ：2912883162"
+        self._controller_factory = controller_factory or LoginInteractionController
 
         self._lock = threading.Lock()
         self._tasks: Dict[str, LoginInteractionController] = {}
@@ -337,7 +342,7 @@ class LoginTaskManager:
                 )
                 raise HTTPException(
                     status_code=503,
-                    detail="当前验证通道繁忙或暂时波动，请稍等几秒后重试；若多次失败请联系客服（QQ：2912883162）处理（本次不扣次数）",
+                    detail=f"当前验证通道繁忙或暂时波动，请稍等几秒后重试；若多次失败请联系客服（{self.support_contact}）处理（本次不扣次数）",
                 )
 
         try:
@@ -356,7 +361,7 @@ class LoginTaskManager:
 
         self._clear_bad_key_hits(client_ip)
         profile_dir = get_account_profile_dir(clean_email, self.profile_base_dir)
-        controller = LoginInteractionController(
+        controller = self._controller_factory(
             clean_email,
             profile_dir=profile_dir,
             heartbeat_timeout_sec=self.heartbeat_timeout_sec,
@@ -600,13 +605,22 @@ def _resolve_client_ip(request: Any) -> str:
     return peer
 
 
-def build_shop_redirect_url(pos: str = "", keyword: str = "") -> Tuple[str, str]:
+def build_shop_redirect_url(
+    pos: str = "",
+    keyword: str = "",
+    *,
+    from_prefix: str = "verify",
+) -> Tuple[str, str]:
     """构造严格锁定自有商城域名的安全导流地址，杜绝开放重定向并统一归因埋点。"""
     clean_pos = str(pos or "").strip().lower()
     if not _SHOP_POS_RE.fullmatch(clean_pos):
         clean_pos = "unknown"
 
-    from_tag = quote(f"verify_{clean_pos}", safe="")
+    clean_prefix = str(from_prefix or "verify").strip().lower()
+    if not _SHOP_POS_RE.fullmatch(clean_prefix):
+        clean_prefix = "verify"
+
+    from_tag = quote(f"{clean_prefix}_{clean_pos}", safe="")
     clean_kw = re.sub(r"[\r\n\t]+", " ", str(keyword or "")).strip()[:60]
     if clean_kw:
         return f"{SHOP_BASE_URL}/?keyword={quote(clean_kw, safe='')}&from={from_tag}", clean_pos
@@ -652,17 +666,24 @@ def create_app(
     *,
     audit_log_path: Optional[Path] = None,
     audit_log_download_path: Optional[str] = None,
+    task_manager_factory: Optional[Callable[[], LoginTaskManager]] = None,
+    index_html_path: Optional[Path] = None,
+    app_title: str = "Google 账号验证",
+    shop_from_prefix: str = "verify",
+    audit_log: Optional[logging.Logger] = None,
 ) -> FastAPI:
     holder: Dict[str, Optional[LoginTaskManager]] = {"mgr": task_manager}
     mgr_lock = threading.Lock()
     ws_conn_lock = threading.Lock()
     ws_conns_by_ip: Dict[str, int] = {}
+    resolved_index_path = Path(index_html_path) if index_html_path is not None else STATIC_INDEX_PATH
+    resolved_audit_log = audit_log or audit_logger
 
     def _get_manager() -> LoginTaskManager:
         if holder["mgr"] is None:
             with mgr_lock:
                 if holder["mgr"] is None:
-                    holder["mgr"] = LoginTaskManager()
+                    holder["mgr"] = task_manager_factory() if task_manager_factory is not None else LoginTaskManager()
         return holder["mgr"]
 
     @asynccontextmanager
@@ -672,7 +693,7 @@ def create_app(
         yield
 
     fastapi_app = FastAPI(
-        title="Google 账号验证",
+        title=str(app_title or "Google 账号验证"),
         version="1.0.0",
         docs_url=None,
         redoc_url=None,
@@ -683,9 +704,9 @@ def create_app(
 
     @fastapi_app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
-        if not STATIC_INDEX_PATH.is_file():
+        if not resolved_index_path.is_file():
             raise HTTPException(status_code=500, detail="前端页面文件缺失")
-        return HTMLResponse(content=STATIC_INDEX_PATH.read_text(encoding="utf-8"))
+        return HTMLResponse(content=resolved_index_path.read_text(encoding="utf-8"))
 
     @fastapi_app.get("/go/shop")
     def go_shop(
@@ -693,10 +714,14 @@ def create_app(
         pos: str = "unknown",
         keyword: str = "",
     ) -> RedirectResponse:
-        target_url, clean_pos = build_shop_redirect_url(pos=pos, keyword=keyword)
+        target_url, clean_pos = build_shop_redirect_url(
+            pos=pos,
+            keyword=keyword,
+            from_prefix=shop_from_prefix,
+        )
         client_ip = _resolve_client_ip(request)
         safe_kw = re.sub(r"[\r\n\t|]+", " ", str(keyword or "")).strip()[:60] or "-"
-        audit_logger.info(
+        resolved_audit_log.info(
             f"[Audit/商城导流] pos={clean_pos} | kw={safe_kw} | ip={client_ip or '-'}"
         )
         return RedirectResponse(url=target_url, status_code=302)

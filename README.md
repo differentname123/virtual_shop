@@ -57,10 +57,14 @@ virtual_shop/
 │   ├── web_tools/              # 可拔插公用在线工具箱（支持目录热插拔、配置启停、双合规域隔离）
 │   │   ├── app.py / cli.py / registry.py / schema.py
 │   │   └── plugins/<slug>/     # 单个工具独立目录（plugin.json + view.html + 可选 assets/）
-│   └── google_login/           # Google 账号安全验证工具（独立运行）
-│       ├── static/index.html   # 前端验证页（保持原样）
+│   ├── google_login/           # Google 账号安全验证工具（独立运行，ai.easyeverything.cn）
+│   │   ├── static/index.html   # 前端验证页（保持原样）
+│   │   ├── tunnel/frpc.example.toml
+│   │   └── web_server.py / login.py / key_store.py / proxy_manager.py / ops_stats.py / totp.py
+│   └── google_checkin/         # Google 账号登录登记与人工进度查询工具（独立运行，gemini.easyeverything.cn）
+│       ├── static/index.html   # 双 Tab 页面（账号登记 + 查询进度）
 │       ├── tunnel/frpc.example.toml
-│       └── web_server.py / login.py / key_store.py / proxy_manager.py / ops_stats.py / totp.py
+│       └── web_server.py / key_store.py / ops_stats.py
 │
 └── tests/
     ├── test_ai_foundation.py   # 通用 AI 底座与基础设施单测
@@ -99,7 +103,32 @@ virtual_shop/
 
 ---
 
-## 四、`tools/google_login` 平滑停机切换指南（准备下线旧仓库副本时再执行）
+## 四、外网工具服务共享架构与隔离框架（`google_login` / `google_checkin`）
+
+这类基于本机真实浏览器与内网穿透对外提供服务的小工具采用**统一三段式架构**（代码复用同一套登录、代理与 WebSocket 交互底座，运行期全链路物理隔离）：
+
+```text
+本机独立 Python 服务 (127.0.0.1:<localPort>)
+        │
+        ▼  独立 frpc 进程（TLS + Token 连云端 Debian frps:7000）
+云端回环映射端口 (127.0.0.1:<remotePort>)
+        │
+        ▼  云端 Debian Nginx（/etc/nginx/sites-available/<域名>.conf 软链至 sites-enabled/ + Certbot 自动签发 HTTPS）
+公网 HTTPS 访问入口（WebSocket 升级与真实 IP 头透传）
+```
+
+| 服务模块 | 公网域名 | 端口映射 | 独立台账与前缀 | 独立日志 | 独立浏览器目录 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `tools/google_login` | `ai.easyeverything.cn` | `8088 -> 18088` | `logs/google_verify_audit.db` (`GV-`) | `google_login*.log` | `W:\temp\google_accounts` |
+| `tools/google_checkin` | `gemini.easyeverything.cn` | `8089 -> 18089` | `logs/google_checkin_audit.db` (`GM-`) | `google_checkin*.log` | `W:\temp\google_checkin_accounts` |
+
+**后续新增同类独立站点的极简扩展四步**：
+1. 在 `tools/` 下新建独立子包，复用登录/代理/WS 底座，单独指定端口、SQLite、密钥前缀、日志与浏览器会话目录；
+2. 配独立的 `tunnel/frpc.toml`（唯一 `proxies.name` + 独立本地/远端端口）；
+3. 域名解析到云服务器后，在 `/etc/nginx/sites-available/` 新增独立站点配置（不引用其他站点变量，保留 WebSocket 与真实 IP 头）并软链至 `sites-enabled/`，用 Certbot 签发 HTTPS；
+4. 各自独立进程启停，互不干扰。
+
+### 附：`tools/google_login` 平滑停机切换指南（准备下线旧仓库副本时再执行）
 
 目前旧仓库 `ai_content_pipeline` 下如仍有在线运行的 `web_server.py`，本仓库迁入代码已完整解耦并保留 `static/index.html` 原样，**未改动也不会中断现有线上服务**。当你准备正式切换到 `virtual_shop` 运行时，按以下 4 步无缝迁移：
 

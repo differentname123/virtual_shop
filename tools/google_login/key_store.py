@@ -11,6 +11,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 from pathlib import Path
 import secrets
 import sqlite3
@@ -55,9 +56,15 @@ class KeyRejectedError(Exception):
 class KeyStore:
     """线程安全的单文件 SQLite 密钥台账与核验留痕中心。"""
 
-    def __init__(self, db_path: Union[str, Path] = DEFAULT_KEY_DB_PATH) -> None:
+    def __init__(
+        self,
+        db_path: Union[str, Path] = DEFAULT_KEY_DB_PATH,
+        *,
+        audit_log: Optional[logging.Logger] = None,
+    ) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._audit_logger = audit_log or audit_logger
         self._lock = threading.Lock()
         self._init_schema()
 
@@ -178,7 +185,7 @@ class KeyStore:
                     conn.execute("ROLLBACK")
                     raise
         if recovered:
-            audit_logger.warning(f"[Audit/自愈] 启动恢复已释放残留密钥占用: {recovered} 个")
+            self._audit_logger.warning(f"[Audit/自愈] 启动恢复已释放残留密钥占用: {recovered} 个")
         return recovered
 
     @staticmethod
@@ -256,7 +263,7 @@ class KeyStore:
                     raise
 
         if created:
-            audit_logger.info(
+            self._audit_logger.info(
                 f"[Audit/生码] 新增密钥 {len(created)} 个 | 单码最大尝试={limit_attempts} | 备注={note or '-'}"
             )
         return created
@@ -291,7 +298,7 @@ class KeyStore:
                     ).fetchone()
                     if row is None:
                         conn.execute("ROLLBACK")
-                        audit_logger.warning(f"[Audit/拒绝] 无效密钥尝试 | ip={client_ip} | email={clean_email}")
+                        self._audit_logger.warning(f"[Audit/拒绝] 无效密钥尝试 | ip={client_ip} | email={clean_email}")
                         raise KeyRejectedError(403, "访问密钥不存在或输入错误")
 
                     status = str(row["status"])
@@ -314,7 +321,7 @@ class KeyStore:
                         raise KeyRejectedError(403, "该密钥可用核验次数已用尽")
                     if bound and bound != clean_email:
                         conn.execute("ROLLBACK")
-                        audit_logger.warning(
+                        self._audit_logger.warning(
                             f"[Audit/拒绝] 跨账号使用密钥 | key={clean_key} | 已绑={bound} | 尝试={clean_email} | ip={client_ip}"
                         )
                         raise KeyRejectedError(403, "该密钥已绑定其他账号，不支持更换账号使用")
@@ -358,7 +365,7 @@ class KeyStore:
                     conn.execute("ROLLBACK")
                     raise
 
-        audit_logger.info(
+        self._audit_logger.info(
             f"[Audit/领码] task={task_id} | key={clean_key} | email={clean_email} "
             f"| attempt={attempt_no}/{max_att} | ip={client_ip or '-'}"
         )
@@ -416,7 +423,7 @@ class KeyStore:
                     conn.execute("COMMIT")
                 except Exception as exc:
                     conn.execute("ROLLBACK")
-                    audit_logger.warning(
+                    self._audit_logger.warning(
                         f"[Audit/手机号留痕异常] task={task_id} | err={type(exc).__name__}"
                     )
 
@@ -522,7 +529,7 @@ class KeyStore:
                     conn.execute("ROLLBACK")
                     raise
 
-        audit_logger.info(
+        self._audit_logger.info(
             f"[Audit/结单] task={task_id} | key={clean_key} | result={log_status} "
             f"| key_status={new_key_status} | msg={message} | shot={screenshot_path or '-'}"
         )
@@ -637,7 +644,7 @@ class KeyStore:
                 except Exception:
                     conn.execute("ROLLBACK")
                     raise
-        audit_logger.info(f"[Audit/补次] key={clean_key} | +{add_attempts} | note={note or '-'}")
+        self._audit_logger.info(f"[Audit/补次] key={clean_key} | +{add_attempts} | note={note or '-'}")
         return self.inspect_key(clean_key)
 
     def reset_key(self, access_key: str, *, reason: str = "manual_reset") -> Optional[Dict[str, Any]]:
@@ -682,7 +689,7 @@ class KeyStore:
                     conn.execute("ROLLBACK")
                     raise
         if changed:
-            audit_logger.info(
+            self._audit_logger.info(
                 f"[Audit/重置] key={clean_key} | prev_email={prev_email or '-'} "
                 f"| prev_used={prev_used}/{max_attempts} | reason={clean_reason}"
             )
@@ -706,7 +713,7 @@ class KeyStore:
                     conn.execute("ROLLBACK")
                     raise
         if changed:
-            audit_logger.warning(f"[Audit/作废] key={clean_key} | reason={reason}")
+            self._audit_logger.warning(f"[Audit/作废] key={clean_key} | reason={reason}")
         return changed
 
 
