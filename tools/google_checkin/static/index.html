@@ -570,47 +570,6 @@
     .result-err .status-title, .result-err .status-msg {
       color: var(--err-text);
     }
-    .step-track {
-      margin-top: 14px;
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 8px;
-    }
-    .step-pill {
-      padding: 8px 6px;
-      border-radius: 10px;
-      background: rgba(255, 255, 255, 0.85);
-      border: 1px solid #cbd5e1;
-      text-align: center;
-      font-size: 12px;
-      font-weight: 700;
-      color: #64748b;
-    }
-    .step-pill.is-done {
-      background: #ecfdf5;
-      border-color: #6ee7b7;
-      color: #065f46;
-    }
-    .step-pill.is-active {
-      background: #dbeafe;
-      border-color: #60a5fa;
-      color: #1d4ed8;
-    }
-    .step-pill.is-fail {
-      background: #fef2f2;
-      border-color: #fca5a5;
-      color: #991b1b;
-    }
-    .checkin-note-card {
-      margin-top: 12px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      background: rgba(255, 255, 255, 0.86);
-      border: 1px solid #bfdbfe;
-      font-size: 12.5px;
-      color: #334155;
-      line-height: 1.55;
-    }
     .progress-result-card {
       margin-top: 16px;
       border-radius: 14px;
@@ -634,16 +593,6 @@
       font-weight: 700;
       background: rgba(255, 255, 255, 0.85);
       border: 1px solid currentColor;
-    }
-    .progress-meta {
-      margin-top: 12px;
-      padding-top: 10px;
-      border-top: 1px dashed rgba(100, 116, 139, 0.35);
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      font-size: 12px;
-      color: #475569;
     }
     .failed-tip {
       margin-top: 12px;
@@ -844,7 +793,6 @@
       body { padding: 16px 10px 36px; }
       .card { padding: 22px 18px 24px; border-radius: 16px; }
       .field input, .inline-form input { font-size: 16px; }
-      .step-track { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -1017,21 +965,13 @@
             </div>
           </div>
 
-          <!-- 登记成功 · 进入人工排队 -->
+          <!-- 登记成功 · 排队中 -->
           <div id="view-success" class="status-box result-wait hidden">
-            <div class="status-title">登记成功 · 已进入人工排队</div>
-            <div id="success-msg" class="status-msg">登记成功！您的账号已进入人工处理队列，正在按顺序排队等待人工处理中，后续可随时凭本密钥与账号在本页「查询进度」查看结果。</div>
-            <div class="step-track">
-              <div class="step-pill is-done">① 账号登记完成 ✓</div>
-              <div class="step-pill is-active">② 排队等待人工处理</div>
-              <div class="step-pill">③ 办理结果</div>
-            </div>
-            <div class="checkin-note-card">
-              您已完成全部操作，现在可以放心关闭本页。请妥善保管您的<span class="hl-blue">访问密钥</span>与<span class="hl-blue">账号邮箱</span>，工作人员看到后会按提交顺序为您办理，随时回来点「查询进度」即可看到最新状态。
-            </div>
+            <div class="status-title">登记成功 · 排队中</div>
+            <div id="success-msg" class="status-msg">您的账号已登记成功，目前排队中（当前共 23 人排队）。用户较多，正在按顺序一个一个处理通过，12 小时内一定会有结果，请耐心等待。请妥善保存好您的密钥，随时凭密钥和账号回到本页查询结果。</div>
             <div class="actions actions-left">
-              <button id="go-progress-btn" type="button" class="btn btn-primary btn-inline">查看我的进度</button>
-              <button id="reset-ok-btn" type="button" class="btn btn-secondary">继续登记其他账号</button>
+              <button id="go-progress-btn" type="button" class="btn btn-primary btn-inline">查询进度</button>
+              <button id="reset-ok-btn" type="button" class="btn btn-secondary">继续登记</button>
             </div>
           </div>
 
@@ -1070,17 +1010,7 @@
             <span id="progress-badge" class="progress-badge"></span>
             <span id="progress-email-label" style="font-size:12.5px;font-weight:600;color:#475569;"></span>
           </div>
-          <div id="progress-title" class="status-title"></div>
           <div id="progress-message" class="status-msg"></div>
-          <div id="progress-steps" class="step-track hidden">
-            <div id="pstep-1" class="step-pill">① 账号登记</div>
-            <div id="pstep-2" class="step-pill">② 人工处理</div>
-            <div id="pstep-3" class="step-pill">③ 办理结果</div>
-          </div>
-          <div id="progress-meta" class="progress-meta hidden">
-            <div id="progress-reg-at"></div>
-            <div id="progress-upd-at"></div>
-          </div>
           <div id="progress-actions" class="actions actions-left hidden">
             <button id="progress-to-checkin-btn" type="button" class="btn btn-primary btn-inline">去完成账号登记</button>
           </div>
@@ -1148,15 +1078,7 @@
     const progressResult = document.getElementById("progress-result");
     const progressBadge = document.getElementById("progress-badge");
     const progressEmailLabel = document.getElementById("progress-email-label");
-    const progressTitle = document.getElementById("progress-title");
     const progressMessage = document.getElementById("progress-message");
-    const progressSteps = document.getElementById("progress-steps");
-    const pstep1 = document.getElementById("pstep-1");
-    const pstep2 = document.getElementById("pstep-2");
-    const pstep3 = document.getElementById("pstep-3");
-    const progressMeta = document.getElementById("progress-meta");
-    const progressRegAt = document.getElementById("progress-reg-at");
-    const progressUpdAt = document.getElementById("progress-upd-at");
     const progressActions = document.getElementById("progress-actions");
     const progressToCheckinBtn = document.getElementById("progress-to-checkin-btn");
 
@@ -1693,7 +1615,7 @@
         stopFramePolling();
         saveActiveTask(null);
         document.getElementById("success-msg").textContent =
-          data.message || "登记成功！您的账号已进入人工处理队列，正在按顺序排队等待人工处理中，后续可随时凭本密钥与账号在本页「查询进度」查看结果。";
+          data.message || "您的账号已登记成功，目前排队中（当前共 23 人排队）。用户较多，正在按顺序一个一个处理通过，12 小时内一定会有结果，请耐心等待。请妥善保存好您的密钥，随时凭密钥和账号回到本页查询结果。";
         showOnlyView("success");
         return false;
       } else if (st === "failed") {
@@ -1921,42 +1843,7 @@
       progressResult.className = `progress-result-card ${boxClass}`;
       progressBadge.textContent = data.badge || "办理进度";
       progressEmailLabel.textContent = data.email || "";
-      progressTitle.textContent = data.title || "";
       progressMessage.textContent = data.message || "";
-
-      const showSteps = stage === "pending" || stage === "processing" || stage === "approved" || stage === "rejected";
-      progressSteps.classList.toggle("hidden", !showSteps);
-      if (showSteps) {
-        pstep1.className = "step-pill is-done";
-        pstep1.textContent = "① 账号登记完成 ✓";
-        if (stage === "pending") {
-          pstep2.className = "step-pill is-active";
-          pstep2.textContent = "② 排队等待人工";
-          pstep3.className = "step-pill";
-          pstep3.textContent = "③ 办理结果";
-        } else if (stage === "processing") {
-          pstep2.className = "step-pill is-active";
-          pstep2.textContent = "② 人工办理中";
-          pstep3.className = "step-pill";
-          pstep3.textContent = "③ 办理结果";
-        } else if (stage === "approved") {
-          pstep2.className = "step-pill is-done";
-          pstep2.textContent = "② 人工已处理 ✓";
-          pstep3.className = "step-pill is-done";
-          pstep3.textContent = "③ 已通过 ✓";
-        } else {
-          pstep2.className = "step-pill is-done";
-          pstep2.textContent = "② 人工已审核";
-          pstep3.className = "step-pill is-fail";
-          pstep3.textContent = "③ 未通过";
-        }
-      }
-
-      const regText = data.registered_at ? `登记完成时间：${data.registered_at}` : "";
-      const updText = data.updated_at ? `最近更新时间：${data.updated_at}` : "";
-      progressRegAt.textContent = regText;
-      progressUpdAt.textContent = updText;
-      progressMeta.classList.toggle("hidden", !regText && !updText);
 
       progressActions.classList.toggle("hidden", stage !== "not_registered");
       progressResult.classList.remove("hidden");

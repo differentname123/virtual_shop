@@ -31,9 +31,11 @@ from core.config_loader import get_proxy_url
 from core.paths import DEFAULT_LOG_DIR
 from tools.google_checkin.key_store import (
     DEFAULT_CHECKIN_PROFILE_BASE_DIR,
+    QUEUE_DISPLAY_BASE,
     SUPPORT_QQ,
     CheckinKeyStore,
     checkin_audit_logger,
+    format_queue_message,
 )
 from tools.google_login.key_store import KeyRejectedError
 from tools.google_login.login import DEFAULT_MAX_TASK_DURATION_SEC, LoginInteractionController
@@ -102,10 +104,7 @@ DEDICATED_PROXY_FALLBACK_NODES = [
 DEDICATED_PROXY_INTERFACE = "auto"
 
 STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
-SUCCESS_CHECKIN_MESSAGE = (
-    "登记成功！您的账号已进入人工处理队列，正在按顺序排队等待人工处理中，"
-    "后续可随时凭本密钥与账号在本页「查询进度」查看结果。"
-)
+SUCCESS_CHECKIN_MESSAGE = format_queue_message(QUEUE_DISPLAY_BASE)
 
 
 class ProgressQueryRequest(BaseModel):
@@ -114,7 +113,16 @@ class ProgressQueryRequest(BaseModel):
 
 
 class CheckinInteractionController(LoginInteractionController):
-    """拦截登录成功瞬间的文案，替换为「登记成功 · 进入人工排队」提示，其余流程 100% 沿用底座。"""
+    """拦截登录成功瞬间的文案，替换为统一排队提示（含实时人数），其余流程 100% 沿用底座。"""
+
+    def __init__(
+        self,
+        *args: Any,
+        message_provider: Optional[Callable[[str], str]] = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._message_provider = message_provider
 
     def set_state(
         self,
@@ -126,7 +134,15 @@ class CheckinInteractionController(LoginInteractionController):
         context_screenshot_bytes: Optional[bytes] = None,
         clear_frame: bool = True,
     ) -> None:
-        final_msg = SUCCESS_CHECKIN_MESSAGE if state == "success" else message
+        final_msg = message
+        if state == "success":
+            if callable(self._message_provider):
+                try:
+                    final_msg = self._message_provider(self.email)
+                except Exception:
+                    final_msg = SUCCESS_CHECKIN_MESSAGE
+            else:
+                final_msg = SUCCESS_CHECKIN_MESSAGE
         super().set_state(
             state,
             final_msg,
@@ -152,8 +168,9 @@ def create_checkin_task_manager(
     proxy_health_checker: Optional[Callable[[], Tuple[bool, str]]] = None,
 ) -> LoginTaskManager:
     """构建默认绑定 CheckinKeyStore 与独立账号目录的任务管理器。"""
+    store = key_store or CheckinKeyStore()
     return LoginTaskManager(
-        key_store=key_store or CheckinKeyStore(),
+        key_store=store,
         profile_base_dir=profile_base_dir,
         proxy=proxy,
         max_concurrent=max_concurrent,
@@ -165,7 +182,11 @@ def create_checkin_task_manager(
         task_runner=task_runner,
         proxy_health_checker=proxy_health_checker,
         support_contact=SUPPORT_CONTACT,
-        controller_factory=CheckinInteractionController,
+        controller_factory=lambda *args, **kwargs: CheckinInteractionController(
+            *args,
+            message_provider=lambda email: store.build_queue_message(ensure_email_included=email),
+            **kwargs,
+        ),
     )
 
 

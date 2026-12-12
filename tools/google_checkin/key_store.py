@@ -39,6 +39,18 @@ DEFAULT_CHECKIN_KEY_PREFIX = "GM"
 DEFAULT_CHECKIN_PROFILE_BASE_DIR = r"W:\temp\google_checkin_accounts"
 DEFAULT_PROXY_URL = "http://127.0.0.1:7891"
 SUPPORT_QQ = "2434954452"
+# 排队展示基数：真实未处理排单数叠加基数，稳定用户等待预期并为人工处理留出缓冲时间
+QUEUE_DISPLAY_BASE = 23
+
+
+def format_queue_message(display_count: int) -> str:
+    """统一的排队提示话术（登录成功页与查询进度页共用同一模板）。"""
+    cnt = max(QUEUE_DISPLAY_BASE, int(display_count))
+    return (
+        f"您的账号已登记成功，目前排队中（当前共 {cnt} 人排队）。"
+        "用户较多，正在按顺序一个一个处理通过，12 小时内一定会有结果，请耐心等待。"
+        "请妥善保存好您的密钥，随时凭密钥和账号回到本页查询结果。"
+    )
 
 _PENDING_ALIASES = frozenset(
     {"", "pending", "queued", "waiting", "等待排队", "排队中", "等待人工", "待处理", "待审核"}
@@ -292,77 +304,67 @@ class CheckinKeyStore(KeyStore):
                 **base_resp,
                 "stage": "not_registered",
                 "badge": "尚未登记",
-                "title": "该密钥尚未完成登录登记",
-                "message": "您尚未提交账号完成登录登记，请切换到「账号登记」填写账号信息并完成登录后，即可进入人工处理队列。",
+                "title": "尚未登记",
+                "message": "该密钥尚未使用，请先切换到「账号登记」完成登录后再查进度。",
             }
         if status == "in_progress":
             return {
                 **base_resp,
                 "stage": "logging_in",
                 "badge": "登录登记中",
-                "title": "账号正在登录登记中",
-                "message": "当前账号正在进行登录验证，请回到「账号登记」页面留意是否需要人机点击或验证码操作。",
+                "title": "登录登记中",
+                "message": "当前账号正在登录验证中，请回到「账号登记」完成后续操作。",
             }
         if status == "retryable":
             return {
                 **base_resp,
                 "stage": "not_registered",
                 "badge": "尚未登记成功",
-                "title": "上次登录登记未完成",
-                "message": f"该账号暂未完成登录登记（当前剩余 {remaining_attempts} 次尝试机会），请切换到「账号登记」重新提交并按提示完成验证。",
+                "title": "尚未登记成功",
+                "message": f"上次登录未成功（还剩 {remaining_attempts} 次机会），请切换到「账号登记」重新提交。",
             }
         if status == "exhausted":
             return {
                 **base_resp,
                 "stage": "login_exhausted",
                 "badge": "登记未完成",
-                "title": "登录尝试次数已用尽",
-                "message": f"该密钥可用登录次数已用尽，尚未成功进入人工处理队列。如有疑问请联系下方售后 QQ（{SUPPORT_QQ}）协助处理。",
+                "title": "登记未完成",
+                "message": f"该密钥登录次数已用尽，请联系下方售后 QQ（{SUPPORT_QQ}）处理。",
             }
 
         # status == "succeeded" -> 已完成登录登记，按人工 review_status 展示
         canon_review = normalize_review_status(raw_review)
-        if canon_review == "pending":
+        if canon_review in ("pending", "processing"):
             return {
                 **base_resp,
-                "stage": "pending",
-                "badge": "排队等待人工处理",
-                "title": "已登记成功 · 等待人工处理中",
-                "message": custom_msg
-                or "您的账号已成功完成登记，目前已进入人工处理队列，正在按提交顺序为您加急办理。请放心等待，后续可随时凭本密钥与账号回到本页查询最新结果。",
-            }
-        if canon_review == "processing":
-            return {
-                **base_resp,
-                "stage": "processing",
-                "badge": "人工处理中",
-                "title": "工作人员正在为您办理中",
-                "message": custom_msg
-                or "工作人员已接手您的登记账号并正在处理中，请耐心等待，结果更新后会第一时间在此展示。",
+                "stage": canon_review,
+                "badge": "排队中",
+                "title": "排队中",
+                "message": custom_msg or self.build_queue_message(),
             }
         if canon_review == "approved":
             return {
                 **base_resp,
                 "stage": "approved",
                 "badge": "已通过",
-                "title": "人工处理已通过",
+                "title": "已通过",
                 "message": custom_msg
-                or "恭喜！您的登记已人工审核通过并处理完成。如有任何疑问，请联系下方售后人员。",
+                or "恭喜！您的账号已处理通过，如有疑问请联系下方售后人员。",
             }
         if canon_review == "rejected":
             return {
                 **base_resp,
                 "stage": "rejected",
                 "badge": "未通过",
-                "title": "本次处理未通过",
+                "title": "未通过",
                 "message": custom_msg
-                or f"本次人工处理未通过，请核对账号情况或联系下方售后 QQ（{SUPPORT_QQ}）了解详情。",
+                or f"本次处理未通过，请联系下方售后 QQ（{SUPPORT_QQ}）核实处理。",
             }
         return {
             **base_resp,
             "stage": "processing",
             "badge": raw_review[:24] or "处理中",
-            "title": "当前办理进度",
+            "title": "处理中",
             "message": custom_msg or f"当前状态：{raw_review}。如有疑问请联系下方售后人员。",
         }
 
@@ -408,6 +410,32 @@ class CheckinKeyStore(KeyStore):
             f"[Audit/人工更新] key={clean_key} | review_status={canon} | msg={clean_msg or '-'}"
         )
         return self.inspect_key(clean_key)
+
+    def count_pending_queue(self, *, ensure_email_included: str = "") -> int:
+        """统计当前已登记成功但尚未出结果的真实排单数；可选把当前刚成功的账号计入（防成功推送早于入库结算）。"""
+        target_email = str(ensure_email_included or "").strip().lower()
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT bound_email, review_status FROM access_keys WHERE status = 'succeeded'"
+                ).fetchall()
+        pending_emails = set()
+        count = 0
+        for row in rows:
+            canon = normalize_review_status(str(row["review_status"] or ""))
+            if canon in ("pending", "processing"):
+                count += 1
+                em = str(row["bound_email"] or "").strip().lower()
+                if em:
+                    pending_emails.add(em)
+        if target_email and target_email not in pending_emails:
+            count += 1
+        return count
+
+    def build_queue_message(self, *, ensure_email_included: str = "") -> str:
+        """生成带实时排队人数（真实未处理数 + 基数 23）的统一话术。"""
+        real_pending = self.count_pending_queue(ensure_email_included=ensure_email_included)
+        return format_queue_message(QUEUE_DISPLAY_BASE + real_pending)
 
     def list_pending(self, limit: int = 100) -> List[Dict[str, Any]]:
         """列出已登录登记成功、等待或正在人工处理的队列（按登记先后排序）。"""

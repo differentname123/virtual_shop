@@ -15,8 +15,10 @@ from fastapi.testclient import TestClient
 import tools.google_checkin.key_store as _checkin_ks_mod
 from tools.google_checkin.key_store import (
     DEFAULT_CHECKIN_KEY_PREFIX,
+    QUEUE_DISPLAY_BASE,
     SUPPORT_QQ,
     CheckinKeyStore,
+    format_queue_message,
     normalize_review_status,
 )
 from tools.google_checkin.ops_stats import collect_checkin_ops_stats, format_checkin_ops_report
@@ -190,8 +192,10 @@ class TestGoogleCheckinWebAndProgress(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             client, store, db_path = self._build_test_client(tmp_path, fake_runner)
-            keys = store.create_keys(count=3, max_attempts=1, note="保密内部备注")
-            k_main, k_exhaust, k_unused = keys
+            keys = store.create_keys(count=4, max_attempts=1, note="保密内部备注")
+            k_main, k_second, k_exhaust, k_unused = keys
+            self.assertEqual(QUEUE_DISPLAY_BASE, 23)
+            self.assertIn("当前共 23 人排队", format_queue_message(0))
 
             # 0) 首页可打开
             home = client.get("/")
@@ -211,7 +215,7 @@ class TestGoogleCheckinWebAndProgress(unittest.TestCase):
             self.assertEqual(r_ex.json()["stage"], "login_exhausted")
             self.assertIn(SUPPORT_QQ, r_ex.json()["message"])
 
-            # 3) 完成登录登记 -> 自动进入 pending，文案替换且非“自行登录”
+            # 3) 完成登录登记 -> 自动进入 pending，文案与查询进度完全统一且含实时人数 (1 + 23 = 24)
             r_create = client.post(
                 "/api/tasks",
                 json={
@@ -225,7 +229,7 @@ class TestGoogleCheckinWebAndProgress(unittest.TestCase):
             task_id = r_create.json()["task_id"]
             snap = _wait_task_done(client, task_id)
             self.assertEqual(snap["state"], "success")
-            self.assertEqual(snap["message"], SUCCESS_CHECKIN_MESSAGE)
+            self.assertIn("当前共 24 人排队", snap["message"])
             self.assertNotIn("自行登录", snap["message"])
 
             # 同账号再提交不再开浏览器，提示去查询进度
@@ -236,14 +240,35 @@ class TestGoogleCheckinWebAndProgress(unittest.TestCase):
             self.assertEqual(r_dup.status_code, 403)
             self.assertIn("查询进度", r_dup.json()["detail"])
 
-            # 4) 默认 pending 进度查询 & 绝不泄露敏感字段
+            # 4) 默认 pending 进度查询：与登录成功页话术完全一致，绝不泄露敏感字段
             r_pending = client.post("/api/progress", json={"access_key": k_main, "email": "buyer@gmail.com"})
             self.assertEqual(r_pending.status_code, 200)
             p_data = r_pending.json()
             self.assertEqual(p_data["stage"], "pending")
-            self.assertIn("人工处理队列", p_data["message"])
+            self.assertEqual(p_data["message"], snap["message"])
+            self.assertIn("当前共 24 人排队", p_data["message"])
+            self.assertIn("12 小时内一定会有结果", p_data["message"])
+            self.assertIn("妥善保存好您的密钥", p_data["message"])
+            self.assertNotIn("加急", p_data["message"])
+            self.assertNotIn("加急", SUCCESS_CHECKIN_MESSAGE)
             for forbidden in ("password", "totp_secret", "submitted_phones", "profile_dir", "client_ip", "note"):
                 self.assertNotIn(forbidden, p_data)
+
+            # 第 2 个账号登记成功后人数升至 25；处理完第 1 个后人数降回 24
+            r_create2 = client.post(
+                "/api/tasks",
+                json={"access_key": k_second, "email": "buyer2@gmail.com", "password": "pw2"},
+            )
+            self.assertEqual(r_create2.status_code, 200)
+            snap2 = _wait_task_done(client, r_create2.json()["task_id"])
+            self.assertEqual(snap2["state"], "success")
+            self.assertIn("当前共 25 人排队", snap2["message"])
+            r_pending2 = client.post("/api/progress", json={"access_key": k_second, "email": "buyer2@gmail.com"}).json()
+            self.assertEqual(r_pending2["message"], snap2["message"])
+
+            store.set_review_status(k_second, "approved", "已开通")
+            r_after_one = client.post("/api/progress", json={"access_key": k_main, "email": "buyer@gmail.com"}).json()
+            self.assertIn("当前共 24 人排队", r_after_one["message"])
 
             # 5) 错绑邮箱查询必须拦截，且绝不泄露 bound_email
             r_wrong = client.post("/api/progress", json={"access_key": k_main, "email": "intruder@gmail.com"})
@@ -275,7 +300,7 @@ class TestGoogleCheckinWebAndProgress(unittest.TestCase):
             _raw_update("通过", "")
             r_app_cn = client.post("/api/progress", json={"access_key": k_main, "email": "buyer@gmail.com"}).json()
             self.assertEqual(r_app_cn["stage"], "approved")
-            self.assertIn("审核通过", r_app_cn["message"])
+            self.assertIn("已处理通过", r_app_cn["message"])
 
             _raw_update("不通过", "账号存在历史异常")
             r_rej = client.post("/api/progress", json={"access_key": k_main, "email": "buyer@gmail.com"}).json()
@@ -345,6 +370,9 @@ class TestGoogleCheckinWebAndProgress(unittest.TestCase):
         self.assertIn("https://t.me/+mrixspZCP4c4YzVl", html)
         self.assertNotIn("1047558954", html)
         self.assertNotIn("2912883162", html)
+        self.assertNotIn("progress-steps", html)
+        self.assertNotIn("progress-meta", html)
+        self.assertNotIn("checkin-note-card", html)
 
 
 if __name__ == "__main__":
