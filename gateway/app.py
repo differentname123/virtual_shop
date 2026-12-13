@@ -34,6 +34,10 @@ from catalog.store import (
 )
 from core.config_loader import load_cps_sources
 from core.search_utils import MAX_SEARCH_QUERY_LEN
+from fulfillment.procurement import ProcurementEngine
+from fulfillment.redeem import RedeemService
+from fulfillment.redeem_app import mount_redeem_routes
+from fulfillment.store import MongoFulfillmentStore
 from telemetry.store import TelemetryStore, TelemetryStoreProtocol
 
 logger = logging.getLogger(__name__)
@@ -261,12 +265,14 @@ def create_app(
     store: Optional[ItemStoreProtocol] = None,
     *,
     telemetry: Optional[TelemetryStoreProtocol] = None,
+    redeem_service: Optional[RedeemService] = None,
     custom_outbound_urls: Optional[Mapping[str, str]] = None,
     affiliate_query_params: Optional[Mapping[str, Mapping[str, str]]] = None,
 ) -> FastAPI:
-    """创建 FastAPI 网关实例；未传 store 时自动初始化并托管 ItemStore 与 TelemetryStore 生命周期。"""
+    """创建 FastAPI 网关实例；未传 store 时自动初始化并托管 ItemStore、TelemetryStore 与履约提货服务生命周期。"""
     owned_store: Optional[ItemStore] = None
     owned_telemetry: Optional[TelemetryStore] = None
+    owned_ff_store: Optional[MongoFulfillmentStore] = None
     active_store: ItemStoreProtocol
     if store is None:
         owned_store = ItemStore()
@@ -284,6 +290,19 @@ def create_app(
         # 单元测试注入内存 store 时不主动连接真实 MongoDB
         active_telemetry = None
 
+    active_redeem: Optional[RedeemService]
+    if redeem_service is not None:
+        active_redeem = redeem_service
+    elif store is None:
+        owned_ff_store = MongoFulfillmentStore()
+        active_redeem = RedeemService(
+            owned_ff_store,
+            active_store,
+            ProcurementEngine(owned_ff_store),
+        )
+    else:
+        active_redeem = None
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
@@ -293,6 +312,8 @@ def create_app(
                 owned_store.close()
             if owned_telemetry is not None:
                 owned_telemetry.close()
+            if owned_ff_store is not None:
+                owned_ff_store.close()
 
     default_title, cfg_custom_urls, cfg_affiliate_params = _load_gateway_settings()
     active_custom_urls = custom_outbound_urls if custom_outbound_urls is not None else cfg_custom_urls
@@ -502,7 +523,7 @@ def create_app(
     @app.get("/robots.txt", response_class=PlainTextResponse)
     async def robots_txt(request: Request) -> PlainTextResponse:
         base_url = str(request.base_url).rstrip("/")
-        body = f"User-agent: *\nAllow: /\nSitemap: {base_url}/sitemap.xml\n"
+        body = f"User-agent: *\nAllow: /\nDisallow: /get\nDisallow: /manage\nDisallow: /api/redeem\nDisallow: /api/manage\nSitemap: {base_url}/sitemap.xml\n"
         return PlainTextResponse(body)
 
     @app.get("/sitemap.xml")
@@ -539,6 +560,9 @@ def create_app(
         except StoreError as exc:
             logger.warning("healthz degraded: %s", exc)
             return JSONResponse({"status": "degraded"}, status_code=503)
+
+    if active_redeem is not None:
+        mount_redeem_routes(app, active_redeem)
 
     return app
 

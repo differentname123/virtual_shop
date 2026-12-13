@@ -288,3 +288,99 @@ def save_supply_source_credentials(
         atomic_write_json(cfg_path, data)
         invalidate_config_cache()
     return str(cfg_path)
+
+
+def load_fulfillment_config() -> Dict[str, Any]:
+    """统一读取本地履约核心配置（含上游平台凭证 upstreams、提货页主域与告警 Webhook）。"""
+    raw = load_config_dict().get("fulfillment")
+    return dict(raw) if isinstance(raw, Mapping) else {}
+
+
+def load_fulfillment_upstreams() -> Dict[str, Dict[str, Any]]:
+    """读取所有已配置的上游采购账户凭证映射（upstream_id -> config dict）。"""
+    raw = load_fulfillment_config().get("upstreams")
+    if not isinstance(raw, Mapping):
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for uid, entry in raw.items():
+        key = str(uid or "").strip()
+        if key and isinstance(entry, Mapping):
+            out[key] = dict(entry)
+    return out
+
+
+def save_fulfillment_upstream_config(
+    upstream_id: str,
+    fields: Mapping[str, Any],
+    *,
+    delete: bool = False,
+) -> str:
+    """原子保存或删除单个上游采购源的独立配置（密钥字段留空不覆盖既有值）。"""
+    uid = str(upstream_id or "").strip()
+    if not uid:
+        raise ValueError("upstream_id 不能为空")
+
+    cfg_path = resolve_config_path()
+    with _WRITE_LOCK:
+        data = _read_raw_local_config(cfg_path)
+        ff_block = dict(data.get("fulfillment")) if isinstance(data.get("fulfillment"), dict) else {}
+        up_block = dict(ff_block.get("upstreams")) if isinstance(ff_block.get("upstreams"), dict) else {}
+
+        if delete:
+            up_block.pop(uid, None)
+        else:
+            entry = dict(up_block.get(uid)) if isinstance(up_block.get(uid), dict) else {}
+            secret_keys = {"api_key", "api_secret", "app_key", "token", "cookie", "secret", "password"}
+            for raw_k, raw_v in fields.items():
+                k = str(raw_k or "").strip()
+                if not k:
+                    continue
+                if isinstance(raw_v, bool):
+                    entry[k] = raw_v
+                    continue
+                v = str(raw_v if raw_v is not None else "").strip()
+                if k in secret_keys and not v:
+                    # 留空不误删既有密钥，确保编辑域名/代理时无需重复粘贴密钥
+                    continue
+                if v or k not in secret_keys:
+                    entry[k] = v
+            up_block[uid] = entry
+
+        ff_block["upstreams"] = up_block
+        data["fulfillment"] = ff_block
+        atomic_write_json(cfg_path, data)
+        invalidate_config_cache()
+    return str(cfg_path)
+
+
+def save_fulfillment_settings(fields: Mapping[str, Any]) -> str:
+    """原子保存履约全局运行参数（提货页主域、WxPusher SPT、/manage 管理密码、限频与锁超时）。"""
+    cfg_path = resolve_config_path()
+    with _WRITE_LOCK:
+        data = _read_raw_local_config(cfg_path)
+        ff_block = dict(data.get("fulfillment")) if isinstance(data.get("fulfillment"), dict) else {}
+        for k in ("redeem_base_url", "support_contact"):
+            if k in fields:
+                ff_block[k] = str(fields.get(k) or "").strip()
+        # 敏感配置：留空不覆盖既有值；如需清空可显式传 clear_<key>=True
+        for sk in ("wxpusher_spt", "manage_password"):
+            if fields.get(f"clear_{sk}"):
+                ff_block.pop(sk, None)
+            elif sk in fields:
+                val = str(fields.get(sk) or "").strip()
+                if val:
+                    ff_block[sk] = val
+        for k, lo, hi, default_val in (
+            ("rate_limit_per_min", 2, 120, 12),
+            ("lock_timeout_seconds", 15, 600, 60),
+        ):
+            if k in fields and fields.get(k) not in (None, ""):
+                try:
+                    val = int(fields[k])
+                except (TypeError, ValueError):
+                    val = default_val
+                ff_block[k] = max(lo, min(hi, val))
+        data["fulfillment"] = ff_block
+        atomic_write_json(cfg_path, data)
+        invalidate_config_cache()
+    return str(cfg_path)

@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>密钥表维护 · /manage</title>
+  <style>
+    :root {
+      --bg: #f5f7f9;
+      --card: #ffffff;
+      --text: #111827;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --accent: #0f766e;
+      --danger: #b91c1c;
+      --warn: #b45309;
+      --ok: #15803d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .topbar {
+      background: #111827;
+      color: #fff;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .topbar strong { font-size: 15px; }
+    .wrap { max-width: 820px; margin: 0 auto; padding: 16px 14px 48px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 12px;
+    }
+    .login-box { max-width: 380px; margin: 64px auto; }
+    input, select, textarea {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 14px;
+      font-family: inherit;
+      background: #fff;
+    }
+    textarea { min-height: 82px; resize: vertical; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .tab {
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: #374151;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #e5e7eb;
+      color: #374151;
+    }
+    .b-PENDING_MANUAL { background: #fef3c7; color: var(--warn); }
+    .b-LOCKED { background: #fee2e2; color: var(--danger); }
+    .b-DELIVERED { background: #dcfce7; color: var(--ok); }
+    .b-UNUSED { background: #dbeafe; color: #1d4ed8; }
+    .b-VOIDED { background: #e5e7eb; color: #4b5563; }
+    .row-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .field { margin-top: 8px; }
+    .field label { display: block; font-size: 12px; font-weight: 600; color: #374151; margin-bottom: 4px; }
+    .links-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+    .links-row a { color: var(--accent); font-size: 12px; font-weight: 600; text-decoration: none; }
+    .toast { font-size: 13px; margin-top: 8px; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <strong>密钥表维护（redeem_keys）</strong>
+    {% if authenticated %}
+    <div style="display:flex;gap:8px;align-items:center;">
+      <button type="button" class="btn btn-sm" onclick="sendWechatTest()">测试微信推送</button>
+      <button type="button" class="btn btn-sm" onclick="doLogout()">退出</button>
+    </div>
+    {% endif %}
+  </header>
+
+  <main class="wrap">
+    {% if not configured %}
+    <div class="card" style="border-color:#fecaca;background:#fef2f2;color:var(--danger);">
+      <strong>管理页未启用（安全保护）</strong>
+      <div style="margin-top:6px;">请先在本机工作台「2b. 履约与密钥 -> 上游与全局参数」或 <code>config.local.json</code> 中设置 <code>fulfillment.manage_password</code>（或环境变量 <code>VIRTUAL_SHOP_MANAGE_PASSWORD</code>）。</div>
+    </div>
+
+    {% elif not authenticated %}
+    <div class="card login-box">
+      <h2 style="margin:0 0 6px;font-size:18px;">管理口令验证</h2>
+      <div class="muted" style="margin-bottom:14px;">输入管理密码后可直接查看并修改 redeem_keys 发货内容。</div>
+      <form onsubmit="return doLogin(event)">
+        <div class="field" style="margin-top:0;">
+          <input id="login-pwd" type="password" required placeholder="请输入管理密码" autocomplete="current-password">
+        </div>
+        <button id="login-btn" type="submit" class="btn btn-primary" style="width:100%;margin-top:12px;">进入维护页</button>
+        <div id="login-err" class="toast" style="color:var(--danger);"></div>
+      </form>
+    </div>
+
+    {% else %}
+    <div class="card">
+      <div class="tabs" id="status-tabs">
+        <button type="button" class="tab active" data-st="PENDING_MANUAL" onclick="setStatus('PENDING_MANUAL')">待发货 (PENDING_MANUAL)</button>
+        <button type="button" class="tab" data-st="LOCKED" onclick="setStatus('LOCKED')">锁定/核查 (LOCKED)</button>
+        <button type="button" class="tab" data-st="UNUSED" onclick="setStatus('UNUSED')">未使用 (UNUSED)</button>
+        <button type="button" class="tab" data-st="DELIVERED" onclick="setStatus('DELIVERED')">已交付 (DELIVERED)</button>
+        <button type="button" class="tab" data-st="" onclick="setStatus('')">全部</button>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <input id="search-q" placeholder="搜密钥 / 商品 slug / 批次" onkeydown="if(event.key==='Enter') loadKeys()">
+        <button type="button" class="btn btn-primary" onclick="loadKeys()">刷新</button>
+      </div>
+    </div>
+
+    <div id="list-wrap">
+      <div class="card muted" style="text-align:center;">正在加载密钥数据...</div>
+    </div>
+    {% endif %}
+  </main>
+
+  <script>
+    let currentStatus = 'PENDING_MANUAL';
+
+    function esc(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    async function doLogin(ev) {
+      ev.preventDefault();
+      const btn = document.getElementById('login-btn');
+      const err = document.getElementById('login-err');
+      btn.disabled = true;
+      err.textContent = '';
+      try {
+        const resp = await fetch('/api/manage/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: document.getElementById('login-pwd').value }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          err.textContent = data.error || '密码错误';
+          btn.disabled = false;
+          return false;
+        }
+        window.location.reload();
+      } catch (e) {
+        err.textContent = '请求失败：' + e;
+        btn.disabled = false;
+      }
+      return false;
+    }
+
+    async function doLogout() {
+      await fetch('/api/manage/logout', { method: 'POST' });
+      window.location.reload();
+    }
+
+    async function sendWechatTest() {
+      try {
+        const resp = await fetch('/api/manage/test-wechat', { method: 'POST' });
+        const data = await resp.json();
+        alert((data.ok ? '✅ ' : '❌ ') + (data.message || data.error || '完成'));
+      } catch (e) {
+        alert('测试失败：' + e);
+      }
+    }
+
+    function setStatus(st) {
+      currentStatus = st;
+      document.querySelectorAll('#status-tabs .tab').forEach((el) => {
+        el.classList.toggle('active', el.getAttribute('data-st') === st);
+      });
+      loadKeys();
+    }
+
+    async function loadKeys() {
+      const wrap = document.getElementById('list-wrap');
+      if (!wrap) return;
+      const q = (document.getElementById('search-q')?.value || '').trim();
+      const params = new URLSearchParams();
+      if (currentStatus) params.set('status', currentStatus);
+      if (q) params.set('q', q);
+
+      try {
+        const resp = await fetch('/api/manage/keys?' + params.toString());
+        if (resp.status === 401) {
+          window.location.reload();
+          return;
+        }
+        const data = await resp.json();
+        const rows = data.keys || [];
+        if (!rows.length) {
+          wrap.innerHTML = '<div class="card muted" style="text-align:center;padding:24px;">当前筛选下暂无密钥记录。</div>';
+          return;
+        }
+        wrap.innerHTML = rows.map((k, i) => {
+          const defaultNext = (k.status === 'PENDING_MANUAL' || k.status === 'LOCKED') ? 'DELIVERED' : k.status;
+          const buyerInputHtml = k.buyer_input && Object.keys(k.buyer_input).length
+            ? `<div class="muted" style="margin-top:4px;">买家填写：<span class="mono" style="color:#111827;">${esc(JSON.stringify(k.buyer_input))}</span></div>`
+            : '';
+          const linksHtml = (k.retail_links && k.retail_links.length)
+            ? `<div class="links-row">${k.retail_links.map((u, idx) => `<a href="${esc(u)}" target="_blank" rel="noopener">去平台采买链接 ${idx + 1} ↗</a>`).join('')}</div>`
+            : '';
+          return `
+            <div class="card" data-code="${esc(k.key_code)}">
+              <div class="row-head">
+                <div>
+                  <strong>${esc(k.product_title || k.product_id)}</strong>
+                  <div class="mono muted">${esc(k.key_code)} · ${esc(k.product_id)}</div>
+                </div>
+                <span class="badge b-${esc(k.status)}">${esc(k.status)}</span>
+              </div>
+              ${buyerInputHtml}
+              ${linksHtml}
+              <div class="field">
+                <label>交付给买家的卡密 / 账号内容（写入 redeem_keys.delivery_payload）</label>
+                <textarea id="pl-${i}" class="mono" placeholder="买完后直接把卡密/账号密码粘贴到这里">${esc(k.delivery_payload || '')}</textarea>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
+                <div>
+                  <label style="display:block;font-size:12px;font-weight:600;color:#374151;margin-bottom:4px;">目标状态</label>
+                  <select id="st-${i}">
+                    ${['DELIVERED', 'PENDING_MANUAL', 'UNUSED', 'VOIDED'].map((s) => `<option value="${s}" ${s === defaultNext ? 'selected' : ''}>${s}</option>`).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label style="display:block;font-size:12px;font-weight:600;color:#374151;margin-bottom:4px;">备注（可选）</label>
+                  <input id="nt-${i}" value="${esc(k.note || '')}" placeholder="如：手工采买已发">
+                </div>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;">
+                <span id="msg-${i}" class="muted"></span>
+                <button type="button" class="btn btn-primary" onclick="saveKey('${esc(k.key_code)}', ${i})">保存写入数据库</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      } catch (e) {
+        wrap.innerHTML = `<div class="card" style="color:var(--danger);">加载失败：${esc(e)}</div>`;
+      }
+    }
+
+    async function saveKey(code, idx) {
+      const payload = document.getElementById('pl-' + idx).value;
+      const status = document.getElementById('st-' + idx).value;
+      const note = document.getElementById('nt-' + idx).value;
+      const msgEl = document.getElementById('msg-' + idx);
+      msgEl.style.color = '#374151';
+      msgEl.textContent = '保存中...';
+      try {
+        const resp = await fetch('/api/manage/keys/update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key_code: code, status, delivery_payload: payload, note }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          msgEl.style.color = 'var(--danger)';
+          msgEl.textContent = data.error || '保存失败';
+          return;
+        }
+        msgEl.style.color = 'var(--ok)';
+        msgEl.textContent = '已保存（状态: ' + data.key.status + '），买家在 /get 即可查到';
+        setTimeout(() => loadKeys(), 500);
+      } catch (e) {
+        msgEl.style.color = 'var(--danger)';
+        msgEl.textContent = '请求异常：' + e;
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      if (document.getElementById('list-wrap')) {
+        loadKeys();
+      }
+    });
+  </script>
+</body>
+</html>

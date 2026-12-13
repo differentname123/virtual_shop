@@ -83,6 +83,8 @@ from supply.origin import (
 )
 from supply.schema import SupplyOffer
 from supply.store import OFFER_SEARCH_FIELDS, SupplyStore, SupplyStoreError
+from fulfillment.store import FulfillmentStoreProtocol, MongoFulfillmentStore
+from fulfillment.workbench_routes import mount_fulfillment_workbench_routes
 from telemetry.store import TelemetryStore, TelemetryStoreProtocol
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -483,6 +485,17 @@ def _build_item_from_payload(payload: Mapping[str, Any], *, existing: Optional[I
         tags = [t.strip() for t in re.split(r"[,，|]+", str(raw_tags or "")) if t.strip()][:3]
 
     original_price = str(payload.get("original_price") or "").strip()[:32]
+    fulfill_mode = str(payload.get("fulfill_mode") or (existing.fulfill_mode if existing else "auto")).strip().lower()
+    if fulfill_mode not in ("auto", "manual"):
+        fulfill_mode = "auto"
+    raw_req_inputs = payload.get("required_inputs")
+    if isinstance(raw_req_inputs, (list, tuple)):
+        required_inputs = [str(x).strip() for x in raw_req_inputs if str(x).strip()][:8]
+    elif raw_req_inputs is not None:
+        required_inputs = [x.strip() for x in re.split(r"[,，|]+", str(raw_req_inputs)) if x.strip()][:8]
+    else:
+        required_inputs = list(existing.required_inputs) if existing else []
+
     content = str(payload.get("content") or "").strip()
     if not content:
         content = f"### 商品说明\n\n{summary}"
@@ -505,6 +518,8 @@ def _build_item_from_payload(payload: Mapping[str, Any], *, existing: Optional[I
         source_id="manual_db",
         source_label=source_label,
         route_type=route_type,
+        fulfill_mode=fulfill_mode,
+        required_inputs=required_inputs,
         rank_score=prev_rank,
         updated_at=datetime.now(timezone.utc).isoformat(),
         content=content,
@@ -518,6 +533,8 @@ def create_workbench_app(
     *,
     supply_store: Optional[Any] = None,
     item_store: Optional[Any] = None,
+    fulfillment_store: Optional[FulfillmentStoreProtocol] = None,
+    session_keeper: Optional[Any] = None,
     telemetry_store: Optional[TelemetryStoreProtocol] = None,
     refresh_fn: Optional[Callable[[], dict[str, Any]]] = None,
     classify_fn: Optional[Callable[[], dict[str, Any]]] = None,
@@ -528,6 +545,7 @@ def create_workbench_app(
     """创建本地内部选品与监控工作台（严禁对外网开放）。"""
     owned_supply: Optional[SupplyStore] = None
     owned_items: Optional[ItemStore] = None
+    owned_ff: Optional[MongoFulfillmentStore] = None
     owned_telemetry: Optional[TelemetryStore] = None
     active_supply = supply_store
     if active_supply is None:
@@ -539,6 +557,11 @@ def create_workbench_app(
         owned_items = ItemStore()
         active_items = owned_items
 
+    active_ff: Optional[FulfillmentStoreProtocol] = fulfillment_store
+    if active_ff is None and supply_store is None:
+        owned_ff = MongoFulfillmentStore()
+        active_ff = owned_ff
+
     active_telemetry: Optional[TelemetryStoreProtocol] = telemetry_store
     if active_telemetry is None and supply_store is None:
         owned_telemetry = TelemetryStore()
@@ -547,15 +570,21 @@ def create_workbench_app(
     active_sync_catalog = sync_catalog_fn if sync_catalog_fn is not None else (sync_supply_to_catalog if supply_store is None else None)
     active_http_factory = http_client_factory or (lambda: SupplyHttpClient(timeout=20.0))
 
+    keeper_holder: dict[str, Any] = {"keeper": None}
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
             yield
         finally:
+            if keeper_holder["keeper"] is not None:
+                keeper_holder["keeper"].stop_background()
             if owned_supply is not None:
                 owned_supply.close()
             if owned_items is not None:
                 owned_items.close()
+            if owned_ff is not None:
+                owned_ff.close()
             if owned_telemetry is not None:
                 owned_telemetry.close()
 
@@ -1144,6 +1173,8 @@ def create_workbench_app(
                 "cover": item.cover,
                 "summary": item.summary,
                 "tags": ", ".join(item.tags),
+                "fulfill_mode": item.fulfill_mode,
+                "required_inputs": ", ".join(item.required_inputs),
                 "content": item.content,
                 "enabled": item.enabled,
                 "source_id": item.source_id,
@@ -2500,5 +2531,14 @@ def create_workbench_app(
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{norm_platform}_square_{norm_view}.csv"'},
         )
+
+    keeper_holder["keeper"] = mount_fulfillment_workbench_routes(
+        app,
+        templates=templates,
+        ctx_base_fn=_ctx_base,
+        item_store=active_items,
+        fulfillment_store=active_ff,
+        session_keeper=session_keeper,
+    )
 
     return app

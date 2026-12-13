@@ -78,6 +78,7 @@
               {% if it.route_type == 'markup' %}<span class="badge badge-ok">链动加价自营</span>
               {% elif it.route_type == 'cps' %}<span class="badge badge-info">CPS 佣金直跳</span>
               {% else %}<span class="badge">常规直跳</span>{% endif %}
+              {% if it.fulfill_mode == 'manual' %}<span class="badge badge-warn">人工预定</span>{% endif %}
             </div>
           </td>
           <td class="mono">

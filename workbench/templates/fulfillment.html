@@ -1,0 +1,827 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid-4">
+  <div class="stat-box">
+    <div class="muted">提货密钥汇总（总 {{ key_summary.TOTAL }}）</div>
+    <div class="stat-num">{{ key_summary.UNUSED }} <span class="muted" style="font-size:13px;font-weight:500;">待提 / {{ key_summary.DELIVERED }} 已发</span></div>
+    <div class="muted">待人工: {{ key_summary.PENDING_MANUAL }} · 处理中: {{ key_summary.LOCKED }} · 已作废: {{ key_summary.VOIDED }}</div>
+  </div>
+  <div class="stat-box">
+    <div class="muted">自有库存可用余量</div>
+    <div class="stat-num">{{ total_local_stock }} <span class="muted" style="font-size:13px;font-weight:500;">件</span></div>
+    <div class="muted">覆盖 {{ local_stock_stats | length }} 个商品桶（发空自动切外部源）</div>
+  </div>
+  <div class="stat-box" {% if stuck_locks %}style="border-color:#fecaca;background:#fef2f2;"{% endif %}>
+    <div class="muted">超时锁死待核查密钥</div>
+    <div class="stat-num" {% if stuck_locks %}style="color:var(--danger);"{% endif %}>{{ stuck_locks | length }}</div>
+    <div class="muted">超过 {{ ff_settings.lock_timeout_seconds }}s 仍 LOCKED（防双花不自动解锁）</div>
+  </div>
+  <div class="stat-box" {% if unacked_alerts %}style="border-color:#fde68a;background:#fffbeb;"{% endif %}>
+    <div class="muted">未确认履约告警</div>
+    <div class="stat-num" {% if unacked_alerts %}style="color:var(--warn);"{% endif %}>{{ unacked_alerts | length }}</div>
+    <div class="muted">含上游超时、涨价拦截、余额不足与人工待办</div>
+  </div>
+</div>
+
+{% if stuck_locks %}
+<div class="panel" style="border-color:#fecaca;background:#fef2f2;">
+  <strong style="color:var(--danger);">⚠️ 发现 {{ stuck_locks | length }} 条超时卡死（LOCKED）密钥，请先核实上游是否扣款：</strong>
+  <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
+    {% for k in stuck_locks %}
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:#fff;padding:8px 10px;border-radius:8px;border:1px solid #fecaca;">
+      <span class="mono"><strong>{{ k.key_code }}</strong> · 商品: {{ k.product_id }} · 锁定于 {{ k.locked_at.strftime('%Y-%m-%d %H:%M:%S') if k.locked_at else '-' }}</span>
+      <span style="display:flex;gap:6px;">
+        <button type="button" class="btn btn-sm btn-primary" data-code="{{ k.key_code }}" onclick="manualCompleteKey(this.dataset.code)">录入卡密完结</button>
+        <button type="button" class="btn btn-sm btn-danger" data-code="{{ k.key_code }}" onclick="resetStuckLock(this.dataset.code)">确认未扣款并解锁</button>
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<div class="panel" style="padding:10px 14px;">
+  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+    <div class="pills" style="margin-top:0;">
+      <a class="pill {% if tab == 'keys' %}active{% endif %}" href="/fulfillment?tab=keys">1. 密钥生成与人工履约</a>
+      <a class="pill {% if tab == 'sources' %}active{% endif %}" href="/fulfillment?tab=sources">2. 商品货源绑定 &amp; 自有库存</a>
+      <a class="pill {% if tab == 'upstreams' %}active{% endif %}" href="/fulfillment?tab=upstreams">3. 上游采购账户配置</a>
+      <a class="pill {% if tab == 'orders' %}active{% endif %}" href="/fulfillment?tab=orders">4. 采购日志、试跑与告警 ({{ unacked_alerts | length }})</a>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="btn btn-sm" href="{{ cfg.storefront_base_url }}/manage" target="_blank" rel="noopener">手机/公网改表页 (/manage) ↗</a>
+      <a class="btn btn-sm" href="{{ cfg.storefront_base_url }}/get" target="_blank" rel="noopener">买家纯净提货页 (/get) ↗</a>
+    </div>
+  </div>
+</div>
+
+{% if tab == 'keys' %}
+<div class="panel">
+  <h3 style="margin:0 0 10px;">批量生成提货密钥（纯随机 25 位高熵码 · 入库 1 对 1 绑定商品）</h3>
+  <form id="gen-keys-form" onsubmit="return submitGenerateKeys(event)" class="filters">
+    <select id="gk-product" required style="min-width:240px;">
+      <option value="">-- 请选择要绑定的商品 --</option>
+      {% for it in products %}
+      <option value="{{ it.slug }}">{{ it.title }} ({{ it.slug }}){% if it.fulfill_mode == 'manual' %} [需预定]{% endif %}</option>
+      {% endfor %}
+    </select>
+    <input id="gk-count" type="number" min="1" max="500" value="10" style="width:90px;" title="生成数量">
+    <input id="gk-channel" placeholder="投放渠道（如 16688 / ldxp）" style="width:180px;">
+    <input id="gk-batch" placeholder="批次备注（可选）" style="width:150px;">
+    <button type="submit" class="btn btn-primary">生成并导出提货链接/密钥</button>
+  </form>
+  <div id="gk-result" style="display:none;margin-top:12px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <strong id="gk-summary" style="color:var(--ok);"></strong>
+      <button type="button" class="btn btn-sm btn-primary" onclick="copyGeneratedKeys()">一键复制全部（可直接粘贴到 16688 / 链动卡库）</button>
+    </div>
+    <textarea id="gk-export-text" class="mono" rows="6" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;"></textarea>
+  </div>
+</div>
+
+<div class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+    <h3 style="margin:0;">提货密钥台账（最近 100 条）</h3>
+    <form class="filters" method="get" action="/fulfillment">
+      <input type="hidden" name="tab" value="keys">
+      <select name="product_id">
+        <option value="">全部商品</option>
+        {% for it in products %}
+        <option value="{{ it.slug }}" {% if filter_product == it.slug %}selected{% endif %}>{{ it.title }} ({{ it.slug }})</option>
+        {% endfor %}
+      </select>
+      <select name="status">
+        <option value="">全部状态</option>
+        {% for st in ['UNUSED', 'PENDING_MANUAL', 'LOCKED', 'DELIVERED', 'VOIDED'] %}
+        <option value="{{ st }}" {% if filter_status == st %}selected{% endif %}>{{ st }}</option>
+        {% endfor %}
+      </select>
+      <input name="q" value="{{ filter_q }}" placeholder="搜密钥 / 批次 / 渠道">
+      <button type="submit" class="btn btn-sm">筛选</button>
+    </form>
+  </div>
+  <div style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>密钥</th>
+          <th>绑定商品</th>
+          <th>状态</th>
+          <th>渠道 / 批次</th>
+          <th>买家提交 / 交付内容</th>
+          <th>时间</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for k in keys %}
+        <tr>
+          <td class="mono"><strong>{{ k.key_code }}</strong></td>
+          <td class="mono">{{ k.product_id }}</td>
+          <td>
+            {% if k.status.value == 'UNUSED' %}<span class="badge badge-info">未使用</span>
+            {% elif k.status.value == 'DELIVERED' %}<span class="badge badge-ok">已交付</span>
+            {% elif k.status.value == 'PENDING_MANUAL' %}<span class="badge badge-warn">待人工处理</span>
+            {% elif k.status.value == 'LOCKED' %}<span class="badge badge-err">锁定/核查中</span>
+            {% else %}<span class="badge">已作废</span>{% endif %}
+          </td>
+          <td class="muted">{{ k.channel or '-' }}<br>{{ k.batch_id or '-' }}</td>
+          <td style="max-width:280px;word-break:break-all;">
+            {% if k.buyer_input %}
+            <div class="muted">买家填写: <span class="mono">{{ k.buyer_input }}</span></div>
+            {% endif %}
+            {% if k.delivery_payload %}
+            <div class="mono" style="background:#f0fdf4;padding:4px 6px;border-radius:6px;margin-top:2px;">{{ k.delivery_payload[:120] }}{% if k.delivery_payload | length > 120 %}...{% endif %}</div>
+            {% endif %}
+            {% if k.note %}<div class="muted">备注: {{ k.note }}</div>{% endif %}
+          </td>
+          <td class="muted mono">
+            建: {{ k.created_at.strftime('%m-%d %H:%M') }}
+            {% if k.redeemed_at %}<br>发: {{ k.redeemed_at.strftime('%m-%d %H:%M') }}{% endif %}
+          </td>
+          <td style="white-space:nowrap;">
+            {% if k.status.value == 'UNUSED' %}
+            <button type="button" class="btn btn-sm btn-danger" data-code="{{ k.key_code }}" onclick="voidKey(this.dataset.code)">作废</button>
+            {% elif k.status.value == 'PENDING_MANUAL' %}
+            <button type="button" class="btn btn-sm btn-primary" data-code="{{ k.key_code }}" onclick="manualCompleteKey(this.dataset.code)">录入发货结果</button>
+            <button type="button" class="btn btn-sm" data-code="{{ k.key_code }}" onclick="completeKeyFromLdxp(this.dataset.code)">链动单号拉取</button>
+            {% elif k.status.value == 'LOCKED' %}
+            <button type="button" class="btn btn-sm btn-primary" data-code="{{ k.key_code }}" onclick="manualCompleteKey(this.dataset.code)">人工完结</button>
+            <button type="button" class="btn btn-sm" data-code="{{ k.key_code }}" onclick="completeKeyFromLdxp(this.dataset.code)">链动单号拉取</button>
+            <button type="button" class="btn btn-sm btn-danger" data-code="{{ k.key_code }}" onclick="resetStuckLock(this.dataset.code)">解锁</button>
+            {% else %}
+            <span class="muted">-</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">暂无密钥记录，请在上方选择商品批量生成。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% elif tab == 'sources' %}
+<div class="panel">
+  <h3 style="margin:0 0 10px;">新增 / 更新商品的多源优先级货源（Priority 1 最优先，失败自动切 2、3）</h3>
+  <form id="bind-source-form" onsubmit="return submitBindSource(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;align-items:end;">
+    <div class="sf-field" style="margin:0;">
+      <label>本站商品 *</label>
+      <select id="bs-product" required>
+        <option value="">-- 选择商品 --</option>
+        {% for it in products %}
+        <option value="{{ it.slug }}">{{ it.title }} ({{ it.slug }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="sf-field" style="margin:0;">
+      <label>优先级 (1 最先尝试)*</label>
+      <input id="bs-priority" type="number" min="1" max="99" value="1" required>
+    </div>
+    <div class="sf-field" style="margin:0;">
+      <label>平台适配器 *</label>
+      <select id="bs-adapter" required onchange="onAdapterSelectChange()">
+        {% for ad in adapters %}
+        <option value="{{ ad.adapter_type }}" data-hint="{{ ad.sku_hint }}" data-need-up="{{ '1' if ad.requires_upstream_config else '0' }}">
+          {{ ad.display_name }}
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="sf-field" style="margin:0;">
+      <label>上游账户 ID</label>
+      <select id="bs-upstream">
+        <option value="">（自有库存 / 默认公开源可留空）</option>
+        {% for uid, ucfg in upstreams.items() %}
+        <option value="{{ uid }}">{{ uid }} ({{ ucfg.adapter_type or '-' }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="sf-field" style="margin:0;">
+      <label>上游 SKU / 商品编号</label>
+      <input id="bs-sku" placeholder="自有库存留空默认用商品 slug">
+    </div>
+    <div class="sf-field" style="margin:0;">
+      <label>最高允许成本 + 币种 *</label>
+      <div style="display:flex;gap:6px;">
+        <input id="bs-max-cost" type="number" step="0.01" min="0" value="0" required style="flex:2;">
+        <input id="bs-currency" value="CNY" maxlength="8" class="mono" style="flex:1;">
+      </div>
+    </div>
+    <div class="sf-field" style="margin:0;">
+      <label>低库存预警线（自有库存生效）</label>
+      <input id="bs-low-stock" type="number" min="0" max="10000" value="3" placeholder="0 表示关闭">
+    </div>
+    <div class="sf-field" style="margin:0;">
+      <label>备注（可选）</label>
+      <input id="bs-note" placeholder="如：先发存货 / 备用渠道">
+    </div>
+    <div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">保存货源绑定</button>
+    </div>
+  </form>
+  <div id="bs-hint" class="muted" style="margin-top:8px;"></div>
+</div>
+
+<div class="panel">
+  <h3 style="margin:0 0 10px;">已绑定的多源货源清单</h3>
+  <div style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>本站商品</th>
+          <th>优先级</th>
+          <th>适配器 / 上游账户</th>
+          <th>上游 SKU</th>
+          <th>成本护栏</th>
+          <th>状态</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for b in bindings %}
+        <tr>
+          <td class="mono"><strong>{{ b.product_id }}</strong></td>
+          <td><span class="badge badge-info">P{{ b.priority }}</span></td>
+          <td>
+            <strong>{{ b.adapter_type }}</strong>
+            {% if b.upstream_id %}<div class="mono muted">{{ b.upstream_id }}</div>{% endif %}
+          </td>
+          <td class="mono">{{ b.remote_sku_id or '(默认用商品 slug)' }}</td>
+          <td class="mono">
+            ≤ {{ b.max_cost }} {{ b.cost_currency }}
+            {% if b.adapter_type == 'local_stock' and b.low_stock_threshold > 0 %}
+            <div class="muted">余量 ≤ {{ b.low_stock_threshold }} 预警</div>
+            {% endif %}
+          </td>
+          <td>
+            {% if b.enabled %}<span class="badge badge-ok">已启用</span>{% else %}<span class="badge">已停用</span>{% endif %}
+          </td>
+          <td style="white-space:nowrap;">
+            <button type="button" class="btn btn-sm" data-bid="{{ b.binding_id }}" onclick="testBindingQuote(this.dataset.bid)">实时询价</button>
+            <button type="button" class="btn btn-sm" data-bid="{{ b.binding_id }}" data-next="{{ 'false' if b.enabled else 'true' }}" onclick="toggleBinding(this.dataset.bid, this.dataset.next === 'true')">
+              {% if b.enabled %}停用{% else %}启用{% endif %}
+            </button>
+            <button type="button" class="btn btn-sm btn-danger" data-bid="{{ b.binding_id }}" onclick="deleteBinding(this.dataset.bid)">删除</button>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="muted" style="text-align:center;padding:20px;">尚未为任何商品绑定上游货源或自有库存。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="panel">
+  <h3 style="margin:0 0 10px;">自有库存（提前囤货 · 优先发存货）导入与余量</h3>
+  <form onsubmit="return submitImportStock(event)">
+    <div class="filters" style="margin-bottom:8px;">
+      <select id="stk-product" required style="min-width:240px;">
+        <option value="">-- 选择要补货的商品 --</option>
+        {% for it in products %}
+        <option value="{{ it.slug }}">{{ it.title }} ({{ it.slug }})</option>
+        {% endfor %}
+      </select>
+      <input id="stk-batch" placeholder="库存批次备注（可选）" style="width:180px;">
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;">
+        <input id="stk-auto-bind" type="checkbox" checked style="width:auto;"> 若尚未绑定自有库存，自动绑定为 Priority=1
+      </label>
+      <button type="submit" class="btn btn-primary">批量导入自有库存</button>
+    </div>
+    <textarea id="stk-lines" rows="5" class="mono" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;" placeholder="每行 1 件独立成品（如账号密码或激活码），空行自动忽略"></textarea>
+  </form>
+  {% if local_stock_stats %}
+  <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+    {% for pid, st in local_stock_stats.items() %}
+    <span class="badge {% if st.available > 0 %}badge-ok{% else %}badge-warn{% endif %}">
+      {{ pid }}：可用 {{ st.available }} / 已发 {{ st.used }}
+    </span>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+
+{% elif tab == 'upstreams' %}
+<div class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+    <div>
+      <h3 style="margin:0;">16688 / 链动小铺商户会话保活守卫（温和低频心跳 + 掉线即告警暂停）</h3>
+      <div class="muted" style="margin-top:3px;">注：会话掉线<strong>不影响</strong>买家在平台购买你已上架的提货密钥及 <code>/get</code> 自动提货，仅影响补密钥/改价/货源同步。</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <button type="button" class="btn btn-sm" onclick="checkChannelSessions('all')">立即检测会话</button>
+      {% if session_status.running %}
+      <button type="button" class="btn btn-sm btn-danger" onclick="toggleKeepalive('stop')">停止后台保活 (每 {{ (session_status.interval_seconds // 60) }} 分)</button>
+      {% else %}
+      <button type="button" class="btn btn-sm btn-primary" onclick="toggleKeepalive('start')">启动温和保活 (每 25 分钟)</button>
+      {% endif %}
+    </div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;">
+    {% for plat, st in session_status.platforms.items() %}
+    <div style="border:1px solid var(--border);border-radius:10px;padding:12px;background:{% if st.status == 'ONLINE' %}#f0fdf4{% elif st.status in ('AUTH_EXPIRED', 'CHALLENGE_BLOCKED') %}#fef2f2{% else %}#f9fafb{% endif %};">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <strong>{{ st.label }}</strong>
+        {% if st.status == 'ONLINE' %}<span class="badge badge-ok">在线</span>
+        {% elif st.status == 'AUTH_EXPIRED' %}<span class="badge badge-err">已掉线（已暂停探测）</span>
+        {% elif st.status == 'CHALLENGE_BLOCKED' %}<span class="badge badge-err">命中风控（已暂停）</span>
+        {% elif st.status == 'ERROR' %}<span class="badge badge-warn">异常</span>
+        {% else %}<span class="badge">未检测</span>{% endif %}
+      </div>
+      <div class="muted" style="margin-top:6px;">{{ st.detail }}</div>
+      <div class="muted mono" style="margin-top:4px;">最近检测: {{ st.last_checked_at or '-' }}{% if st.last_online_at %} · 最近在线: {{ st.last_online_at }}{% endif %}</div>
+      {% if st.status != 'ONLINE' %}<div class="muted" style="margin-top:4px;color:#374151;">续签：{{ st.login_hint }}</div>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="panel">
+  <h3 style="margin:0 0 10px;">添加 / 更新上游采购平台账户（密钥仅写入本地 config.local.json，绝不入业务库）</h3>
+  <form id="upstream-form" onsubmit="return submitUpstreamConfig(event)">
+    <div class="sf-grid">
+      <div class="sf-field">
+        <label>自定义账户标识 (upstream_id)*</label>
+        <input id="up-id" class="mono" required placeholder="如：dujiao_main / acg_backup / faka_16688_default">
+      </div>
+      <div class="sf-field">
+        <label>所属平台协议 *</label>
+        <select id="up-adapter" required onchange="renderUpstreamFields()">
+          {% for ad in adapters %}
+          {% if ad.adapter_type != 'local_stock' %}
+          <option value="{{ ad.adapter_type }}">{{ ad.display_name }}</option>
+          {% endif %}
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div id="up-dynamic-fields" class="sf-grid"></div>
+    <div id="up-adapter-note" class="muted" style="margin-bottom:10px;"></div>
+    <button type="submit" class="btn btn-primary">保存到本地配置文件</button>
+  </form>
+</div>
+
+<div class="panel">
+  <h3 style="margin:0 0 10px;">已配置的上游采购账户（密钥已脱敏）</h3>
+  <div style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>upstream_id</th>
+          <th>协议适配器</th>
+          <th>配置详情（脱敏）</th>
+          <th>自动下单能力</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for uid, row in upstream_rows.items() %}
+        <tr>
+          <td class="mono"><strong>{{ uid }}</strong></td>
+          <td>{{ row.adapter_type }}</td>
+          <td class="mono muted">
+            {% for k, v in row.masked_fields.items() %}
+            <div>{{ k }}: {{ v }}</div>
+            {% endfor %}
+          </td>
+          <td>
+            {% if row.supports_auto_buy %}<span class="badge badge-ok">支持 API 自动下单</span>
+            {% else %}<span class="badge badge-warn">仅实时询价 / 无自动下单 API</span>{% endif %}
+          </td>
+          <td style="white-space:nowrap;">
+            <button type="button" class="btn btn-sm btn-primary" data-uid="{{ uid }}" onclick="testUpstreamBalance(this.dataset.uid)">测试连通 / 余额</button>
+            <button type="button" class="btn btn-sm btn-danger" data-uid="{{ uid }}" onclick="deleteUpstreamConfig(this.dataset.uid)">删除</button>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="muted" style="text-align:center;padding:20px;">暂未配置外部上游账户。若仅使用「自有库存」或公开询价，无需配置即可直接工作。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="panel">
+  <h3 style="margin:0 0 10px;">微信通知（WxPusher SPT）、公网改表密码与全局运行参数</h3>
+  <form onsubmit="return submitFulfillmentSettings(event)" class="sf-grid">
+    <div class="sf-field">
+      <label>提货与改表页主域名（用于拼接 /get?k= 链接及微信通知跳转 /manage）</label>
+      <input id="set-redeem-url" value="{{ ff_settings.redeem_base_url }}" placeholder="如：https://get.yourdomain.com">
+    </div>
+    <div class="sf-field">
+      <label>WxPusher 极简推送密钥 (SPT){% if ff_settings.wxpusher_spt_masked %} · 已配置 {{ ff_settings.wxpusher_spt_masked }}{% endif %}</label>
+      <input id="set-wxpusher-spt" type="password" placeholder="留空保持不变；在 WxPusher 公众号获取 SPT_xxx">
+    </div>
+    <div class="sf-field">
+      <label>公网改表页 /manage 管理密码{% if ff_settings.manage_password_set %} · 已设置{% else %} · 未设置（/manage 默认拒绝访问）{% endif %}</label>
+      <input id="set-manage-pwd" type="password" placeholder="留空保持不变；设置后可在手机/公网打开 /manage 改表发货">
+    </div>
+    <div class="sf-field">
+      <label>买家售后联系方式（展示在纯净提货页底部，可选）</label>
+      <input id="set-support" value="{{ ff_settings.support_contact }}" placeholder="如：客服微信 / 邮箱">
+    </div>
+    <div class="sf-field">
+      <label>单 IP 每分钟提货限频 / 锁超时预警秒数</label>
+      <div style="display:flex;gap:8px;">
+        <input id="set-rate-limit" type="number" min="2" max="120" value="{{ ff_settings.rate_limit_per_min }}" title="每分钟限频">
+        <input id="set-lock-timeout" type="number" min="15" max="600" value="{{ ff_settings.lock_timeout_seconds }}" title="超时秒数">
+      </div>
+    </div>
+    <div style="display:flex;align-items:flex-end;gap:8px;padding-bottom:10px;">
+      <button type="submit" class="btn btn-primary">保存全局参数</button>
+      <button type="button" class="btn" onclick="testWechatPush()">发送测试消息到微信</button>
+    </div>
+  </form>
+</div>
+
+{% elif tab == 'orders' %}
+<div class="panel">
+  <h3 style="margin:0 0 10px;">零扣款路由试跑（Dry-Run 验证优先级切源、币种与成本护栏）</h3>
+  <div class="filters">
+    <select id="dr-product" style="min-width:260px;">
+      <option value="">-- 选择要试跑的商品 --</option>
+      {% for it in products %}
+      <option value="{{ it.slug }}">{{ it.title }} ({{ it.slug }})</option>
+      {% endfor %}
+    </select>
+    <button type="button" class="btn btn-primary" onclick="runDryRun()">执行模拟试跑（绝不扣款）</button>
+  </div>
+  <pre id="dr-output" class="mono" style="display:none;margin-top:10px;background:#f9fafb;padding:10px;border-radius:8px;border:1px solid var(--border);overflow-x:auto;"></pre>
+</div>
+
+<div class="panel">
+  <h3 style="margin:0 0 10px;">履约异常与待办告警</h3>
+  {% for a in alerts %}
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;background:{% if a.acknowledged %}#f9fafb{% elif a.level.value == 'CRITICAL' %}#fef2f2{% else %}#fffbeb{% endif %};">
+    <div>
+      <div>
+        <span class="badge {% if a.level.value == 'CRITICAL' %}badge-err{% elif a.level.value == 'WARNING' %}badge-warn{% else %}badge-info{% endif %}">{{ a.level.value }}</span>
+        <strong>{{ a.title }}</strong>
+        <span class="muted mono">· {{ a.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</span>
+      </div>
+      <div class="muted" style="margin-top:4px;color:#374151;">{{ a.message }}</div>
+    </div>
+    {% if not a.acknowledged %}
+    <button type="button" class="btn btn-sm" data-aid="{{ a.alert_id }}" onclick="ackAlert(this.dataset.aid)">标记已处理</button>
+    {% else %}
+    <span class="badge">已处理</span>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="muted">暂无履约告警，一切运行平稳。</div>
+  {% endfor %}
+</div>
+
+<div class="panel">
+  <h3 style="margin:0 0 10px;">最近采购尝试审计日志（按时间倒序）</h3>
+  <div style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>时间</th>
+          <th>请求 / 密钥</th>
+          <th>商品</th>
+          <th>优先级 / 货源</th>
+          <th>状态</th>
+          <th>报价 / 实付</th>
+          <th>上游单号 / 说明</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for o in orders %}
+        <tr>
+          <td class="mono muted">{{ o.created_at.strftime('%m-%d %H:%M:%S') }}</td>
+          <td class="mono">{{ o.request_id }}</td>
+          <td class="mono">{{ o.product_id }}</td>
+          <td>P{{ o.priority }} · {{ o.adapter_type }}{% if o.upstream_id %} ({{ o.upstream_id }}){% endif %}</td>
+          <td>
+            {% if o.status.value == 'SUCCESS' %}<span class="badge badge-ok">SUCCESS</span>
+            {% elif o.status.value == 'UNKNOWN_TIMEOUT' %}<span class="badge badge-err">UNKNOWN_TIMEOUT</span>
+            {% elif o.status.value.startswith('SKIPPED') %}<span class="badge badge-warn">{{ o.status.value }}</span>
+            {% else %}<span class="badge">{{ o.status.value }}</span>{% endif %}
+          </td>
+          <td class="mono">
+            {% if o.quoted_price is not none %}报 {{ o.quoted_price }} {{ o.quoted_currency }}{% else %}-{% endif %}
+            {% if o.actual_cost is not none %}<br>实 {{ o.actual_cost }} {{ o.currency }}{% endif %}
+          </td>
+          <td style="max-width:280px;word-break:break-all;">
+            {% if o.upstream_order_id %}<div class="mono">单号: {{ o.upstream_order_id }}</div>{% endif %}
+            {% if o.error_msg %}<div class="muted">{{ o.error_msg }}</div>{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="muted" style="text-align:center;padding:20px;">暂无采购尝试记录。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+<script>
+  const ADAPTER_META = {{ adapters_json | safe }};
+
+  function onAdapterSelectChange() {
+    const sel = document.getElementById('bs-adapter');
+    const hintBox = document.getElementById('bs-hint');
+    const skuInput = document.getElementById('bs-sku');
+    if (!sel) return;
+    const meta = ADAPTER_META.find((a) => a.adapter_type === sel.value);
+    if (meta) {
+      if (skuInput) skuInput.placeholder = meta.sku_hint || '';
+      if (hintBox) hintBox.textContent = (meta.supports_auto_buy ? '✅ ' : '⚠️ ') + meta.notes;
+    }
+  }
+
+  function renderUpstreamFields() {
+    const sel = document.getElementById('up-adapter');
+    const wrap = document.getElementById('up-dynamic-fields');
+    const note = document.getElementById('up-adapter-note');
+    if (!sel || !wrap) return;
+    const meta = ADAPTER_META.find((a) => a.adapter_type === sel.value);
+    if (!meta) return;
+    wrap.innerHTML = (meta.config_fields || []).map((f) => `
+      <div class="sf-field">
+        <label>${f.label}${f.required ? ' *' : ''}</label>
+        <input data-up-key="${f.key}" type="${f.secret ? 'password' : 'text'}" ${f.required ? 'required' : ''} placeholder="${f.placeholder || ''}">
+      </div>
+    `).join('');
+    if (note) note.textContent = meta.notes || '';
+  }
+
+  async function apiPost(url, body) {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || data.message || ('HTTP ' + resp.status));
+    }
+    return data;
+  }
+
+  async function submitGenerateKeys(ev) {
+    ev.preventDefault();
+    try {
+      const data = await apiPost('/api/fulfillment/keys/generate', {
+        product_id: document.getElementById('gk-product').value,
+        count: Number(document.getElementById('gk-count').value || 10),
+        channel: document.getElementById('gk-channel').value,
+        batch_id: document.getElementById('gk-batch').value,
+      });
+      document.getElementById('gk-summary').textContent = `已为 ${data.product_title} 生成 ${data.count} 条密钥（批次 ${data.batch_id}）`;
+      document.getElementById('gk-export-text').value = (data.export_lines || []).join('\n');
+      document.getElementById('gk-result').style.display = 'block';
+    } catch (e) {
+      alert('生成失败：' + e.message);
+    }
+    return false;
+  }
+
+  async function copyGeneratedKeys() {
+    const ta = document.getElementById('gk-export-text');
+    try {
+      await navigator.clipboard.writeText(ta.value);
+      alert('已复制全部密钥/提货链接到剪贴板');
+    } catch (e) {
+      ta.select();
+      alert('已全选，请按 Ctrl+C 复制');
+    }
+  }
+
+  async function voidKey(code) {
+    const reason = prompt(`确认作废未使用密钥 ${code}？（作废后买家将无法提货）\n可填写作废原因：`, '买家退款作废');
+    if (reason === null) return;
+    try {
+      const data = await apiPost('/api/fulfillment/keys/void', { key_code: code, reason });
+      alert(data.message);
+      window.location.reload();
+    } catch (e) {
+      alert('作废失败：' + e.message);
+    }
+  }
+
+  async function manualCompleteKey(code) {
+    const payload = prompt(`请输入要交付给买家（密钥 ${code}）的卡密/账号内容：`);
+    if (!payload || !payload.trim()) return;
+    try {
+      const data = await apiPost('/api/fulfillment/keys/complete', { key_code: code, delivery_payload: payload.trim() });
+      alert(data.message);
+      window.location.reload();
+    } catch (e) {
+      alert('录入失败：' + e.message);
+    }
+  }
+
+  async function completeKeyFromLdxp(code) {
+    const tradeNo = prompt(`你在链动小铺扫码买完零售商品后，请输入链动订单号（trade_no），系统将自动拉取卡密并交付给密钥 ${code}：`);
+    if (!tradeNo || !tradeNo.trim()) return;
+    try {
+      const data = await apiPost('/api/fulfillment/keys/complete-from-ldxp', { key_code: code, trade_no: tradeNo.trim() });
+      alert(data.message + '\n已回填内容：\n' + (data.delivery_payload || ''));
+      window.location.reload();
+    } catch (e) {
+      alert('链动拉取失败：' + e.message);
+    }
+  }
+
+  async function checkChannelSessions(plat) {
+    try {
+      await apiPost('/api/fulfillment/sessions/check', { platform: plat || 'all' });
+      window.location.reload();
+    } catch (e) {
+      alert('会话检测失败：' + e.message);
+    }
+  }
+
+  async function toggleKeepalive(action) {
+    try {
+      const data = await apiPost('/api/fulfillment/sessions/keepalive', { action, interval_seconds: 1500 });
+      alert(data.message);
+      window.location.reload();
+    } catch (e) {
+      alert('操作失败：' + e.message);
+    }
+  }
+
+  async function resetStuckLock(code) {
+    if (!confirm(`请先确认上游确实未扣款！确认将密钥 ${code} 从 LOCKED 解锁回 UNUSED？`)) return;
+    try {
+      const data = await apiPost('/api/fulfillment/keys/reset-lock', { key_code: code });
+      alert(data.message);
+      window.location.reload();
+    } catch (e) {
+      alert('解锁失败：' + e.message);
+    }
+  }
+
+  async function submitBindSource(ev) {
+    ev.preventDefault();
+    try {
+      await apiPost('/api/fulfillment/sources/save', {
+        product_id: document.getElementById('bs-product').value,
+        priority: Number(document.getElementById('bs-priority').value || 1),
+        adapter_type: document.getElementById('bs-adapter').value,
+        upstream_id: document.getElementById('bs-upstream').value,
+        remote_sku_id: document.getElementById('bs-sku').value,
+        max_cost: Number(document.getElementById('bs-max-cost').value || 0),
+        cost_currency: document.getElementById('bs-currency').value,
+        low_stock_threshold: Number(document.getElementById('bs-low-stock')?.value || 0),
+        note: document.getElementById('bs-note').value,
+        enabled: true,
+      });
+      window.location.reload();
+    } catch (e) {
+      alert('保存货源绑定失败：' + e.message);
+    }
+    return false;
+  }
+
+  async function toggleBinding(bindingId, enabled) {
+    try {
+      await apiPost('/api/fulfillment/sources/toggle', { binding_id: bindingId, enabled });
+      window.location.reload();
+    } catch (e) {
+      alert('切换状态失败：' + e.message);
+    }
+  }
+
+  async function deleteBinding(bindingId) {
+    if (!confirm('确认删除该货源绑定？')) return;
+    try {
+      await apiPost('/api/fulfillment/sources/delete', { binding_id: bindingId });
+      window.location.reload();
+    } catch (e) {
+      alert('删除失败：' + e.message);
+    }
+  }
+
+  async function testBindingQuote(bindingId) {
+    try {
+      const data = await apiPost('/api/fulfillment/test-quote', { binding_id: bindingId });
+      const q = data.quote || {};
+      alert(`实时询价结果：\n可用: ${q.available}\n标题: ${q.title || '-'}\n价格: ${q.unit_price ?? '-'} ${q.currency || ''}\n库存: ${q.stock ?? '未限/未知'}\n说明: ${q.error_msg || '正常'}`);
+    } catch (e) {
+      alert('询价测试失败：' + e.message);
+    }
+  }
+
+  async function submitImportStock(ev) {
+    ev.preventDefault();
+    try {
+      const data = await apiPost('/api/fulfillment/stock/import', {
+        product_id: document.getElementById('stk-product').value,
+        batch_id: document.getElementById('stk-batch').value,
+        auto_bind_priority1: document.getElementById('stk-auto-bind').checked,
+        lines_text: document.getElementById('stk-lines').value,
+      });
+      alert(data.message);
+      window.location.reload();
+    } catch (e) {
+      alert('导入库存失败：' + e.message);
+    }
+    return false;
+  }
+
+  async function submitUpstreamConfig(ev) {
+    ev.preventDefault();
+    const fields = { adapter_type: document.getElementById('up-adapter').value };
+    document.querySelectorAll('#up-dynamic-fields input[data-up-key]').forEach((el) => {
+      fields[el.getAttribute('data-up-key')] = el.value;
+    });
+    try {
+      const data = await apiPost('/api/fulfillment/upstreams/save', {
+        upstream_id: document.getElementById('up-id').value,
+        fields,
+      });
+      alert(data.message);
+      window.location.reload();
+    } catch (e) {
+      alert('保存上游配置失败：' + e.message);
+    }
+    return false;
+  }
+
+  async function deleteUpstreamConfig(uid) {
+    if (!confirm(`确认删除本地上游账户 ${uid}？`)) return;
+    try {
+      await apiPost('/api/fulfillment/upstreams/delete', { upstream_id: uid });
+      window.location.reload();
+    } catch (e) {
+      alert('删除失败：' + e.message);
+    }
+  }
+
+  async function testUpstreamBalance(uid) {
+    try {
+      const data = await apiPost('/api/fulfillment/test-balance', { upstream_id: uid });
+      const b = data.balance || {};
+      alert(`连通与余额测试结果：\n状态: ${b.ok ? '正常' : '异常'}\n账户: ${b.account_name || '-'}\n余额: ${b.balance ?? '-'} ${b.currency || ''}\n详情: ${b.message || '-'}`);
+    } catch (e) {
+      alert('连通测试失败：' + e.message);
+    }
+  }
+
+  async function submitFulfillmentSettings(ev) {
+    ev.preventDefault();
+    try {
+      const data = await apiPost('/api/fulfillment/settings/save', {
+        redeem_base_url: document.getElementById('set-redeem-url').value,
+        wxpusher_spt: document.getElementById('set-wxpusher-spt').value,
+        manage_password: document.getElementById('set-manage-pwd').value,
+        support_contact: document.getElementById('set-support').value,
+        rate_limit_per_min: Number(document.getElementById('set-rate-limit').value || 12),
+        lock_timeout_seconds: Number(document.getElementById('set-lock-timeout').value || 60),
+      });
+      alert(data.message);
+      window.location.reload();
+    } catch (e) {
+      alert('保存参数失败：' + e.message);
+    }
+    return false;
+  }
+
+  async function testWechatPush() {
+    try {
+      const data = await apiPost('/api/fulfillment/test-wechat', {
+        wxpusher_spt: document.getElementById('set-wxpusher-spt')?.value || '',
+      });
+      alert('✅ ' + data.message);
+    } catch (e) {
+      alert('❌ 微信测试失败：' + e.message);
+    }
+  }
+
+  async function runDryRun() {
+    const pid = document.getElementById('dr-product').value;
+    if (!pid) { alert('请先选择商品'); return; }
+    const out = document.getElementById('dr-output');
+    out.style.display = 'block';
+    out.textContent = '正在执行模拟路由与实时询价（零扣款）...';
+    try {
+      const data = await apiPost('/api/fulfillment/dry-run', { product_id: pid });
+      out.textContent = JSON.stringify(data.result, null, 2);
+    } catch (e) {
+      out.textContent = '试跑失败：' + e.message;
+    }
+  }
+
+  async function ackAlert(aid) {
+    try {
+      await apiPost('/api/fulfillment/alerts/ack', { alert_id: aid });
+      window.location.reload();
+    } catch (e) {
+      alert('操作失败：' + e.message);
+    }
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    onAdapterSelectChange();
+    renderUpstreamFields();
+  });
+</script>
+{% endblock %}

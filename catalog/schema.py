@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 ALLOWED_ROUTE_TYPES = frozenset({"", "markup", "cps", "direct"})
+ALLOWED_FULFILL_MODES = frozenset({"auto", "manual"})
 
 
 class Item(BaseModel):
@@ -35,6 +36,30 @@ class Item(BaseModel):
     content: str = ""
     url: str = ""
     enabled: bool = True
+    fulfill_mode: str = "auto"
+    required_inputs: list[str] = Field(default_factory=list)
+
+    @field_validator("fulfill_mode", mode="before")
+    @classmethod
+    def _validate_fulfill_mode(cls, value: Any) -> str:
+        text = "" if value is None else str(value).strip().lower()
+        if not text:
+            return "auto"
+        if text not in ALLOWED_FULFILL_MODES:
+            raise ValueError(f"不支持的 fulfill_mode: {text}")
+        return text
+
+    @field_validator("required_inputs", mode="before")
+    @classmethod
+    def _clean_required_inputs(cls, value: Any) -> list[str]:
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            parts = [p.strip() for p in re.split(r"[\n,，]+", value) if p.strip()]
+            return parts[:10]
+        if isinstance(value, (list, tuple)):
+            return [str(item).strip() for item in value if str(item).strip()][:10]
+        raise ValueError("required_inputs 必须是列表或逗号/换行分隔字符串")
 
     @field_validator("route_type", mode="before")
     @classmethod

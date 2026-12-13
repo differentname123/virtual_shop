@@ -18,10 +18,15 @@
   </div>
   {% endif %}
 
-  {% if item.category or item.tags %}
+  {% if item.category or item.tags or item.fulfill_mode == 'manual' or item.route_type == 'markup' %}
   <div class="tags" style="margin-bottom: 10px;">
     {% if item.category %}
     <span class="tag">{{ item.category }}</span>
+    {% endif %}
+    {% if item.fulfill_mode == 'manual' %}
+    <span class="tag" style="background:#fef3c7;color:#92400e;">需预定 · 人工处理</span>
+    {% elif item.route_type == 'markup' %}
+    <span class="tag" style="background:#ccfbf1;color:#0f766e;">自动秒发</span>
     {% endif %}
     {% for tag in item.tags[:3] %}
     <span class="tag">{{ tag }}</span>
@@ -57,7 +62,7 @@
 
     {% if item.url %}
     <div class="desktop-action">
-      <a class="btn btn-primary" href="/go/{{ item.slug }}">前往查看</a>
+      <a class="btn btn-primary" href="/go/{{ item.slug }}">{% if item.route_type == 'markup' %}立即购买{% else %}前往查看{% endif %}</a>
     </div>
     {% endif %}
   </div>
@@ -77,7 +82,7 @@
 {% if item.url %}
 <div class="sticky-bar">
   <span class="price">{{ item.price or item.title }}</span>
-  <a class="btn btn-primary" href="/go/{{ item.slug }}">前往查看</a>
+  <a class="btn btn-primary" href="/go/{{ item.slug }}">{% if item.route_type == 'markup' %}立即购买{% else %}前往查看{% endif %}</a>
 </div>
 {% endif %}
 {% endblock %}

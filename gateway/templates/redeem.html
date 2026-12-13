@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>自助提货中心</title>
+  <style>
+    :root {
+      --bg: #f6f8fa;
+      --card: #ffffff;
+      --text: #111827;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --accent: #0f766e;
+      --accent-hover: #0d5f59;
+      --ok-bg: #ecfdf5;
+      --ok-border: #a7f3d0;
+      --ok-text: #065f46;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --warn-text: #92400e;
+      --err-bg: #fef2f2;
+      --err-border: #fecaca;
+      --err-text: #991b1b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 16px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    .box {
+      width: 100%;
+      max-width: 520px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 24px;
+      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.06);
+    }
+    .header {
+      text-align: center;
+      margin-bottom: 22px;
+    }
+    .header h1 {
+      margin: 0 0 6px;
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .header p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .field {
+      margin-bottom: 14px;
+    }
+    .field label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      color: #374151;
+    }
+    .input-row {
+      display: flex;
+      gap: 8px;
+    }
+    input[type="text"] {
+      width: 100%;
+      height: 44px;
+      padding: 0 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 14px;
+      color: var(--text);
+      background: #fff;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    input[type="text"]:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      letter-spacing: 0.03em;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 44px;
+      padding: 0 18px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .btn:hover:not(:disabled) {
+      background: #f9fafb;
+    }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      width: 100%;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    .info-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      background: #f9fafb;
+      margin-bottom: 14px;
+    }
+    .prod-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .prod-name {
+      font-weight: 700;
+      font-size: 15px;
+    }
+    .pill {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #e5e7eb;
+      color: #374151;
+    }
+    .pill-auto { background: #ccfbf1; color: #0f766e; }
+    .pill-manual { background: #fef3c7; color: #92400e; }
+    .notice {
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin-top: 14px;
+      border: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .notice-ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok-text); }
+    .notice-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
+    .notice-err { background: var(--err-bg); border-color: var(--err-border); color: var(--err-text); }
+    .payload-box {
+      margin-top: 10px;
+      background: #ffffff;
+      border: 1px solid #d1fae5;
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      color: #111827;
+      white-space: pre-wrap;
+      word-break: break-all;
+      user-select: all;
+    }
+    .payload-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+    .spinner {
+      display: inline-block;
+      width: 15px;
+      height: 15px;
+      border: 2px solid rgba(255, 255, 255, 0.45);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .foot {
+      margin-top: 20px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <main class="box">
+    <div class="header">
+      <h1>自助提货中心</h1>
+      <p>输入订单附带的提货密钥，即时获取商品内容；已领取内容可随时凭同一密钥找回。</p>
+    </div>
+
+    <div class="field">
+      <label for="key-input">提货密钥</label>
+      <div class="input-row">
+        <input
+          id="key-input"
+          class="mono"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="请输入或粘贴 25 位提货密钥"
+          value="{{ initial_key }}"
+        >
+        <button id="btn-check" class="btn" type="button" onclick="checkKey()">查询</button>
+      </div>
+    </div>
+
+    <div id="preview-box" class="info-card hidden">
+      <div class="prod-row">
+        <span id="preview-title" class="prod-name"></span>
+        <span id="preview-mode" class="pill"></span>
+      </div>
+      <div id="preview-hint" style="margin-top:6px;font-size:12px;color:var(--muted);"></div>
+    </div>
+
+    <div id="inputs-box" class="hidden"></div>
+
+    <button id="btn-redeem" class="btn btn-primary" type="button" onclick="doRedeem()">
+      立即提货
+    </button>
+
+    <div id="result-box" class="hidden"></div>
+
+    <div class="foot">
+      <div>温馨提示：每个密钥仅对应 1 件商品，出货过程通常需 3～15 秒，请勿频繁刷新。</div>
+      {% if support_contact %}
+      <div style="margin-top:4px;">如遇异常请联系售后：{{ support_contact }}</div>
+      {% endif %}
+    </div>
+  </main>
+
+  <script>
+    let currentRequiredInputs = [];
+    let pollTimer = null;
+    let pollRemaining = 0;
+
+    function stopAutoPoll() {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      pollRemaining = 0;
+    }
+
+    function scheduleAutoPoll() {
+      if (pollTimer) return;
+      if (pollRemaining <= 0) pollRemaining = 30;
+      pollTimer = setTimeout(async () => {
+        pollTimer = null;
+        pollRemaining -= 1;
+        await checkKey(true);
+      }, 8000);
+    }
+
+    function normalizeInputKey(raw) {
+      let s = String(raw || '').trim();
+      if (s.includes('k=') && (s.includes('http://') || s.includes('https://') || s.includes('/get?'))) {
+        s = s.split('k=', 2)[1].split('&', 1)[0].split('#', 1)[0].trim();
+      }
+      return s.toUpperCase();
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function renderInputs(fields) {
+      currentRequiredInputs = Array.isArray(fields) ? fields : [];
+      const box = document.getElementById('inputs-box');
+      if (!currentRequiredInputs.length) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        return;
+      }
+      box.innerHTML = currentRequiredInputs.map((name, idx) => `
+        <div class="field">
+          <label for="buyer-field-${idx}">${escapeHtml(name)} <span style="color:#b91c1c;">*</span></label>
+          <input id="buyer-field-${idx}" data-field-name="${escapeHtml(name)}" type="text" placeholder="请准确填写${escapeHtml(name)}">
+        </div>
+      `).join('');
+      box.classList.remove('hidden');
+    }
+
+    function collectBuyerInput() {
+      const out = {};
+      const nodes = document.querySelectorAll('#inputs-box input[data-field-name]');
+      nodes.forEach((el) => {
+        const k = el.getAttribute('data-field-name');
+        const v = String(el.value || '').trim();
+        if (k && v) out[k] = v;
+      });
+      return out;
+    }
+
+    function showNotice(kind, titleText, bodyHtml) {
+      const box = document.getElementById('result-box');
+      box.className = 'notice ' + (kind === 'ok' ? 'notice-ok' : (kind === 'warn' ? 'notice-warn' : 'notice-err'));
+      box.innerHTML = `<div><strong>${escapeHtml(titleText)}</strong></div>${bodyHtml || ''}`;
+    }
+
+    function showDelivered(payload, message) {
+      const safe = escapeHtml(payload);
+      const html = `
+        <div style="margin-top:4px;">${escapeHtml(message || '提货成功，请妥善保存以下内容：')}</div>
+        <div id="delivery-payload" class="payload-box">${safe}</div>
+        <div class="payload-actions">
+          <button class="btn" type="button" style="height:36px;font-size:13px;" onclick="copyPayload()">复制全部内容</button>
+          <span id="copy-tip" style="font-size:12px;align-self:center;"></span>
+        </div>
+      `;
+      showNotice('ok', '提货成功', html);
+    }
+
+    async function copyPayload() {
+      const el = document.getElementById('delivery-payload');
+      const tip = document.getElementById('copy-tip');
+      if (!el) return;
+      try {
+        await navigator.clipboard.writeText(el.textContent || '');
+        if (tip) tip.textContent = '已复制到剪贴板';
+      } catch (e) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        if (tip) tip.textContent = '已全选，请按 Ctrl+C 复制';
+      }
+    }
+
+    function renderPreview(data) {
+      const box = document.getElementById('preview-box');
+      const btn = document.getElementById('btn-redeem');
+      if (!data.product_title) {
+        box.classList.add('hidden');
+      } else {
+        document.getElementById('preview-title').textContent = data.product_title;
+        const badge = document.getElementById('preview-mode');
+        if (data.fulfill_mode === 'manual') {
+          badge.className = 'pill pill-manual';
+          badge.textContent = '人工预定交付';
+        } else {
+          badge.className = 'pill pill-auto';
+          badge.textContent = '自动秒发';
+        }
+        document.getElementById('preview-hint').textContent = data.message || '';
+        box.classList.remove('hidden');
+      }
+
+      if (data.status === 'DELIVERED') {
+        stopAutoPoll();
+        renderInputs([]);
+        btn.classList.add('hidden');
+        showDelivered(data.delivery_payload || '', data.message);
+        return;
+      }
+      if (data.status === 'PENDING_MANUAL') {
+        renderInputs([]);
+        btn.classList.add('hidden');
+        showNotice('warn', '人工处理中（页面每 8 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新状态</button></div>`);
+        scheduleAutoPoll();
+        return;
+      }
+      if (data.status === 'LOCKED') {
+        renderInputs([]);
+        btn.classList.add('hidden');
+        showNotice('warn', '正在出货中（页面每 8 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新结果</button></div>`);
+        scheduleAutoPoll();
+        return;
+      }
+      stopAutoPoll();
+      if (!data.ok) {
+        renderInputs([]);
+        btn.classList.remove('hidden');
+        showNotice('err', '无法提货', `<div style="margin-top:4px;">${escapeHtml(data.message || '请核对密钥后重试')}</div>`);
+        return;
+      }
+      renderInputs(data.required_inputs || []);
+      btn.classList.remove('hidden');
+      btn.textContent = data.fulfill_mode === 'manual' ? '提交预定信息' : '立即提货';
+      document.getElementById('result-box').className = 'hidden';
+    }
+
+    async function checkKey(isAuto) {
+      const input = document.getElementById('key-input');
+      const key = normalizeInputKey(input.value);
+      input.value = key;
+      if (!key) {
+        if (!isAuto) showNotice('err', '请输入提货密钥', '<div style="margin-top:4px;">请粘贴订单附带的提货密钥后再查询。</div>');
+        return;
+      }
+      const btnCheck = document.getElementById('btn-check');
+      if (!isAuto) btnCheck.disabled = true;
+      try {
+        const resp = await fetch('/api/redeem/preview?k=' + encodeURIComponent(key));
+        const data = await resp.json();
+        renderPreview(data);
+      } catch (e) {
+        if (!isAuto) showNotice('err', '网络请求失败', '<div style="margin-top:4px;">请检查网络连接后重试。</div>');
+      } finally {
+        if (!isAuto) btnCheck.disabled = false;
+      }
+    }
+
+    async function doRedeem() {
+      const input = document.getElementById('key-input');
+      const key = normalizeInputKey(input.value);
+      input.value = key;
+      if (!key) {
+        showNotice('err', '请输入提货密钥', '<div style="margin-top:4px;">密钥不能为空。</div>');
+        return;
+      }
+
+      const btn = document.getElementById('btn-redeem');
+      const prevLabel = btn.textContent;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> 正在处理出货，请稍候...';
+
+      try {
+        const resp = await fetch('/api/redeem', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            key_code: key,
+            buyer_input: collectBuyerInput(),
+          }),
+        });
+        const data = await resp.json();
+
+        if (data.code === 'MISSING_INPUT' && Array.isArray(data.required_inputs)) {
+          renderInputs(data.required_inputs);
+          showNotice('warn', '请补充必填信息', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div>`);
+          btn.disabled = false;
+          btn.textContent = prevLabel;
+          return;
+        }
+        if (data.status === 'DELIVERED') {
+          btn.classList.add('hidden');
+          renderInputs([]);
+          showDelivered(data.delivery_payload || '', data.message);
+          return;
+        }
+        if (data.status === 'PENDING_MANUAL') {
+          btn.classList.add('hidden');
+          renderInputs([]);
+          showNotice('warn', '预定信息已登记（页面每 8 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新状态</button></div>`);
+          scheduleAutoPoll();
+          return;
+        }
+        if (data.status === 'LOCKED') {
+          btn.classList.add('hidden');
+          showNotice('warn', '正在核对出货结果（页面每 8 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新结果</button></div>`);
+          scheduleAutoPoll();
+          return;
+        }
+        showNotice('err', '提货未完成', `<div style="margin-top:4px;">${escapeHtml(data.message || '请稍后重试')}</div>`);
+      } catch (e) {
+        showNotice('err', '请求超时或网络异常', '<div style="margin-top:4px;">请等待 10 秒后点击「查询」查看是否已出货，请勿重复提交。</div>');
+      } finally {
+        btn.disabled = false;
+        if (!btn.classList.contains('hidden')) {
+          btn.textContent = prevLabel;
+        }
+      }
+    }
+
+    document.getElementById('key-input').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        checkKey();
+      }
+    });
+
+    window.addEventListener('DOMContentLoaded', () => {
+      const initial = normalizeInputKey(document.getElementById('key-input').value);
+      if (initial) {
+        document.getElementById('key-input').value = initial;
+        checkKey();
+      }
+    });
+  </script>
+</body>
+</html>

@@ -66,6 +66,7 @@
       <a href="/groups" class="{% if active_tab == 'groups' %}active{% endif %}">1b. 同品分组比价</a>
       <a href="/ldxp-square" class="{% if active_tab == 'ldxp_square' %}active{% endif %}">1c. 货源广场 (链动/16688)</a>
       <a href="/storefront" class="{% if active_tab == 'storefront' %}active{% endif %}">2. 前台独立商品库</a>
+      <a href="/fulfillment" class="{% if active_tab == 'fulfillment' %}active{% endif %}">2b. 履约与密钥</a>
       <a href="/listings" class="{% if active_tab == 'listings' %}active{% endif %}">3. 规则与佣金巡检</a>
       <a href="/alerts" class="{% if active_tab == 'alerts' %}active{% endif %}">4. 涨跌与缺货告警</a>
       <a href="/stats" class="{% if active_tab == 'stats' %}active{% endif %}">5. 健康与点击统计</a>
@@ -152,6 +153,19 @@
             <input id="sf-tags" placeholder="官方直充, 自动发卡">
           </div>
         </div>
+        <div class="sf-grid">
+          <div class="sf-field">
+            <label>提货履约方式</label>
+            <select id="sf-fulfill-mode">
+              <option value="auto">自动出货（优先发存货 / 调上游 API 自动采买）</option>
+              <option value="manual">需预定 / 人工处理（买家提交表单后人工回填结果）</option>
+            </select>
+          </div>
+          <div class="sf-field">
+            <label>买家提货必填信息（逗号分隔，自动发卡留空）</label>
+            <input id="sf-required-inputs" placeholder="如：接收邮箱, 充值账号ID">
+          </div>
+        </div>
         <div class="sf-field">
           <label>一句话卖点摘要</label>
           <input id="sf-summary" maxlength="160" placeholder="简明说明规格、交付与质保...">
@@ -192,6 +206,8 @@
       document.getElementById('sf-url').value = d.url || '';
       document.getElementById('sf-cover').value = d.cover || '';
       document.getElementById('sf-tags').value = d.tags || '';
+      document.getElementById('sf-fulfill-mode').value = d.fulfill_mode || 'auto';
+      document.getElementById('sf-required-inputs').value = d.required_inputs || '';
       document.getElementById('sf-summary').value = d.summary || '';
       document.getElementById('sf-content').value = d.content || '';
       document.getElementById('sf-enabled').checked = (d.enabled !== undefined) ? !!d.enabled : true;
@@ -221,6 +237,8 @@
         url: document.getElementById('sf-url').value,
         cover: document.getElementById('sf-cover').value,
         tags: document.getElementById('sf-tags').value,
+        fulfill_mode: document.getElementById('sf-fulfill-mode').value,
+        required_inputs: document.getElementById('sf-required-inputs').value,
         summary: document.getElementById('sf-summary').value,
         content: document.getElementById('sf-content').value,
         enabled: document.getElementById('sf-enabled').checked,
