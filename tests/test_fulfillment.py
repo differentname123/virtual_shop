@@ -88,7 +88,8 @@ class _FakeItemStore:
         return CatalogPage(items=items, total=len(items), page=page, page_size=page_size, total_pages=1)
 
     def get_by_slug(self, slug: str) -> Optional[Item]:
-        return self._items.get(slug)
+        it = self._items.get(slug)
+        return it if (it is not None and it.enabled) else None
 
     def get_any_by_slug(self, slug: str) -> Optional[Item]:
         return self._items.get(slug)
@@ -198,6 +199,23 @@ class TestCoreRedeemAndProcurement(unittest.TestCase):
         items = _FakeItemStore(_sample_items())
         engine = ProcurementEngine(store)
         service = RedeemService(store, items, engine)
+
+        # 下架/草稿商品仍允许生成密钥与老密钥正常提货（防止下架误伤已付买家）
+        draft_item = Item(
+            slug="draft-only-item",
+            title="未公开测试草稿品",
+            category="AI 订阅",
+            price="¥10",
+            price_value=10.0,
+            currency="CNY",
+            fulfill_mode="manual",
+            enabled=False,
+        )
+        items.save_item(draft_item)
+        draft_code = service.generate_keys("draft-only-item", 1)["codes"][0]
+        draft_res = service.redeem_key(draft_code)
+        self.assertTrue(draft_res["ok"])
+        self.assertEqual(draft_res["status"], KeyStatus.PENDING_MANUAL.value)
 
         with self.assertRaises(ValueError):
             service.generate_keys("nonexistent-slug", 3)
@@ -863,6 +881,86 @@ class TestHttpEndpointsAndWorkbenchUI(unittest.TestCase):
             r_check = client.get(f"/api/redeem/preview?k={code}").json()
             self.assertEqual(r_check["status"], "DELIVERED")
             self.assertEqual(r_check["delivery_payload"], "MANUAL-CARD-FROM-PHONE-8888")
+
+            # 管理员在 /manage 直接查看商品、新建/上下架商品、绑货源、生成提货密钥、导/删存货、防呆校验
+            r_sum = client.get("/api/manage/summary")
+            self.assertEqual(r_sum.status_code, 200)
+            self.assertEqual(r_sum.json()["key_summary"]["DELIVERED"], 1)
+
+            # 防呆：已交付密钥严禁误降级回 UNUSED 或 VOIDED；只允许修订交付内容并保持 DELIVERED
+            r_bad_void = client.post("/api/manage/keys/void", json={"key_code": code})
+            self.assertEqual(r_bad_void.status_code, 400)
+            r_bad_down = client.post("/api/manage/keys/update", json={"key_code": code, "status": "UNUSED"})
+            self.assertEqual(r_bad_down.status_code, 400)
+            r_revise = client.post(
+                "/api/manage/keys/deliver",
+                json={"key_code": code, "delivery_payload": "REVISED-CARD-9999"},
+            )
+            self.assertEqual(r_revise.status_code, 200)
+            self.assertEqual(r_revise.json()["key"]["status"], "DELIVERED")
+            self.assertEqual(store.get_key(code).delivery_payload, "REVISED-CARD-9999")
+
+            # 手机端直接新建商品 + 紧急下架 + 绑货源
+            r_newp = client.post(
+                "/api/manage/products/save",
+                json={
+                    "slug": "phone-new-sku",
+                    "title": "手机端新建商品",
+                    "sell_price": 88.0,
+                    "currency": "CNY",
+                    "url": "https://www.16688.com.cn/goods/G64112613",
+                    "fulfill_mode": "manual",
+                    "enabled": True,
+                },
+            )
+            self.assertEqual(r_newp.status_code, 200)
+            self.assertEqual(r_newp.json()["product"]["slug"], "phone-new-sku")
+            r_off = client.post("/api/manage/products/toggle", json={"slug": "phone-new-sku", "enabled": False})
+            self.assertEqual(r_off.status_code, 200)
+            self.assertFalse(items.get_any_by_slug("phone-new-sku").enabled)
+
+            r_bind = client.post(
+                "/api/manage/sources/save",
+                json={"product_id": "phone-new-sku", "priority": 1, "adapter_type": "faka_16688", "remote_sku_id": "G64112613", "max_cost": 80.0},
+            )
+            self.assertEqual(r_bind.status_code, 200)
+            bid = r_bind.json()["binding"]["binding_id"]
+            self.assertEqual(client.post("/api/manage/sources/delete", json={"binding_id": bid}).status_code, 200)
+
+            r_prods = client.get("/api/manage/products")
+            self.assertEqual(r_prods.status_code, 200)
+            self.assertGreaterEqual(len(r_prods.json()["products"]), 3)
+
+            r_mgen = client.post(
+                "/api/manage/keys/generate",
+                json={"product_id": "gpt-plus-1m", "count": 2, "channel": "16688"},
+            )
+            self.assertEqual(r_mgen.status_code, 200)
+            new_codes = r_mgen.json()["codes"]
+            self.assertEqual(len(new_codes), 2)
+
+            r_mstk = client.post(
+                "/api/manage/stock/import",
+                json={"product_id": "gpt-plus-1m", "lines_text": "PHONE-STK-1\nPHONE-STK-2\nBAD-LINE", "auto_bind_priority1": True},
+            )
+            self.assertEqual(r_mstk.status_code, 200)
+            self.assertEqual(r_mstk.json()["added"], 3)
+
+            # 查看并删除误导入的 BAD-LINE 存货
+            stk_rows = client.get("/api/manage/stock?product_id=gpt-plus-1m").json()["items"]
+            bad_item = next(x for x in stk_rows if x["content"] == "BAD-LINE")
+            self.assertEqual(client.post("/api/manage/stock/delete", json={"item_id": bad_item["item_id"]}).status_code, 200)
+            self.assertEqual(store.count_local_stock("gpt-plus-1m"), 2)
+
+            # 告警查看与标已读
+            alerts_rows = client.get("/api/manage/alerts").json()["alerts"]
+            self.assertGreaterEqual(len(alerts_rows), 1)
+            self.assertEqual(client.post("/api/manage/alerts/ack", json={"alert_id": alerts_rows[0]["alert_id"]}).status_code, 200)
+
+            # 用刚在 /manage 生成的密钥直接去 /get 提货 -> 立刻抽出刚导入的库存卡密！
+            r_auto = client.post("/api/redeem", json={"key_code": new_codes[0]}).json()
+            self.assertEqual(r_auto["status"], "DELIVERED")
+            self.assertEqual(r_auto["delivery_payload"], "PHONE-STK-1")
         finally:
             wx_client.close()
 

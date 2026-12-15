@@ -81,10 +81,13 @@ def mask_mongo_uri(uri: str) -> str:
 
 
 def resolve_mongo_config() -> MongoConfig:
-    """按 环境变量 -> config.local.json['mongodb'] -> 默认值 解析 MongoDB 配置。"""
+    """按 环境变量 -> config.local.json['fulfillment']['store_db'] -> config.local.json['mongodb'] -> 默认值 解析商店与履约独立库配置。"""
     cfg_block = get_config("mongodb", {})
     if not isinstance(cfg_block, dict):
         cfg_block = {}
+    ff_block = get_config("fulfillment", {})
+    if not isinstance(ff_block, dict):
+        ff_block = {}
 
     uri = (
         os.environ.get("VIRTUAL_SHOP_MONGO_URI")
@@ -92,7 +95,9 @@ def resolve_mongo_config() -> MongoConfig:
         or DEFAULT_MONGO_URI
     ).strip()
     db = (
-        os.environ.get("VIRTUAL_SHOP_MONGO_DB")
+        os.environ.get("VIRTUAL_SHOP_STORE_DB")
+        or os.environ.get("VIRTUAL_SHOP_MONGO_DB")
+        or str(ff_block.get("store_db") or "")
         or str(cfg_block.get("db") or "")
         or DEFAULT_MONGO_DB
     ).strip()

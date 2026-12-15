@@ -359,9 +359,12 @@ def save_fulfillment_settings(fields: Mapping[str, Any]) -> str:
     with _WRITE_LOCK:
         data = _read_raw_local_config(cfg_path)
         ff_block = dict(data.get("fulfillment")) if isinstance(data.get("fulfillment"), dict) else {}
-        for k in ("redeem_base_url", "support_contact"):
+        for k in ("redeem_base_url", "support_contact", "store_db"):
             if k in fields:
-                ff_block[k] = str(fields.get(k) or "").strip()
+                val = str(fields.get(k) or "").strip()
+                if k == "store_db" and not val:
+                    continue
+                ff_block[k] = val
         # 敏感配置：留空不覆盖既有值；如需清空可显式传 clear_<key>=True
         for sk in ("wxpusher_spt", "manage_password"):
             if fields.get(f"clear_{sk}"):
@@ -371,7 +374,7 @@ def save_fulfillment_settings(fields: Mapping[str, Any]) -> str:
                 if val:
                     ff_block[sk] = val
         for k, lo, hi, default_val in (
-            ("rate_limit_per_min", 2, 120, 12),
+            ("rate_limit_per_min", 2, 120, 20),
             ("lock_timeout_seconds", 15, 600, 60),
         ):
             if k in fields and fields.get(k) not in (None, ""):

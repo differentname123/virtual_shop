@@ -5354,6 +5354,115 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
             disabled_client = TestClient(create_app(mgr, audit_log_path=log_path, audit_log_download_path=""))
             self.assertEqual(disabled_client.get(AUDIT_LOG_DOWNLOAD_PATH).status_code, 404)
 
+    def test_extract_masked_phone_tail_handles_plain_and_masked_numbers(self):
+        self.assertEqual(
+            _login_mod._extract_masked_phone_tail("请确认您之前在安全设置中提供的手机号码：(•••) •••-••74"),
+            "74",
+        )
+        self.assertEqual(
+            _login_mod._extract_masked_phone_tail("系统刚刚通过短信将一个 6 位数的验证码发送到了 (908) 366-0774"),
+            "0774",
+        )
+        self.assertEqual(
+            _login_mod._extract_masked_phone_tail("系统刚刚通过短信将一个 6 位数的验证码发送到了 +86 138 0013 8000"),
+            "8000",
+        )
+        self.assertEqual(_login_mod._extract_masked_phone_tail("请输入收到的验证码"), "")
+        self.assertEqual(_login_mod._extract_masked_phone_tail("user9083660774@gmail.com 请输入收到的验证码"), "")
+
+    def test_kpp_mismatch_retries_and_ipp_consent_shows_current_verify_screenshot(self):
+        ctx = _FakeContext()
+
+        def handler(p: _FakePage, event: str, target):
+            tgt = str(target)
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/challenge/kpp"
+                p.visible_selectors = {"input#knowledge-preregistered-phone-response"}
+                p.visible_buttons = {"下一步": True}
+                p.body_text = "请确认您之前在安全设置中提供的手机号码：(•••) •••-••74"
+            elif event == "click" and "下一步" in tgt and "/challenge/kpp" in p.url:
+                entered = p._input_values.get("input#knowledge-preregistered-phone-response", "")
+                if not entered.startswith("+1"):
+                    p.visible_selectors = {"input#knowledge-preregistered-phone-response", ".Ekjuhf"}
+                    p._texts[".Ekjuhf"] = "此号码与您之前提供的号码不一致，请重试。"
+                else:
+                    p.url = "https://accounts.google.com/v3/signin/challenge/ipp/consent"
+                    p.visible_selectors = set()
+                    p.visible_buttons = {"短信": True, "致电": True}
+                    p.body_text = "获取验证码 Google 会将验证码发送到 (908) 366-0774。"
+                    p._texts.clear()
+            elif event == "click" and "短信" in tgt and "/challenge/ipp/consent" in p.url:
+                p.url = "https://accounts.google.com/v3/signin/challenge/ipp/verify"
+                p.visible_buttons = {}
+                p.visible_selectors = {"input#idvPin", "#idvPreregisteredPhoneNext button"}
+                p.body_text = "系统刚刚通过短信将一个 6 位数的验证码发送到了 (908) 366-0774"
+            elif event == "click" and "#idvPreregisteredPhoneNext" in tgt:
+                ctx.cookie_list = self._auth_cookies()
+                p.url = GOOGLE_VERIFY_URL
+                p.visible_selectors = set()
+                p.visible_buttons = {}
+                p.body_text = "mingzijiyangrui@gmail.com"
+
+        page = _FakePage(ctx, step_handler=handler)
+
+        def fake_shot(path=None, full_page=False, **kwargs):
+            if path:
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                Path(path).write_bytes(b"\x89PNG\r\n\x1a\n")
+                return b"\x89PNG\r\n\x1a\n"
+            if "/ipp/consent" in page.url:
+                return b"\xff\xd8CONSENT_SHOT"
+            if "/ipp/verify" in page.url:
+                return b"\xff\xd8VERIFY_SHOT"
+            return b"\xff\xd8OTHER_SHOT"
+
+        page.screenshot = fake_shot
+        ctrl = LoginInteractionController("mingzijiyangrui@gmail.com")
+        seen_phone_prompts = []
+        sms_snaps = []
+
+        def user_sim():
+            sent_bad_phone = False
+            sent_good_phone = False
+            sent_sms = False
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not sent_sms:
+                snap = ctrl.snapshot()
+                st = snap["state"]
+                if st == "need_phone":
+                    msg = snap["message"]
+                    if not seen_phone_prompts or seen_phone_prompts[-1] != msg:
+                        seen_phone_prompts.append(msg)
+                    if not sent_bad_phone:
+                        sent_bad_phone = ctrl.push_input("need_phone", "phone", "19083660774")
+                    elif not sent_good_phone and "不一致" in msg:
+                        sent_good_phone = ctrl.push_input("need_phone", "phone", "+19083660774")
+                elif st == "need_sms_code" and not sent_sms:
+                    sms_snaps.append((dict(snap), ctrl.get_context_screenshot_bytes()))
+                    sent_sms = ctrl.push_input("need_sms_code", "sms_code", "654321")
+                time.sleep(0.01)
+
+        t = threading.Thread(target=user_sim, daemon=True)
+        t.start()
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx, page)
+        ), patch("tools.google_login.login._human_pause", side_effect=lambda *a, **k: time.sleep(0.005)):
+            res = login_google_account(
+                "mingzijiyangrui@gmail.com",
+                "pw",
+                profile_base_dir=tmp,
+                controller=ctrl,
+            )
+            t.join(timeout=2.0)
+
+        self.assertTrue(res.success)
+        self.assertGreaterEqual(len(seen_phone_prompts), 2)
+        self.assertTrue("+区号" in seen_phone_prompts[0] and "+1" in seen_phone_prompts[0])
+        self.assertTrue("不一致" in seen_phone_prompts[1] and "+1" in seen_phone_prompts[1])
+        self.assertEqual(len(sms_snaps), 1)
+        self.assertEqual(sms_snaps[0][1], b"\xff\xd8VERIFY_SHOT")
+        self.assertIn("0774", sms_snaps[0][0]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

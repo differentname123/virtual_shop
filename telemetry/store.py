@@ -50,9 +50,14 @@ class TelemetryStore:
             or str(cfg_block.get("uri") or "")
             or DEFAULT_MONGO_URI
         ).strip()
+        ff_block = get_config("fulfillment", {})
+        if not isinstance(ff_block, dict):
+            ff_block = {}
         resolved_db = (
             db
+            or os.environ.get("VIRTUAL_SHOP_STORE_DB")
             or os.environ.get("VIRTUAL_SHOP_MONGO_DB")
+            or str(ff_block.get("store_db") or "")
             or str(cfg_block.get("db") or "")
             or DEFAULT_MONGO_DB
         ).strip()

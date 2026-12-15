@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""纯净买家提货页与防暴力枚举限频路由（可挂载到前台网关，也可独立运行在独立提货域名端口）。"""
+"""纯净买家提货页 `/get` 与受口令保护的一站式手机管理端 `/manage`（薄 HTTP 壳，全部业务委托 RedeemService & FulfillmentOpsService）。"""
 from __future__ import annotations
 
 from collections import deque
@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -19,6 +19,7 @@ import uvicorn
 
 from catalog.store import ItemStore, ItemStoreProtocol, StoreError
 from core.config_loader import load_fulfillment_config
+from fulfillment.ops import FulfillmentOpsService
 from fulfillment.procurement import ProcurementEngine
 from fulfillment.redeem import RedeemService, normalize_key_code
 from fulfillment.schema import KeyStatus
@@ -32,10 +33,10 @@ class SlidingWindowRateLimiter:
     """
     轻量级有界内存滑动窗口 IP 限频器：
     - 防暴力撞库与恶意高频刷接口；
-    - 维护最大追踪 IP 上限，避免高并发扫描导致内存无限膨胀（AGENTS.md 5.3）。
+    - 维护最大追踪 IP 上限，避免内存无限膨胀（AGENTS.md 5.3）。
     """
 
-    def __init__(self, *, max_requests: int = 12, window_seconds: int = 60, max_tracked_ips: int = 5000) -> None:
+    def __init__(self, *, max_requests: int = 20, window_seconds: int = 60, max_tracked_ips: int = 5000) -> None:
         self.max_requests = max(2, int(max_requests))
         self.window_seconds = max(5, int(window_seconds))
         self.max_tracked_ips = max(100, int(max_tracked_ips))
@@ -43,14 +44,12 @@ class SlidingWindowRateLimiter:
         self._buckets: dict[str, deque[float]] = {}
 
     def allow(self, ip: str, *, now: Optional[float] = None) -> tuple[bool, int]:
-        """返回 (是否放行, 需等待秒数)。"""
         key = str(ip or "unknown").strip() or "unknown"
         ts = time.monotonic() if now is None else float(now)
         cutoff = ts - self.window_seconds
 
         with self._lock:
             if len(self._buckets) >= self.max_tracked_ips and key not in self._buckets:
-                # 清理已过期的旧 IP 桶，保证内存有界
                 stale = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
                 for k in stale:
                     del self._buckets[k]
@@ -85,16 +84,23 @@ def mount_redeem_routes(
     support_contact: Optional[str] = None,
     manage_password: Optional[str] = None,
 ) -> SlidingWindowRateLimiter:
-    """将纯净提货页 `/get`、`/api/redeem*` 及受密码保护的密钥表维护页 `/manage` 挂载到任意 FastAPI 实例。"""
+    """挂载纯净买家提货页 `/get` 与一站式手机/电脑管理端 `/manage`（全部业务单一真源委托给 ops）。"""
     cfg = load_fulfillment_config()
     resolved_limit = (
         int(rate_limit_per_min)
         if rate_limit_per_min is not None
-        else int(cfg.get("rate_limit_per_min") or 12)
+        else int(cfg.get("rate_limit_per_min") or 20)
     )
     limiter = SlidingWindowRateLimiter(max_requests=resolved_limit, window_seconds=60)
     login_limiter = SlidingWindowRateLimiter(max_requests=10, window_seconds=60)
     templates = Jinja2Templates(directory=str(_GATEWAY_TEMPLATES_DIR))
+    ops = FulfillmentOpsService(
+        redeem_service.store,
+        redeem_service.item_store,
+        redeem_service=redeem_service,
+        procurement=redeem_service.procurement,
+        notifier=redeem_service.notifier,
+    )
 
     def _get_support_contact() -> str:
         if support_contact is not None:
@@ -112,18 +118,20 @@ def mount_redeem_routes(
     def _cookie_token_for(pwd: str) -> str:
         return hmac.new(pwd.encode("utf-8"), b"virtual_shop_manage_session_v1", hashlib.sha256).hexdigest()
 
-    def _is_manage_authed(request: Request) -> tuple[bool, bool]:
-        """返回 (已配置密码, 当前请求已鉴权)。未配置密码严格 Fail-Closed 拒绝访问。"""
+    def _auth_guard(request: Request) -> Optional[JSONResponse]:
+        """管理接口统一 Fail-Closed 鉴权守卫：未设密码 503，未登录 401，通过返回 None。"""
         pwd = _get_manage_password()
         if not pwd:
-            return False, False
+            return JSONResponse({"ok": False, "error": "服务端未配置管理密码 manage_password"}, status_code=503)
         header_pwd = str(request.headers.get("x-manage-password") or "").strip()
         if header_pwd and hmac.compare_digest(header_pwd, pwd):
-            return True, True
+            return None
         cookie_val = str(request.cookies.get(_MANAGE_COOKIE_NAME) or "").strip()
         if cookie_val and hmac.compare_digest(cookie_val, _cookie_token_for(pwd)):
-            return True, True
-        return True, False
+            return None
+        return JSONResponse({"ok": False, "error": "未登录或口令已失效"}, status_code=401)
+
+    # ---------------- 买家纯净提货页与接口 ----------------
 
     @app.get("/get", response_class=HTMLResponse)
     async def redeem_page(request: Request, k: str = "") -> HTMLResponse:
@@ -131,26 +139,17 @@ def mount_redeem_routes(
         resp = templates.TemplateResponse(
             request=request,
             name="redeem.html",
-            context={
-                "initial_key": initial_key,
-                "support_contact": _get_support_contact(),
-            },
+            context={"initial_key": initial_key, "support_contact": _get_support_contact()},
         )
-        # 提货页禁止搜索引擎收录，保护买家隐私与平台合规隔离
         resp.headers["X-Robots-Tag"] = "noindex, nofollow"
         return resp
 
     @app.get("/api/redeem/preview")
     async def redeem_preview_api(request: Request, k: str = "") -> JSONResponse:
-        ip = _extract_client_ip(request)
-        allowed, retry_after = limiter.allow(ip)
+        allowed, retry_after = limiter.allow(_extract_client_ip(request))
         if not allowed:
             return JSONResponse(
-                {
-                    "ok": False,
-                    "code": "RATE_LIMITED",
-                    "message": f"查询过于频繁，请 {retry_after} 秒后再试。",
-                },
+                {"ok": False, "code": "RATE_LIMITED", "message": f"查询过于频繁，请 {retry_after} 秒后再试。"},
                 status_code=429,
                 headers={"Retry-After": str(retry_after)},
             )
@@ -169,15 +168,10 @@ def mount_redeem_routes(
         allowed, retry_after = limiter.allow(ip)
         if not allowed:
             return JSONResponse(
-                {
-                    "ok": False,
-                    "code": "RATE_LIMITED",
-                    "message": f"操作过于频繁，请 {retry_after} 秒后再试。",
-                },
+                {"ok": False, "code": "RATE_LIMITED", "message": f"操作过于频繁，请 {retry_after} 秒后再试。"},
                 status_code=429,
                 headers={"Retry-After": str(retry_after)},
             )
-
         try:
             payload = await request.json()
         except Exception:
@@ -199,11 +193,13 @@ def mount_redeem_routes(
             )
         return JSONResponse(res, status_code=200)
 
-    # ---------------- 极简受密码保护的 redeem_keys 改表入口（手机/电脑通用） ----------------
+    # ---------------- 一站式手机/电脑管理端 `/manage`（严格口令保护） ----------------
 
     @app.get("/manage", response_class=HTMLResponse)
     async def manage_page(request: Request) -> HTMLResponse:
-        configured, authed = _is_manage_authed(request)
+        pwd = _get_manage_password()
+        configured = bool(pwd)
+        authed = configured and (_auth_guard(request) is None)
         resp = templates.TemplateResponse(
             request=request,
             name="manage.html",
@@ -215,13 +211,9 @@ def mount_redeem_routes(
 
     @app.post("/api/manage/login")
     async def manage_login_api(request: Request) -> JSONResponse:
-        ip = _extract_client_ip(request)
-        allowed, retry_after = login_limiter.allow(ip)
+        allowed, retry_after = login_limiter.allow(_extract_client_ip(request))
         if not allowed:
-            return JSONResponse(
-                {"ok": False, "error": f"尝试过于频繁，请 {retry_after} 秒后再试"},
-                status_code=429,
-            )
+            return JSONResponse({"ok": False, "error": f"尝试过于频繁，请 {retry_after} 秒后再试"}, status_code=429)
         pwd = _get_manage_password()
         if not pwd:
             return JSONResponse({"ok": False, "error": "服务端未配置管理密码 manage_password"}, status_code=503)
@@ -248,95 +240,277 @@ def mount_redeem_routes(
         resp.delete_cookie(_MANAGE_COOKIE_NAME)
         return resp
 
+    @app.get("/api/manage/summary")
+    async def manage_summary_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        return JSONResponse({"ok": True, **ops.get_dashboard_summary()})
+
+    # ---- 密钥与发货 ----
     @app.get("/api/manage/keys")
-    async def manage_list_keys_api(request: Request, status: str = "", q: str = "", limit: int = 80) -> JSONResponse:
-        configured, authed = _is_manage_authed(request)
-        if not configured:
-            return JSONResponse({"ok": False, "error": "服务端未配置管理密码"}, status_code=503)
-        if not authed:
-            return JSONResponse({"ok": False, "error": "未登录"}, status_code=401)
-        keys = redeem_service.store.list_keys(
-            status=status.strip() or None,
-            q=q.strip() or None,
-            limit=min(max(1, int(limit or 80)), 200),
-        )
-        title_cache: dict[str, str] = {}
-        links_cache: dict[str, list[str]] = {}
-        rows: list[dict[str, Any]] = []
-        for k in keys:
-            pid = k.product_id
-            if pid not in title_cache:
-                item = redeem_service.item_store.get_by_slug(pid)
-                title_cache[pid] = item.title if item else pid
-                links_cache[pid] = redeem_service._build_retail_assist_links(pid)
-            rows.append(
-                {
-                    "key_code": k.key_code,
-                    "product_id": pid,
-                    "product_title": title_cache[pid],
-                    "status": k.status.value,
-                    "buyer_input": k.buyer_input,
-                    "delivery_payload": k.delivery_payload,
-                    "note": k.note,
-                    "retail_links": links_cache[pid],
-                    "created_at": k.created_at.isoformat(),
-                    "redeemed_at": k.redeemed_at.isoformat() if k.redeemed_at else "",
-                }
-            )
+    async def manage_list_keys_api(request: Request, status: str = "", product_id: str = "", q: str = "", limit: int = 80) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        rows = ops.list_keys_enriched(status=status, product_id=product_id, q=q, limit=limit)
         return JSONResponse({"ok": True, "keys": rows})
 
+    @app.post("/api/manage/keys/deliver")
+    async def manage_deliver_key_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg, key_info = ops.deliver_key(
+                str((body or {}).get("key_code") or ""),
+                str((body or {}).get("delivery_payload") or ""),
+                note=str((body or {}).get("note") or ""),
+            )
+            return JSONResponse({"ok": ok, "message": msg, "key": key_info}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/keys/deliver-ldxp")
+    async def manage_deliver_ldxp_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg, key_info = ops.deliver_key_from_ldxp(
+                str((body or {}).get("key_code") or ""),
+                str((body or {}).get("trade_no") or ""),
+            )
+            return JSONResponse({"ok": ok, "message": msg, "key": key_info}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/keys/void")
+    async def manage_void_key_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg, status = ops.void_key(
+                str((body or {}).get("key_code") or ""),
+                reason=str((body or {}).get("reason") or "手机端作废"),
+            )
+            return JSONResponse({"ok": ok, "message": msg, "status": status}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/keys/reset-lock")
+    async def manage_reset_lock_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg, status = ops.reset_stuck_lock(
+                str((body or {}).get("key_code") or ""),
+                note=str((body or {}).get("note") or "核实未扣款解锁"),
+            )
+            return JSONResponse({"ok": ok, "message": msg, "status": status}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
     @app.post("/api/manage/keys/update")
-    async def manage_update_key_api(request: Request) -> JSONResponse:
-        configured, authed = _is_manage_authed(request)
-        if not configured:
-            return JSONResponse({"ok": False, "error": "服务端未配置管理密码"}, status_code=503)
-        if not authed:
-            return JSONResponse({"ok": False, "error": "未登录"}, status_code=401)
+    async def manage_update_key_compat_api(request: Request) -> JSONResponse:
+        """兼容旧调用入口，内部按显式意图严格防呆分流（绝不允许把 DELIVERED 降级回 UNUSED/VOIDED）。"""
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
         try:
             body = await request.json()
         except Exception:
             return JSONResponse({"ok": False, "error": "请求格式错误"}, status_code=400)
-        code = normalize_key_code(str((body or {}).get("key_code") or ""))
-        status_raw = str((body or {}).get("status") or "").strip().upper()
+        code = str((body or {}).get("key_code") or "").strip()
+        target_status = str((body or {}).get("status") or KeyStatus.DELIVERED.value).strip().upper()
         payload = str((body or {}).get("delivery_payload") or "")
         note = str((body or {}).get("note") or "").strip()
-        if not code:
-            return JSONResponse({"ok": False, "error": "key_code 不能为空"}, status_code=400)
-        if status_raw:
-            try:
-                KeyStatus(status_raw)
-            except ValueError:
-                return JSONResponse({"ok": False, "error": f"无效状态: {status_raw}"}, status_code=400)
-        if status_raw == KeyStatus.DELIVERED.value and not payload.strip():
-            return JSONResponse({"ok": False, "error": "设为 DELIVERED 前请先填写要交付给买家的卡密内容"}, status_code=400)
-        updated = redeem_service.store.admin_update_key(
-            code,
-            status=status_raw or None,
-            delivery_payload=payload,
-            note=note,
-        )
-        if updated is None:
-            return JSONResponse({"ok": False, "error": f"未找到密钥 {code}"}, status_code=404)
-        return JSONResponse(
-            {
-                "ok": True,
-                "key": {
-                    "key_code": updated.key_code,
-                    "status": updated.status.value,
-                    "delivery_payload": updated.delivery_payload,
-                    "note": updated.note,
-                },
-            }
-        )
+
+        if target_status == KeyStatus.DELIVERED.value:
+            ok, msg, key_info = ops.deliver_key(code, payload, note=note)
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg, "key": key_info}, status_code=200 if ok else 400)
+        if target_status == KeyStatus.VOIDED.value:
+            ok, msg, st = ops.void_key(code, reason=note)
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg, "key": {"key_code": normalize_key_code(code), "status": st}}, status_code=200 if ok else 400)
+        if target_status == KeyStatus.UNUSED.value:
+            ok, msg, st = ops.reset_stuck_lock(code, note=note)
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg, "key": {"key_code": normalize_key_code(code), "status": st}}, status_code=200 if ok else 400)
+        return JSONResponse({"ok": False, "error": f"不允许手工直接将状态设为 {target_status}"}, status_code=400)
+
+    @app.post("/api/manage/keys/generate")
+    async def manage_generate_keys_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = ops.generate_keys(
+                product_id=str((body or {}).get("product_id") or "").strip(),
+                count=int((body or {}).get("count") or 1),
+                channel=str((body or {}).get("channel") or "").strip(),
+                batch_id=str((body or {}).get("batch_id") or "").strip(),
+            )
+            return JSONResponse({"ok": True, **res})
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    # ---- 商品与货源管理 ----
+    @app.get("/api/manage/products")
+    async def manage_products_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        return JSONResponse({"ok": True, "products": ops.list_products_with_stats()})
+
+    @app.post("/api/manage/products/save")
+    async def manage_save_product_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            if not isinstance(body, Mapping):
+                return JSONResponse({"ok": False, "error": "参数格式错误"}, status_code=400)
+            ok, msg, info = ops.save_product(body)
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg, "product": info}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/products/toggle")
+    async def manage_toggle_product_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg = ops.toggle_product(str((body or {}).get("slug") or ""), bool((body or {}).get("enabled", False)))
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/sources/save")
+    async def manage_save_source_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg, binding = ops.save_source_binding(body or {})
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg, "binding": binding}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/manage/sources/delete")
+    async def manage_delete_source_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg = ops.delete_source_binding(str((body or {}).get("binding_id") or ""))
+            return JSONResponse({"ok": ok, "message": msg}, status_code=200 if ok else 404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/sources/test-quote")
+    async def manage_test_quote_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg, quote = ops.test_binding_quote(str((body or {}).get("binding_id") or ""))
+            return JSONResponse({"ok": ok, "message": msg, "quote": quote}, status_code=200 if ok else 404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    # ---- 自有库存查/导/删 ----
+    @app.get("/api/manage/stock")
+    async def manage_list_stock_api(request: Request, product_id: str = "", status: str = "AVAILABLE") -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        return JSONResponse({"ok": True, "items": ops.list_local_stock(product_id=product_id, status=status)})
+
+    @app.post("/api/manage/stock/import")
+    async def manage_import_stock_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg, info = ops.import_local_stock(
+                product_id=str((body or {}).get("product_id") or "").strip(),
+                lines_text=str((body or {}).get("lines_text") or ""),
+                batch_id=str((body or {}).get("batch_id") or "").strip(),
+                auto_bind_priority1=bool((body or {}).get("auto_bind_priority1", True)),
+                low_stock_threshold=int((body or {}).get("low_stock_threshold") or 3),
+            )
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg, **info}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/manage/stock/delete")
+    async def manage_delete_stock_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg = ops.delete_local_stock_item(str((body or {}).get("item_id") or ""))
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    # ---- 告警与配置 ----
+    @app.get("/api/manage/alerts")
+    async def manage_alerts_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        return JSONResponse({"ok": True, "alerts": ops.list_alerts(limit=50)})
+
+    @app.post("/api/manage/alerts/ack")
+    async def manage_ack_alert_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        body = await request.json()
+        ok = ops.ack_alert(str((body or {}).get("alert_id") or ""))
+        return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
+
+    @app.post("/api/manage/settings/save")
+    async def manage_save_settings_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            if not isinstance(body, Mapping):
+                return JSONResponse({"ok": False, "error": "参数格式错误"}, status_code=400)
+            ok, msg = ops.save_settings(body)
+            return JSONResponse({"ok": ok, "message": msg})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
     @app.post("/api/manage/test-wechat")
     async def manage_test_wechat_api(request: Request) -> JSONResponse:
-        configured, authed = _is_manage_authed(request)
-        if not configured:
-            return JSONResponse({"ok": False, "error": "服务端未配置管理密码"}, status_code=503)
-        if not authed:
-            return JSONResponse({"ok": False, "error": "未登录"}, status_code=401)
-        ok, msg = redeem_service.notifier.send_test()
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        ok, msg = ops.test_wechat(spt_override=str((body or {}).get("wxpusher_spt") or "").strip())
         return JSONResponse({"ok": ok, "message": msg}, status_code=200 if ok else 400)
 
     return limiter
@@ -351,9 +525,7 @@ def create_redeem_app(
     support_contact: Optional[str] = None,
     manage_password: Optional[str] = None,
 ) -> FastAPI:
-    """
-    创建完全独立的纯净提货站点应用（可单独绑定独立域名如 get.xxx.com，不含任何商城导航或外链）。
-    """
+    """创建独立纯净提货与手机管理站点应用（可单独绑定独立域名）。"""
     owned_ff: Optional[MongoFulfillmentStore] = None
     owned_items: Optional[ItemStore] = None
 
@@ -392,7 +564,6 @@ def create_redeem_app(
 
     @app.get("/", response_class=HTMLResponse)
     async def root_redeem(request: Request, k: str = "") -> HTMLResponse:
-        # 独立提货域名根路径直接展示提货页，无任何多余跳转或导航
         templates = Jinja2Templates(directory=str(_GATEWAY_TEMPLATES_DIR))
         resp = templates.TemplateResponse(
             request=request,
@@ -424,5 +595,5 @@ if __name__ == "__main__":
     host = os.environ.get("VIRTUAL_SHOP_REDEEM_HOST", "127.0.0.1")
     port = int(os.environ.get("VIRTUAL_SHOP_REDEEM_PORT", "8891"))
     display_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
-    print(f"[redeem] 独立纯净提货服务：http://{display_host}:{port}/get")
+    print(f"[redeem] 独立纯净提货服务：http://{display_host}:{port}/get | 手机管理页：http://{display_host}:{port}/manage")
     uvicorn.run(create_redeem_app(), host=host, port=port)

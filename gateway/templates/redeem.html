@@ -271,12 +271,16 @@
 
     function scheduleAutoPoll() {
       if (pollTimer) return;
-      if (pollRemaining <= 0) pollRemaining = 30;
+      if (pollRemaining <= 0) pollRemaining = 36;
       pollTimer = setTimeout(async () => {
         pollTimer = null;
+        if (document.hidden) {
+          scheduleAutoPoll();
+          return;
+        }
         pollRemaining -= 1;
         await checkKey(true);
-      }, 8000);
+      }, 10000);
     }
 
     function normalizeInputKey(raw) {
@@ -347,17 +351,37 @@
       const el = document.getElementById('delivery-payload');
       const tip = document.getElementById('copy-tip');
       if (!el) return;
+      const text = el.textContent || '';
       try {
-        await navigator.clipboard.writeText(el.textContent || '');
-        if (tip) tip.textContent = '已复制到剪贴板';
-      } catch (e) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-        if (tip) tip.textContent = '已全选，请按 Ctrl+C 复制';
-      }
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          if (tip) tip.textContent = '已复制到剪贴板';
+          return;
+        }
+      } catch (e) {}
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) {
+          if (tip) tip.textContent = '已复制到剪贴板';
+          return;
+        }
+      } catch (e) {}
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      if (tip) tip.textContent = '已全选，请长按复制';
     }
 
     function renderPreview(data) {
@@ -389,14 +413,14 @@
       if (data.status === 'PENDING_MANUAL') {
         renderInputs([]);
         btn.classList.add('hidden');
-        showNotice('warn', '人工处理中（页面每 8 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新状态</button></div>`);
+        showNotice('warn', '人工处理中（页面每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新状态</button></div>`);
         scheduleAutoPoll();
         return;
       }
       if (data.status === 'LOCKED') {
         renderInputs([]);
         btn.classList.add('hidden');
-        showNotice('warn', '正在出货中（页面每 8 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新结果</button></div>`);
+        showNotice('warn', '正在出货中（页面每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新结果</button></div>`);
         scheduleAutoPoll();
         return;
       }
@@ -425,6 +449,10 @@
       if (!isAuto) btnCheck.disabled = true;
       try {
         const resp = await fetch('/api/redeem/preview?k=' + encodeURIComponent(key));
+        if (isAuto && resp.status === 429) {
+          scheduleAutoPoll();
+          return;
+        }
         const data = await resp.json();
         renderPreview(data);
       } catch (e) {
@@ -475,13 +503,13 @@
         if (data.status === 'PENDING_MANUAL') {
           btn.classList.add('hidden');
           renderInputs([]);
-          showNotice('warn', '预定信息已登记（页面每 8 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新状态</button></div>`);
+          showNotice('warn', '预定信息已登记（页面每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新状态</button></div>`);
           scheduleAutoPoll();
           return;
         }
         if (data.status === 'LOCKED') {
           btn.classList.add('hidden');
-          showNotice('warn', '正在核对出货结果（页面每 8 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新结果</button></div>`);
+          showNotice('warn', '正在核对出货结果（页面每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新结果</button></div>`);
           scheduleAutoPoll();
           return;
         }

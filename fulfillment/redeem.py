@@ -31,6 +31,13 @@ def normalize_key_code(raw: str) -> str:
     return text.upper()
 
 
+def _lookup_catalog_item(item_store: Any, slug: str) -> Any:
+    """履约层按 slug 查商品：优先查含草稿/已下架记录，避免商品下架后阻塞已购密钥提货。"""
+    if hasattr(item_store, "get_any_by_slug"):
+        return item_store.get_any_by_slug(slug)
+    return item_store.get_by_slug(slug)
+
+
 class RedeemService:
     """
     提货密钥状态机服务。
@@ -68,7 +75,7 @@ class RedeemService:
         pid = str(product_id or "").strip()
         if not pid:
             raise ValueError("product_id 不能为空")
-        item = self.item_store.get_by_slug(pid)
+        item = _lookup_catalog_item(self.item_store, pid)
         if item is None:
             raise ValueError(f"商品不存在: {pid}（请先在商品库中创建后再生成密钥）")
 
@@ -133,7 +140,7 @@ class RedeemService:
             return {"ok": False, "code": "KEY_NOT_FOUND", "message": "密钥不存在或格式有误，请核对后重试"}
 
         key = self._try_heal_locked_key(key)
-        item = self.item_store.get_by_slug(key.product_id)
+        item = _lookup_catalog_item(self.item_store, key.product_id)
         product_title = item.title if item else key.product_id
         fulfill_mode = item.fulfill_mode if item else "auto"
         required_inputs = list(item.required_inputs) if item else []
@@ -217,7 +224,7 @@ class RedeemService:
             return {"ok": False, "code": "KEY_NOT_FOUND", "message": "密钥不存在或格式有误，请核对后重试"}
 
         existing = self._try_heal_locked_key(existing)
-        item = self.item_store.get_by_slug(existing.product_id)
+        item = _lookup_catalog_item(self.item_store, existing.product_id)
         product_title = item.title if item else existing.product_id
 
         # 已交付 / 已作废 / 人工处理中 / 处理中：直接幂等响应，绝不触发采购

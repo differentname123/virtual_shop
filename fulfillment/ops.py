@@ -1,0 +1,456 @@
+# -*- coding: utf-8 -*-
+"""运维管理统一服务层（SSOT）：供手机/公网 /manage 与本机工作台共享，消除双胞胎业务逻辑。"""
+from __future__ import annotations
+
+from typing import Any, Mapping, Optional
+
+from catalog.service import build_manual_item
+from core.config_loader import (
+    load_fulfillment_config,
+    load_fulfillment_upstreams,
+    mask_secret,
+    save_fulfillment_settings,
+)
+from fulfillment.adapters import ADAPTER_REGISTRY, create_adapter, list_adapter_metadata
+from fulfillment.notify import AlertNotifier
+from fulfillment.procurement import ProcurementEngine
+from fulfillment.redeem import RedeemService, normalize_key_code
+from fulfillment.schema import KeyStatus, ProductSourceBinding, PurchaseOutcome
+from fulfillment.store import FulfillmentStoreProtocol
+
+
+class FulfillmentOpsService:
+    """
+    单一真源的日常运维服务。
+    职责边界：
+    - 统一承载商品管理、货源绑定与询价、自有库存增删、密钥生成/发货/安全修订/作废/解锁、告警与通知自检；
+    - HTTP 路由层（/manage 与 /fulfillment）仅做鉴权与参数转发，不再复制任何业务规则。
+    """
+
+    def __init__(
+        self,
+        store: FulfillmentStoreProtocol,
+        item_store: Optional[Any],
+        *,
+        redeem_service: Optional[RedeemService] = None,
+        procurement: Optional[ProcurementEngine] = None,
+        notifier: Optional[AlertNotifier] = None,
+    ) -> None:
+        self.store = store
+        self.item_store = item_store
+        self.notifier = notifier or (redeem_service.notifier if redeem_service is not None else AlertNotifier(store))
+        self.procurement = procurement or (
+            redeem_service.procurement if redeem_service is not None else ProcurementEngine(store, notifier=self.notifier)
+        )
+        self.redeem = redeem_service or (
+            RedeemService(store, item_store, self.procurement, notifier=self.notifier)
+            if item_store is not None
+            else None
+        )
+
+    # ---------------- 总览与统计 ----------------
+
+    def get_settings_view(self) -> dict[str, Any]:
+        cfg = load_fulfillment_config()
+        return {
+            "store_db": str(cfg.get("store_db") or ""),
+            "redeem_base_url": str(cfg.get("redeem_base_url") or ""),
+            "wxpusher_spt_masked": mask_secret(cfg.get("wxpusher_spt")),
+            "manage_password_set": bool(str(cfg.get("manage_password") or "").strip()),
+            "support_contact": str(cfg.get("support_contact") or ""),
+            "rate_limit_per_min": int(cfg.get("rate_limit_per_min") or 20),
+            "lock_timeout_seconds": int(cfg.get("lock_timeout_seconds") or 60),
+        }
+
+    def get_dashboard_summary(self) -> dict[str, Any]:
+        settings_view = self.get_settings_view()
+        key_summary = self.store.count_keys_summary()
+        stuck_locks = self.store.list_stuck_locked_keys(timeout_seconds=settings_view["lock_timeout_seconds"])
+        unacked_alerts = self.store.list_alerts(unacked_only=True, limit=50)
+        stock_all = self.store.count_local_stock_all()
+        total_stock = sum(int(v.get("available") or 0) for v in stock_all.values())
+        return {
+            "key_summary": key_summary,
+            "stuck_locks_count": len(stuck_locks),
+            "stuck_locks": [
+                {
+                    "key_code": k.key_code,
+                    "product_id": k.product_id,
+                    "locked_at": k.locked_at.isoformat() if k.locked_at else "",
+                    "note": k.note,
+                }
+                for k in stuck_locks
+            ],
+            "unacked_alerts_count": len(unacked_alerts),
+            "total_local_stock": total_stock,
+            "settings": settings_view,
+            "adapters": list_adapter_metadata(),
+        }
+
+    # ---------------- 商品管理（模块 1） ----------------
+
+    def list_products_with_stats(self) -> list[dict[str, Any]]:
+        if self.item_store is None:
+            return []
+        items = (
+            list(self.item_store.list_all_items(only_managed=False, limit=300))
+            if hasattr(self.item_store, "list_all_items")
+            else list(self.item_store.list_items())
+        )
+        stock_map = self.store.count_local_stock_all()
+        bindings_all = self.store.list_source_bindings()
+        bindings_by_pid: dict[str, list[dict[str, Any]]] = {}
+        for b in bindings_all:
+            bindings_by_pid.setdefault(b.product_id, []).append(b.model_dump(mode="json"))
+
+        # 统计每个商品各状态密钥水位（上限 500 条足以覆盖常规小店；超额仍准确按需检索）
+        all_keys = self.store.list_keys(limit=500)
+        key_counts: dict[str, dict[str, int]] = {}
+        for k in all_keys:
+            bucket = key_counts.setdefault(
+                k.product_id,
+                {"UNUSED": 0, "PENDING_MANUAL": 0, "LOCKED": 0, "DELIVERED": 0, "VOIDED": 0},
+            )
+            bucket[k.status.value] = bucket.get(k.status.value, 0) + 1
+
+        out: list[dict[str, Any]] = []
+        for it in items:
+            stk = stock_map.get(it.slug) or {}
+            kc = key_counts.get(it.slug) or {"UNUSED": 0, "PENDING_MANUAL": 0, "LOCKED": 0, "DELIVERED": 0, "VOIDED": 0}
+            out.append(
+                {
+                    "slug": it.slug,
+                    "title": it.title,
+                    "category": it.category,
+                    "summary": it.summary,
+                    "price": it.price,
+                    "sell_price": it.price_value if it.price_value is not None else 0.0,
+                    "currency": it.currency or "CNY",
+                    "original_price": it.original_price,
+                    "url": it.url,
+                    "cover": it.cover,
+                    "tags": ", ".join(it.tags),
+                    "route_type": it.route_type or "markup",
+                    "fulfill_mode": it.fulfill_mode,
+                    "required_inputs": ", ".join(it.required_inputs),
+                    "content": it.content,
+                    "enabled": it.enabled,
+                    "stock_available": int(stk.get("available") or 0),
+                    "stock_used": int(stk.get("used") or 0),
+                    "key_counts": kc,
+                    "bindings": bindings_by_pid.get(it.slug) or [],
+                }
+            )
+        return out
+
+    def save_product(self, payload: Mapping[str, Any]) -> tuple[bool, str, Optional[dict[str, Any]]]:
+        if self.item_store is None:
+            return False, "未连接商品数据库", None
+        raw_slug = str(payload.get("slug") or "").strip().lower()
+        existing = None
+        if raw_slug:
+            if hasattr(self.item_store, "get_any_by_slug"):
+                existing = self.item_store.get_any_by_slug(raw_slug)
+            else:
+                existing = self.item_store.get_by_slug(raw_slug)
+        item, err = build_manual_item(payload, existing=existing)
+        if item is None:
+            return False, err, None
+        self.item_store.save_item(item)
+        return True, f"商品 {item.slug} 已保存", {"slug": item.slug, "enabled": item.enabled, "title": item.title}
+
+    def toggle_product(self, slug: str, enabled: bool) -> tuple[bool, str]:
+        if self.item_store is None:
+            return False, "未连接商品数据库"
+        cleaned = str(slug or "").strip()
+        if not cleaned:
+            return False, "slug 不能为空"
+        # 上架前 Fail-Closed 校验购买链接是否有效
+        if enabled:
+            existing = (
+                self.item_store.get_any_by_slug(cleaned)
+                if hasattr(self.item_store, "get_any_by_slug")
+                else self.item_store.get_by_slug(cleaned)
+            )
+            if existing is None:
+                return False, f"未找到商品 {cleaned}"
+            if not str(existing.url or "").strip():
+                return False, "该商品尚未填写购买跳转链接，禁止直接公开上架"
+        if hasattr(self.item_store, "set_item_enabled"):
+            ok = bool(self.item_store.set_item_enabled(cleaned, enabled))
+            return (ok, "已上架" if enabled else "已下架") if ok else (False, "未找到该商品")
+        # 兼容极简内存 ItemStore
+        existing = self.item_store.get_any_by_slug(cleaned) if hasattr(self.item_store, "get_any_by_slug") else None
+        if existing is None:
+            return False, "未找到该商品"
+        updated = existing.model_copy(update={"enabled": bool(enabled)})
+        self.item_store.save_item(updated)
+        return True, "已上架" if enabled else "已下架"
+
+    # ---------------- 货源绑定与实时询价（模块 3 & 4） ----------------
+
+    def save_source_binding(self, body: Mapping[str, Any]) -> tuple[bool, str, Optional[dict[str, Any]]]:
+        atype = str(body.get("adapter_type") or "").strip()
+        if atype not in ADAPTER_REGISTRY:
+            return False, f"不支持的适配器类型: {atype}", None
+        pid = str(body.get("product_id") or "").strip()
+        if not pid:
+            return False, "请选择要绑定的商品", None
+        bid = str(body.get("binding_id") or "").strip()
+        kwargs: dict[str, Any] = {
+            "product_id": pid,
+            "priority": int(body.get("priority") or 1),
+            "adapter_type": atype,
+            "upstream_id": str(body.get("upstream_id") or "").strip(),
+            "remote_sku_id": str(body.get("remote_sku_id") or "").strip(),
+            "max_cost": float(body.get("max_cost") or 0.0),
+            "cost_currency": str(body.get("cost_currency") or "CNY").strip().upper() or "CNY",
+            "low_stock_threshold": max(0, int(body.get("low_stock_threshold") or 0)),
+            "enabled": bool(body.get("enabled", True)),
+            "note": str(body.get("note") or "").strip(),
+        }
+        if bid:
+            kwargs["binding_id"] = bid
+        saved = self.store.upsert_source_binding(ProductSourceBinding(**kwargs))
+        return True, "货源绑定已保存", saved.model_dump(mode="json")
+
+    def toggle_source_binding(self, binding_id: str, enabled: bool) -> tuple[bool, str, Optional[dict[str, Any]]]:
+        existing = self.store.get_source_binding(str(binding_id or "").strip())
+        if existing is None:
+            return False, "未找到该货源绑定", None
+        existing.enabled = bool(enabled)
+        saved = self.store.upsert_source_binding(existing)
+        return True, "已更新", saved.model_dump(mode="json")
+
+    def delete_source_binding(self, binding_id: str) -> tuple[bool, str]:
+        ok = self.store.delete_source_binding(str(binding_id or "").strip())
+        return (True, "已删除") if ok else (False, "未找到该货源绑定")
+
+    def test_binding_quote(self, binding_id: str) -> tuple[bool, str, Optional[dict[str, Any]]]:
+        binding = self.store.get_source_binding(str(binding_id or "").strip())
+        if binding is None:
+            return False, "未找到该货源绑定", None
+        upstreams = load_fulfillment_upstreams()
+        cfg = dict(upstreams.get(binding.upstream_id) or {}) if binding.upstream_id else {}
+        if binding.adapter_type == "local_stock":
+            cfg.setdefault("currency", binding.cost_currency)
+        adapter = create_adapter(
+            binding.adapter_type,
+            upstream_id=binding.upstream_id,
+            config=cfg,
+            store=self.store,
+        )
+        q = adapter.quote(binding.remote_sku_id or binding.product_id)
+        return True, "询价完成", q.model_dump(mode="json")
+
+    # ---------------- 自有库存管理（模块 4 local_stock） ----------------
+
+    def import_local_stock(
+        self,
+        *,
+        product_id: str,
+        lines_text: str,
+        batch_id: str = "",
+        auto_bind_priority1: bool = True,
+        low_stock_threshold: int = 3,
+    ) -> tuple[bool, str, dict[str, Any]]:
+        pid = str(product_id or "").strip()
+        lines = [ln.strip() for ln in str(lines_text or "").splitlines() if ln.strip()]
+        if not pid or not lines:
+            return False, "请选择商品并输入至少 1 行有效存货卡密", {}
+        added = self.store.add_local_stock(pid, lines, batch_id=str(batch_id or "").strip())
+        auto_bound = False
+        if auto_bind_priority1:
+            existing = self.store.list_source_bindings(product_id=pid)
+            if not any(b.adapter_type == "local_stock" for b in existing):
+                self.store.upsert_source_binding(
+                    ProductSourceBinding(
+                        product_id=pid,
+                        priority=1,
+                        adapter_type="local_stock",
+                        upstream_id="local",
+                        remote_sku_id=pid,
+                        max_cost=0.0,
+                        cost_currency="CNY",
+                        low_stock_threshold=max(0, int(low_stock_threshold)),
+                        enabled=True,
+                        note="自动绑定：优先发自有存货",
+                    )
+                )
+                auto_bound = True
+        avail = self.store.count_local_stock(pid)
+        msg = f"已导入 {added} 件库存卡密（当前可用 {avail} 件）" + ("，并已自动绑定为 Priority=1" if auto_bound else "")
+        return True, msg, {"added": added, "available": avail, "auto_bound": auto_bound}
+
+    def list_local_stock(self, product_id: str = "", status: str = "AVAILABLE", limit: int = 80) -> list[dict[str, Any]]:
+        rows = self.store.list_local_stock(
+            product_id=product_id.strip() or None,
+            status=status.strip() or None,
+            limit=min(max(1, int(limit or 80)), 200),
+        )
+        return [
+            {
+                "item_id": r.item_id,
+                "product_id": r.product_id,
+                "content": r.content,
+                "status": r.status.value,
+                "batch_id": r.batch_id,
+                "used_by_request_id": r.used_by_request_id,
+                "created_at": r.created_at.isoformat(),
+            }
+            for r in rows
+        ]
+
+    def delete_local_stock_item(self, item_id: str) -> tuple[bool, str]:
+        ok = self.store.delete_local_stock_item(str(item_id or "").strip())
+        return (True, "已删除该条未使用的存货卡密") if ok else (False, "未找到该存货或已发出不可删除")
+
+    # ---------------- 密钥生命周期管理（严格显式意图 + Fail-Closed 防呆） ----------------
+
+    def list_keys_enriched(self, *, status: str = "", product_id: str = "", q: str = "", limit: int = 80) -> list[dict[str, Any]]:
+        keys = self.store.list_keys(
+            product_id=product_id.strip() or None,
+            status=status.strip() or None,
+            q=q.strip() or None,
+            limit=min(max(1, int(limit or 80)), 200),
+        )
+        title_cache: dict[str, str] = {}
+        links_cache: dict[str, list[str]] = {}
+        rows: list[dict[str, Any]] = []
+        for k in keys:
+            pid = k.product_id
+            if pid not in title_cache:
+                item = None
+                if self.item_store is not None:
+                    item = (
+                        self.item_store.get_any_by_slug(pid)
+                        if hasattr(self.item_store, "get_any_by_slug")
+                        else self.item_store.get_by_slug(pid)
+                    )
+                title_cache[pid] = item.title if item else pid
+                links_cache[pid] = self.redeem._build_retail_assist_links(pid) if self.redeem is not None else []
+            rows.append(
+                {
+                    "key_code": k.key_code,
+                    "product_id": pid,
+                    "product_title": title_cache[pid],
+                    "status": k.status.value,
+                    "channel": k.channel,
+                    "batch_id": k.batch_id,
+                    "buyer_input": k.buyer_input,
+                    "delivery_payload": k.delivery_payload,
+                    "note": k.note,
+                    "retail_links": links_cache[pid],
+                    "created_at": k.created_at.isoformat(),
+                    "locked_at": k.locked_at.isoformat() if k.locked_at else "",
+                    "redeemed_at": k.redeemed_at.isoformat() if k.redeemed_at else "",
+                }
+            )
+        return rows
+
+    def generate_keys(
+        self,
+        *,
+        product_id: str,
+        count: int,
+        channel: str = "",
+        batch_id: str = "",
+        base_redeem_url: str = "",
+    ) -> dict[str, Any]:
+        if self.redeem is None:
+            raise RuntimeError("商品库未连接，无法生成密钥")
+        return self.redeem.generate_keys(
+            product_id,
+            count,
+            channel=channel,
+            batch_id=batch_id,
+            base_redeem_url=base_redeem_url,
+        )
+
+    def deliver_key(self, key_code: str, delivery_payload: str, *, note: str = "") -> tuple[bool, str, Optional[dict[str, Any]]]:
+        """显式发货：将 PENDING_MANUAL 或 LOCKED 密钥完结为 DELIVERED；已交付单则安全修订交付内容但不回退状态。"""
+        if self.redeem is None:
+            return False, "服务未就绪", None
+        code = normalize_key_code(key_code)
+        payload = str(delivery_payload or "").strip()
+        if not code or not payload:
+            return False, "密钥与发货卡密内容均不能为空", None
+
+        current = self.store.get_key(code)
+        if current is None:
+            return False, f"密钥 {code} 不存在", None
+
+        if current.status in (KeyStatus.PENDING_MANUAL, KeyStatus.LOCKED):
+            ok, msg, updated = self.redeem.complete_manual_key(code, payload, note=note or "人工发货")
+            return ok, msg, ({"key_code": updated.key_code, "status": updated.status.value, "delivery_payload": updated.delivery_payload} if updated else None)
+
+        if current.status == KeyStatus.DELIVERED:
+            # 防呆：允许更正已发卡密（如补发换号），但严禁把 DELIVERED 降级回 UNUSED/VOIDED
+            updated = self.store.admin_update_key(
+                code,
+                status=None,
+                delivery_payload=payload,
+                note=note or current.note or "已更正交付内容",
+            )
+            return (
+                True,
+                f"密钥 {code} 交付内容已更新（保持 DELIVERED 状态与原提货时间凭据）",
+                {"key_code": updated.key_code, "status": updated.status.value, "delivery_payload": updated.delivery_payload} if updated else None,
+            )
+
+        if current.status == KeyStatus.UNUSED:
+            return False, f"密钥 {code} 尚未被买家提货（UNUSED），请等买家提交提货后再发货；如需作废请点「作废」", None
+
+        return False, f"密钥 {code} 已作废（VOIDED），不可发货", None
+
+    def deliver_key_from_ldxp(self, key_code: str, trade_no: str) -> tuple[bool, str, Optional[dict[str, Any]]]:
+        code = normalize_key_code(key_code)
+        tno = str(trade_no or "").strip()
+        if not code or not tno:
+            return False, "密钥与链动订单号 trade_no 不能为空", None
+        adapter = create_adapter("ldxp", upstream_id="ldxp_retail", config={})
+        pulled = adapter.query_order(upstream_order_id=tno)
+        if pulled.outcome != PurchaseOutcome.SUCCESS or not pulled.display_text:
+            return False, f"暂未拉取到链动订单卡密：{pulled.error_msg or pulled.outcome.value}", None
+        return self.deliver_key(code, pulled.display_text, note=f"链动订单 {tno} 一键回填")
+
+    def void_key(self, key_code: str, *, reason: str = "") -> tuple[bool, str, str]:
+        if self.redeem is None:
+            return False, "服务未就绪", ""
+        ok, msg, key = self.redeem.void_key(key_code, reason=reason)
+        return ok, msg, (key.status.value if key else "")
+
+    def reset_stuck_lock(self, key_code: str, *, note: str = "") -> tuple[bool, str, str]:
+        if self.redeem is None:
+            return False, "服务未就绪", ""
+        ok, msg, key = self.redeem.reset_stuck_lock(key_code, note=note)
+        return ok, msg, (key.status.value if key else "")
+
+    # ---------------- 告警与配置 ----------------
+
+    def list_alerts(self, *, unacked_only: bool = False, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.store.list_alerts(unacked_only=unacked_only, limit=limit)
+        return [
+            {
+                "alert_id": a.alert_id,
+                "level": a.level.value,
+                "category": a.category,
+                "title": a.title,
+                "message": a.message,
+                "product_id": a.product_id,
+                "request_id": a.request_id,
+                "acknowledged": a.acknowledged,
+                "created_at": a.created_at.isoformat(),
+            }
+            for a in rows
+        ]
+
+    def ack_alert(self, alert_id: str) -> bool:
+        return self.store.ack_alert(str(alert_id or "").strip())
+
+    def save_settings(self, fields: Mapping[str, Any]) -> tuple[bool, str]:
+        path = save_fulfillment_settings(fields)
+        return True, f"配置已保存（{path}），立即生效"
+
+    def test_wechat(self, *, spt_override: str = "") -> tuple[bool, str]:
+        return self.notifier.send_test(spt_override=spt_override)

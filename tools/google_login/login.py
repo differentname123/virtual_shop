@@ -225,6 +225,7 @@ _PHONE_RETRYABLE_HINTS = (
     "无效",
     "不正确",
     "不匹配",
+    "不一致",
     "有误",
     "错误",
     "国家/地区",
@@ -1482,7 +1483,29 @@ def _extract_masked_phone_tail(body_text: str) -> str:
     if m:
         return m.group(1)
     m2 = re.search(r"(?:尾号(?:为)?\s*|ending\s+in\s+)(\d{2,4})\b", txt, re.IGNORECASE)
-    return m2.group(1) if m2 else ""
+    if m2:
+        return m2.group(1)
+
+    clean = _EMAIL_RE.sub("", txt)
+    m_na = re.search(r"\(\d{3}\)\s*\d{3}[\s\-]\d{4}", clean)
+    if m_na:
+        digits = re.sub(r"\D+", "", m_na.group(0))
+        if len(digits) >= 4:
+            return digits[-4:]
+
+    m_intl = re.search(r"\+\d{1,3}(?:[\s\-]?\(?\d{1,4}\)?){2,}", clean)
+    if m_intl:
+        digits = re.sub(r"\D+", "", m_intl.group(0))
+        if 7 <= len(digits) <= 15:
+            return digits[-4:]
+
+    m_sent = re.search(r"(?:发送到了|发送至|發送到了|發送至|sent\s+to|向)\s*([+\d(\s\-)]{7,22})", clean, re.IGNORECASE)
+    if m_sent:
+        digits = re.sub(r"\D+", "", m_sent.group(1))
+        if 7 <= len(digits) <= 15:
+            return digits[-4:]
+
+    return ""
 
 
 def _cookie_names_for_domains(
@@ -2397,10 +2420,12 @@ def _select_china_country(page: Any) -> None:
 def _format_phone_retry_prompt(err_txt: str) -> str:
     low = _normalize_text(err_txt)
     if any(k in low for k in ("次数过多", "too many", "already used", "already been used")):
-        return "该手机号用于验证次数过多，请换一个新手机号重试（默认 +86，直接填 11 位即可）"
+        return "该手机号用于验证次数过多，请换一个新手机号重试（默认 +86，直接填 11 位即可；其他国家请加 +区号）"
+    if any(k in low for k in ("不一致", "不匹配", "does not match", "doesn't match")):
+        return f"{err_txt} — 请核对原绑定号码后重试（海外号码务必以 +区号 开头，如美国 +1）"
     if err_txt:
-        return f"{err_txt} — 请换一个新手机号重试（默认 +86，直接填 11 位即可）"
-    return "该手机号无法通过验证，请换一个新手机号重试（默认 +86，直接填 11 位即可）"
+        return f"{err_txt} — 请换一个新手机号重试（默认 +86，直接填 11 位即可；其他国家请加 +区号）"
+    return "该手机号无法通过验证，请换一个新手机号重试（默认 +86，直接填 11 位即可；其他国家请加 +区号）"
 
 
 def _mask_phone_tail(phone: str) -> str:
@@ -2447,12 +2472,19 @@ def _interact_phone_input(
     timeout_msg: str = "本次验证已超过 5 分钟总时限，已自动停止",
 ) -> Optional[Tuple[str, str]]:
     """白名单 2：输入手机号（支持原绑定尾号提醒、基线去重报错及有限次原地换号）。"""
-    masked_tail = _extract_masked_phone_tail(_body_text(page))
+    body_now = _body_text(page)
+    masked_tail = _extract_masked_phone_tail(body_now)
     if masked_tail:
-        prompt_msg = (
-            f"Google 需要确认您账号原绑定的手机号（尾号 {masked_tail}），"
-            "请填写完整手机号（默认 +86，直接填 11 位即可）"
-        )
+        if re.search(r"\(\s*[•*·●‧∙]{3}\s*\)", body_now):
+            prompt_msg = (
+                f"Google 需要确认您账号原绑定的手机号（尾号 {masked_tail}），"
+                "请填写完整手机号（北美/海外号码请务必以 +区号 开头，如美国填 +1...；中国大陆默认 +86）"
+            )
+        else:
+            prompt_msg = (
+                f"Google 需要确认您账号原绑定的手机号（尾号 {masked_tail}），"
+                "请填写完整手机号（默认 +86，直接填 11 位即可；其他国家请以 +区号 开头，如美国 +1）"
+            )
     else:
         prompt_msg = "需要验证手机短信，默认 +86（直接填 11 位手机号即可；其他国家请以 +区号 开头）"
 
@@ -3304,9 +3336,13 @@ def login_google_account(
                 except Exception:
                     pass
                 choice_tail = _extract_masked_phone_tail(choice_text) or _extract_masked_phone_tail(_body_text(page))
-                choice_shot = _capture_screenshot_bytes(page)
-                if choice_shot:
-                    pending_sms_context_shot = choice_shot
+                if kind != "phone_send_choice":
+                    choice_shot = _capture_screenshot_bytes(page)
+                    if choice_shot:
+                        pending_sms_context_shot = choice_shot
+                else:
+                    # 不把自动点击“短信/致电”前的按钮页旧截图覆盖到后续输码页，避免误导用户以为尚未发送
+                    pending_sms_context_shot = b""
                 if choice_tail:
                     pending_sms_context_tail = choice_tail
                 run_tip = (
@@ -4353,7 +4389,7 @@ if __name__ == "__main__":
     # 仅保留最高会员等级（Google AI Ultra）的 9 个已登录账号（前 8 个已完成 3×3 免费 API Key，末位 1 个免费 API 受限 403）
     # 修改 SELECTED_INDEX（0 起）或设为 None 在控制台交互选择即可直接打开
     SAVED_PROFILE_DIRS = [
-        r"W:\temp\google_accounts\zesmslazpowti_gmail_com",               # [0] ULTRA | 3×3免费Key可用 | 2026-12-02 18:48:48 | 有密码+2FA
+        r"W:\temp\google_accounts\cambellcliona_gmail_com",               # [0] ULTRA | 3×3免费Key可用 | 2026-12-02 18:48:48 | 有密码+2FA
         r"W:\temp\google_accounts\belk_johnecia_gmail_com",               # [1] ULTRA | 3×3免费Key可用 | 2026-12-04 07:09:08 | 有密码+2FA
         r"W:\temp\google_accounts\horensteinpoles_gmail_com",             # [2] ULTRA | 3×3免费Key可用 | 2026-12-04 12:17:18 | 有密码+6位动态码
         r"W:\temp\google_accounts\nucegabriellesaf_gmail_com",            # [3] ULTRA | 3×3免费Key可用 | 2026-12-05 02:57:17 | 有密码+2FA
@@ -4363,7 +4399,7 @@ if __name__ == "__main__":
         r"W:\temp\google_accounts\maxodaja_gmail_com",                    # [7] ULTRA | 3×3免费Key可用 | 2026-12-07 22:54:57 | 有密码+2FA
         r"W:\temp\google_accounts\m6744_7656_gmail_com",                  # [8] ULTRA | 免费API受限(403) | 2026-12-02 21:58:50 | 有密码+2FA
     ]
-    SELECTED_INDEX = 7            # 填 0~8 直接打开对应目录；设为 None 则运行时让你输入序号选择
+    SELECTED_INDEX = 0            # 填 0~8 直接打开对应目录；设为 None 则运行时让你输入序号选择
     OPEN_PROXY = None             # None=走日常默认代理(7890，节省7891流量)；若需同核验出口可改为 "http://127.0.0.1:7891"
     RUN_MODE = "open_profile"     # "open_profile"=打开上面选中的留存目录浏览器；"login"=执行下方单账号登录测试
 

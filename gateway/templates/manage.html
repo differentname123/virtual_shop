@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="noindex, nofollow">
-  <title>密钥表维护 · /manage</title>
+  <title>店铺管理台 · /manage</title>
   <style>
     :root {
       --bg: #f5f7f9;
@@ -37,12 +37,13 @@
       flex-wrap: wrap;
     }
     .topbar strong { font-size: 15px; }
-    .wrap { max-width: 820px; margin: 0 auto; padding: 16px 14px 48px; }
+    .topbar a { color: #99f6e4; font-size: 12px; text-decoration: none; }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 14px 12px 56px; }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 16px;
+      padding: 14px;
       margin-bottom: 12px;
     }
     .login-box { max-width: 380px; margin: 64px auto; }
@@ -51,11 +52,11 @@
       padding: 9px 11px;
       border: 1px solid var(--border);
       border-radius: 8px;
-      font-size: 14px;
+      font-size: 16px;
       font-family: inherit;
       background: #fff;
     }
-    textarea { min-height: 82px; resize: vertical; }
+    textarea { min-height: 76px; resize: vertical; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
     .muted { color: var(--muted); font-size: 12px; }
     .btn {
@@ -63,7 +64,7 @@
       align-items: center;
       justify-content: center;
       gap: 4px;
-      padding: 8px 14px;
+      padding: 8px 13px;
       border-radius: 8px;
       border: 1px solid var(--border);
       background: #fff;
@@ -73,11 +74,43 @@
       cursor: pointer;
     }
     .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-danger { background: #fff; border-color: #fecaca; color: var(--danger); }
     .btn-sm { padding: 5px 10px; font-size: 12px; }
     .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 540px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+    .kpi {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+    }
+    .kpi-num { font-size: 20px; font-weight: 800; line-height: 1.2; margin-top: 2px; }
+    .kpi-danger { border-color: #fecaca; background: #fef2f2; color: var(--danger); }
+    .kpi-warn { border-color: #fde68a; background: #fffbeb; color: var(--warn); }
+    .mode-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 12px; }
+    @media (max-width: 540px) { .mode-bar { grid-template-columns: repeat(2, 1fr); } }
+    .mode-btn {
+      padding: 9px 8px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: #374151;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+    }
+    .mode-btn.active { background: #111827; border-color: #111827; color: #fff; }
     .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
     .tab {
-      padding: 5px 11px;
+      padding: 5px 10px;
       border-radius: 999px;
       border: 1px solid var(--border);
       background: #fff;
@@ -96,32 +129,47 @@
       background: #e5e7eb;
       color: #374151;
     }
-    .b-PENDING_MANUAL { background: #fef3c7; color: var(--warn); }
-    .b-LOCKED { background: #fee2e2; color: var(--danger); }
-    .b-DELIVERED { background: #dcfce7; color: var(--ok); }
-    .b-UNUSED { background: #dbeafe; color: #1d4ed8; }
+    .b-PENDING_MANUAL, .b-warn { background: #fef3c7; color: var(--warn); }
+    .b-LOCKED, .b-err { background: #fee2e2; color: var(--danger); }
+    .b-DELIVERED, .b-ok { background: #dcfce7; color: var(--ok); }
+    .b-UNUSED, .b-info { background: #dbeafe; color: #1d4ed8; }
     .b-VOIDED { background: #e5e7eb; color: #4b5563; }
-    .row-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-      margin-bottom: 8px;
-    }
+    .row-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
     .field { margin-top: 8px; }
     .field label { display: block; font-size: 12px; font-weight: 600; color: #374151; margin-bottom: 4px; }
-    .links-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    @media (max-width: 540px) { .grid-2 { grid-template-columns: 1fr; } }
+    .links-row { display: flex; gap: 10px; flex-wrap: wrap; margin: 6px 0; }
     .links-row a { color: var(--accent); font-size: 12px; font-weight: 600; text-decoration: none; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
+    .payload-view {
+      margin-top: 8px;
+      padding: 10px 12px;
+      background: #f0fdf4;
+      border: 1px solid #bbf7d0;
+      border-radius: 8px;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .sub-box {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+    }
+    .hidden { display: none !important; }
     .toast { font-size: 13px; margin-top: 8px; font-weight: 600; }
   </style>
 </head>
 <body>
   <header class="topbar">
-    <strong>密钥表维护（redeem_keys）</strong>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <strong>店铺管理台</strong>
+      <a href="/" target="_blank" rel="noopener">查看前台 ↗</a>
+      <a href="/get" target="_blank" rel="noopener">提货页 ↗</a>
+    </div>
     {% if authenticated %}
     <div style="display:flex;gap:8px;align-items:center;">
-      <button type="button" class="btn btn-sm" onclick="sendWechatTest()">测试微信推送</button>
+      <button type="button" class="btn btn-sm" onclick="refreshAll()">刷新</button>
       <button type="button" class="btn btn-sm" onclick="doLogout()">退出</button>
     </div>
     {% endif %}
@@ -131,61 +179,260 @@
     {% if not configured %}
     <div class="card" style="border-color:#fecaca;background:#fef2f2;color:var(--danger);">
       <strong>管理页未启用（安全保护）</strong>
-      <div style="margin-top:6px;">请先在本机工作台「2b. 履约与密钥 -> 上游与全局参数」或 <code>config.local.json</code> 中设置 <code>fulfillment.manage_password</code>（或环境变量 <code>VIRTUAL_SHOP_MANAGE_PASSWORD</code>）。</div>
+      <div style="margin-top:6px;">请先在本地 <code>config.local.json</code> 中设置 <code>fulfillment.manage_password</code>（或环境变量 <code>VIRTUAL_SHOP_MANAGE_PASSWORD</code>）。</div>
     </div>
 
     {% elif not authenticated %}
     <div class="card login-box">
-      <h2 style="margin:0 0 6px;font-size:18px;">管理口令验证</h2>
-      <div class="muted" style="margin-bottom:14px;">输入管理密码后可直接查看并修改 redeem_keys 发货内容。</div>
+      <h2 style="margin:0 0 6px;font-size:18px;">店铺管理口令验证</h2>
+      <div class="muted" style="margin-bottom:14px;">手机/电脑通用：一站式管理发货、商品、密钥、存货与微信提醒。</div>
       <form onsubmit="return doLogin(event)">
-        <div class="field" style="margin-top:0;">
-          <input id="login-pwd" type="password" required placeholder="请输入管理密码" autocomplete="current-password">
-        </div>
-        <button id="login-btn" type="submit" class="btn btn-primary" style="width:100%;margin-top:12px;">进入维护页</button>
+        <input id="login-pwd" type="password" required placeholder="请输入管理密码" autocomplete="current-password">
+        <button id="login-btn" type="submit" class="btn btn-primary" style="width:100%;margin-top:12px;">登录管理台</button>
         <div id="login-err" class="toast" style="color:var(--danger);"></div>
       </form>
     </div>
 
     {% else %}
-    <div class="card">
-      <div class="tabs" id="status-tabs">
-        <button type="button" class="tab active" data-st="PENDING_MANUAL" onclick="setStatus('PENDING_MANUAL')">待发货 (PENDING_MANUAL)</button>
-        <button type="button" class="tab" data-st="LOCKED" onclick="setStatus('LOCKED')">锁定/核查 (LOCKED)</button>
-        <button type="button" class="tab" data-st="UNUSED" onclick="setStatus('UNUSED')">未使用 (UNUSED)</button>
-        <button type="button" class="tab" data-st="DELIVERED" onclick="setStatus('DELIVERED')">已交付 (DELIVERED)</button>
-        <button type="button" class="tab" data-st="" onclick="setStatus('')">全部</button>
+    <div class="kpi-grid">
+      <div class="kpi" id="kpi-pending-box" onclick="jumpOrders('PENDING_MANUAL')">
+        <div class="muted">待发货订单</div>
+        <div class="kpi-num" id="kpi-pending">-</div>
       </div>
-      <div style="display:flex;gap:8px;">
-        <input id="search-q" placeholder="搜密钥 / 商品 slug / 批次" onkeydown="if(event.key==='Enter') loadKeys()">
-        <button type="button" class="btn btn-primary" onclick="loadKeys()">刷新</button>
+      <div class="kpi" id="kpi-stuck-box" onclick="jumpOrders('LOCKED')">
+        <div class="muted">异常/锁死单</div>
+        <div class="kpi-num" id="kpi-stuck">-</div>
+      </div>
+      <div class="kpi" id="kpi-alert-box" onclick="switchPanel('alerts')">
+        <div class="muted">未读告警</div>
+        <div class="kpi-num" id="kpi-alerts">-</div>
+      </div>
+      <div class="kpi" onclick="switchPanel('supply')">
+        <div class="muted">自有可用存货</div>
+        <div class="kpi-num" id="kpi-stock">-</div>
       </div>
     </div>
 
-    <div id="list-wrap">
-      <div class="card muted" style="text-align:center;">正在加载密钥数据...</div>
+    <div class="mode-bar">
+      <button type="button" class="mode-btn active" data-panel="keys" onclick="switchPanel('keys')">1. 订单与发货</button>
+      <button type="button" class="mode-btn" data-panel="products" onclick="switchPanel('products')">2. 商品与货源</button>
+      <button type="button" class="mode-btn" data-panel="supply" onclick="switchPanel('supply')">3. 密钥与存货</button>
+      <button type="button" class="mode-btn" data-panel="alerts" onclick="switchPanel('alerts')">4. 告警与设置</button>
     </div>
+
+    <!-- ============ TAB 1: 订单与发货 ============ -->
+    <section id="panel-keys">
+      <div class="card">
+        <div class="tabs" id="status-tabs">
+          <button type="button" class="tab active" data-st="PENDING_MANUAL" onclick="setStatus('PENDING_MANUAL')">待发货</button>
+          <button type="button" class="tab" data-st="LOCKED" onclick="setStatus('LOCKED')">锁定/核查</button>
+          <button type="button" class="tab" data-st="UNUSED" onclick="setStatus('UNUSED')">未使用</button>
+          <button type="button" class="tab" data-st="DELIVERED" onclick="setStatus('DELIVERED')">已交付</button>
+          <button type="button" class="tab" data-st="" onclick="setStatus('')">全部</button>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <input id="search-q" placeholder="搜密钥 / 商品 slug / 渠道（退款核验直接搜密钥）" onkeydown="if(event.key==='Enter') loadKeys()">
+          <button type="button" class="btn btn-primary" onclick="loadKeys()">查</button>
+        </div>
+      </div>
+      <div id="list-wrap"><div class="card muted" style="text-align:center;">加载中...</div></div>
+    </section>
+
+    <!-- ============ TAB 2: 商品与货源 ============ -->
+    <section id="panel-products" class="hidden">
+      <div class="card">
+        <div class="row-head">
+          <strong id="prod-form-title" style="font-size:15px;">新建 / 编辑商品</strong>
+          <button type="button" class="btn btn-sm" onclick="toggleProdForm()">展开 / 收起表单</button>
+        </div>
+        <form id="prod-form" class="hidden" style="margin-top:10px;" onsubmit="return doSaveProduct(event)">
+          <div class="grid-2">
+            <div class="field" style="margin-top:0;">
+              <label>商品名称（展示给买家）*</label>
+              <input id="pf-title" required placeholder="如：Gemini Pro 独享月卡（2分钟核发）">
+            </div>
+            <div class="field" style="margin-top:0;">
+              <label>URL 标识 slug（小写字母/数字/-）*</label>
+              <input id="pf-slug" class="mono" required placeholder="如：gemini-pro-1m">
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label>售价 + 币种 *</label>
+              <div style="display:flex;gap:6px;">
+                <input id="pf-price" type="number" step="0.01" min="0" required style="flex:2;" placeholder="99">
+                <input id="pf-currency" value="CNY" class="mono" style="flex:1;">
+              </div>
+            </div>
+            <div class="field">
+              <label>分类</label>
+              <input id="pf-category" value="AI 订阅" placeholder="AI 订阅">
+            </div>
+          </div>
+          <div class="field">
+            <label>收银台跳转链接（你在 16688 / 链动小铺的商品链接）</label>
+            <input id="pf-url" type="url" placeholder="https://www.16688.com.cn/goods/...（暂存草稿可留空）">
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label>履约方式</label>
+              <select id="pf-mode">
+                <option value="manual">需预定 / 人工处理（买完去/manage填卡）</option>
+                <option value="auto">自动出货（优先发存货 / 调上游API）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>买家提货必填项（逗号分隔，可留空）</label>
+              <input id="pf-req" placeholder="如：接收邮箱">
+            </div>
+          </div>
+          <div class="field">
+            <label>一句话卖点摘要</label>
+            <input id="pf-summary" placeholder="说明规格、发货时效与质保">
+          </div>
+          <div class="field">
+            <label>商品详情正文（支持 Markdown）</label>
+            <textarea id="pf-content" placeholder="说明使用范围、质保期限、预计发货时间..."></textarea>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:13px;font-weight:600;">
+            <input id="pf-enabled" type="checkbox" checked style="width:auto;"> 立即在前台公开上架（需填上方跳转链接）
+          </label>
+          <div class="actions">
+            <button type="submit" class="btn btn-primary">保存商品</button>
+            <button type="button" class="btn" onclick="resetProdForm()">清空重置</button>
+            <span id="pf-msg" class="muted"></span>
+          </div>
+        </form>
+      </div>
+      <div id="products-wrap"><div class="card muted" style="text-align:center;">加载中...</div></div>
+    </section>
+
+    <!-- ============ TAB 3: 密钥与存货 ============ -->
+    <section id="panel-supply" class="hidden">
+      <div class="card">
+        <h3 style="margin:0 0 6px;font-size:15px;">批量生成提货密钥（复制贴进 16688 / 链动卡密库售卖）</h3>
+        <form onsubmit="return doGenerateKeys(event)">
+          <div class="field">
+            <label>选择绑定商品 *</label>
+            <select id="gen-product" required></select>
+          </div>
+          <div class="grid-2" style="margin-top:8px;">
+            <div class="field" style="margin-top:0;">
+              <label>生成数量 *</label>
+              <input id="gen-count" type="number" min="1" max="500" value="10" required>
+            </div>
+            <div class="field" style="margin-top:0;">
+              <label>投放渠道（可选）</label>
+              <input id="gen-channel" placeholder="如：16688 / ldxp">
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%;margin-top:10px;">生成并导出提货链接</button>
+        </form>
+        <div id="gen-out-wrap" class="hidden" style="margin-top:12px;">
+          <div class="row-head" style="margin-bottom:6px;">
+            <strong id="gen-out-msg" style="color:var(--ok);font-size:13px;"></strong>
+            <button type="button" class="btn btn-sm btn-primary" onclick="copyTextFromEl('gen-out-text', 'gen-copy-tip')">一键复制全部</button>
+          </div>
+          <div id="gen-copy-tip" class="muted" style="margin-bottom:4px;"></div>
+          <textarea id="gen-out-text" class="mono" rows="5" readonly></textarea>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 6px;font-size:15px;">导入自有库存卡密（仅自动秒发商品使用）</h3>
+        <div class="muted" style="margin-bottom:8px;">每行 1 件成品卡密/账号密码；若走预定人工采购无需提前囤货。</div>
+        <form onsubmit="return doImportStock(event)">
+          <div class="field">
+            <label>选择商品 *</label>
+            <select id="stk-product" required onchange="loadStockList()"></select>
+          </div>
+          <div class="field">
+            <label>卡密内容（一行一条）*</label>
+            <textarea id="stk-lines" class="mono" rows="5" required placeholder="一行一条卡密或账号密码"></textarea>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:13px;">
+            <input id="stk-autobind" type="checkbox" checked style="width:auto;"> 若尚未绑定自有库存，自动绑定为 Priority=1
+          </label>
+          <button type="submit" class="btn btn-primary" style="width:100%;margin-top:10px;">批量导入存货</button>
+          <div id="stk-msg" class="toast"></div>
+        </form>
+        <div class="sub-box">
+          <div class="row-head" style="margin-bottom:6px;">
+            <strong style="font-size:13px;">当前所选商品的可用存货（误导入可点删）</strong>
+            <button type="button" class="btn btn-sm" onclick="loadStockList()">刷新列表</button>
+          </div>
+          <div id="stk-list" class="muted">加载中...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ TAB 4: 告警与设置 ============ -->
+    <section id="panel-alerts" class="hidden">
+      <div class="card">
+        <h3 style="margin:0 0 8px;font-size:15px;">微信通知（WxPusher SPT）与基础配置</h3>
+        <form onsubmit="return doSaveSettings(event)">
+          <div class="field" style="margin-top:0;">
+            <label>提货与管理页主域名（拼提货链接 &amp; 微信点击跳转 /manage）</label>
+            <input id="set-base-url" placeholder="如：https://get.yourdomain.com">
+          </div>
+          <div class="field">
+            <label id="lbl-wx">WxPusher 极简推送密钥 (SPT)</label>
+            <input id="set-wx-spt" type="password" placeholder="留空不覆盖既有值；在 WxPusher 公众号获取 SPT_xxx">
+          </div>
+          <div class="field">
+            <label>买家售后联系方式（显示在 /get 提货页底部，可选）</label>
+            <input id="set-support" placeholder="如：客服微信 xxx">
+          </div>
+          <div class="field">
+            <label>修改管理密码（可选，留空保持原密码）</label>
+            <input id="set-pwd" type="password" placeholder="留空不修改">
+          </div>
+          <div class="actions">
+            <button type="submit" class="btn btn-primary">保存配置</button>
+            <button type="button" class="btn" onclick="sendWechatTest()">发送测试消息到微信</button>
+            <span id="set-msg" class="muted"></span>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="row-head" style="margin-bottom:8px;">
+          <h3 style="margin:0;font-size:15px;">系统告警与待办提醒</h3>
+          <button type="button" class="btn btn-sm" onclick="loadAlerts()">刷新</button>
+        </div>
+        <div id="alerts-wrap" class="muted">加载中...</div>
+      </div>
+    </section>
     {% endif %}
   </main>
 
   <script>
+    let currentPanel = 'keys';
     let currentStatus = 'PENDING_MANUAL';
+    let cachedProducts = [];
+    let cachedAdapters = [];
 
     function esc(s) {
       return String(s || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    async function apiJson(url, opts) {
+      const resp = await fetch(url, opts);
+      if (resp.status === 401) { window.location.reload(); throw new Error('登录已失效'); }
+      const data = await resp.json();
+      if (!resp.ok || data.ok === false) {
+        throw new Error(data.error || data.message || ('HTTP ' + resp.status));
+      }
+      return data;
     }
 
     async function doLogin(ev) {
       ev.preventDefault();
       const btn = document.getElementById('login-btn');
       const err = document.getElementById('login-err');
-      btn.disabled = true;
-      err.textContent = '';
+      btn.disabled = true; err.textContent = '';
       try {
         const resp = await fetch('/api/manage/login', {
           method: 'POST',
@@ -193,16 +440,9 @@
           body: JSON.stringify({ password: document.getElementById('login-pwd').value }),
         });
         const data = await resp.json();
-        if (!resp.ok || !data.ok) {
-          err.textContent = data.error || '密码错误';
-          btn.disabled = false;
-          return false;
-        }
+        if (!resp.ok || !data.ok) { err.textContent = data.error || '密码错误'; btn.disabled = false; return false; }
         window.location.reload();
-      } catch (e) {
-        err.textContent = '请求失败：' + e;
-        btn.disabled = false;
-      }
+      } catch (e) { err.textContent = '请求失败：' + e; btn.disabled = false; }
       return false;
     }
 
@@ -211,14 +451,47 @@
       window.location.reload();
     }
 
-    async function sendWechatTest() {
+    function switchPanel(name) {
+      currentPanel = name;
+      ['keys', 'products', 'supply', 'alerts'].forEach((p) => {
+        const sec = document.getElementById('panel-' + p);
+        if (sec) sec.classList.toggle('hidden', p !== name);
+      });
+      document.querySelectorAll('.mode-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-panel') === name);
+      });
+      if (name === 'keys') loadKeys();
+      else if (name === 'products') loadProducts();
+      else if (name === 'supply') loadProducts().then(loadStockList);
+      else if (name === 'alerts') loadAlerts();
+    }
+
+    function jumpOrders(st) {
+      switchPanel('keys');
+      setStatus(st);
+    }
+
+    async function loadSummary() {
       try {
-        const resp = await fetch('/api/manage/test-wechat', { method: 'POST' });
-        const data = await resp.json();
-        alert((data.ok ? '✅ ' : '❌ ') + (data.message || data.error || '完成'));
-      } catch (e) {
-        alert('测试失败：' + e);
-      }
+        const data = await apiJson('/api/manage/summary');
+        const ks = data.key_summary || {};
+        const pending = Number(ks.PENDING_MANUAL || 0);
+        const locked = Number(ks.LOCKED || 0);
+        const alerts = Number(data.unacked_alerts_count || 0);
+        document.getElementById('kpi-pending').textContent = pending;
+        document.getElementById('kpi-stuck').textContent = locked;
+        document.getElementById('kpi-alerts').textContent = alerts;
+        document.getElementById('kpi-stock').textContent = Number(data.total_local_stock || 0);
+        document.getElementById('kpi-pending-box').className = 'kpi' + (pending > 0 ? ' kpi-warn' : '');
+        document.getElementById('kpi-stuck-box').className = 'kpi' + (locked > 0 ? ' kpi-danger' : '');
+        document.getElementById('kpi-alert-box').className = 'kpi' + (alerts > 0 ? ' kpi-warn' : '');
+        cachedAdapters = data.adapters || [];
+
+        const s = data.settings || {};
+        document.getElementById('set-base-url').value = s.redeem_base_url || '';
+        document.getElementById('set-support').value = s.support_contact || '';
+        document.getElementById('lbl-wx').textContent = 'WxPusher 极简推送密钥 (SPT)' + (s.wxpusher_spt_masked ? (' · 已配置 ' + s.wxpusher_spt_masked) : ' · 未配置');
+      } catch (e) {}
     }
 
     function setStatus(st) {
@@ -236,97 +509,513 @@
       const params = new URLSearchParams();
       if (currentStatus) params.set('status', currentStatus);
       if (q) params.set('q', q);
-
       try {
-        const resp = await fetch('/api/manage/keys?' + params.toString());
-        if (resp.status === 401) {
-          window.location.reload();
-          return;
-        }
-        const data = await resp.json();
+        const data = await apiJson('/api/manage/keys?' + params.toString());
         const rows = data.keys || [];
         if (!rows.length) {
-          wrap.innerHTML = '<div class="card muted" style="text-align:center;padding:24px;">当前筛选下暂无密钥记录。</div>';
+          wrap.innerHTML = '<div class="card muted" style="text-align:center;padding:24px;">当前筛选下暂无订单/密钥。</div>';
           return;
         }
         wrap.innerHTML = rows.map((k, i) => {
-          const defaultNext = (k.status === 'PENDING_MANUAL' || k.status === 'LOCKED') ? 'DELIVERED' : k.status;
-          const buyerInputHtml = k.buyer_input && Object.keys(k.buyer_input).length
-            ? `<div class="muted" style="margin-top:4px;">买家填写：<span class="mono" style="color:#111827;">${esc(JSON.stringify(k.buyer_input))}</span></div>`
-            : '';
+          const buyerHtml = k.buyer_input && Object.keys(k.buyer_input).length
+            ? `<div class="muted" style="margin-top:4px;">买家填写：<span class="mono" style="color:#111827;">${esc(JSON.stringify(k.buyer_input))}</span></div>` : '';
           const linksHtml = (k.retail_links && k.retail_links.length)
-            ? `<div class="links-row">${k.retail_links.map((u, idx) => `<a href="${esc(u)}" target="_blank" rel="noopener">去平台采买链接 ${idx + 1} ↗</a>`).join('')}</div>`
-            : '';
+            ? `<div class="links-row">${k.retail_links.map((u, idx) => `<a href="${esc(u)}" target="_blank" rel="noopener">去平台买货链接 ${idx + 1} ↗</a>`).join('')}</div>` : '';
+
+          let bodyHtml = '';
+          if (k.status === 'PENDING_MANUAL' || k.status === 'LOCKED') {
+            bodyHtml = `
+              <div class="field">
+                <label>粘贴买到的卡密 / 账号内容（保存后买家提货页自动弹出）</label>
+                <textarea id="pl-${i}" class="mono" placeholder="买完货后直接贴在这里">${esc(k.delivery_payload || '')}</textarea>
+              </div>
+              <div class="actions">
+                <button type="button" class="btn btn-primary" onclick="doDeliverKey('${esc(k.key_code)}', ${i})">${k.status === 'LOCKED' ? '人工完结发货' : '确认发货'}</button>
+                <button type="button" class="btn" onclick="doDeliverFromLdxp('${esc(k.key_code)}')">链动单号拉取</button>
+                ${k.status === 'LOCKED' ? `<button type="button" class="btn btn-danger" onclick="doResetLock('${esc(k.key_code)}')">确认未扣款解锁</button>` : ''}
+                <span id="kmsg-${i}" class="muted"></span>
+              </div>`;
+          } else if (k.status === 'UNUSED') {
+            bodyHtml = `
+              <div class="muted" style="margin-top:6px;">渠道：${esc(k.channel || '-')} · 批次：${esc(k.batch_id || '-')} · 尚未被买家提货</div>
+              <div class="actions">
+                <button type="button" class="btn btn-sm btn-danger" onclick="doVoidKey('${esc(k.key_code)}')">买家退款 · 一键作废</button>
+              </div>`;
+          } else if (k.status === 'DELIVERED') {
+            bodyHtml = `
+              <div class="muted" style="margin-top:4px;">已交付时间：${esc((k.redeemed_at || '').slice(0, 19).replace('T', ' '))}（防恶意退款凭据，禁止误作废）</div>
+              <div class="payload-view mono">${esc(k.delivery_payload || '')}</div>
+              <div class="actions">
+                <button type="button" class="btn btn-sm" onclick="document.getElementById('fix-${i}').classList.toggle('hidden')">更正/补发卡密内容</button>
+              </div>
+              <div id="fix-${i}" class="hidden field">
+                <textarea id="pl-${i}" class="mono">${esc(k.delivery_payload || '')}</textarea>
+                <div class="actions">
+                  <button type="button" class="btn btn-sm btn-primary" onclick="doDeliverKey('${esc(k.key_code)}', ${i})">保存修订（保持已交付）</button>
+                  <span id="kmsg-${i}" class="muted"></span>
+                </div>
+              </div>`;
+          } else {
+            bodyHtml = `<div class="muted" style="margin-top:6px;">已作废（备注：${esc(k.note || '-')}）</div>`;
+          }
+
           return `
-            <div class="card" data-code="${esc(k.key_code)}">
+            <div class="card">
               <div class="row-head">
                 <div>
                   <strong>${esc(k.product_title || k.product_id)}</strong>
-                  <div class="mono muted">${esc(k.key_code)} · ${esc(k.product_id)}</div>
+                  <div class="mono muted">${esc(k.key_code)}</div>
                 </div>
                 <span class="badge b-${esc(k.status)}">${esc(k.status)}</span>
               </div>
-              ${buyerInputHtml}
+              ${buyerHtml}
               ${linksHtml}
-              <div class="field">
-                <label>交付给买家的卡密 / 账号内容（写入 redeem_keys.delivery_payload）</label>
-                <textarea id="pl-${i}" class="mono" placeholder="买完后直接把卡密/账号密码粘贴到这里">${esc(k.delivery_payload || '')}</textarea>
-              </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
-                <div>
-                  <label style="display:block;font-size:12px;font-weight:600;color:#374151;margin-bottom:4px;">目标状态</label>
-                  <select id="st-${i}">
-                    ${['DELIVERED', 'PENDING_MANUAL', 'UNUSED', 'VOIDED'].map((s) => `<option value="${s}" ${s === defaultNext ? 'selected' : ''}>${s}</option>`).join('')}
-                  </select>
-                </div>
-                <div>
-                  <label style="display:block;font-size:12px;font-weight:600;color:#374151;margin-bottom:4px;">备注（可选）</label>
-                  <input id="nt-${i}" value="${esc(k.note || '')}" placeholder="如：手工采买已发">
-                </div>
-              </div>
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;">
-                <span id="msg-${i}" class="muted"></span>
-                <button type="button" class="btn btn-primary" onclick="saveKey('${esc(k.key_code)}', ${i})">保存写入数据库</button>
-              </div>
-            </div>
-          `;
+              ${bodyHtml}
+            </div>`;
         }).join('');
       } catch (e) {
-        wrap.innerHTML = `<div class="card" style="color:var(--danger);">加载失败：${esc(e)}</div>`;
+        wrap.innerHTML = `<div class="card" style="color:var(--danger);">加载失败：${esc(e.message)}</div>`;
       }
     }
 
-    async function saveKey(code, idx) {
-      const payload = document.getElementById('pl-' + idx).value;
-      const status = document.getElementById('st-' + idx).value;
-      const note = document.getElementById('nt-' + idx).value;
-      const msgEl = document.getElementById('msg-' + idx);
-      msgEl.style.color = '#374151';
-      msgEl.textContent = '保存中...';
+    async function doDeliverKey(code, idx) {
+      const payload = (document.getElementById('pl-' + idx)?.value || '').trim();
+      if (!payload) { alert('请先粘贴要发给买家的卡密内容'); return; }
       try {
-        const resp = await fetch('/api/manage/keys/update', {
+        const res = await apiJson('/api/manage/keys/deliver', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key_code: code, status, delivery_payload: payload, note }),
+          body: JSON.stringify({ key_code: code, delivery_payload: payload }),
         });
-        const data = await resp.json();
-        if (!resp.ok || !data.ok) {
-          msgEl.style.color = 'var(--danger)';
-          msgEl.textContent = data.error || '保存失败';
-          return;
-        }
+        alert('✅ ' + res.message);
+        refreshAll();
+      } catch (e) { alert('❌ ' + e.message); }
+    }
+
+    async function doDeliverFromLdxp(code) {
+      const tradeNo = prompt(`输入链动小铺零售订单号 (trade_no)，自动拉取卡密并交付给 ${code}：`);
+      if (!tradeNo || !tradeNo.trim()) return;
+      try {
+        const res = await apiJson('/api/manage/keys/deliver-ldxp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key_code: code, trade_no: tradeNo.trim() }),
+        });
+        alert('✅ ' + res.message);
+        refreshAll();
+      } catch (e) { alert('❌ ' + e.message); }
+    }
+
+    async function doVoidKey(code) {
+      const reason = prompt(`确认作废未使用密钥 ${code}？（作废后买家无法提货）`, '买家退款作废');
+      if (reason === null) return;
+      try {
+        const res = await apiJson('/api/manage/keys/void', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key_code: code, reason }),
+        });
+        alert('✅ ' + res.message);
+        refreshAll();
+      } catch (e) { alert('❌ ' + e.message); }
+    }
+
+    async function doResetLock(code) {
+      if (!confirm(`请先核实上游未扣款！确认将 ${code} 解锁回 UNUSED？`)) return;
+      try {
+        const res = await apiJson('/api/manage/keys/reset-lock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key_code: code }),
+        });
+        alert('✅ ' + res.message);
+        refreshAll();
+      } catch (e) { alert('❌ ' + e.message); }
+    }
+
+    // ---- 商品与货源 ----
+    function toggleProdForm(forceOpen) {
+      const f = document.getElementById('prod-form');
+      if (forceOpen === true) f.classList.remove('hidden');
+      else f.classList.toggle('hidden');
+    }
+
+    function resetProdForm() {
+      document.getElementById('prod-form-title').textContent = '新建 / 编辑商品';
+      document.getElementById('pf-title').value = '';
+      document.getElementById('pf-slug').value = '';
+      document.getElementById('pf-price').value = '';
+      document.getElementById('pf-currency').value = 'CNY';
+      document.getElementById('pf-category').value = 'AI 订阅';
+      document.getElementById('pf-url').value = '';
+      document.getElementById('pf-mode').value = 'manual';
+      document.getElementById('pf-req').value = '';
+      document.getElementById('pf-summary').value = '';
+      document.getElementById('pf-content').value = '';
+      document.getElementById('pf-enabled').checked = true;
+      document.getElementById('pf-msg').textContent = '';
+    }
+
+    function editProduct(slug) {
+      const p = cachedProducts.find((x) => x.slug === slug);
+      if (!p) return;
+      document.getElementById('prod-form-title').textContent = '编辑商品 · ' + p.slug;
+      document.getElementById('pf-title').value = p.title || '';
+      document.getElementById('pf-slug').value = p.slug || '';
+      document.getElementById('pf-price').value = p.sell_price ?? '';
+      document.getElementById('pf-currency').value = p.currency || 'CNY';
+      document.getElementById('pf-category').value = p.category || 'AI 订阅';
+      document.getElementById('pf-url').value = p.url || '';
+      document.getElementById('pf-mode').value = p.fulfill_mode || 'manual';
+      document.getElementById('pf-req').value = p.required_inputs || '';
+      document.getElementById('pf-summary').value = p.summary || '';
+      document.getElementById('pf-content').value = p.content || '';
+      document.getElementById('pf-enabled').checked = !!p.enabled;
+      toggleProdForm(true);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    async function doSaveProduct(ev) {
+      ev.preventDefault();
+      const msgEl = document.getElementById('pf-msg');
+      msgEl.textContent = '保存中...';
+      try {
+        const res = await apiJson('/api/manage/products/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: document.getElementById('pf-title').value,
+            slug: document.getElementById('pf-slug').value,
+            sell_price: document.getElementById('pf-price').value,
+            currency: document.getElementById('pf-currency').value,
+            category: document.getElementById('pf-category').value,
+            url: document.getElementById('pf-url').value,
+            fulfill_mode: document.getElementById('pf-mode').value,
+            required_inputs: document.getElementById('pf-req').value,
+            summary: document.getElementById('pf-summary').value,
+            content: document.getElementById('pf-content').value,
+            enabled: document.getElementById('pf-enabled').checked,
+            route_type: 'markup',
+          }),
+        });
         msgEl.style.color = 'var(--ok)';
-        msgEl.textContent = '已保存（状态: ' + data.key.status + '），买家在 /get 即可查到';
-        setTimeout(() => loadKeys(), 500);
+        msgEl.textContent = '✅ ' + res.message;
+        await loadProducts();
       } catch (e) {
         msgEl.style.color = 'var(--danger)';
-        msgEl.textContent = '请求异常：' + e;
+        msgEl.textContent = '❌ ' + e.message;
       }
+      return false;
+    }
+
+    async function doToggleProduct(slug, nextEnabled) {
+      try {
+        await apiJson('/api/manage/products/toggle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ slug, enabled: nextEnabled }),
+        });
+        loadProducts();
+      } catch (e) { alert('❌ ' + e.message); }
+    }
+
+    async function doBindSource(slug, idx) {
+      const adapter = document.getElementById('ba-' + idx).value;
+      const sku = document.getElementById('bs-' + idx).value;
+      const maxCost = Number(document.getElementById('bc-' + idx).value || 0);
+      const priority = Number(document.getElementById('bp-' + idx).value || 1);
+      try {
+        await apiJson('/api/manage/sources/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            product_id: slug,
+            priority,
+            adapter_type: adapter,
+            remote_sku_id: sku,
+            max_cost: maxCost,
+            cost_currency: 'CNY',
+            enabled: true,
+          }),
+        });
+        loadProducts();
+      } catch (e) { alert('❌ 绑定失败：' + e.message); }
+    }
+
+    async function doDeleteSource(bid) {
+      if (!confirm('确认删除此货源绑定？')) return;
+      try {
+        await apiJson('/api/manage/sources/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ binding_id: bid }),
+        });
+        loadProducts();
+      } catch (e) { alert('❌ ' + e.message); }
+    }
+
+    async function doTestQuote(bid) {
+      try {
+        const res = await apiJson('/api/manage/sources/test-quote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ binding_id: bid }),
+        });
+        const q = res.quote || {};
+        alert(`实时询价结果：\n可用: ${q.available}\n名称: ${q.title || '-'}\n价格: ${q.unit_price ?? '-'} ${q.currency || ''}\n库存: ${q.stock ?? '未限/未知'}\n说明: ${q.error_msg || '正常'}`);
+      } catch (e) { alert('❌ 询价失败：' + e.message); }
+    }
+
+    async function loadProducts() {
+      try {
+        const data = await apiJson('/api/manage/products');
+        cachedProducts = data.products || [];
+        // 同步填充 Tab 3 下拉框
+        const optionsHtml = cachedProducts.length
+          ? cachedProducts.map((p) => `<option value="${esc(p.slug)}">${esc(p.title)} (${esc(p.slug)}) · 存货 ${p.stock_available}</option>`).join('')
+          : '<option value="">请先在「2. 商品与货源」新建商品</option>';
+        const gSel = document.getElementById('gen-product');
+        const sSel = document.getElementById('stk-product');
+        if (gSel) { const prev = gSel.value; gSel.innerHTML = optionsHtml; if (prev) gSel.value = prev; }
+        if (sSel) { const prev = sSel.value; sSel.innerHTML = optionsHtml; if (prev) sSel.value = prev; }
+
+        const wrap = document.getElementById('products-wrap');
+        if (!wrap) return;
+        if (!cachedProducts.length) {
+          wrap.innerHTML = '<div class="card muted" style="text-align:center;padding:24px;">暂无商品，点击上方「展开表单」新建第一个商品。</div>';
+          return;
+        }
+        const adapterOpts = (cachedAdapters.length ? cachedAdapters : [
+          { adapter_type: 'faka_16688', display_name: '16688 卡网' },
+          { adapter_type: 'ldxp', display_name: '链动小铺' },
+          { adapter_type: 'local_stock', display_name: '自有库存' },
+          { adapter_type: 'dujiao_next', display_name: '独角数卡 Next' },
+          { adapter_type: 'acg_faka', display_name: 'ACG-Faka' },
+        ]).map((a) => `<option value="${esc(a.adapter_type)}">${esc(a.display_name)}</option>`).join('');
+
+        wrap.innerHTML = cachedProducts.map((p, i) => {
+          const kc = p.key_counts || {};
+          const bindHtml = (p.bindings || []).map((b) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;background:#f9fafb;border-radius:8px;margin-top:6px;">
+              <span class="mono" style="font-size:12px;">P${b.priority} · <strong>${esc(b.adapter_type)}</strong> · ${esc(b.remote_sku_id || p.slug)} (≤${b.max_cost} ${b.cost_currency})</span>
+              <span style="display:flex;gap:4px;">
+                <button type="button" class="btn btn-sm" onclick="doTestQuote('${esc(b.binding_id)}')">实时询价</button>
+                <button type="button" class="btn btn-sm btn-danger" onclick="doDeleteSource('${esc(b.binding_id)}')">删</button>
+              </span>
+            </div>`).join('') || '<div class="muted" style="margin-top:4px;">未绑定货源（可点下方绑定 16688/链动链接或自有库存）</div>';
+
+          return `
+            <div class="card">
+              <div class="row-head">
+                <div>
+                  <strong>${esc(p.title)}</strong>
+                  <div class="mono muted">/p/${esc(p.slug)} · ${esc(p.price)}</div>
+                </div>
+                <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                  <span class="badge ${p.enabled ? 'b-ok' : 'b-warn'}">${p.enabled ? '前台在售' : '已下架'}</span>
+                  <span class="badge ${p.fulfill_mode === 'manual' ? 'b-warn' : 'b-info'}">${p.fulfill_mode === 'manual' ? '需预定' : '自动发'}</span>
+                </div>
+              </div>
+              <div class="muted" style="margin-top:6px;">
+                密钥水位：未提 <strong>${kc.UNUSED || 0}</strong> · 待发 <strong>${kc.PENDING_MANUAL || 0}</strong> · 已发 <strong>${kc.DELIVERED || 0}</strong> · 自有存货 <strong>${p.stock_available}</strong>
+              </div>
+              <div class="actions">
+                <button type="button" class="btn btn-sm btn-primary" onclick="editProduct('${esc(p.slug)}')">编辑商品</button>
+                <button type="button" class="btn btn-sm ${p.enabled ? 'btn-danger' : ''}" onclick="doToggleProduct('${esc(p.slug)}', ${!p.enabled})">${p.enabled ? '紧急下架' : '恢复上架'}</button>
+                <button type="button" class="btn btn-sm" onclick="document.getElementById('bind-box-${i}').classList.toggle('hidden')">+ 绑定货源</button>
+              </div>
+              <div class="sub-box">
+                <div class="muted" style="font-weight:600;">已绑定货源：</div>
+                ${bindHtml}
+                <div id="bind-box-${i}" class="hidden" style="margin-top:8px;padding:8px;background:#f9fafb;border-radius:8px;">
+                  <div class="grid-2">
+                    <select id="ba-${i}">${adapterOpts}</select>
+                    <input id="bs-${i}" placeholder="16688编号/链接 或 链动key/链接">
+                  </div>
+                  <div class="grid-2" style="margin-top:6px;">
+                    <input id="bp-${i}" type="number" min="1" value="${(p.bindings || []).length + 1}" placeholder="优先级">
+                    <input id="bc-${i}" type="number" step="0.01" min="0" value="0" placeholder="最高成本上限 CNY">
+                  </div>
+                  <button type="button" class="btn btn-sm btn-primary" style="margin-top:6px;" onclick="doBindSource('${esc(p.slug)}', ${i})">保存货源绑定</button>
+                </div>
+              </div>
+            </div>`;
+        }).join('');
+      } catch (e) {}
+    }
+
+    // ---- 密钥生成与存货 ----
+    async function copyTextFromEl(elId, tipId) {
+      const el = document.getElementById(elId);
+      const tip = document.getElementById(tipId);
+      if (!el) return;
+      const text = el.value || el.textContent || '';
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          if (tip) tip.textContent = '已复制到剪贴板';
+          return;
+        }
+      } catch (e) {}
+      el.focus(); el.select();
+      try {
+        const ok = document.execCommand('copy');
+        if (tip) tip.textContent = ok ? '已复制到剪贴板' : '已全选，请长按复制';
+      } catch (e) { if (tip) tip.textContent = '已全选，请长按复制'; }
+    }
+
+    async function doGenerateKeys(ev) {
+      ev.preventDefault();
+      try {
+        const data = await apiJson('/api/manage/keys/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            product_id: document.getElementById('gen-product').value,
+            count: Number(document.getElementById('gen-count').value || 10),
+            channel: document.getElementById('gen-channel').value,
+          }),
+        });
+        document.getElementById('gen-out-msg').textContent = `已生成 ${data.count} 条（批次 ${data.batch_id}）`;
+        document.getElementById('gen-out-text').value = (data.export_lines || []).join('\n');
+        document.getElementById('gen-out-wrap').classList.remove('hidden');
+        loadSummary();
+      } catch (e) { alert('❌ ' + e.message); }
+      return false;
+    }
+
+    async function doImportStock(ev) {
+      ev.preventDefault();
+      const msgEl = document.getElementById('stk-msg');
+      msgEl.textContent = '导入中...';
+      try {
+        const data = await apiJson('/api/manage/stock/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            product_id: document.getElementById('stk-product').value,
+            lines_text: document.getElementById('stk-lines').value,
+            auto_bind_priority1: document.getElementById('stk-autobind').checked,
+          }),
+        });
+        msgEl.style.color = 'var(--ok)';
+        msgEl.textContent = '✅ ' + data.message;
+        document.getElementById('stk-lines').value = '';
+        await loadSummary();
+        await loadProducts();
+        await loadStockList();
+      } catch (e) { msgEl.style.color = 'var(--danger)'; msgEl.textContent = '❌ ' + e.message; }
+      return false;
+    }
+
+    async function loadStockList() {
+      const box = document.getElementById('stk-list');
+      const pid = document.getElementById('stk-product')?.value || '';
+      if (!box) return;
+      try {
+        const data = await apiJson('/api/manage/stock?status=AVAILABLE&product_id=' + encodeURIComponent(pid));
+        const items = data.items || [];
+        if (!items.length) { box.innerHTML = '<div class="muted">当前商品暂无可用存货。</div>'; return; }
+        box.innerHTML = items.map((s) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;margin-top:6px;">
+            <span class="mono" style="word-break:break-all;font-size:12px;">${esc(s.content)}</span>
+            <button type="button" class="btn btn-sm btn-danger" onclick="doDeleteStock('${esc(s.item_id)}')">删</button>
+          </div>`).join('');
+      } catch (e) { box.textContent = '加载失败：' + e.message; }
+    }
+
+    async function doDeleteStock(itemId) {
+      if (!confirm('确认删除该条未使用存货？')) return;
+      try {
+        await apiJson('/api/manage/stock/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ item_id: itemId }),
+        });
+        loadSummary();
+        loadProducts().then(loadStockList);
+      } catch (e) { alert('❌ ' + e.message); }
+    }
+
+    // ---- 告警与设置 ----
+    async function doSaveSettings(ev) {
+      ev.preventDefault();
+      const msgEl = document.getElementById('set-msg');
+      msgEl.textContent = '保存中...';
+      try {
+        const res = await apiJson('/api/manage/settings/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            redeem_base_url: document.getElementById('set-base-url').value,
+            wxpusher_spt: document.getElementById('set-wx-spt').value,
+            support_contact: document.getElementById('set-support').value,
+            manage_password: document.getElementById('set-pwd').value,
+          }),
+        });
+        msgEl.style.color = 'var(--ok)';
+        msgEl.textContent = '✅ ' + res.message;
+        document.getElementById('set-wx-spt').value = '';
+        document.getElementById('set-pwd').value = '';
+        loadSummary();
+      } catch (e) { msgEl.style.color = 'var(--danger)'; msgEl.textContent = '❌ ' + e.message; }
+      return false;
+    }
+
+    async function sendWechatTest() {
+      try {
+        const res = await apiJson('/api/manage/test-wechat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ wxpusher_spt: document.getElementById('set-wx-spt')?.value || '' }),
+        });
+        alert('✅ ' + res.message);
+      } catch (e) { alert('❌ 微信测试失败：' + e.message); }
+    }
+
+    async function loadAlerts() {
+      const box = document.getElementById('alerts-wrap');
+      if (!box) return;
+      try {
+        const data = await apiJson('/api/manage/alerts');
+        const rows = data.alerts || [];
+        if (!rows.length) { box.innerHTML = '<div class="muted">暂无告警，系统运行正常。</div>'; return; }
+        box.innerHTML = rows.map((a) => `
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:10px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;background:${a.acknowledged ? '#f9fafb' : (a.level === 'CRITICAL' ? '#fef2f2' : '#fffbeb')};">
+            <div>
+              <div><span class="badge ${a.level === 'CRITICAL' ? 'b-err' : (a.level === 'WARNING' ? 'b-warn' : 'b-info')}">${esc(a.level)}</span> <strong>${esc(a.title)}</strong></div>
+              <div class="muted" style="margin-top:4px;white-space:pre-wrap;color:#374151;">${esc(a.message)}</div>
+            </div>
+            ${a.acknowledged ? '<span class="badge">已处理</span>' : `<button type="button" class="btn btn-sm" onclick="doAckAlert('${esc(a.alert_id)}')">标已读</button>`}
+          </div>`).join('');
+      } catch (e) { box.textContent = '加载失败：' + e.message; }
+    }
+
+    async function doAckAlert(aid) {
+      try {
+        await apiJson('/api/manage/alerts/ack', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ alert_id: aid }),
+        });
+        loadSummary();
+        loadAlerts();
+      } catch (e) { alert('❌ ' + e.message); }
+    }
+
+    function refreshAll() {
+      loadSummary();
+      if (currentPanel === 'keys') loadKeys();
+      else if (currentPanel === 'products') loadProducts();
+      else if (currentPanel === 'supply') loadProducts().then(loadStockList);
+      else if (currentPanel === 'alerts') loadAlerts();
     }
 
     window.addEventListener('DOMContentLoaded', () => {
       if (document.getElementById('list-wrap')) {
+        loadSummary();
         loadKeys();
+        loadProducts();
       }
     });
   </script>

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fulfillment.adapters import ADAPTER_REGISTRY, create_adapter, list_adapter_metadata
 from fulfillment.notify import AlertNotifier
+from fulfillment.ops import FulfillmentOpsService
 from fulfillment.procurement import ProcurementEngine
 from fulfillment.redeem import RedeemService, normalize_key_code
 from fulfillment.session_keeper import ChannelSessionKeeper, SessionProbeResult
@@ -37,6 +38,7 @@ __all__ = [
     "BalanceResult",
     "ChannelSessionKeeper",
     "FulfillmentAlert",
+    "FulfillmentOpsService",
     "FulfillmentOrder",
     "FulfillmentResult",
     "FulfillmentStatus",
