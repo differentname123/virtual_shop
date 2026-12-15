@@ -34,6 +34,10 @@
     "proxy_url": "",
     "models": []
   },
+  "antigravity_oauth": {
+    "client_id": "",
+    "client_secret": ""
+  },
   "web_tools": {
     "public_base_url": "",
     "store_base_url": "",

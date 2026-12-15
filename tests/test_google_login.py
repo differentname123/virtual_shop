@@ -5463,6 +5463,137 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
         self.assertEqual(sms_snaps[0][1], b"\xff\xd8VERIFY_SHOT")
         self.assertIn("0774", sms_snaps[0][0]["message"])
 
+    def test_wait_screenshot_ready_waits_past_blank_footer_and_spa_loading_bar(self):
+        # Case A: account_disabled URL 抢先切换时仅渲染了页脚（body 非空但正文空白），必须等到“停用”正文渲染后再截图
+        ctx_a = _FakeContext()
+        state_a = {"polls": 0, "busy": False, "shot_body": None, "shot_busy": None}
+
+        class _BlankFooterDisabledPage(_FakePage):
+            def goto(self, url: str, wait_until: str = "domcontentloaded", timeout: int = 60000) -> None:
+                self.url = "https://accounts.google.com/v3/signin/speedbump/disabled/explanation"
+                self.body_text = "简体中文 帮助 隐私权 条款"
+
+            def inner_text(self, selector: str, timeout: int = 0) -> str:
+                if selector == "body":
+                    state_a["polls"] += 1
+                    if state_a["polls"] >= 4:
+                        self.body_text = "您的账号已停用\n简体中文 帮助 隐私权 条款"
+                return self.body_text
+
+            def screenshot(self, path=None, full_page=False, **kwargs):
+                state_a["shot_body"] = self.body_text
+                state_a["shot_busy"] = state_a["busy"]
+                return super().screenshot(path=path, full_page=full_page, **kwargs)
+
+        page_a = _BlankFooterDisabledPage(ctx_a)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx_a, page_a)
+        ), patch("tools.google_login.login._human_pause", return_value=None), patch(
+            "tools.google_login.login.SCREENSHOT_DIR", Path(tmp) / "shots"
+        ):
+            res_a = login_google_account("disabled_footer@gmail.com", "pw", profile_base_dir=tmp)
+            self.assertFalse(res_a.success)
+            self.assertEqual(res_a.error_tag, "account_disabled")
+            self.assertIn("您的账号已停用", state_a["shot_body"] or "")
+            self.assertGreaterEqual(state_a["polls"], 4)
+
+        # Case B: browser_rejected 跳转瞬间先显示旧短信页与顶部加载条（busy=True），再出现半截正文（busy=True），最后彻底稳定（busy=False）
+        ctx_b = _FakeContext()
+        state_b = {"polls": 0, "busy": True, "shot_body": None, "shot_busy": None}
+
+        class _RejectedTransitionPage(_FakePage):
+            def goto(self, url: str, wait_until: str = "domcontentloaded", timeout: int = 60000) -> None:
+                self.url = "https://accounts.google.com/v3/signin/rejected"
+                self.body_text = "验证身份 G-666286"
+
+            def evaluate(self, _expr: str):
+                return {"busy": state_b["busy"]}
+
+            def inner_text(self, selector: str, timeout: int = 0) -> str:
+                if selector == "body":
+                    state_b["polls"] += 1
+                    if state_b["polls"] == 3:
+                        self.body_text = "无法登录\n您提供的信息不足以让 Google 认定您确实是这个账号的所有者。"
+                    elif state_b["polls"] >= 5:
+                        state_b["busy"] = False
+                return self.body_text
+
+            def screenshot(self, path=None, full_page=False, **kwargs):
+                state_b["shot_body"] = self.body_text
+                state_b["shot_busy"] = state_b["busy"]
+                return super().screenshot(path=path, full_page=full_page, **kwargs)
+
+        page_b = _RejectedTransitionPage(ctx_b)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx_b, page_b)
+        ), patch("tools.google_login.login._human_pause", return_value=None), patch(
+            "tools.google_login.login.SCREENSHOT_DIR", Path(tmp) / "shots"
+        ):
+            res_b = login_google_account("tarkagallucci@gmail.com", "pw", profile_base_dir=tmp)
+            self.assertFalse(res_b.success)
+            self.assertEqual(res_b.error_tag, "browser_rejected")
+            self.assertIn("无法登录", state_b["shot_body"] or "")
+            self.assertFalse(state_b["shot_busy"])
+
+        # Case C: qr_verify 强特征 URL (/challenge/ipp/qrcode) 同样等到加载条消失且出现二维码文案后才截图
+        ctx_c = _FakeContext()
+        state_c = {"polls": 0, "busy": True, "shot_body": None, "shot_busy": None}
+
+        class _QrTransitionPage(_FakePage):
+            def goto(self, url: str, wait_until: str = "domcontentloaded", timeout: int = 60000) -> None:
+                self.url = "https://accounts.google.com/v3/signin/challenge/ipp/qrcode"
+                self.body_text = "两步验证 766646"
+
+            def evaluate(self, _expr: str):
+                return {"busy": state_c["busy"]}
+
+            def inner_text(self, selector: str, timeout: int = 0) -> str:
+                if selector == "body":
+                    state_c["polls"] += 1
+                    if state_c["polls"] >= 3:
+                        self.body_text = "请使用手机扫描二维码完成验证"
+                        state_c["busy"] = False
+                return self.body_text
+
+            def screenshot(self, path=None, full_page=False, **kwargs):
+                state_c["shot_body"] = self.body_text
+                state_c["shot_busy"] = state_c["busy"]
+                return super().screenshot(path=path, full_page=full_page, **kwargs)
+
+        page_c = _QrTransitionPage(ctx_c)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "tools.google_login.login._open_safe_chrome", side_effect=self._fake_chrome_cm(ctx_c, page_c)
+        ), patch("tools.google_login.login._human_pause", return_value=None), patch(
+            "tools.google_login.login.SCREENSHOT_DIR", Path(tmp) / "shots"
+        ):
+            res_c = login_google_account("khansaklan538@gmail.com", "pw", profile_base_dir=tmp)
+            self.assertFalse(res_c.success)
+            self.assertEqual(res_c.error_tag, "qr_verify")
+            self.assertIn("扫描二维码", state_c["shot_body"] or "")
+            self.assertFalse(state_c["shot_busy"])
+
+    def test_capture_screenshot_bytes_waits_for_visual_busy_to_clear(self):
+        ctx = _FakeContext()
+        eval_calls = {"n": 0}
+
+        class _BusyBytesPage(_FakePage):
+            def evaluate(self, _expr: str):
+                eval_calls["n"] += 1
+                return {"busy": eval_calls["n"] <= 2}
+
+        busy_page = _BusyBytesPage(ctx)
+        with patch("tools.google_login.login._human_pause", return_value=None) as pause_mock:
+            raw = _login_mod._capture_screenshot_bytes(busy_page)
+            self.assertEqual(raw, b"\xff\xd8\xff\xe0FAKEJPEG")
+            # 初始 busy=True + 轮询1次 busy=True + 轮询2次 busy=False 后稳帧等待1次 = 3次
+            self.assertEqual(pause_mock.call_count, 3)
+
+        settled_page = _FakePage(ctx)
+        with patch("tools.google_login.login._human_pause", return_value=None) as pause_mock2:
+            raw2 = _login_mod._capture_screenshot_bytes(settled_page)
+            self.assertEqual(raw2, b"\xff\xd8\xff\xe0FAKEJPEG")
+            self.assertEqual(pause_mock2.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

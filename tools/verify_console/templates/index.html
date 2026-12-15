@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>验证控制台</title>
+<style>
+  :root {
+    --bg:#0f1420; --panel:#171d2b; --panel2:#1e2536; --line:#2a3346;
+    --text:#e6ebf5; --muted:#8f9bb3; --blue:#3b82f6;
+    --green:#22c55e; --amber:#f59e0b; --red:#ef4444; --gray:#64748b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font:14px/1.6 "Microsoft YaHei","PingFang SC",system-ui,-apple-system,sans-serif}
+  .wrap{max-width:1040px;margin:0 auto;padding:26px 20px 60px}
+  h1{font-size:21px;margin:0 0 6px}
+  header p{margin:0;color:var(--muted);font-size:13px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin-top:18px}
+  form{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  input[type=text]{flex:1 1 520px;min-width:280px;padding:11px 13px;border-radius:9px;
+    border:1px solid var(--line);background:#0d1220;color:var(--text);
+    font-family:Consolas,monospace;font-size:13px}
+  input[type=text]:focus{outline:none;border-color:var(--blue)}
+  button{padding:11px 20px;border-radius:9px;border:none;cursor:pointer;
+         background:var(--blue);color:#fff;font-size:14px;font-weight:600}
+  button:disabled{background:#2c3852;color:var(--muted);cursor:not-allowed}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--muted);font-weight:400}
+  .hint{color:var(--muted);font-size:12px;margin-top:10px}
+  .hint code{background:#0d1220;padding:1px 6px;border-radius:5px;color:#9fb3d1}
+  label.opt{color:var(--muted);font-size:13px;display:flex;align-items:center;gap:6px}
+
+  .badge{padding:5px 13px;border-radius:999px;font-weight:700;font-size:13px;border:1px solid transparent;white-space:nowrap}
+  .badge.pass{background:rgba(34,197,94,.14);color:#86efac;border-color:rgba(34,197,94,.4)}
+  .badge.pending{background:rgba(245,158,11,.14);color:#fcd34d;border-color:rgba(245,158,11,.4)}
+  .badge.blocked{background:rgba(148,163,184,.14);color:#cbd5e1;border-color:rgba(148,163,184,.4)}
+  .badge.failed{background:rgba(239,68,68,.14);color:#fca5a5;border-color:rgba(239,68,68,.4)}
+  .badge.running{background:rgba(59,130,246,.14);color:#93c5fd;border-color:rgba(59,130,246,.4)}
+  .row-between{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  .reason{margin:12px 0 0;font-size:15px}
+  .next{margin:8px 0 0;color:#9fb3d1;font-size:13px}
+  .mono{font-family:Consolas,monospace;font-size:12.5px;word-break:break-all}
+
+  .stages{margin-top:16px;display:grid;gap:8px}
+  .stage{display:grid;grid-template-columns:24px 1fr auto;gap:10px;align-items:start;
+         background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:11px 13px}
+  .dot{width:10px;height:10px;border-radius:50%;margin-top:6px;background:var(--gray)}
+  .dot.ok{background:var(--green)} .dot.blocked{background:var(--amber)}
+  .dot.failed{background:var(--red)} .dot.skipped{background:#3a465c}
+  .stage .title{font-weight:600;font-size:13px}
+  .stage .detail{color:var(--muted);font-size:12.5px;margin-top:2px;white-space:pre-wrap}
+  .stage .meta{color:var(--muted);font-size:12px;white-space:nowrap}
+
+  .evid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px;margin-top:10px}
+  .evid figure{margin:0;background:var(--panel2);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .evid img{width:100%;display:block;background:#000}
+  .evid figcaption{padding:7px 9px;font-size:12px;color:var(--muted)}
+  .evid a{color:#93c5fd}
+
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-weight:500;font-size:12px}
+  .kv{color:var(--muted);white-space:nowrap}
+  .runs tbody tr{cursor:pointer} .runs tbody tr:hover{background:var(--panel2)}
+  .runs td:nth-child(1),.runs td:nth-child(5){white-space:nowrap}
+  .runs td:nth-child(2){max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tag{font-size:11.5px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
+  .empty{color:var(--muted);font-size:13px}
+  h2{font-size:15px;margin:20px 0 10px}
+  .spinner{display:inline-block;width:13px;height:13px;border:2px solid #2c3852;
+           border-top-color:var(--blue);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-2px}
+  @keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>验证控制台</h1>
+    <p>一个地址进：预检 → 探测登录态 → 真机点一次蓝色「继续」→ 复探测判是否通过。最后一页的「确定」不点。</p>
+  </header>
+
+  <section class="card">
+    <form id="form">
+      <input type="text" id="address" list="profiles" autocomplete="off"
+             placeholder="账号的 Chrome 登录目录，例如 W:\temp\google_checkin_accounts\xxx_gmail_com"
+             value="{{ default_address }}" />
+      <datalist id="profiles">{% for p in profiles %}<option value="{{ p }}"></option>{% endfor %}</datalist>
+      <label class="opt"><input type="checkbox" id="choice" /> 允许点最后一页的肯定项</label>
+      <button type="submit" id="go">开始验证</button>
+    </form>
+    <div class="hint">
+      目录候选来自 <code>{{ profiles_root }}</code>（{{ profiles|length }} 个，仅输入提示）。
+      每次运行落在 <code>runtime\verify_account\&lt;时间戳&gt;\</code>：截图、页面源码、result.json。
+    </div>
+  </section>
+
+  <section class="card" id="result" style="display:none">
+    <div class="row-between">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="badge running" id="badge">—</span>
+        <span class="mono" id="code" style="color:var(--muted)"></span>
+      </div>
+      <span class="mono" id="meta" style="color:var(--muted)"></span>
+    </div>
+    <p class="reason" id="reason"></p>
+    <p class="next" id="next"></p>
+    <div class="stages" id="stages"></div>
+    <div id="evidWrap" style="display:none"><h2>证据</h2><div class="evid" id="evid"></div></div>
+    <div id="probeWrap" style="display:none">
+      <h2>探测对照（判定依据）</h2>
+      <table><thead><tr><th style="width:130px">字段</th><th>前置探测</th><th>复探测</th></tr></thead>
+      <tbody id="probeBody"></tbody></table>
+    </div>
+    <div id="gateWrap" style="display:none">
+      <h2>手机环节</h2>
+      <table><tbody id="gateBody"></tbody></table>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row-between">
+      <h2 style="margin:0">历史</h2>
+      <button class="ghost" type="button" id="refresh">刷新</button>
+    </div>
+    <table class="runs" style="margin-top:10px">
+      <thead><tr><th>时间</th><th>地址</th><th>结论</th><th>原因</th><th>耗时</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="5" class="empty">还没有记录</td></tr></tbody>
+    </table>
+  </section>
+</div>
+
+<script>
+const el = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const secs = (v) => { const n = Number(v || 0); return n >= 1 ? n.toFixed(1) + "s" : Math.round(n * 1000) + "ms"; };
+
+function badgeClass(r) {
+  if (r.code === "passed") return "pass";
+  if (String(r.code).startsWith("pending")) return "pending";
+  if (r.code === "blocked") return "blocked";
+  return "failed";
+}
+function badgeText(r) {
+  return r.code === "passed" ? "通过"
+    : String(r.code).startsWith("pending") ? "未通过·停在最后一页前"
+    : r.code === "blocked" ? "未通过·被阻断" : "未通过·执行失败";
+}
+function runId(result) {
+  return String(result.run_dir || "").split(/[\\/]/).filter(Boolean).pop() || "";
+}
+
+function render(result) {
+  el("result").style.display = "";
+  el("badge").className = "badge " + badgeClass(result);
+  el("badge").textContent = badgeText(result);
+  el("code").textContent = result.code || "";
+  el("meta").textContent = `${result.finished_at || ""} · ${secs(result.elapsed)} · ${runId(result)}`;
+  el("reason").textContent = result.reason || "";
+  el("next").textContent = result.hint ? "下一步：" + result.hint : "";
+
+  el("stages").innerHTML = (result.stages || []).map((s) => `
+    <div class="stage">
+      <div class="dot ${esc(s.status)}"></div>
+      <div><div class="title">${esc(s.title)}</div><div class="detail">${esc(s.detail || "—")}</div></div>
+      <div class="meta">${esc(s.status_label || "")}</div>
+    </div>`).join("");
+
+  const id = runId(result);
+  const items = result.evidence || [];
+  el("evidWrap").style.display = items.length ? "" : "none";
+  el("evid").innerHTML = items.map((it) => {
+    const name = String(it.path || "").split(/[\\/]/).filter(Boolean).pop();
+    const url = `/api/runs/${encodeURIComponent(id)}/file?path=${encodeURIComponent(name)}`;
+    const isImg = /\.(png|jpe?g)$/i.test(name);
+    return isImg
+      ? `<figure><a href="${url}" target="_blank" rel="noreferrer"><img src="${url}" alt="" /></a>
+         <figcaption>${esc(it.label)}</figcaption></figure>`
+      : `<figure><figcaption>${esc(it.label)}<br /><a href="${url}" target="_blank" rel="noreferrer">查看</a></figcaption></figure>`;
+  }).join("");
+
+  const before = result.before, after = result.after;
+  el("probeWrap").style.display = (before || after) ? "" : "none";
+  const fields = [["status", "状态"], ["logged_in", "已登录"], ["email", "账号"],
+                  ["short_url", "手机短链"], ["message", "说明"]];
+  el("probeBody").innerHTML = fields.map(([k, label]) => {
+    const a = before ? before[k] : undefined, b = after ? after[k] : undefined;
+    const cell = (v, other) => {
+      const text = v === null || v === undefined || v === "" ? "—" : String(v);
+      const changed = other !== undefined && String(v ?? "") !== String(other ?? "");
+      return `<td class="mono"${changed ? ' style="color:#93c5fd"' : ""}>${esc(text)}</td>`;
+    };
+    return `<tr><td class="kv">${esc(label)}</td>${cell(a, b)}${cell(b, a)}</tr>`;
+  }).join("");
+
+  const gate = result.gate;
+  el("gateWrap").style.display = gate ? "" : "none";
+  if (gate) {
+    const rows = [["结果码", gate.code], ["原因", gate.reason], ["页面类型", gate.page],
+                  ["点击记录", (gate.clicks || []).map((c) => `${c.text}@(${c.center.join(",")}) 蓝${c.blue}`).join(" / ")],
+                  ["耗时", secs(gate.elapsed)], ["目录", gate.run_dir]];
+    el("gateBody").innerHTML = rows.map(([k, v]) =>
+      `<tr><td class="kv" style="width:130px">${esc(k)}</td><td class="mono">${esc(v || "—")}</td></tr>`).join("");
+  }
+}
+
+el("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const address = el("address").value.trim();
+  if (!address) { alert("请填写账号的 Chrome 登录目录"); return; }
+  const btn = el("go");
+  btn.disabled = true;
+  el("result").style.display = "";
+  el("badge").className = "badge running";
+  el("badge").textContent = "运行中…";
+  el("code").textContent = "";
+  el("reason").innerHTML = '<span class="spinner"></span> 正在跑：探测浏览器 + 真机点一次，约 60~90 秒，别关页面…';
+  el("next").textContent = "";
+  el("stages").innerHTML = "";
+  try {
+    const resp = await fetch("/api/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ address, click_confirm_choice: el("choice").checked }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      el("badge").className = "badge failed";
+      el("badge").textContent = "提交失败";
+      el("reason").textContent = data.detail || JSON.stringify(data);
+    } else {
+      render(data);
+      loadRuns();
+    }
+  } catch (err) {
+    el("badge").className = "badge failed";
+    el("badge").textContent = "请求失败";
+    el("reason").textContent = String(err);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function loadRuns() {
+  const resp = await fetch("/api/runs?limit=30");
+  const rows = (await resp.json()).runs || [];
+  if (!rows.length) { el("rows").innerHTML = '<tr><td colspan="5" class="empty">还没有记录</td></tr>'; return; }
+  el("rows").innerHTML = rows.map((r) => `
+    <tr data-run="${esc(r.run_id)}">
+      <td class="mono">${esc((r.finished_at || "").replace(/^\d{4}-/, ""))}</td>
+      <td class="mono" title="${esc(r.address)}">${esc(r.address)}</td>
+      <td><span class="tag" style="color:var(--muted)">${esc(badgeText(r))}</span></td>
+      <td class="kv" style="white-space:normal;max-width:380px">${esc(r.reason)}</td>
+      <td class="mono">${secs(r.elapsed)}</td>
+    </tr>`).join("");
+  el("rows").querySelectorAll("tr[data-run]").forEach((tr) => {
+    tr.addEventListener("click", async () => {
+      const resp = await fetch(`/api/runs/${encodeURIComponent(tr.dataset.run)}`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      el("address").value = data.address || "";
+      render(data);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  });
+}
+
+el("refresh").addEventListener("click", loadRuns);
+loadRuns();
+</script>
+</body>
+</html>

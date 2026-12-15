@@ -1,0 +1,1198 @@
+# -*- coding: utf-8 -*-
+"""
+Google Antigravity 账号验证状态检查与手机短链提取模块 (`tools/antigravity_verify_link.py`)。
+
+极简外部调用接口：传入 Chrome 登录目录 `profile_dir`，返回精简 10 字段字典 `dict`：
+    {
+        "ok": bool,                 # True=拿到短链，或确认账号正常无需验证/已通过；False=被拦截或出错
+        "status": str,              # qr_ready | no_verification_needed | already_verified |
+                                    # not_logged_in | oauth_2fa_required | oauth_reauth_required |
+                                    # forbidden | qr_failed | error
+        "logged_in": bool | None,   # 真实 Google 登录态：True=在线未掉线 / False=未登录或已掉线 / None=未检测
+        "email": str,               # 账号邮箱
+        "short_url": str,           # 手机验证短链（如 https://g.co/verify/xxxxxxxx）
+        "qr_url": str,              # 二维码解码直达链接
+        "validation_url": str,      # Antigravity 验证入口链接
+        "qr_image": str,            # 二维码 PNG 路径
+        "screenshot": str,          # 任何异常/卡住/未登录/2FA 时的现场截图 PNG 路径
+        "message": str,             # 简明中文结论与故障说明
+    }
+
+调用示例：
+    from tools.antigravity_verify_link import get_antigravity_verify_link
+
+    res = get_antigravity_verify_link(r"W:\\temp\\google_checkin_accounts\\simmondszaleski_gmail_com")
+"""
+from __future__ import annotations
+
+import base64
+import http.server
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sys
+import threading
+import time
+from typing import Any, Dict, Optional, Tuple
+import urllib.error
+import urllib.parse
+import urllib.request
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from core.config_loader import get_proxy_url, load_config_dict
+from core.paths import DEFAULT_LOG_DIR, PROJECT_ROOT
+from tools._browser_lock import UserDataDirLockTimeoutError, _user_data_dir_lock
+
+__all__ = [
+    "DEFAULT_QR_DIR",
+    "DEFAULT_SCREENSHOT_DIR",
+    "get_antigravity_verify_link",
+    "get_antigravity_verify_link_from_context",
+]
+
+# ==============================================================================
+# 固定协议常量（OAuth 凭据从环境变量或已 .gitignore 的 config.local.json 读取，绝不硬编码入库）
+# ==============================================================================
+_OAUTH_SCOPES = (
+    "openid",
+    "https://www.googleapis.com/auth/cloud-platform",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+    "https://www.googleapis.com/auth/cclog",
+    "https://www.googleapis.com/auth/experimentsandconfigs",
+    "https://www.googleapis.com/auth/aicode",
+)
+_OAUTH_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
+_OAUTH_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
+_MYACCOUNT_PROBE_URL = "https://myaccount.google.com/personal-info"
+
+_LOAD_CODE_ASSIST_URLS = (
+    "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+    "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+)
+_QUOTA_SUMMARY_URLS = (
+    "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+    "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+)
+# Cloud Code 要求携带 antigravity/<ver> 标识；缺失时上游会返回普通无许可 403 而非 VALIDATION_REQUIRED
+_ANTIGRAVITY_UA = "antigravity/4.3.0 windows/amd64"
+
+DEFAULT_QR_DIR = PROJECT_ROOT / "runtime" / "antigravity_verify_qr"
+DEFAULT_SCREENSHOT_DIR = DEFAULT_LOG_DIR / "antigravity_verify_screenshots"
+
+_OAUTH_APPROVE_SELECTORS = (
+    'button:has-text("Sign in")',
+    'button:has-text("Continue")',
+    'button:has-text("Allow")',
+    'button:has-text("登录")',
+    'button:has-text("继续")',
+    'button:has-text("允许")',
+    'button:has-text("登入")',
+    'button:has-text("繼續")',
+    'button:has-text("允許")',
+    'button:has-text("ログイン")',
+    'button:has-text("続行")',
+    'button:has-text("許可")',
+    "#submit_approve_access button",
+    "#submit_approve_access",
+)
+
+_QR_OPTION_TEXTS = (
+    "Scan QR code",
+    "扫描二维码",
+    "掃描 QR 圖碼",
+    "掃描二維碼",
+    "QR コードをスキャン",
+)
+
+
+# ==============================================================================
+# 精简 10 字段返回契约与内部异常
+# ==============================================================================
+def _new_result(email: str = "") -> Dict[str, Any]:
+    return {
+        "ok": False,
+        "status": "error",       # qr_ready | no_verification_needed | already_verified | not_logged_in | oauth_2fa_required | oauth_reauth_required | forbidden | qr_failed | error
+        "logged_in": None,       # True=已登录未掉线 / False=未登录或已掉线 / None=未检测
+        "email": email,
+        "short_url": "",         # 手机验证短链 https://g.co/verify/xxxxxxxx
+        "qr_url": "",            # 二维码解码直达链接
+        "validation_url": "",    # Antigravity 验证入口链接
+        "qr_image": "",          # 二维码 PNG 路径
+        "screenshot": "",        # 异常/拦截时的现场截图 PNG 路径
+        "message": "",
+    }
+
+
+class _StageError(RuntimeError):
+    def __init__(
+        self,
+        *,
+        status: str,
+        message: str,
+        logged_in: Optional[bool] = None,
+        screenshot: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.logged_in = logged_in
+        self.screenshot = screenshot
+
+
+# ==============================================================================
+# 基础辅助、登录态核验与截图工具
+# ==============================================================================
+def _resolve_proxy(explicit_proxy: Optional[str]) -> Optional[str]:
+    if explicit_proxy is not None:
+        raw = str(explicit_proxy).strip()
+        if not raw or raw.lower() in ("none", "direct", "off"):
+            return None
+        return raw
+    cfg_proxy = get_proxy_url()
+    if cfg_proxy:
+        return str(cfg_proxy).strip()
+    for env_key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+    return None
+
+
+def _detect_profile_email(profile_dir: Path) -> str:
+    candidates = [profile_dir / "Default" / "Preferences"]
+    if profile_dir.is_dir():
+        for child in sorted(profile_dir.iterdir()):
+            if child.is_dir() and child.name.startswith("Profile "):
+                candidates.append(child / "Preferences")
+    for prefs_file in candidates:
+        if not prefs_file.is_file():
+            continue
+        try:
+            data = json.loads(prefs_file.read_text(encoding="utf-8"))
+            for acc in data.get("account_info") or []:
+                email = str(acc.get("email") or "").strip()
+                if email:
+                    return email
+        except Exception:
+            continue
+    return ""
+
+
+def _build_chrome_ua(profile_dir: Optional[Path]) -> str:
+    """构造标准桌面 Chrome UA，避免 HeadlessChrome 被 Google 重定向到 /not-supported。"""
+    major = "159"
+    if profile_dir is not None:
+        lv = profile_dir / "Last Version"
+        if lv.is_file():
+            try:
+                m = re.match(
+                    r"^(\d+)\.", lv.read_text(encoding="utf-8", errors="ignore").strip()
+                )
+                if m:
+                    major = m.group(1)
+            except Exception:
+                pass
+    return (
+        f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        f"AppleWebKit/537.36 (KHTML, like Gecko) "
+        f"Chrome/{major}.0.0.0 Safari/537.36"
+    )
+
+
+def _build_opener(proxy: Optional[str]) -> urllib.request.OpenerDirector:
+    if proxy:
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        )
+    return urllib.request.build_opener()
+
+
+def _safe_stem(raw: str, default: str = "account") -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(raw or "").lower()).strip("_-")
+    return cleaned[:80] or default
+
+
+def _save_screenshot(
+    page: Any,
+    *,
+    label: str,
+    tag: str,
+    enabled: bool,
+    screenshot_dir: Path,
+    timeout_ms: int = 5000,
+) -> str:
+    if not enabled or page is None:
+        return ""
+    try:
+        if page.is_closed():
+            return ""
+        screenshot_dir.mkdir(parents=True, exist_ok=True)
+        out_file = screenshot_dir / f"{_safe_stem(label)}_{_safe_stem(tag, 'err')}_{int(time.time() * 1000)}.png"
+        try:
+            page.screenshot(path=str(out_file), full_page=True, timeout=timeout_ms)
+        except Exception:
+            page.screenshot(path=str(out_file), full_page=False, timeout=timeout_ms)
+        return str(out_file.resolve())
+    except Exception:
+        return ""
+
+
+def _decode_qr_png(png_bytes: bytes) -> str:
+    """将 Google 返回的 1-bit 二维码 PNG 补齐白底与静区后解码出真实跳转 URL。"""
+    try:
+        import cv2
+        import numpy as np
+        from PIL import Image
+
+        im = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+        bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+        rgb = np.array(Image.alpha_composite(bg, im).convert("RGB"))
+        bordered = cv2.copyMakeBorder(
+            rgb, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+        )
+        scaled = cv2.resize(bordered, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+        val, _, _ = cv2.QRCodeDetector().detectAndDecode(scaled)
+        return (val or "").strip()
+    except Exception:
+        return ""
+
+
+def _is_verified_success_url(url: str) -> bool:
+    """严格判断着陆页为 developers.google.com/.../auth_success_gemini，避免误命中 continue= 查询参数。"""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:
+        return False
+    return (
+        (parsed.hostname or "").lower() == "developers.google.com"
+        and "auth_success_gemini" in (parsed.path or "").lower()
+    )
+
+
+def _classify_auth_gate_url(url: str) -> Optional[Tuple[str, str]]:
+    """
+    识别 Google 登录/二次验证拦截页类型，返回 `(gate_kind, human_hint)`；非拦截页返回 None。
+    gate_kind:
+      - "identifier": 输入邮箱页（通常意味着未登录或已退出）
+      - "totp":       Google Authenticator 2FA 验证码
+      - "dp":         手机 Google 弹窗二次确认
+      - "pwd":        要求重新输入密码确认身份
+      - "2fa_other":  备用码/安全密钥/短信/邮箱等其他 2FA 方式
+      - "captcha":    人机校验
+      - "rejected":   登录被拒绝
+    """
+    low = str(url or "").lower()
+    if "/deniedsigninrejected" in low:
+        return "rejected", "Google 拒绝当前登录会话"
+    if "/v3/signin/identifier" in low or "/signin/v2/identifier" in low:
+        return "identifier", "要求输入账号登录"
+    if "recaptcha" in low:
+        return "captcha", "触发人机校验"
+    if "/challenge/totp" in low:
+        return "totp", "Google Authenticator 2FA 验证码"
+    if "/challenge/dp" in low:
+        return "dp", "手机 Google 弹窗确认"
+    if "/challenge/pwd" in low:
+        return "pwd", "重新输入密码确认身份"
+    if any(
+        m in low
+        for m in (
+            "/challenge/bc",
+            "/challenge/sk",
+            "/challenge/ipp",
+            "/challenge/iap",
+            "/challenge/kpe",
+            "/challenge/selection",
+        )
+    ):
+        return "2fa_other", "2FA 二次验证"
+    if "/v3/signin/challenge/" in low or "/signin/v2/challenge/" in low:
+        return "reauth_other", "身份二次确认"
+    return None
+
+
+def _probe_google_logged_in(context: Any, timeout_sec: float = 12.0) -> Optional[bool]:
+    """
+    通过真实访问 myaccount.google.com/personal-info 确证账号当前是否处于已登录状态：
+    - 停留在 myaccount.google.com 且无登录重定向 -> True（在线未掉线）
+    - 重定向至 accounts.google.com 登录/拒绝页 -> False（未登录或已掉线）
+    - 网络异常无法判定 -> None
+    """
+    probe_page = None
+    try:
+        probe_page = context.new_page()
+        probe_page.goto(
+            _MYACCOUNT_PROBE_URL,
+            wait_until="domcontentloaded",
+            timeout=int(max(6.0, timeout_sec) * 1000),
+        )
+        probe_page.wait_for_timeout(1200)
+        final_url = str(probe_page.url or "")
+        parsed = urllib.parse.urlparse(final_url)
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").lower()
+        if host == "myaccount.google.com" and "/intro" not in path:
+            return True
+        if host == "accounts.google.com" or "/intro" in path:
+            return False
+        return None
+    except Exception:
+        return None
+    finally:
+        if probe_page is not None:
+            try:
+                probe_page.close()
+            except Exception:
+                pass
+
+
+# ==============================================================================
+# 阶段 1：OAuth 2.0 回环授权（区分未登录掉线 vs 已登录触发 2FA/重验）
+# ==============================================================================
+class _LoopbackOAuthServer:
+    def __init__(self) -> None:
+        self.result: Dict[str, Optional[str]] = {}
+        self.event = threading.Event()
+        self._server: Optional[http.server.HTTPServer] = None
+        self.port: int = 0
+        self.redirect_uri: str = ""
+
+    def record_query(self, query: str) -> None:
+        qs = urllib.parse.parse_qs(query)
+        self.result["code"] = qs.get("code", [None])[0]
+        self.result["error"] = qs.get("error", [None])[0]
+        self.result["state"] = qs.get("state", [None])[0]
+        self.event.set()
+
+    def __enter__(self) -> "_LoopbackOAuthServer":
+        outer = self
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                parsed = urllib.parse.urlparse(self.path)
+                if parsed.path == "/oauth-callback":
+                    outer.record_query(parsed.query)
+                    body = b"<html><body>OK</body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        self._server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+        self.port = self._server.server_address[1]
+        self.redirect_uri = f"http://127.0.0.1:{self.port}/oauth-callback"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+
+
+def _load_oauth_client_credentials() -> Tuple[str, str]:
+    """从环境变量或本地未入库的 config.local.json 读取 Antigravity OAuth 凭据。"""
+    cid = os.environ.get("ANTIGRAVITY_OAUTH_CLIENT_ID", "").strip()
+    csec = os.environ.get("ANTIGRAVITY_OAUTH_CLIENT_SECRET", "").strip()
+    if cid and csec:
+        return cid, csec
+
+    cfg = load_config_dict()
+    block = cfg.get("antigravity_oauth") if isinstance(cfg, dict) else None
+    if isinstance(block, dict):
+        cid = cid or str(block.get("client_id") or "").strip()
+        csec = csec or str(block.get("client_secret") or "").strip()
+
+    if cid and csec:
+        return cid, csec
+
+    raise _StageError(
+        status="error",
+        message="未配置 Antigravity OAuth 凭据，请在 config.local.json 的 antigravity_oauth 或环境变量 ANTIGRAVITY_OAUTH_CLIENT_ID / ANTIGRAVITY_OAUTH_CLIENT_SECRET 中填写。",
+    )
+
+
+def _obtain_oauth_code(
+    context: Any,
+    *,
+    email: str,
+    label: str,
+    timeout_sec: float,
+    interactive_wait: bool,
+    save_error_screenshot: bool,
+    screenshot_dir: Path,
+) -> Tuple[str, str]:
+    client_id, _ = _load_oauth_client_credentials()
+    state = secrets.token_urlsafe(16)
+    with _LoopbackOAuthServer() as cb:
+        params: Dict[str, str] = {
+            "client_id": client_id,
+            "redirect_uri": cb.redirect_uri,
+            "response_type": "code",
+            "scope": " ".join(_OAUTH_SCOPES),
+            "access_type": "offline",
+            "include_granted_scopes": "true",
+            "state": state,
+        }
+        if email:
+            params["login_hint"] = email
+        auth_url = f"{_OAUTH_AUTH_URL}?{urllib.parse.urlencode(params)}"
+
+        page = context.new_page()
+
+        def _intercept(route: Any) -> None:
+            parsed = urllib.parse.urlparse(route.request.url)
+            if parsed.path == "/oauth-callback":
+                cb.record_query(parsed.query)
+                route.fulfill(
+                    status=200,
+                    content_type="text/html; charset=utf-8",
+                    body="<html><body>OK</body></html>",
+                )
+                return
+            route.continue_()
+
+        page.route(f"http://127.0.0.1:{cb.port}/oauth-callback*", _intercept)
+
+        try:
+            try:
+                page.goto(
+                    auth_url,
+                    wait_until="domcontentloaded",
+                    timeout=int(max(10.0, timeout_sec) * 1000),
+                )
+            except Exception as exc:
+                shot = _save_screenshot(
+                    page, label=label, tag="oauth_goto_err", enabled=save_error_screenshot, screenshot_dir=screenshot_dir
+                )
+                raise _StageError(
+                    status="error",
+                    message=f"打开 Google OAuth 授权页失败（请检查代理或网络）：{type(exc).__name__}",
+                    screenshot=shot,
+                ) from exc
+
+            deadline = time.time() + timeout_sec
+            last_step = ""
+            last_click_ts = 0.0
+
+            while not cb.event.is_set() and time.time() < deadline:
+                cur_url = str(page.url or "")
+                low_url = cur_url.lower()
+
+                if "myaccount.google.com/not-supported" in low_url:
+                    shot = _save_screenshot(
+                        page, label=label, tag="not_supported", enabled=save_error_screenshot, screenshot_dir=screenshot_dir
+                    )
+                    raise _StageError(
+                        status="error",
+                        message="浏览器 UA 被 Google 拒绝（/not-supported），建议切换 headless=False 重试。",
+                        screenshot=shot,
+                    )
+
+                gate = _classify_auth_gate_url(cur_url)
+                if gate is not None:
+                    if interactive_wait:
+                        page.wait_for_timeout(500)
+                        continue
+                    gate_kind, gate_hint = gate
+                    page.wait_for_timeout(600)
+                    shot = _save_screenshot(
+                        page,
+                        label=label,
+                        tag=f"oauth_{gate_kind}",
+                        enabled=save_error_screenshot,
+                        screenshot_dir=screenshot_dir,
+                    )
+                    # 实测核验 myaccount.google.com 真实登录态，绝不把「已在线但需 2FA」误报成「掉线/未登录」
+                    is_logged_in = _probe_google_logged_in(context)
+                    if is_logged_in is False:
+                        raise _StageError(
+                            status="not_logged_in",
+                            logged_in=False,
+                            message="账号未登录或登录态已掉线（myaccount 已跳转登录页，详见截图）。",
+                            screenshot=shot,
+                        )
+                    if gate_kind in ("totp", "dp", "2fa_other"):
+                        raise _StageError(
+                            status="oauth_2fa_required",
+                            logged_in=is_logged_in,
+                            message=f"账号在线（未掉线），但申请 Antigravity 授权时 Google 要求 {gate_hint}，暂无法自动检查反重力状态（详见截图）。",
+                            screenshot=shot,
+                        )
+                    raise _StageError(
+                        status="oauth_reauth_required",
+                        logged_in=is_logged_in,
+                        message=f"账号在线（未掉线），但申请 Antigravity 授权时 Google 要求{gate_hint}，暂无法自动检查反重力状态（详见截图）。",
+                        screenshot=shot,
+                    )
+
+                now = time.time()
+                parsed_cur = urllib.parse.urlparse(cur_url)
+                step_key = f"{parsed_cur.netloc}{parsed_cur.path}"
+
+                if ("oauthchooseaccount" in low_url or "accountchooser" in low_url) and (
+                    step_key != last_step or now - last_click_ts > 2.5
+                ):
+                    try:
+                        clicked = False
+                        if email:
+                            loc = page.locator(f'[data-identifier="{email}"]')
+                            if loc.count() > 0 and loc.first.is_visible():
+                                loc.first.click()
+                                clicked = True
+                        if not clicked:
+                            loc = page.locator("[data-identifier]")
+                            if loc.count() > 0 and loc.first.is_visible():
+                                loc.first.click()
+                                clicked = True
+                        if clicked:
+                            last_step, last_click_ts = step_key, now
+                            page.wait_for_timeout(500)
+                            continue
+                    except Exception:
+                        pass
+
+                if (
+                    "accounts.google.com/signin/oauth" in low_url
+                    or "accounts.google.com/o/oauth2" in low_url
+                ) and (step_key != last_step or now - last_click_ts > 2.0):
+                    try:
+                        for sel in _OAUTH_APPROVE_SELECTORS:
+                            loc = page.locator(sel)
+                            if loc.count() > 0 and loc.first.is_visible():
+                                loc.first.click()
+                                last_step, last_click_ts = step_key, now
+                                break
+                    except Exception:
+                        pass
+
+                page.wait_for_timeout(250)
+
+            if not cb.event.is_set():
+                shot = _save_screenshot(
+                    page, label=label, tag="oauth_timeout", enabled=save_error_screenshot, screenshot_dir=screenshot_dir
+                )
+                is_logged_in = _probe_google_logged_in(context)
+                raise _StageError(
+                    status="not_logged_in" if is_logged_in is False else "error",
+                    logged_in=is_logged_in,
+                    message=(
+                        "账号未登录或登录态已掉线（详见截图）。"
+                        if is_logged_in is False
+                        else f"等待 OAuth 授权回调超时（{timeout_sec:.0f}s，详见截图）。"
+                    ),
+                    screenshot=shot,
+                )
+
+            if cb.result.get("state") != state or cb.result.get("error") or not cb.result.get("code"):
+                shot = _save_screenshot(
+                    page, label=label, tag="oauth_err", enabled=save_error_screenshot, screenshot_dir=screenshot_dir
+                )
+                raise _StageError(
+                    status="error",
+                    message=f"OAuth 授权回调异常：{cb.result.get('error') or '缺少 code / state 不匹配'}",
+                    screenshot=shot,
+                )
+            return str(cb.result["code"]), cb.redirect_uri
+        finally:
+            try:
+                page.close()
+            except Exception:
+                pass
+
+
+# ==============================================================================
+# 阶段 2 & 3：Token 换取 + Cloud Code 验证状态探测
+# ==============================================================================
+def _exchange_code(code: str, redirect_uri: str, proxy: Optional[str]) -> Dict[str, Any]:
+    client_id, client_secret = _load_oauth_client_credentials()
+    opener = _build_opener(proxy)
+    payload = urllib.parse.urlencode(
+        {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+            "grant_type": "authorization_code",
+            "redirect_uri": redirect_uri,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        _OAUTH_TOKEN_URL,
+        data=payload,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with opener.open(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        raise _StageError(
+            status="error",
+            logged_in=True,
+            message=f"OAuth 换取 access_token 失败（请检查代理/网络）：{type(exc).__name__}",
+        ) from exc
+
+
+def _fetch_email(access_token: str, proxy: Optional[str]) -> str:
+    opener = _build_opener(proxy)
+    req = urllib.request.Request(
+        _OAUTH_USERINFO_URL,
+        headers={"Authorization": f"Bearer {access_token}"},
+        method="GET",
+    )
+    try:
+        with opener.open(req, timeout=15) as resp:
+            return str(json.loads(resp.read().decode("utf-8")).get("email") or "").strip()
+    except Exception:
+        return ""
+
+
+def _parse_cloudcode_error(raw_body: str) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "is_validation_required": False,
+        "validation_url": "",
+        "message": "",
+    }
+    try:
+        data = json.loads(raw_body)
+    except Exception:
+        data = None
+
+    if isinstance(data, dict):
+        err = data.get("error") or {}
+        out["message"] = str(err.get("message") or "").strip()
+        for detail in err.get("details") or []:
+            if not isinstance(detail, dict):
+                continue
+            meta = detail.get("metadata") or {}
+            if detail.get("reason") == "VALIDATION_REQUIRED" or meta.get("validation_url"):
+                out["is_validation_required"] = True
+                if meta.get("validation_url") and not out["validation_url"]:
+                    out["validation_url"] = str(meta["validation_url"]).strip()
+            for link in detail.get("links") or []:
+                if not isinstance(link, dict):
+                    continue
+                url = str(link.get("url") or "").strip()
+                if url and not out["validation_url"] and "accounts.google.com/v3/signin/continue" in url:
+                    out["validation_url"] = url
+
+    low = raw_body.lower()
+    if "validation_required" in low or "verify your account" in low:
+        out["is_validation_required"] = True
+        if not out["validation_url"]:
+            m = re.search(r'https://accounts\.google\.com/[^\s"\'\\]+', raw_body)
+            if m:
+                out["validation_url"] = m.group(0)
+    return out
+
+
+def _check_cloudcode_status(access_token: str, proxy: Optional[str]) -> Tuple[str, str, str]:
+    """返回 `(api_state, validation_url, detail_msg)`；api_state 为 ok / validation_required / forbidden / error。"""
+    opener = _build_opener(proxy)
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+        "User-Agent": _ANTIGRAVITY_UA,
+    }
+    project_id = ""
+
+    for url in _LOAD_CODE_ASSIST_URLS:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps({"metadata": {"ideType": "ANTIGRAVITY"}}).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with opener.open(req, timeout=20) as resp:
+                lca = json.loads(resp.read().decode("utf-8"))
+                project_id = str(lca.get("cloudaicompanionProject") or "")
+                for tier in lca.get("ineligibleTiers") or []:
+                    if (
+                        isinstance(tier, dict)
+                        and tier.get("reasonCode") == "VALIDATION_REQUIRED"
+                        and tier.get("validationUrl")
+                    ):
+                        return "validation_required", str(tier["validationUrl"]).strip(), ""
+                break
+        except urllib.error.HTTPError as exc:
+            parsed = _parse_cloudcode_error(exc.read().decode("utf-8", errors="replace"))
+            if exc.code == 403 and parsed["is_validation_required"]:
+                return "validation_required", parsed["validation_url"], ""
+            if exc.code < 500:
+                break
+        except Exception:
+            continue
+
+    body = json.dumps({"project": project_id} if project_id else {}).encode("utf-8")
+    last_err = ""
+    for url in _QUOTA_SUMMARY_URLS:
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with opener.open(req, timeout=20) as resp:
+                _ = resp.read()
+                return "ok", "", ""
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            parsed = _parse_cloudcode_error(raw)
+            if exc.code == 403 and parsed["is_validation_required"]:
+                return "validation_required", parsed["validation_url"], ""
+            if exc.code == 403:
+                return "forbidden", "", parsed["message"] or f"HTTP 403 ({url})"
+            last_err = f"HTTP {exc.code}"
+            if exc.code < 500:
+                break
+        except Exception as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+
+    return "error", "", last_err or "Cloud Code 接口请求失败"
+
+
+# ==============================================================================
+# 阶段 4：打开验证页 -> 提取手机短链 & 二维码解码直达链（失败必截图）
+# ==============================================================================
+def _extract_qr_link_on_page(
+    context: Any,
+    *,
+    validation_url: str,
+    label: str,
+    save_qr_image: bool,
+    qr_dir: Path,
+    save_error_screenshot: bool,
+    screenshot_dir: Path,
+    wait_for_verify_sec: int,
+    timeout_sec: float,
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "short_url": "",
+        "qr_url": "",
+        "qr_image": "",
+        "verified": False,
+        "screenshot": "",
+        "error_status": "",
+        "message": "",
+    }
+    page = context.new_page()
+    try:
+        try:
+            page.goto(
+                validation_url,
+                wait_until="domcontentloaded",
+                timeout=int(max(10.0, timeout_sec) * 1000),
+            )
+        except Exception as exc:
+            out["error_status"] = "qr_failed"
+            out["screenshot"] = _save_screenshot(
+                page, label=label, tag="verify_goto_err", enabled=save_error_screenshot, screenshot_dir=screenshot_dir
+            )
+            out["message"] = f"已拿到验证入口链接，但打开验证页失败（详见截图）：{type(exc).__name__}"
+            return out
+
+        deadline = time.time() + timeout_sec
+        clicked_qr_option = False
+        selection_seen_at: Optional[float] = None
+
+        while time.time() < deadline:
+            cur_url = str(page.url or "")
+            low_url = cur_url.lower()
+
+            if _is_verified_success_url(cur_url):
+                out["verified"] = True
+                out["message"] = "账号已登录，打开验证页后直接通过验证。"
+                return out
+
+            # 注意：/challenge/iap/qrcode 是正常二维码页，不视为登录阻断
+            if "/qrcode" not in low_url:
+                gate = _classify_auth_gate_url(cur_url)
+                if gate is not None:
+                    gate_kind, gate_hint = gate
+                    page.wait_for_timeout(600)
+                    out["screenshot"] = _save_screenshot(
+                        page,
+                        label=label,
+                        tag=f"verify_{gate_kind}",
+                        enabled=save_error_screenshot,
+                        screenshot_dir=screenshot_dir,
+                    )
+                    out["error_status"] = "oauth_2fa_required" if gate_kind in ("totp", "dp", "2fa_other") else "qr_failed"
+                    out["message"] = f"已拿到验证入口链接，但进入验证页后 Google 要求{gate_hint}（详见截图）。"
+                    return out
+
+            if "/uplevelingstep/selection" in low_url and not clicked_qr_option:
+                if selection_seen_at is None:
+                    selection_seen_at = time.time()
+                try:
+                    for opt_text in _QR_OPTION_TEXTS:
+                        loc = page.get_by_text(opt_text, exact=False)
+                        if loc.count() > 0 and loc.first.is_visible():
+                            loc.first.click()
+                            clicked_qr_option = True
+                            page.wait_for_timeout(800)
+                            break
+                except Exception:
+                    pass
+                if clicked_qr_option:
+                    continue
+                if time.time() - selection_seen_at >= 4.0:
+                    out["error_status"] = "qr_failed"
+                    out["screenshot"] = _save_screenshot(
+                        page, label=label, tag="no_qr_option", enabled=save_error_screenshot, screenshot_dir=screenshot_dir
+                    )
+                    out["message"] = "已拿到验证入口链接，但验证选择页没有「扫描二维码」选项（详见截图）。"
+                    return out
+
+            if "/qrcode" in low_url:
+                try:
+                    qr_src = page.evaluate(
+                        """() => {
+                            for (const el of document.querySelectorAll('img')) {
+                                const r = el.getBoundingClientRect();
+                                const s = el.getAttribute('src') || '';
+                                if (r.width >= 100 && s.startsWith('data:image/')) return s;
+                            }
+                            return null;
+                        }"""
+                    )
+                    body_text = page.inner_text("body")
+                except Exception:
+                    page.wait_for_timeout(400)
+                    continue
+
+                m_short = re.search(
+                    r"(?:https?://)?(g\.co/verify/[A-Za-z0-9_-]+)", body_text
+                )
+                if m_short:
+                    out["short_url"] = "https://" + m_short.group(1)
+
+                if qr_src and "base64," in qr_src:
+                    raw_png = base64.b64decode(qr_src.split("base64,", 1)[1])
+                    out["qr_url"] = _decode_qr_png(raw_png)
+                    if save_qr_image:
+                        qr_dir.mkdir(parents=True, exist_ok=True)
+                        qr_file = qr_dir / f"{_safe_stem(label)}_qr.png"
+                        qr_file.write_bytes(raw_png)
+                        out["qr_image"] = str(qr_file.resolve())
+                    if out["short_url"] or out["qr_url"]:
+                        break
+
+            page.wait_for_timeout(400)
+
+        if not out["short_url"] and not out["qr_url"]:
+            out["error_status"] = "qr_failed"
+            out["screenshot"] = _save_screenshot(
+                page, label=label, tag="qr_timeout", enabled=save_error_screenshot, screenshot_dir=screenshot_dir
+            )
+            out["message"] = "已拿到验证入口链接，但提取手机短链/二维码超时（详见截图）。"
+            return out
+
+        if wait_for_verify_sec > 0:
+            wait_deadline = time.time() + wait_for_verify_sec
+            while time.time() < wait_deadline:
+                if _is_verified_success_url(str(page.url or "")):
+                    out["verified"] = True
+                    break
+                page.wait_for_timeout(1000)
+
+        return out
+    except Exception as exc:
+        out["error_status"] = "qr_failed"
+        out["screenshot"] = _save_screenshot(
+            page, label=label, tag="verify_exc", enabled=save_error_screenshot, screenshot_dir=screenshot_dir
+        )
+        out["message"] = f"处理验证页异常（详见截图）：{type(exc).__name__}: {exc}"
+        return out
+    finally:
+        try:
+            page.close()
+        except Exception:
+            pass
+
+
+# ==============================================================================
+# 核心公共管线
+# ==============================================================================
+def _run_pipeline_with_context(
+    context: Any,
+    *,
+    result: Dict[str, Any],
+    label: str,
+    proxy: Optional[str],
+    headless: bool,
+    fetch_qr_link: bool,
+    save_qr_image: bool,
+    qr_dir: Path,
+    save_error_screenshot: bool,
+    screenshot_dir: Path,
+    wait_for_verify_sec: int,
+    timeout_sec: float,
+) -> Dict[str, Any]:
+    # 1. OAuth 获取授权码（通过即确证已登录）
+    code, redirect_uri = _obtain_oauth_code(
+        context=context,
+        email=result["email"],
+        label=label,
+        timeout_sec=timeout_sec,
+        interactive_wait=not headless,
+        save_error_screenshot=save_error_screenshot,
+        screenshot_dir=screenshot_dir,
+    )
+    result["logged_in"] = True
+
+    # 2. 换取 access_token
+    tok = _exchange_code(code, redirect_uri, proxy)
+    access_token = str(tok.get("access_token") or "")
+    if not access_token:
+        raise _StageError(
+            status="error",
+            logged_in=True,
+            message="OAuth 未返回有效的 access_token。",
+        )
+    if not result["email"]:
+        result["email"] = _fetch_email(access_token, proxy)
+
+    # 3. 检查 Cloud Code 验证状态
+    api_state, validation_url, detail = _check_cloudcode_status(access_token, proxy)
+    result["validation_url"] = validation_url
+
+    if api_state == "ok":
+        result["ok"] = True
+        result["status"] = "no_verification_needed"
+        result["message"] = "账号已登录，Antigravity 状态正常，无需验证。"
+        return result
+
+    if api_state == "forbidden":
+        result["ok"] = False
+        result["status"] = "forbidden"
+        result["message"] = f"账号已登录，但无权访问 Antigravity（非验证拦截）：{detail}"
+        return result
+
+    if api_state != "validation_required" or not validation_url:
+        result["ok"] = False
+        result["status"] = "error"
+        result["message"] = f"账号已登录，但查询 Antigravity 验证状态失败：{detail}"
+        return result
+
+    if not fetch_qr_link:
+        result["ok"] = True
+        result["status"] = "validation_required"
+        result["message"] = "账号已登录且需要验证，已获取验证入口链接。"
+        return result
+
+    # 4. 打开验证页提取手机短链与二维码链接
+    qr_info = _extract_qr_link_on_page(
+        context=context,
+        validation_url=validation_url,
+        label=result["email"] or label,
+        save_qr_image=save_qr_image,
+        qr_dir=qr_dir,
+        save_error_screenshot=save_error_screenshot,
+        screenshot_dir=screenshot_dir,
+        wait_for_verify_sec=wait_for_verify_sec,
+        timeout_sec=timeout_sec,
+    )
+    result["short_url"] = qr_info["short_url"]
+    result["qr_url"] = qr_info["qr_url"]
+    result["qr_image"] = qr_info["qr_image"]
+    result["screenshot"] = qr_info["screenshot"]
+
+    if qr_info["verified"] and not qr_info["short_url"] and not qr_info["qr_url"]:
+        result["ok"] = True
+        result["status"] = "already_verified"
+        result["message"] = qr_info["message"] or "账号已登录，反重力验证已通过。"
+        return result
+
+    if result["short_url"] or result["qr_url"]:
+        result["ok"] = True
+        result["status"] = "already_verified" if qr_info["verified"] else "qr_ready"
+        result["message"] = (
+            "账号已登录，反重力扫码验证已通过。"
+            if qr_info["verified"]
+            else "账号已登录，需要反重力验证，已成功获取手机短链。"
+        )
+        return result
+
+    result["ok"] = False
+    result["status"] = qr_info["error_status"] or "qr_failed"
+    result["message"] = qr_info["message"] or "账号已登录且需验证，但未能提取到手机短链。"
+    return result
+
+
+# ==============================================================================
+# 对外主入口函数
+# ==============================================================================
+def get_antigravity_verify_link(
+    profile_dir: str | Path,
+    *,
+    proxy: Optional[str] = None,
+    headless: bool = True,
+    fetch_qr_link: bool = True,
+    save_qr_image: bool = True,
+    save_error_screenshot: bool = True,
+    screenshot_dir: Optional[str | Path] = None,
+    qr_dir: Optional[str | Path] = None,
+    wait_for_verify_sec: int = 0,
+    timeout_sec: float = 30.0,
+    lock_timeout_sec: float = 15.0,
+) -> Dict[str, Any]:
+    """
+    给定 Chrome 登录目录路径，区分登录态与反重力验证状态，并返回精简 10 字段字典。
+
+    必填参数：
+        profile_dir: Chrome 登录目录（user-data-dir）路径。
+
+    常用可选参数：
+        proxy: 代理地址（None=自动读取 settings.py/环境变量；"" 或 "direct"=直连）。
+        headless: 默认 True（静默运行）。
+        fetch_qr_link: 默认 True（自动提取手机短链 `short_url` 与二维码直达链 `qr_url`）。
+        save_qr_image / qr_dir: 是否保存二维码 PNG 及目录。
+        save_error_screenshot / screenshot_dir: 出现任何问题是否自动保存现场截图及目录。
+        wait_for_verify_sec: >0 时保持电脑扫码页等待验证完成（默认 0）。
+    """
+    pdir = Path(profile_dir)
+    result = _new_result()
+
+    if not pdir.is_dir():
+        result["status"] = "error"
+        result["message"] = f"Chrome 登录目录不存在：{pdir}"
+        return result
+
+    result["email"] = _detect_profile_email(pdir)
+    resolved_proxy = _resolve_proxy(proxy)
+    resolved_shot_dir = Path(screenshot_dir) if screenshot_dir else DEFAULT_SCREENSHOT_DIR
+    resolved_qr_dir = Path(qr_dir) if qr_dir else DEFAULT_QR_DIR
+
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        result["status"] = "error"
+        result["message"] = f"当前环境未安装 playwright：{exc}"
+        return result
+
+    launch_kwargs: Dict[str, Any] = {
+        "user_data_dir": str(pdir),
+        "channel": "chrome",
+        "headless": headless,
+    }
+    if resolved_proxy:
+        launch_kwargs["proxy"] = {"server": resolved_proxy}
+    if headless:
+        launch_kwargs["user_agent"] = _build_chrome_ua(pdir)
+
+    try:
+        with _user_data_dir_lock(str(pdir), timeout=lock_timeout_sec):
+            with sync_playwright() as p:
+                try:
+                    ctx = p.chromium.launch_persistent_context(**launch_kwargs)
+                except Exception as exc:
+                    raise _StageError(
+                        status="error",
+                        message=f"启动 Chrome 失败（可能目录正被其他窗口占用）：{type(exc).__name__}",
+                    ) from exc
+
+                try:
+                    _run_pipeline_with_context(
+                        ctx,
+                        result=result,
+                        label=result["email"] or pdir.name,
+                        proxy=resolved_proxy,
+                        headless=headless,
+                        fetch_qr_link=fetch_qr_link,
+                        save_qr_image=save_qr_image,
+                        qr_dir=resolved_qr_dir,
+                        save_error_screenshot=save_error_screenshot,
+                        screenshot_dir=resolved_shot_dir,
+                        wait_for_verify_sec=wait_for_verify_sec,
+                        timeout_sec=timeout_sec,
+                    )
+                finally:
+                    ctx.close()
+    except UserDataDirLockTimeoutError:
+        result["status"] = "error"
+        result["message"] = "该 Chrome 登录目录正被其他任务占用，等待锁超时。"
+    except _StageError as exc:
+        result["status"] = exc.status
+        result["message"] = exc.message
+        if exc.logged_in is not None:
+            result["logged_in"] = exc.logged_in
+        if exc.screenshot:
+            result["screenshot"] = exc.screenshot
+    except Exception as exc:
+        result["status"] = "error"
+        result["message"] = f"执行异常：{type(exc).__name__}: {exc}"
+
+    return result
+
+
+def get_antigravity_verify_link_from_context(
+    context: Any,
+    *,
+    email: str = "",
+    label: str = "context_account",
+    proxy: Optional[str] = None,
+    headless: bool = True,
+    fetch_qr_link: bool = True,
+    save_qr_image: bool = True,
+    save_error_screenshot: bool = True,
+    screenshot_dir: Optional[str | Path] = None,
+    qr_dir: Optional[str | Path] = None,
+    wait_for_verify_sec: int = 0,
+    timeout_sec: float = 30.0,
+) -> Dict[str, Any]:
+    """复用外部已打开的 Playwright 同步 BrowserContext（不关闭外部 context），返回同样的 10 字段字典。"""
+    result = _new_result(email=str(email or "").strip())
+    resolved_proxy = _resolve_proxy(proxy)
+    resolved_shot_dir = Path(screenshot_dir) if screenshot_dir else DEFAULT_SCREENSHOT_DIR
+    resolved_qr_dir = Path(qr_dir) if qr_dir else DEFAULT_QR_DIR
+
+    try:
+        _run_pipeline_with_context(
+            context,
+            result=result,
+            label=result["email"] or label,
+            proxy=resolved_proxy,
+            headless=headless,
+            fetch_qr_link=fetch_qr_link,
+            save_qr_image=save_qr_image,
+            qr_dir=resolved_qr_dir,
+            save_error_screenshot=save_error_screenshot,
+            screenshot_dir=resolved_shot_dir,
+            wait_for_verify_sec=wait_for_verify_sec,
+            timeout_sec=timeout_sec,
+        )
+    except _StageError as exc:
+        result["status"] = exc.status
+        result["message"] = exc.message
+        if exc.logged_in is not None:
+            result["logged_in"] = exc.logged_in
+        if exc.screenshot:
+            result["screenshot"] = exc.screenshot
+    except Exception as exc:
+        result["status"] = "error"
+        result["message"] = f"执行异常：{type(exc).__name__}: {exc}"
+
+    return result
+
+
+if __name__ == "__main__":
+    TEST_PROFILE_DIR = r"W:\temp\google_checkin_accounts\simmondszaleski_gmail_com"
+    res = get_antigravity_verify_link(TEST_PROFILE_DIR)
+    print(json.dumps(res, ensure_ascii=False, indent=2))

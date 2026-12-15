@@ -770,13 +770,21 @@ def _save_screenshot(page: Any, email: str, tag: str, timeout_ms: int = 4000) ->
         return ""
 
 
-def _capture_screenshot_bytes(page: Any, timeout_ms: int = 4000) -> bytes:
+def _capture_screenshot_bytes(page: Any, timeout_ms: int = 4000, *, wait_settle: bool = True) -> bytes:
     """采集当前页面内存截图字节（不落盘），供需用户配合输入或确认时展示原始页面参考截图。"""
     if page is None:
         return b""
     try:
         if page.is_closed():
             return b""
+        if wait_settle and _is_page_visually_busy(page):
+            for _ in range(6):
+                _human_pause(180, 240, page=page)
+                if page.is_closed():
+                    return b""
+                if not _is_page_visually_busy(page):
+                    break
+            _human_pause(180, 240, page=page)
         try:
             raw = page.screenshot(full_page=False, timeout=timeout_ms)
         except TypeError:
@@ -1888,20 +1896,107 @@ def _detect_blocker(page: Any) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _is_page_visually_busy(page: Any) -> bool:
+    """探测页面是否仍处于加载进度条或 Material SPA 淡入淡出过渡态（不干扰简化测试桩返回值）。"""
+    eval_fn = getattr(page, "evaluate", None)
+    if not callable(eval_fn):
+        return False
+    try:
+        res = eval_fn(
+            """() => {
+                if (document.readyState === 'loading') return { busy: true };
+                const vis = (el) => {
+                    const st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) {
+                        return false;
+                    }
+                    const r = el.getBoundingClientRect();
+                    return r.width > 2 && r.height >= 1;
+                };
+                const bars = document.querySelectorAll('[role="progressbar"], [aria-busy="true"]');
+                for (const el of bars) {
+                    if (el.getAttribute('aria-hidden') === 'true') continue;
+                    if (vis(el)) return { busy: true };
+                }
+                const anchor = document.querySelector('h1') || document.querySelector('main');
+                if (anchor) {
+                    let cur = anchor;
+                    for (let i = 0; i < 6 && cur && cur !== document.body; i++) {
+                        const op = parseFloat(window.getComputedStyle(cur).opacity || '1');
+                        if (op > 0 && op < 0.92) return { busy: true };
+                        cur = cur.parentElement;
+                    }
+                }
+                return { busy: false };
+            }"""
+        )
+    except Exception:
+        return False
+    if isinstance(res, dict) and isinstance(res.get("busy"), bool):
+        return bool(res["busy"])
+    return False
+
+
+def _terminal_body_rendered(kind: str, low_body: str) -> bool:
+    """判断 URL 抢先触发型的终局页面是否已渲染出真实业务正文（避免仅凭页脚语言栏提前截出白卡/旧页）。"""
+    if kind == "account_disabled":
+        return any(
+            h in low_body
+            for h in (
+                "your account has been disabled",
+                "account disabled",
+                "账号已停用",
+                "您的账号已停用",
+                "您的账号已被停用",
+                "遭到停用",
+                "停用",
+                "disabled",
+            )
+        )
+    if kind == "browser_rejected":
+        return any(
+            h in low_body
+            for h in (
+                "无法登录",
+                "无法让您登录",
+                "couldn't sign you in",
+                "couldn't sign in",
+                "not be secure",
+                "不安全",
+                "其他浏览器",
+                "different browser",
+                "不足以",
+                "enough info",
+                "无法验证您的身份",
+                "couldn't verify",
+            )
+        )
+    if kind == "qr_verify":
+        return any(h in low_body for h in ("二维码", "二維碼", "qr", "g.co/verify", "扫描", "掃描", "scan"))
+    return bool(low_body)
+
+
 def _wait_screenshot_ready(
     page: Any,
     kind: str,
     *,
     task_deadline: Optional[float] = None,
 ) -> None:
-    """终局如 account_disabled / browser_rejected 刚跳转时正文可能尚未渲染，短暂等待正文出现后再截图留证。"""
-    if kind not in ("account_disabled", "browser_rejected"):
-        return
-    for _ in range(10):
-        if _is_deadline_exceeded(task_deadline):
-            break
-        if _body_text(page).strip():
+    """等待 SPA 加载条/淡出过渡结束及目标终局正文就绪后再截图留证。"""
+    needs_target_text = kind in ("account_disabled", "browser_rejected", "qr_verify")
+    max_polls = 16 if needs_target_text else 7
+    for idx in range(max_polls):
+        if page is None or page.is_closed() or _is_deadline_exceeded(task_deadline):
             return
+        busy = _is_page_visually_busy(page)
+        low_body = _normalize_text(_body_text(page))
+        text_ok = _terminal_body_rendered(kind, low_body) if needs_target_text else True
+        if text_ok and not busy:
+            if idx == 0:
+                return
+            _human_pause(180, 240, page=page)
+            if _is_deadline_exceeded(task_deadline) or not _is_page_visually_busy(page):
+                return
         _human_pause(200, 260, page=page)
 
 
@@ -3167,7 +3262,7 @@ def login_google_account(
                 controller.set_state("failed", timeout_msg, screenshot_path=shot)
         return GoogleLoginResult(False, timeout_msg, profile_dir, shot, error_tag="task_timeout")
 
-    def _fail_with_shot(tag: str, cn_msg: str, *, wait_render: bool = False) -> GoogleLoginResult:
+    def _fail_with_shot(tag: str, cn_msg: str, *, wait_render: bool = True) -> GoogleLoginResult:
         if osid_verified_once and tag != "cancelled":
             logger.info(
                 f"[GoogleLogin] 已确认 myaccount OSID 登录有效，跳过退化失败 ({tag}) 直接按成功返回 | email={clean_email}"
@@ -3484,7 +3579,7 @@ def login_google_account(
                             continue
 
                 if kind in ("account_disabled", "browser_rejected", "account_not_found", "wrong_password", "invalid_totp", "qr_verify"):
-                    return _fail_with_shot(kind, str(payload), wait_render=(kind in ("account_disabled", "browser_rejected")))
+                    return _fail_with_shot(kind, str(payload), wait_render=True)
 
                 if kind != pending_kind:
                     pending_kind = kind
@@ -4389,8 +4484,8 @@ if __name__ == "__main__":
     # 仅保留最高会员等级（Google AI Ultra）的 9 个已登录账号（前 8 个已完成 3×3 免费 API Key，末位 1 个免费 API 受限 403）
     # 修改 SELECTED_INDEX（0 起）或设为 None 在控制台交互选择即可直接打开
     SAVED_PROFILE_DIRS = [
-        r"W:\temp\google_accounts\cambellcliona_gmail_com",               # [0] ULTRA | 3×3免费Key可用 | 2026-12-02 18:48:48 | 有密码+2FA
-        r"W:\temp\google_accounts\belk_johnecia_gmail_com",               # [1] ULTRA | 3×3免费Key可用 | 2026-12-04 07:09:08 | 有密码+2FA
+        r"W:\temp\google_checkin_accounts\simmondszaleski_gmail_com",               # [0] ULTRA | 3×3免费Key可用 | 2026-12-02 18:48:48 | 有密码+2FA
+        r"W:\temp\google_accounts\gintytenneyogi_gmail_com",               # [1] ULTRA | 3×3免费Key可用 | 2026-12-04 07:09:08 | 有密码+2FA
         r"W:\temp\google_accounts\horensteinpoles_gmail_com",             # [2] ULTRA | 3×3免费Key可用 | 2026-12-04 12:17:18 | 有密码+6位动态码
         r"W:\temp\google_accounts\nucegabriellesaf_gmail_com",            # [3] ULTRA | 3×3免费Key可用 | 2026-12-05 02:57:17 | 有密码+2FA
         r"W:\temp\google_accounts\liendosnowberger666_gmail_com",         # [4] ULTRA | 3×3免费Key可用 | 2026-12-07 13:53:04 | 有密码+2FA
@@ -4399,7 +4494,7 @@ if __name__ == "__main__":
         r"W:\temp\google_accounts\maxodaja_gmail_com",                    # [7] ULTRA | 3×3免费Key可用 | 2026-12-07 22:54:57 | 有密码+2FA
         r"W:\temp\google_accounts\m6744_7656_gmail_com",                  # [8] ULTRA | 免费API受限(403) | 2026-12-02 21:58:50 | 有密码+2FA
     ]
-    SELECTED_INDEX = 0            # 填 0~8 直接打开对应目录；设为 None 则运行时让你输入序号选择
+    SELECTED_INDEX = 1            # 填 0~8 直接打开对应目录；设为 None 则运行时让你输入序号选择
     OPEN_PROXY = None             # None=走日常默认代理(7890，节省7891流量)；若需同核验出口可改为 "http://127.0.0.1:7891"
     RUN_MODE = "open_profile"     # "open_profile"=打开上面选中的留存目录浏览器；"login"=执行下方单账号登录测试
 

@@ -1,0 +1,245 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<XCUIElementTypeApplication type="XCUIElementTypeApplication" name="YouTube" label="YouTube" enabled="true" visible="true" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="" processId="1642" bundleId="com.google.ios.youtube">
+  <XCUIElementTypeWindow type="XCUIElementTypeWindow" enabled="true" visible="true" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+        <XCUIElementTypeOther type="XCUIElementTypeOther" name="id.app.view" enabled="true" visible="true" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+          <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+            <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+              <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+                <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+                  <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="94" index="0" traits="">
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="4" y="52" width="0" height="40" index="0" traits="">
+                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="4" y="52" width="0" height="40" index="0" traits="">
+                        <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.browse.back.button" label="返回" enabled="true" visible="false" accessible="true" x="2" y="50" width="44" height="44" index="0" traits="Button">
+                          <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" enabled="true" visible="false" accessible="false" x="4" y="52" width="0" height="0" index="0" traits="StaticText"/>
+                        </XCUIElementTypeButton>
+                      </XCUIElementTypeOther>
+                    </XCUIElementTypeOther>
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="25" width="283" height="94" index="1" traits="">
+                      <XCUIElementTypeOther type="XCUIElementTypeOther" name="id.youtube.logo" label="YouTube" enabled="true" visible="false" accessible="true" x="0" y="48" width="122" height="48" index="0" traits=""/>
+                    </XCUIElementTypeOther>
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="283" y="52" width="84" height="40" index="2" traits="">
+                      <XCUIElementTypeOther type="XCUIElementTypeOther" name="id.right_navigation_button.view" enabled="true" visible="false" accessible="false" x="283" y="52" width="84" height="40" index="0" traits="">
+                        <XCUIElementTypeButton type="XCUIElementTypeButton" name="通知" label="通知" enabled="true" visible="false" accessible="true" x="281" y="50" width="44" height="44" index="0" traits="Button">
+                          <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" enabled="true" visible="false" accessible="false" x="283" y="52" width="0" height="0" index="0" traits="StaticText"/>
+                        </XCUIElementTypeButton>
+                        <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.navigation.search.button" label="搜索" enabled="true" visible="false" accessible="true" x="325" y="50" width="44" height="44" index="1" traits="Button">
+                          <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" enabled="true" visible="false" accessible="false" x="327" y="52" width="0" height="0" index="0" traits="StaticText"/>
+                        </XCUIElementTypeButton>
+                      </XCUIElementTypeOther>
+                    </XCUIElementTypeOther>
+                  </XCUIElementTypeOther>
+                  <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="143" index="1" traits="">
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="143" index="0" traits="">
+                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="143" index="0" traits=""/>
+                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="143" index="1" traits=""/>
+                    </XCUIElementTypeOther>
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="143" index="1" traits=""/>
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="143" index="2" traits="">
+                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="143" index="0" traits=""/>
+                    </XCUIElementTypeOther>
+                  </XCUIElementTypeOther>
+                  <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="2" traits="">
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+                        <XCUIElementTypeOther type="XCUIElementTypeOther" name="id.ui.browse.tab.content" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+                          <XCUIElementTypeScrollView type="XCUIElementTypeScrollView" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+                            <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+                              <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+                                <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+                                  <XCUIElementTypeCollectionView type="XCUIElementTypeCollectionView" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+                                    <XCUIElementTypeCell type="XCUIElementTypeCell" enabled="true" visible="false" accessible="false" x="0" y="142" width="375" height="495" index="0" traits="">
+                                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="142" width="375" height="495" index="0" traits="">
+                                        <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="142" width="375" height="495" index="0" traits="">
+                                          <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="142" width="375" height="495" index="0" traits="">
+                                            <XCUIElementTypeButton type="XCUIElementTypeButton" name="赞助商广告 - 복잡한 ComfyUI는 그만! 일관성 컨트롤 끝판왕 AI 워크플로우 73종 확인하기 - 15秒钟 - 이런 감도 높은 숏폼, ChatGPT 대화로만 제작 가능! - 패스트캠퍼스 - 链接会在新窗口中打开" label="赞助商广告 - 복잡한 ComfyUI는 그만! 일관성 컨트롤 끝판왕 AI 워크플로우 73종 확인하기 - 15秒钟 - 이런 감도 높은 숏폼, ChatGPT 대화로만 제작 가능! - 패스트캠퍼스 - 链接会在新窗口中打开" enabled="true" visible="false" accessible="false" x="0" y="142" width="375" height="495" index="0" traits="Button">
+                                              <XCUIElementTypeButton type="XCUIElementTypeButton" name="赞助商广告 - 복잡한 ComfyUI는 그만! 일관성 컨트롤 끝판왕 AI 워크플로우 73종 확인하기 - 15秒钟 - 이런 감도 높은 숏폼, ChatGPT 대화로만 제작 가능! - 패스트캠퍼스 - 链接会在新窗口中打开" label="赞助商广告 - 복잡한 ComfyUI는 그만! 일관성 컨트롤 끝판왕 AI 워크플로우 73종 확인하기 - 15秒钟 - 이런 감도 높은 숏폼, ChatGPT 대화로만 제작 가능! - 패스트캠퍼스 - 链接会在新窗口中打开" enabled="true" visible="false" accessible="true" x="0" y="142" width="375" height="495" index="0" traits="Button"/>
+                                            </XCUIElementTypeButton>
+                                          </XCUIElementTypeOther>
+                                        </XCUIElementTypeOther>
+                                      </XCUIElementTypeOther>
+                                    </XCUIElementTypeCell>
+                                    <XCUIElementTypeCell type="XCUIElementTypeCell" enabled="true" visible="false" accessible="false" x="0" y="657" width="375" height="309" index="1" traits="">
+                                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="657" width="375" height="309" index="0" traits="">
+                                        <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="657" width="375" height="309" index="0" traits="">
+                                          <XCUIElementTypeButton type="XCUIElementTypeButton" name="开兰博基尼环游地球，车直接归你 - 49分钟40秒钟 - 前往频道：MrBeast - MrBeast，已验证 - 1.4亿次观看 - 2周前 - 播放视频" label="开兰博基尼环游地球，车直接归你 - 49分钟40秒钟 - 前往频道：MrBeast - MrBeast，已验证 - 1.4亿次观看 - 2周前 - 播放视频" enabled="true" visible="false" accessible="false" x="0" y="657" width="375" height="309" index="0" traits="Header, Button">
+                                            <XCUIElementTypeButton type="XCUIElementTypeButton" name="开兰博基尼环游地球，车直接归你 - 49分钟40秒钟 - 前往频道：MrBeast - MrBeast，已验证 - 1.4亿次观看 - 2周前 - 播放视频" label="开兰博基尼环游地球，车直接归你 - 49分钟40秒钟 - 前往频道：MrBeast - MrBeast，已验证 - 1.4亿次观看 - 2周前 - 播放视频" enabled="true" visible="false" accessible="true" x="0" y="657" width="375" height="309" index="0" traits="Header, Button"/>
+                                            <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.elements.button" label="赞一下此视频" enabled="true" visible="false" accessible="false" x="199" y="910" width="40" height="40" index="1" traits="Button">
+                                              <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.elements.button" label="赞一下此视频" enabled="true" visible="false" accessible="true" x="199" y="910" width="40" height="40" index="0" traits="Button"/>
+                                            </XCUIElementTypeButton>
+                                            <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.elements.button" label="评论" enabled="true" visible="false" accessible="false" x="239" y="910" width="40" height="40" index="2" traits="Button">
+                                              <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.elements.button" label="评论" enabled="true" visible="false" accessible="true" x="239" y="910" width="40" height="40" index="0" traits="Button"/>
+                                            </XCUIElementTypeButton>
+                                            <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.elements.button" label="保存到播放列表" enabled="true" visible="false" accessible="false" x="279" y="910" width="40" height="40" index="3" traits="Button">
+                                              <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.elements.button" label="保存到播放列表" enabled="true" visible="false" accessible="true" x="279" y="910" width="40" height="40" index="0" traits="Button"/>
+                                            </XCUIElementTypeButton>
+                                            <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.elements.button" label="操作菜单" enabled="true" visible="false" accessible="false" x="319" y="910" width="40" height="40" index="4" traits="Button">
+                                              <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.elements.button" label="操作菜单" enabled="true" visible="false" accessible="true" x="319" y="910" width="40" height="40" index="0" traits="Button"/>
+                                            </XCUIElementTypeButton>
+                                            <XCUIElementTypeButton type="XCUIElementTypeButton" name="decorated-avatar-id" label="前往频道：MrBeast" enabled="true" visible="false" accessible="false" x="16" y="912" width="36" height="36" index="5" traits="Button">
+                                              <XCUIElementTypeButton type="XCUIElementTypeButton" name="decorated-avatar-id" label="前往频道：MrBeast" enabled="true" visible="false" accessible="true" x="16" y="912" width="36" height="36" index="0" traits="Button"/>
+                                            </XCUIElementTypeButton>
+                                          </XCUIElementTypeButton>
+                                        </XCUIElementTypeOther>
+                                      </XCUIElementTypeOther>
+                                    </XCUIElementTypeCell>
+                                    <XCUIElementTypeOther type="XCUIElementTypeOther" value="0%" name="垂直滚动条, 4页" label="垂直滚动条, 4页" enabled="true" visible="false" accessible="false" x="342" y="192" width="30" height="504" index="2" traits="Adjustable">
+                                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="369" y="195" width="3" height="157" index="0" traits=""/>
+                                    </XCUIElementTypeOther>
+                                    <XCUIElementTypeOther type="XCUIElementTypeOther" value="0%" name="水平滚动条, 1页" label="水平滚动条, 1页" enabled="true" visible="false" accessible="false" x="0" y="663" width="375" height="30" index="3" traits="Adjustable">
+                                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="3" y="690" width="366" height="3" index="0" traits=""/>
+                                    </XCUIElementTypeOther>
+                                    <XCUIElementTypeOther type="XCUIElementTypeOther" value="0%" name="垂直滚动条, 4页" label="垂直滚动条, 4页" enabled="true" visible="false" accessible="false" x="342" y="192" width="30" height="504" index="4" traits="Adjustable">
+                                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="369" y="195" width="3" height="157" index="0" traits=""/>
+                                    </XCUIElementTypeOther>
+                                    <XCUIElementTypeOther type="XCUIElementTypeOther" value="0%" name="水平滚动条, 1页" label="水平滚动条, 1页" enabled="true" visible="false" accessible="false" x="0" y="663" width="375" height="30" index="5" traits="Adjustable">
+                                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="3" y="690" width="366" height="3" index="0" traits=""/>
+                                    </XCUIElementTypeOther>
+                                  </XCUIElementTypeCollectionView>
+                                </XCUIElementTypeOther>
+                              </XCUIElementTypeOther>
+                            </XCUIElementTypeOther>
+                          </XCUIElementTypeScrollView>
+                        </XCUIElementTypeOther>
+                      </XCUIElementTypeOther>
+                    </XCUIElementTypeOther>
+                  </XCUIElementTypeOther>
+                  <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="94" width="375" height="49" index="3" traits="">
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="94" width="375" height="1" index="0" traits=""/>
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="95" width="375" height="48" index="1" traits="">
+                      <XCUIElementTypeOther type="XCUIElementTypeOther" name="id.ui.channel.tabs.scrollview" enabled="true" visible="false" accessible="false" x="0" y="95" width="375" height="48" index="0" traits="">
+                        <XCUIElementTypeScrollView type="XCUIElementTypeScrollView" name="id.ui.title.tabscroll.button" enabled="true" visible="false" accessible="false" x="0" y="95" width="375" height="48" index="0" traits="">
+                          <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="16" y="101" width="56" height="36" index="0" traits="">
+                            <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="16" y="101" width="56" height="36" index="0" traits=""/>
+                          </XCUIElementTypeOther>
+                          <XCUIElementTypeButton type="XCUIElementTypeButton" value="1" name="id.ui.tab.FEwhat_to_watch.button" label="首页, 第 1 个标签，共 6 个" enabled="true" visible="false" accessible="true" x="20" y="95" width="48" height="48" index="1" traits="Selected, Button">
+                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="首页" name="首页" label="首页" enabled="true" visible="false" accessible="false" x="28" y="109" width="32" height="20" index="0" traits="StaticText"/>
+                          </XCUIElementTypeButton>
+                          <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.tab.ATTRIBUTE_FILTER_TYPE_BROWSE_FEED_SUBSCRIPTIONS.button" label="订阅, 第 2 个标签，共 6 个" enabled="true" visible="false" accessible="true" x="68" y="95" width="48" height="48" index="2" traits="Button">
+                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="订阅" name="订阅" label="订阅" enabled="true" visible="false" accessible="false" x="76" y="109" width="32" height="20" index="0" traits="StaticText"/>
+                          </XCUIElementTypeButton>
+                          <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.tab.ATTRIBUTE_FILTER_TYPE_MUSIC_BROAD.button" label="音乐, 第 3 个标签，共 6 个" enabled="true" visible="false" accessible="true" x="116" y="95" width="48" height="48" index="3" traits="Button">
+                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="音乐" name="音乐" label="音乐" enabled="true" visible="false" accessible="false" x="124" y="109" width="32" height="20" index="0" traits="StaticText"/>
+                          </XCUIElementTypeButton>
+                          <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.tab.ATTRIBUTE_FILTER_TYPE_BROWSE_FEED_LIVE.button" label="直播, 第 4 个标签，共 6 个" enabled="true" visible="false" accessible="true" x="164" y="95" width="48" height="48" index="4" traits="Button">
+                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="直播" name="直播" label="直播" enabled="true" visible="false" accessible="false" x="172" y="109" width="32" height="20" index="0" traits="StaticText"/>
+                          </XCUIElementTypeButton>
+                          <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.tab.ATTRIBUTE_FILTER_TYPE_BROWSE_FEED_PODCASTS.button" label="播客, 第 5 个标签，共 6 个" enabled="true" visible="false" accessible="true" x="212" y="95" width="48" height="48" index="5" traits="Button">
+                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="播客" name="播客" label="播客" enabled="true" visible="false" accessible="false" x="220" y="109" width="32" height="20" index="0" traits="StaticText"/>
+                          </XCUIElementTypeButton>
+                          <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.tab.ATTRIBUTE_FILTER_TYPE_BROWSE_FEED_MORE.button" label="更多, 第 6 个标签，共 6 个" enabled="true" visible="false" accessible="true" x="260" y="95" width="48" height="48" index="6" traits="Button">
+                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="更多" name="更多" label="更多" enabled="true" visible="false" accessible="false" x="268" y="109" width="32" height="20" index="0" traits="StaticText"/>
+                          </XCUIElementTypeButton>
+                        </XCUIElementTypeScrollView>
+                      </XCUIElementTypeOther>
+                    </XCUIElementTypeOther>
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="142" width="375" height="1" index="2" traits=""/>
+                  </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+              </XCUIElementTypeOther>
+            </XCUIElementTypeOther>
+          </XCUIElementTypeOther>
+          <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="0" width="375" height="812" index="1" traits="">
+            <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits="">
+              <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="812" index="0" traits=""/>
+            </XCUIElementTypeOther>
+            <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="50" width="375" height="762" index="1" traits="">
+              <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="50" width="375" height="762" index="0" traits="">
+                <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="50" width="375" height="762" index="0" traits="">
+                  <XCUIElementTypeOther type="XCUIElementTypeOther" name="id.engagement_panel" enabled="true" visible="true" accessible="false" x="0" y="50" width="375" height="762" index="0" traits="">
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="50" width="375" height="18" index="0" traits=""/>
+                    <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.generic.button" label="收起面板" enabled="false" visible="true" accessible="true" x="165" y="54" width="45" height="44" index="1" traits="NotEnabled, Button">
+                      <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" enabled="true" visible="false" accessible="false" x="207" y="60" width="1" height="0" index="0" traits="StaticText"/>
+                    </XCUIElementTypeButton>
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" name="id.engagement_panel_header.view" enabled="true" visible="true" accessible="false" x="0" y="68" width="375" height="49" index="2" traits="Header">
+                      <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="验证" name="验证" label="验证" enabled="true" visible="false" accessible="false" x="16" y="-22" width="40" height="24" index="0" traits="StaticText">
+                        <XCUIElementTypeOther type="XCUIElementTypeOther" name="验证" label="验证" enabled="true" visible="true" accessible="true" x="16" y="80" width="40" height="24" index="0" traits="Header"/>
+                      </XCUIElementTypeStaticText>
+                      <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.browse.close.button" label="关闭" enabled="true" visible="true" accessible="true" x="325" y="70" width="44" height="44" index="1" traits="Button">
+                        <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" enabled="true" visible="false" accessible="false" x="327" y="72" width="0" height="0" index="0" traits="StaticText"/>
+                      </XCUIElementTypeButton>
+                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="116" width="375" height="1" index="2" traits=""/>
+                    </XCUIElementTypeOther>
+                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="117" width="375" height="695" index="3" traits="">
+                      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="117" width="375" height="695" index="0" traits="">
+                        <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="117" width="375" height="695" index="0" traits="">
+                          <XCUIElementTypeWebView type="XCUIElementTypeWebView" enabled="true" visible="true" accessible="false" x="0" y="117" width="375" height="695" index="0" traits="">
+                            <XCUIElementTypeWebView type="XCUIElementTypeWebView" enabled="true" visible="true" accessible="false" x="0" y="117" width="375" height="695" index="0" traits="">
+                              <XCUIElementTypeWebView type="XCUIElementTypeWebView" enabled="true" visible="true" accessible="false" x="0" y="117" width="375" height="695" index="0" traits="">
+                                <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="0" width="375" height="695" index="0" traits="">
+                                  <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="0" width="375" height="695" index="0" traits="">
+                                    <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="117" width="375" height="695" index="0" traits="">
+                                      <XCUIElementTypeOther type="XCUIElementTypeOther" name="Are you trying to verify your info? To prevent abuse, we want to make sure that it’s you who started this verification request. If the info below matches your device, you can safely continue." label="Are you trying to verify your info? To prevent abuse, we want to make sure that it’s you who started this verification request. If the info below matches your device, you can safely continue." enabled="true" visible="true" accessible="false" x="0" y="117" width="375" height="695" index="0" traits="">
+                                        <XCUIElementTypeOther type="XCUIElementTypeOther" name="主要" label="主要" enabled="true" visible="true" accessible="false" x="8" y="141" width="343" height="540" index="0" traits="">
+                                          <XCUIElementTypeOther type="XCUIElementTypeOther" value="1" name="Are you trying to verify your info?" label="Are you trying to verify your info?" enabled="true" visible="true" accessible="false" x="24" y="212" width="327" height="81" index="0" traits="Header">
+                                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="Are you trying to verify your info?" name="Are you trying to verify your info?" label="Are you trying to verify your info?" enabled="true" visible="true" accessible="true" x="24" y="212" width="240" height="81" index="0" traits="Header, StaticText"/>
+                                          </XCUIElementTypeOther>
+                                          <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="24" y="309" width="327" height="96" index="1" traits="">
+                                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="To prevent abuse, we want to make sure that it’s you who started this verification request. If the info below matches your device, you can safely continue." name="To prevent abuse, we want to make sure that it’s you who started this verification request. If the info below matches your device, you can safely continue." label="To prevent abuse, we want to make sure that it’s you who started this verification request. If the info below matches your device, you can safely continue." enabled="true" visible="true" accessible="true" x="24" y="310" width="323" height="93" index="0" traits="StaticText"/>
+                                          </XCUIElementTypeOther>
+                                          <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="24" y="437" width="327" height="43" index="2" traits="">
+                                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="Device" name="Device" label="Device" enabled="true" visible="true" accessible="true" x="24" y="437" width="47" height="19" index="0" traits="StaticText"/>
+                                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="Windows" name="Windows" label="Windows" enabled="true" visible="true" accessible="true" x="24" y="457" width="58" height="19" index="1" traits="StaticText"/>
+                                          </XCUIElementTypeOther>
+                                          <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="24" y="480" width="327" height="52" index="3" traits="">
+                                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="Location" name="Location" label="Location" enabled="true" visible="true" accessible="true" x="24" y="489" width="60" height="19" index="0" traits="StaticText"/>
+                                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="Seoul, South Korea" name="Seoul, South Korea" label="Seoul, South Korea" enabled="true" visible="true" accessible="true" x="24" y="509" width="121" height="19" index="1" traits="StaticText"/>
+                                          </XCUIElementTypeOther>
+                                          <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="24" y="532" width="327" height="49" index="4" traits="">
+                                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="Time" name="Time" label="Time" enabled="true" visible="true" accessible="true" x="24" y="541" width="34" height="19" index="0" traits="StaticText"/>
+                                            <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="Just Now" name="Just Now" label="Just Now" enabled="true" visible="true" accessible="true" x="24" y="561" width="59" height="19" index="1" traits="StaticText"/>
+                                          </XCUIElementTypeOther>
+                                          <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="215" y="629" width="136" height="52" index="5" traits="">
+                                            <XCUIElementTypeButton type="XCUIElementTypeButton" name="Yes, continue" label="Yes, continue" enabled="true" visible="true" accessible="true" x="215" y="635" width="136" height="40" index="0" traits="Button"/>
+                                          </XCUIElementTypeOther>
+                                          <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="7" y="629" width="131" height="52" index="6" traits="">
+                                            <XCUIElementTypeButton type="XCUIElementTypeButton" name="No, don’t allow" label="No, don’t allow" enabled="true" visible="true" accessible="true" x="7" y="635" width="131" height="40" index="0" traits="Button"/>
+                                          </XCUIElementTypeOther>
+                                        </XCUIElementTypeOther>
+                                      </XCUIElementTypeOther>
+                                    </XCUIElementTypeOther>
+                                  </XCUIElementTypeOther>
+                                </XCUIElementTypeOther>
+                              </XCUIElementTypeWebView>
+                              <XCUIElementTypeOther type="XCUIElementTypeOther" value="0%" name="垂直滚动条, 2页" label="垂直滚动条, 2页" enabled="true" visible="true" accessible="false" x="342" y="136" width="30" height="638" index="1" traits="Adjustable">
+                                <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="369" y="139" width="3" height="602" index="0" traits=""/>
+                              </XCUIElementTypeOther>
+                              <XCUIElementTypeOther type="XCUIElementTypeOther" value="0%" name="水平滚动条, 1页" label="水平滚动条, 1页" enabled="true" visible="true" accessible="false" x="38" y="779" width="299" height="30" index="2" traits="Adjustable">
+                                <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="40" y="806" width="294" height="3" index="0" traits=""/>
+                              </XCUIElementTypeOther>
+                              <XCUIElementTypeOther type="XCUIElementTypeOther" value="0%" name="垂直滚动条, 2页" label="垂直滚动条, 2页" enabled="true" visible="true" accessible="false" x="342" y="136" width="30" height="638" index="3" traits="Adjustable">
+                                <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="369" y="139" width="3" height="602" index="0" traits=""/>
+                              </XCUIElementTypeOther>
+                              <XCUIElementTypeOther type="XCUIElementTypeOther" value="0%" name="水平滚动条, 1页" label="水平滚动条, 1页" enabled="true" visible="true" accessible="false" x="38" y="779" width="299" height="30" index="4" traits="Adjustable">
+                                <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="40" y="806" width="294" height="3" index="0" traits=""/>
+                              </XCUIElementTypeOther>
+                            </XCUIElementTypeWebView>
+                          </XCUIElementTypeWebView>
+                        </XCUIElementTypeOther>
+                      </XCUIElementTypeOther>
+                    </XCUIElementTypeOther>
+                  </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+              </XCUIElementTypeOther>
+            </XCUIElementTypeOther>
+          </XCUIElementTypeOther>
+          <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="false" accessible="false" x="0" y="730" width="375" height="82" index="2" traits="TabBar">
+            <XCUIElementTypeButton type="XCUIElementTypeButton" enabled="true" visible="false" accessible="false" x="1" y="731" width="94" height="47" index="0" traits="">
+              <XCUIElementTypeButton type="XCUIElementTypeButton" value="1" name="id.ui.pivotbar.FEwhat_to_watch.button" label="首页" enabled="true" visible="false" accessible="true" x="1" y="723" width="94" height="75" index="0" traits="Selected"/>
+            </XCUIElementTypeButton>
+            <XCUIElementTypeButton type="XCUIElementTypeButton" enabled="true" visible="false" accessible="false" x="94" y="731" width="94" height="47" index="1" traits="">
+              <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.pivotbar.FEshorts.button" label="Shorts" enabled="true" visible="false" accessible="true" x="94" y="723" width="94" height="75" index="0" traits=""/>
+            </XCUIElementTypeButton>
+            <XCUIElementTypeButton type="XCUIElementTypeButton" enabled="true" visible="false" accessible="false" x="187" y="731" width="94" height="47" index="2" traits="">
+              <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.pivotbar.FEuploads.button" label="创作" enabled="true" visible="false" accessible="true" x="187" y="723" width="94" height="75" index="0" traits=""/>
+            </XCUIElementTypeButton>
+            <XCUIElementTypeButton type="XCUIElementTypeButton" enabled="true" visible="false" accessible="false" x="280" y="731" width="94" height="47" index="3" traits="">
+              <XCUIElementTypeButton type="XCUIElementTypeButton" name="id.ui.pivotbar.FElibrary.button" label="我" enabled="true" visible="false" accessible="true" x="280" y="723" width="94" height="75" index="0" traits=""/>
+            </XCUIElementTypeButton>
+          </XCUIElementTypeOther>
+        </XCUIElementTypeOther>
+      </XCUIElementTypeOther>
+    </XCUIElementTypeOther>
+  </XCUIElementTypeWindow>
+</XCUIElementTypeApplication>
