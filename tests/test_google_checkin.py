@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """`google_checkin` 模块离线单元测试（零网络、零真实浏览器、零生产库污染）。"""
+import json
 import logging
 import os
 from pathlib import Path
@@ -7,11 +8,13 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
 from fastapi.testclient import TestClient
 
+from core.runtime_io import CrossProcessFileLock
 import tools.google_checkin.key_store as _checkin_ks_mod
 from tools.google_checkin.key_store import (
     DEFAULT_CHECKIN_KEY_PREFIX,
@@ -24,15 +27,22 @@ from tools.google_checkin.key_store import (
 from tools.google_checkin.ops_stats import collect_checkin_ops_stats, format_checkin_ops_report
 from tools.google_checkin.web_server import (
     AUDIT_LOG_DOWNLOAD_PATH,
+    AUTO_VERIFY_CLICK_CONFIRM_CHOICE,
+    AUTO_VERIFY_MAX_CLICKS,
     STATIC_INDEX_PATH,
     SUCCESS_CHECKIN_MESSAGE,
+    PendingVerifyScheduler,
+    create_auto_verify_scheduler,
     create_checkin_app,
     create_checkin_task_manager,
+    format_auto_verify_status,
+    scan_pending_accounts_readonly,
 )
 import tools.google_login.key_store as _login_ks_mod
 from tools.google_login.key_store import KeyRejectedError, KeyStore
-from tools.google_login.login import GoogleLoginResult
+from tools.google_login.login import GoogleLoginResult, get_account_profile_dir
 import tools.google_login.login as _login_mod
+from tools.verify_account import VerifyResult, verify_account
 
 _ORIG_LOGGER_STATES = []
 
@@ -373,6 +383,476 @@ class TestGoogleCheckinWebAndProgress(unittest.TestCase):
         self.assertNotIn("progress-steps", html)
         self.assertNotIn("progress-meta", html)
         self.assertNotIn("checkin-note-card", html)
+
+
+def _silent_logger(name: str) -> logging.Logger:
+    lg = logging.getLogger(name)
+    lg.handlers = [logging.NullHandler()]
+    lg.propagate = False
+    return lg
+
+
+def _snapshot_db(db_path: Path) -> dict:
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        return {
+            "access_keys": [dict(r) for r in conn.execute("SELECT * FROM access_keys ORDER BY access_key").fetchall()],
+            "verify_logs": [dict(r) for r in conn.execute("SELECT * FROM verify_logs ORDER BY task_id").fetchall()],
+        }
+    finally:
+        conn.close()
+
+
+class TestGoogleCheckinAutoVerifyScheduler(unittest.TestCase):
+    def _register_account(
+        self,
+        store: CheckinKeyStore,
+        key: str,
+        email: str,
+        task_id: str,
+        *,
+        profile_dir: str = "",
+        raw_review_status: str | None = None,
+    ) -> None:
+        store.acquire_for_task(key, email, task_id, password="pw")
+        store.finish_task(key, task_id, success=True, message="ok", profile_dir=profile_dir)
+        if raw_review_status is not None:
+            conn = sqlite3.connect(str(store.db_path))
+            try:
+                conn.execute(
+                    "UPDATE access_keys SET review_status = ? WHERE access_key = ?",
+                    (raw_review_status, key),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def test_scan_pending_readonly_filters_aliases_and_resolves_profile_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            self.assertEqual(scan_pending_accounts_readonly(tmp_path / "missing.db"), [])
+
+            db_path = tmp_path / "checkin.db"
+            profiles_base = tmp_path / "profiles"
+            store = CheckinKeyStore(db_path=db_path)
+            keys = store.create_keys(count=9)
+            (
+                k_pending,
+                k_cn_pending,
+                k_empty,
+                k_processing,
+                k_approved,
+                k_rejected,
+                k_custom,
+                k_retryable,
+                k_unused,
+            ) = keys
+
+            explicit_dir = tmp_path / "custom_explicit_profile"
+            (explicit_dir / "Default").mkdir(parents=True)
+
+            self._register_account(store, k_pending, "p1@gmail.com", "t1", profile_dir=str(explicit_dir))
+            self._register_account(store, k_cn_pending, "p2@gmail.com", "t2", profile_dir="", raw_review_status="待处理")
+            self._register_account(store, k_empty, "p3@gmail.com", "t3", profile_dir="", raw_review_status="")
+            self._register_account(store, k_processing, "proc@gmail.com", "t4", raw_review_status="处理中")
+            self._register_account(store, k_approved, "ok@gmail.com", "t5", raw_review_status="通过")
+            self._register_account(store, k_rejected, "rej@gmail.com", "t6", raw_review_status="不通过")
+            self._register_account(store, k_custom, "cust@gmail.com", "t7", raw_review_status="待人工二次核实")
+
+            store.acquire_for_task(k_retryable, "ret@gmail.com", "t8", password="pw")
+            store.finish_task(k_retryable, "t8", success=False, message="密码错误")
+            _ = k_unused
+
+            rows = scan_pending_accounts_readonly(db_path, profile_base_dir=str(profiles_base))
+            self.assertEqual([r["access_key"] for r in rows], [k_pending, k_cn_pending, k_empty])
+            self.assertEqual(rows[0]["profile_dir"], str(explicit_dir))
+            self.assertEqual(rows[1]["profile_dir"], get_account_profile_dir("p2@gmail.com", str(profiles_base)))
+            self.assertEqual(rows[2]["profile_dir"], get_account_profile_dir("p3@gmail.com", str(profiles_base)))
+
+            limited = scan_pending_accounts_readonly(db_path, profile_base_dir=str(profiles_base), limit=2)
+            self.assertEqual([r["access_key"] for r in limited], [k_pending, k_cn_pending])
+
+    def test_run_once_records_locally_and_never_modifies_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db_path = tmp_path / "checkin.db"
+            profiles_base = tmp_path / "profiles"
+            store = CheckinKeyStore(db_path=db_path)
+            k_pass, k_choice, k_block, k_fail = store.create_keys(count=4)
+
+            p_pass = Path(get_account_profile_dir("pass@gmail.com", str(profiles_base)))
+            (p_pass / "Default").mkdir(parents=True)
+            p_choice = Path(get_account_profile_dir("choice@gmail.com", str(profiles_base)))
+            (p_choice / "Default").mkdir(parents=True)
+
+            self._register_account(store, k_pass, "pass@gmail.com", "t1", profile_dir=str(p_pass))
+            self._register_account(store, k_choice, "choice@gmail.com", "t2", profile_dir=str(p_choice))
+            self._register_account(store, k_block, "block@gmail.com", "t3", profile_dir=str(tmp_path / "missing_dir"))
+            self._register_account(store, k_fail, "fail@gmail.com", "t4", profile_dir=str(p_pass))
+
+            db_before = _snapshot_db(db_path)
+            calls = []
+
+            def fake_verify(address, *, click_confirm_choice=False, clicks=1, udid=None, runs_root=None):
+                calls.append(
+                    {
+                        "address": address,
+                        "click_confirm_choice": click_confirm_choice,
+                        "clicks": clicks,
+                        "udid": udid,
+                        "runs_root": str(runs_root),
+                    }
+                )
+                idx = len(calls)
+                if idx == 1:
+                    # 直接走真实 verify_account() 编排契约（注入无硬件替身），验证对象对接严丝合缝
+                    return verify_account(
+                        address,
+                        click_confirm_choice=click_confirm_choice,
+                        clicks=clicks,
+                        probe=lambda _p, **_kw: {"status": "no_verification_needed", "message": "已通过"},
+                        gate=lambda *_a, **_kw: {"ok": True, "code": "ok"},
+                        runs_root=runs_root,
+                    )
+                if idx == 2:
+                    return VerifyResult(
+                        passed=False,
+                        code="pending_choice",
+                        reason="停在二选一页",
+                        address=address,
+                        before={"status": "qr_ready"},
+                        gate={"ok": False, "code": "stopped_choice", "reason": "未选"},
+                        after={"status": "qr_ready"},
+                        elapsed=12.3,
+                        finished_at="2026-12-16 08:00:12",
+                    )
+                if idx == 3:
+                    return VerifyResult(
+                        passed=False,
+                        code="blocked",
+                        reason="地址不存在",
+                        address=address,
+                        elapsed=0.01,
+                        finished_at="2026-12-16 08:00:13",
+                    )
+                return VerifyResult(
+                    passed=False,
+                    code="failed",
+                    reason="前置探测出错：Chrome 锁超时",
+                    address=address,
+                    before={"status": "error", "message": "Chrome 锁超时"},
+                    elapsed=3.4,
+                    finished_at="2026-12-16 08:00:16",
+                )
+
+            records_path = tmp_path / "auto_verify.jsonl"
+            state_path = tmp_path / "auto_verify_state.json"
+            lock_path = tmp_path / ".auto_verify.lock"
+            runs_root = tmp_path / "runs"
+
+            scheduler = create_auto_verify_scheduler(
+                db_path=db_path,
+                profile_base_dir=str(profiles_base),
+                udid="TEST-UDID",
+                runs_root=runs_root,
+                records_path=records_path,
+                state_path=state_path,
+                lock_path=lock_path,
+                verify_fn=fake_verify,
+                logger=_silent_logger("test.auto_verify.ro"),
+            )
+
+            self.assertTrue(AUTO_VERIFY_CLICK_CONFIRM_CHOICE)
+            self.assertEqual(AUTO_VERIFY_MAX_CLICKS, 2)
+            summary = scheduler.run_once(trigger="test_once")
+            self.assertFalse(summary["db_modified"])
+            self.assertEqual(summary["pending_scanned"], 4)
+            self.assertEqual(summary["processed"], 4)
+            self.assertEqual(summary["passed"], 1)
+            self.assertEqual(summary["pending_manual"], 1)
+            self.assertEqual(summary["blocked"], 1)
+            self.assertEqual(summary["failed"], 1)
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(calls[0]["udid"], "TEST-UDID")
+            self.assertTrue(calls[0]["click_confirm_choice"])
+            self.assertEqual(calls[0]["clicks"], 2)
+
+            # 硬断言：无论成功或失败，数据库所有表与字段 100% 未被修改
+            db_after = _snapshot_db(db_path)
+            self.assertEqual(db_before, db_after)
+
+            # 本地 JSONL 明细：4 条账号记录 + 1 条轮次汇总
+            jsonl_rows = [json.loads(line) for line in records_path.read_text(encoding="utf-8").splitlines() if line]
+            self.assertEqual(len(jsonl_rows), 5)
+            self.assertEqual([r["record_type"] for r in jsonl_rows], ["account_verify"] * 4 + ["round_summary"])
+            self.assertTrue(jsonl_rows[0]["passed"])
+            self.assertEqual(jsonl_rows[0]["code"], "passed")
+            self.assertTrue(bool(jsonl_rows[0]["run_dir"]))
+            self.assertEqual(jsonl_rows[1]["code"], "pending_choice")
+            self.assertEqual(jsonl_rows[2]["code"], "blocked")
+            self.assertEqual(jsonl_rows[3]["code"], "failed")
+
+            # 本地状态快照与可读状态输出
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertFalse(state["running"])
+            self.assertFalse(state["db_modified"])
+            self.assertTrue(state["accounts"][k_pass]["passed"])
+            self.assertTrue(bool(state["accounts"][k_pass]["last_passed_at"]))
+            self.assertEqual(state["accounts"][k_fail]["consecutive_failures"], 1)
+
+            status_text = format_auto_verify_status(state_path)
+            self.assertIn("DB 零修改模式", status_text)
+            self.assertIn(k_pass, status_text)
+            self.assertIn("pass@gmail.com", status_text)
+            self.assertIn("pending_choice", status_text)
+
+    def test_skip_retry_policy_change_force_and_reregistration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db_path = tmp_path / "checkin.db"
+            profiles_base = tmp_path / "profiles"
+            store = CheckinKeyStore(db_path=db_path)
+            k_pass, k_choice, k_block, k_fail = store.create_keys(count=4)
+            self._register_account(store, k_pass, "pass@gmail.com", "t1")
+            self._register_account(store, k_choice, "choice@gmail.com", "t2")
+            self._register_account(store, k_block, "block@gmail.com", "t3")
+            self._register_account(store, k_fail, "fail@gmail.com", "t4")
+
+            executed = []
+
+            def fake_verify(address, *, click_confirm_choice=False, clicks=1, **_kw):
+                executed.append((address, click_confirm_choice, clicks))
+                if "pass_gmail_com" in address:
+                    return VerifyResult(passed=True, code="passed", reason="ok", address=address)
+                if "choice_gmail_com" in address:
+                    if click_confirm_choice and clicks >= 2:
+                        return VerifyResult(passed=True, code="passed", reason="点确认后通过", address=address)
+                    return VerifyResult(
+                        passed=False,
+                        code="pending_choice",
+                        reason="停在二选一",
+                        address=address,
+                        gate={"ok": False, "code": "stopped_choice"},
+                    )
+                if "block_gmail_com" in address:
+                    return VerifyResult(passed=False, code="blocked", reason="登录态已掉", address=address)
+                return VerifyResult(passed=False, code="failed", reason="临时探测失败", address=address)
+
+            common_kw = dict(
+                db_path=db_path,
+                profile_base_dir=str(profiles_base),
+                max_failed_retries=2,
+                runs_root=tmp_path / "runs",
+                records_path=tmp_path / "records.jsonl",
+                state_path=tmp_path / "state.json",
+                lock_path=tmp_path / ".lock",
+                verify_fn=fake_verify,
+                logger=_silent_logger("test.auto_verify.retry"),
+            )
+
+            # 第 1 轮：4 个全部执行
+            s1 = PendingVerifyScheduler(click_confirm_choice=False, max_clicks=1, **common_kw)
+            r1 = s1.run_once(trigger="r1")
+            self.assertEqual(r1["processed"], 4)
+
+            # 第 2 轮（同配置）：passed 与确定性停靠态自动跳过，仅重试非设备失败的 k_fail（第 2 次）
+            executed.clear()
+            r2 = s1.run_once(trigger="r2")
+            self.assertEqual(r2["processed"], 1)
+            self.assertEqual(r2["skipped_already_passed"], 1)
+            self.assertEqual(r2["skipped_already_recorded"], 2)
+            self.assertEqual(len(executed), 1)
+            self.assertIn("fail_gmail_com", executed[0][0])
+
+            # 第 3 轮：k_fail 已达连续失败上限 2，自动暂停重跑
+            executed.clear()
+            r3 = s1.run_once(trigger="r3")
+            self.assertEqual(r3["processed"], 0)
+            self.assertEqual(r3["skipped_retry_exhausted"], 1)
+
+            # 第 4 轮：用户显式开启 click_confirm_choice=True, max_clicks=2 -> pending_choice 自动重新执行并通过
+            executed.clear()
+            s2 = PendingVerifyScheduler(click_confirm_choice=True, max_clicks=2, **common_kw)
+            r4 = s2.run_once(trigger="r4")
+            self.assertEqual(r4["processed"], 1)
+            self.assertEqual(r4["passed"], 1)
+            self.assertIn("choice_gmail_com", executed[0][0])
+
+            # 第 5 轮：force=True 强制重跑全部 4 条
+            executed.clear()
+            r5 = s2.run_once(trigger="r5", force=True)
+            self.assertEqual(r5["processed"], 4)
+
+            # 密钥在数据库被手工改为新账号/新登记时间后，即便此前 passed 也会自动重新执行
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    "UPDATE access_keys SET bound_email = ?, registered_at = ? WHERE access_key = ?",
+                    ("pass_new@gmail.com", "2026-12-16T23:59:59+08:00", k_pass),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            executed.clear()
+            r6 = s2.run_once(trigger="r6")
+            self.assertEqual(r6["processed"], 1)
+            self.assertIn("pass_new_gmail_com", executed[0][0])
+
+    def test_device_fault_aborts_round_and_exception_does_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db_path = tmp_path / "checkin.db"
+            profiles_base = tmp_path / "profiles"
+            store = CheckinKeyStore(db_path=db_path)
+            k1, k2 = store.create_keys(count=2)
+            self._register_account(store, k1, "u1@gmail.com", "t1")
+            self._register_account(store, k2, "u2@gmail.com", "t2")
+
+            phase = {"mode": "locked"}
+            seen = []
+
+            def fake_verify(address, **_kw):
+                seen.append(address)
+                if phase["mode"] == "locked":
+                    return VerifyResult(
+                        passed=False,
+                        code="failed",
+                        reason="手机环节失败（failed_locked）：手机处于锁屏状态",
+                        address=address,
+                        gate={"ok": False, "code": "failed_locked", "reason": "手机处于锁屏状态"},
+                    )
+                if phase["mode"] == "boom_first":
+                    if "u1_gmail_com" in address:
+                        raise RuntimeError("unexpected boom")
+                    return VerifyResult(passed=True, code="passed", reason="ok", address=address)
+                return VerifyResult(passed=True, code="passed", reason="解锁后通过", address=address)
+
+            state_path = tmp_path / "state.json"
+            scheduler = create_auto_verify_scheduler(
+                db_path=db_path,
+                profile_base_dir=str(profiles_base),
+                max_failed_retries=1,
+                runs_root=tmp_path / "runs",
+                records_path=tmp_path / "records.jsonl",
+                state_path=state_path,
+                lock_path=tmp_path / ".lock",
+                verify_fn=fake_verify,
+                logger=_silent_logger("test.auto_verify.fault"),
+            )
+
+            # 1) 第 1 个账号遇到手机锁屏 -> 立即中止本轮，不跑第 2 个，且不消耗 k1 的连续失败配额
+            r_locked = scheduler.run_once(trigger="locked")
+            self.assertEqual(r_locked["processed"], 1)
+            self.assertEqual(r_locked["failed"], 1)
+            self.assertIn("failed_locked", r_locked["aborted_reason"])
+            self.assertEqual(len(seen), 1)
+            st1 = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(st1["accounts"][k1]["consecutive_failures"], 0)
+            self.assertTrue(st1["accounts"][k1]["device_fault"])
+
+            # 2) k1 抛未捕获异常时记为失败，但继续执行 k2 不崩溃
+            phase["mode"] = "boom_first"
+            seen.clear()
+            r_boom = scheduler.run_once(trigger="boom")
+            self.assertEqual(r_boom["processed"], 2)
+            self.assertEqual(r_boom["failed"], 1)
+            self.assertEqual(r_boom["passed"], 1)
+            st2 = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertIn("unexpected boom", st2["accounts"][k1]["reason"])
+            self.assertEqual(st2["accounts"][k1]["consecutive_failures"], 1)
+
+    def test_active_login_skip_cross_process_lock_and_lifespan_periodic_loop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db_path = tmp_path / "checkin.db"
+            profiles_base = tmp_path / "profiles"
+            store = CheckinKeyStore(db_path=db_path)
+            k_busy, k_ready = store.create_keys(count=2)
+            self._register_account(store, k_busy, "busy@gmail.com", "t1")
+            self._register_account(store, k_ready, "ready@gmail.com", "t2")
+
+            ran_event = threading.Event()
+            seen = []
+
+            def fake_verify(address, **_kw):
+                seen.append(address)
+                ran_event.set()
+                return VerifyResult(passed=True, code="passed", reason="ok", address=address)
+
+            lock_path = tmp_path / ".auto_verify.lock"
+            state_path = tmp_path / "state.json"
+            scheduler = create_auto_verify_scheduler(
+                db_path=db_path,
+                profile_base_dir=str(profiles_base),
+                interval_sec=0.1,
+                startup_delay_sec=0.0,
+                runs_root=tmp_path / "runs",
+                records_path=tmp_path / "records.jsonl",
+                state_path=state_path,
+                lock_path=lock_path,
+                verify_fn=fake_verify,
+                active_email_checker=lambda email: email == "busy@gmail.com",
+                logger=_silent_logger("test.auto_verify.life"),
+            )
+
+            # 1) 跨进程锁被占用时直接跳过本轮
+            with CrossProcessFileLock(lock_path, blocking=False):
+                busy_res = scheduler.run_once(trigger="locked_test")
+                self.assertTrue(busy_res["skipped"])
+                self.assertEqual(busy_res["skip_reason"], "lock_busy")
+                self.assertEqual(seen, [])
+
+            # 2) 接入 FastAPI lifespan 后自动启动定时线程、跳过登录中账号、执行待验证账号并在退出时停机
+            mgr = create_checkin_task_manager(
+                key_store=store,
+                profile_base_dir=str(profiles_base),
+                proxy="",
+                heartbeat_timeout_sec=0.0,
+            )
+            app = create_checkin_app(
+                mgr,
+                audit_log_path=tmp_path / "audit.log",
+                auto_verify_scheduler=scheduler,
+            )
+            with TestClient(app) as client:
+                self.assertEqual(client.get("/").status_code, 200)
+                self.assertTrue(ran_event.wait(timeout=3.0))
+                self.assertTrue(scheduler.is_running())
+                # 等待首轮完整落盘（避免退出上下文提前触发 stop_event 影响 next_run_at 断言）
+                deadline = time.monotonic() + 3.0
+                state = {}
+                while time.monotonic() < deadline:
+                    if state_path.is_file():
+                        try:
+                            cand = json.loads(state_path.read_text(encoding="utf-8"))
+                            if isinstance(cand.get("last_round"), dict) and not cand.get("running"):
+                                state = cand
+                                break
+                        except json.JSONDecodeError:
+                            pass
+                    time.sleep(0.02)
+                self.assertTrue(bool(state.get("last_round")))
+                self.assertEqual(state["last_round"]["skipped_active_login"], 1)
+                self.assertEqual(state["last_round"]["passed"], 1)
+                self.assertTrue(bool(state.get("next_run_at")))
+
+            self.assertFalse(scheduler.is_running())
+            self.assertEqual(len(seen), 1)
+            self.assertIn("ready_gmail_com", seen[0])
+
+            # 3) CLI --verify-status 可正常退出
+            env = dict(os.environ)
+            env["VIRTUAL_SHOP_LOG_DIR"] = "-"
+            proc = subprocess.run(
+                [sys.executable, "tools/google_checkin/web_server.py", "--verify-status"],
+                cwd=str(Path(__file__).resolve().parents[1]),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
 
 if __name__ == "__main__":
