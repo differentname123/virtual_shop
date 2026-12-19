@@ -29,6 +29,7 @@ from tools.google_checkin.web_server import (
     AUDIT_LOG_DOWNLOAD_PATH,
     AUTO_VERIFY_CLICK_CONFIRM_CHOICE,
     AUTO_VERIFY_MAX_CLICKS,
+    PROXY,
     STATIC_INDEX_PATH,
     SUCCESS_CHECKIN_MESSAGE,
     PendingVerifyScheduler,
@@ -494,7 +495,7 @@ class TestGoogleCheckinAutoVerifyScheduler(unittest.TestCase):
             db_before = _snapshot_db(db_path)
             calls = []
 
-            def fake_verify(address, *, click_confirm_choice=False, clicks=1, udid=None, runs_root=None):
+            def fake_verify(address, *, click_confirm_choice=False, clicks=1, udid=None, runs_root=None, proxy=None):
                 calls.append(
                     {
                         "address": address,
@@ -502,6 +503,7 @@ class TestGoogleCheckinAutoVerifyScheduler(unittest.TestCase):
                         "clicks": clicks,
                         "udid": udid,
                         "runs_root": str(runs_root),
+                        "proxy": proxy,
                     }
                 )
                 idx = len(calls)
@@ -514,6 +516,7 @@ class TestGoogleCheckinAutoVerifyScheduler(unittest.TestCase):
                         probe=lambda _p, **_kw: {"status": "no_verification_needed", "message": "已通过"},
                         gate=lambda *_a, **_kw: {"ok": True, "code": "ok"},
                         runs_root=runs_root,
+                        proxy=proxy,
                     )
                 if idx == 2:
                     return VerifyResult(
@@ -563,6 +566,7 @@ class TestGoogleCheckinAutoVerifyScheduler(unittest.TestCase):
                 logger=_silent_logger("test.auto_verify.ro"),
             )
 
+            self.assertEqual(PROXY, "http://127.0.0.1:7891")
             self.assertTrue(AUTO_VERIFY_CLICK_CONFIRM_CHOICE)
             self.assertEqual(AUTO_VERIFY_MAX_CLICKS, 2)
             summary = scheduler.run_once(trigger="test_once")
@@ -577,6 +581,7 @@ class TestGoogleCheckinAutoVerifyScheduler(unittest.TestCase):
             self.assertEqual(calls[0]["udid"], "TEST-UDID")
             self.assertTrue(calls[0]["click_confirm_choice"])
             self.assertEqual(calls[0]["clicks"], 2)
+            self.assertEqual(calls[0]["proxy"], "http://127.0.0.1:7891")
 
             # 硬断言：无论成功或失败，数据库所有表与字段 100% 未被修改
             db_after = _snapshot_db(db_path)
@@ -588,6 +593,7 @@ class TestGoogleCheckinAutoVerifyScheduler(unittest.TestCase):
             self.assertEqual([r["record_type"] for r in jsonl_rows], ["account_verify"] * 4 + ["round_summary"])
             self.assertTrue(jsonl_rows[0]["passed"])
             self.assertEqual(jsonl_rows[0]["code"], "passed")
+            self.assertEqual(jsonl_rows[0]["proxy"], "http://127.0.0.1:7891")
             self.assertTrue(bool(jsonl_rows[0]["run_dir"]))
             self.assertEqual(jsonl_rows[1]["code"], "pending_choice")
             self.assertEqual(jsonl_rows[2]["code"], "blocked")
@@ -597,12 +603,15 @@ class TestGoogleCheckinAutoVerifyScheduler(unittest.TestCase):
             state = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertFalse(state["running"])
             self.assertFalse(state["db_modified"])
+            self.assertEqual(state["proxy"], "http://127.0.0.1:7891")
             self.assertTrue(state["accounts"][k_pass]["passed"])
+            self.assertEqual(state["accounts"][k_pass]["proxy"], "http://127.0.0.1:7891")
             self.assertTrue(bool(state["accounts"][k_pass]["last_passed_at"]))
             self.assertEqual(state["accounts"][k_fail]["consecutive_failures"], 1)
 
             status_text = format_auto_verify_status(state_path)
             self.assertIn("DB 零修改模式", status_text)
+            self.assertIn("http://127.0.0.1:7891", status_text)
             self.assertIn(k_pass, status_text)
             self.assertIn("pass@gmail.com", status_text)
             self.assertIn("pending_choice", status_text)

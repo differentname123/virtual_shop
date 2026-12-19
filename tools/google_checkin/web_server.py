@@ -49,6 +49,7 @@ from core.runtime_io import (
 from tools.google_checkin.key_store import (
     DEFAULT_CHECKIN_DB_PATH,
     DEFAULT_CHECKIN_PROFILE_BASE_DIR,
+    DEFAULT_PROXY_URL,
     QUEUE_DISPLAY_BASE,
     SUPPORT_QQ,
     CheckinKeyStore,
@@ -88,7 +89,7 @@ from tools.verify_account import (
 # 常用服务配置（与 tools/google_login/web_server.py 物理隔离）
 # ==============================================================================
 PROFILE_BASE_DIR = DEFAULT_CHECKIN_PROFILE_BASE_DIR
-PROXY: Optional[str] = "http://127.0.0.1:7891"  # 与主站一致，固定走 7891 代理端口
+PROXY: Optional[str] = DEFAULT_PROXY_URL  # 与主站、手动打开及定时自动验证统一走 7891（香港）代理端口
 HOST = "127.0.0.1"
 PORT = 8089
 
@@ -327,6 +328,7 @@ class PendingVerifyScheduler:
         *,
         db_path: Path = DEFAULT_CHECKIN_DB_PATH,
         profile_base_dir: str = PROFILE_BASE_DIR,
+        proxy: Optional[str] = PROXY,
         interval_sec: float = AUTO_VERIFY_INTERVAL_SEC,
         startup_delay_sec: float = AUTO_VERIFY_STARTUP_DELAY_SEC,
         scan_limit: int = AUTO_VERIFY_SCAN_LIMIT,
@@ -345,6 +347,7 @@ class PendingVerifyScheduler:
     ) -> None:
         self.db_path = Path(db_path)
         self.profile_base_dir = str(profile_base_dir)
+        self.proxy = proxy
         self.interval_sec = max(0.05, float(interval_sec))
         self.startup_delay_sec = max(0.0, float(startup_delay_sec))
         self.scan_limit = max(1, int(scan_limit))
@@ -375,6 +378,7 @@ class PendingVerifyScheduler:
             "db_modified": False,
             "updated_at": "",
             "interval_sec": self.interval_sec,
+            "proxy": self.proxy if self.proxy is not None else "",
             "click_confirm_choice": self.click_confirm_choice,
             "max_clicks": self.max_clicks,
             "running": False,
@@ -537,6 +541,7 @@ class PendingVerifyScheduler:
             state = self._load_state()
             state["running"] = True
             state["interval_sec"] = self.interval_sec
+            state["proxy"] = self.proxy if self.proxy is not None else ""
             state["click_confirm_choice"] = self.click_confirm_choice
             state["max_clicks"] = self.max_clicks
             state["updated_at"] = started_at
@@ -636,6 +641,7 @@ class PendingVerifyScheduler:
                             clicks=self.max_clicks,
                             udid=self.udid,
                             runs_root=self.runs_root,
+                            proxy=self.proxy,
                         )
                         norm = _normalize_verify_payload(raw_res, profile_dir)
                     except Exception as exc:
@@ -700,6 +706,7 @@ class PendingVerifyScheduler:
                         "registered_at": registered_at,
                         "db_review_status": item["db_review_status"],
                         "profile_dir": profile_dir,
+                        "proxy": self.proxy if self.proxy is not None else "",
                         "click_confirm_choice": self.click_confirm_choice,
                         "clicks": self.max_clicks,
                         "passed": norm["passed"],
@@ -795,7 +802,8 @@ class PendingVerifyScheduler:
     def _run_loop(self) -> None:
         self._logger.info(
             f"[AutoVerify] 后台定时任务已启动 | 间隔={self.interval_sec:.0f}s | 首次延迟={self.startup_delay_sec:.0f}s "
-            f"| click_confirm_choice={self.click_confirm_choice} | max_clicks={self.max_clicks} | DB只读不改写"
+            f"| proxy={self.proxy or '默认/直连'} | click_confirm_choice={self.click_confirm_choice} "
+            f"| max_clicks={self.max_clicks} | DB只读不改写"
         )
         if self.startup_delay_sec > 0 and self._stop_event.wait(timeout=self.startup_delay_sec):
             self._logger.info("[AutoVerify] 后台定时任务在首次扫描前已收到停机信号，退出")
@@ -853,6 +861,7 @@ def create_auto_verify_scheduler(
     *,
     db_path: Path = DEFAULT_CHECKIN_DB_PATH,
     profile_base_dir: str = PROFILE_BASE_DIR,
+    proxy: Optional[str] = PROXY,
     interval_sec: float = AUTO_VERIFY_INTERVAL_SEC,
     startup_delay_sec: float = AUTO_VERIFY_STARTUP_DELAY_SEC,
     scan_limit: int = AUTO_VERIFY_SCAN_LIMIT,
@@ -872,6 +881,7 @@ def create_auto_verify_scheduler(
     return PendingVerifyScheduler(
         db_path=db_path,
         profile_base_dir=profile_base_dir,
+        proxy=proxy,
         interval_sec=interval_sec,
         startup_delay_sec=startup_delay_sec,
         scan_limit=scan_limit,
@@ -906,7 +916,7 @@ def format_auto_verify_status(state_path: Path = AUTO_VERIFY_STATE_PATH, *, limi
         "=== Google 账号登记 · 定时自动验证记录概览（DB 零修改模式） ===",
         f"状态文件: {target}",
         f"运行中: {'是' if data.get('running') else '否'} | 扫描间隔: {data.get('interval_sec', '-')}s | 下次计划: {data.get('next_run_at') or '-'}",
-        f"最近更新: {data.get('updated_at') or '-'} | click_confirm_choice={data.get('click_confirm_choice')} | max_clicks={data.get('max_clicks')}",
+        f"最近更新: {data.get('updated_at') or '-'} | proxy={data.get('proxy') or '-'} | click_confirm_choice={data.get('click_confirm_choice')} | max_clicks={data.get('max_clicks')}",
     ]
     if last_round:
         lines.append(
@@ -1144,6 +1154,7 @@ if __name__ == "__main__":
 
     proxy_supervisor: Optional[DedicatedProxySupervisor] = None
     task_manager: Optional[LoginTaskManager] = None
+    scheduler_proxy: Optional[str] = PROXY
     if PROXY is None and DEDICATED_PROXY_ENABLED:
         proxy_supervisor = DedicatedProxySupervisor(
             clash_exe=DEDICATED_PROXY_CLASH_EXE,
@@ -1159,6 +1170,7 @@ if __name__ == "__main__":
             print(f"[Proxy/严重错误] 独立登记代理启动失败: {exc}")
             raise SystemExit(1)
         atexit.register(proxy_supervisor.stop)
+        scheduler_proxy = proxy_supervisor.proxy_url
         task_manager = create_checkin_task_manager(
             proxy=proxy_supervisor.proxy_url,
             proxy_health_checker=proxy_supervisor.check_available,
@@ -1173,12 +1185,14 @@ if __name__ == "__main__":
             print(f"[Proxy] 指定代理连通性自检通过 (Google 响应 {ms}ms)")
         else:
             print(f"[Proxy/警告] 指定代理暂未连通 ({probe_err})，客户提交时将提示联系售后")
+        scheduler_proxy = PROXY
         task_manager = create_checkin_task_manager(
             proxy=PROXY,
             proxy_health_checker=make_cached_proxy_checker(PROXY),
         )
     else:
         fallback_proxy = get_proxy_url()
+        scheduler_proxy = fallback_proxy if fallback_proxy is not None else ""
         task_manager = create_checkin_task_manager(
             proxy=None,
             proxy_health_checker=make_cached_proxy_checker(fallback_proxy),
@@ -1189,12 +1203,14 @@ if __name__ == "__main__":
         auto_verify_scheduler = create_auto_verify_scheduler(
             db_path=task_manager.key_store.db_path,
             profile_base_dir=task_manager.profile_base_dir,
+            proxy=scheduler_proxy,
             active_email_checker=_make_active_email_checker(task_manager),
         )
         atexit.register(auto_verify_scheduler.stop)
         print(
             f"[AutoVerify] 已启用定时自动验证: 每 {AUTO_VERIFY_INTERVAL_SEC:.0f}s 扫描待处理队列 "
-            f"(首次延迟 {AUTO_VERIFY_STARTUP_DELAY_SEC:.0f}s, click_confirm_choice={AUTO_VERIFY_CLICK_CONFIRM_CHOICE}, "
+            f"(首次延迟 {AUTO_VERIFY_STARTUP_DELAY_SEC:.0f}s, proxy={scheduler_proxy or '直连'}, "
+            f"click_confirm_choice={AUTO_VERIFY_CLICK_CONFIRM_CHOICE}, "
             f"max_clicks={AUTO_VERIFY_MAX_CLICKS}, 严格不修改数据库字段)"
         )
         print(f"[AutoVerify] 状态快照: {AUTO_VERIFY_STATE_PATH}")

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from tools.iphone_gate import Item, analyze
-from tools.verify_account import VerifyResult, find_run_dir, list_verify_runs, verify_account
+from tools.verify_account import DEFAULT_PROXY, VerifyResult, _probe_profile, find_run_dir, list_verify_runs, verify_account
 
 FIXTURES = Path(__file__).parent / "fixtures" / "iphone_verify"
 WINDOW = (375, 812)  # 真机逻辑分辨率；截图 1124x2436
@@ -349,3 +349,50 @@ def test_api_blocks_path_traversal(client, tmp_path):
 def test_item_center_and_area():
     item = Item("button", "继续", (10, 20, 100, 40), blue=1.0)
     assert item.center == (60, 40) and item.area == 4000 and item.interactive
+
+
+def test_proxy_defaults_to_7891_and_forwards_to_both_probes(tmp_path, monkeypatch):
+    monkeypatch.delenv("VERIFY_PROXY", raising=False)
+    profile = make_profile(tmp_path)
+    assert DEFAULT_PROXY == "http://127.0.0.1:7891"
+
+    probe_fn = FakeProbe(probe("qr_ready", short_url="https://g.co/verify/abc"), probe("no_verification_needed"))
+    result = verify_account(str(profile), probe=probe_fn, gate=FakeGate(), runs_root=tmp_path / "runs")
+    assert result.passed is True
+    assert len(probe_fn.calls) == 2
+    assert probe_fn.calls[0]["proxy"] == "http://127.0.0.1:7891"
+    assert probe_fn.calls[1]["proxy"] == "http://127.0.0.1:7891"
+
+    monkeypatch.setenv("VERIFY_PROXY", "http://127.0.0.1:8888")
+    probe_env = FakeProbe(probe("no_verification_needed"))
+    verify_account(str(profile), probe=probe_env, gate=FakeGate(), runs_root=tmp_path / "runs")
+    assert probe_env.calls[0]["proxy"] == "http://127.0.0.1:8888"
+
+    probe_explicit = FakeProbe(probe("no_verification_needed"))
+    verify_account(str(profile), proxy="http://127.0.0.1:9999", probe=probe_explicit, gate=FakeGate(), runs_root=tmp_path / "runs")
+    assert probe_explicit.calls[0]["proxy"] == "http://127.0.0.1:9999"
+
+    probe_direct = FakeProbe(probe("no_verification_needed"))
+    verify_account(str(profile), proxy="", probe=probe_direct, gate=FakeGate(), runs_root=tmp_path / "runs")
+    assert probe_direct.calls[0]["proxy"] == ""
+
+
+def test_default_probe_forwards_proxy_to_antigravity_verify_link(tmp_path, monkeypatch):
+    import tools.antigravity_verify_link as link_mod
+
+    seen = {}
+
+    def fake_get_link(profile_dir, **kwargs):
+        seen["profile_dir"] = profile_dir
+        seen.update(kwargs)
+        return {"status": "no_verification_needed", "message": "ok"}
+
+    monkeypatch.setattr(link_mod, "get_antigravity_verify_link", fake_get_link)
+    monkeypatch.delenv("VERIFY_PROXY", raising=False)
+    out = _probe_profile(tmp_path, screenshot_dir=tmp_path / "s", qr_dir=tmp_path / "q")
+    assert out["status"] == "no_verification_needed"
+    assert seen["proxy"] == "http://127.0.0.1:7891"
+
+    out2 = _probe_profile(tmp_path, screenshot_dir=tmp_path / "s", qr_dir=tmp_path / "q", proxy="http://127.0.0.1:7899")
+    assert out2["status"] == "no_verification_needed"
+    assert seen["proxy"] == "http://127.0.0.1:7899"

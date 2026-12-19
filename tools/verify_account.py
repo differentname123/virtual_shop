@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -31,6 +32,9 @@ from tools.iphone_gate import pass_gate
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RUNS_ROOT = PROJECT_ROOT / "runtime" / "verify_account"
+# 默认与 google_checkin / google_login 登记登录统一走 7891（香港）代理，避免跨区 IP 跳变触发 Google 2FA；
+# 可通过环境变量 VERIFY_PROXY 或调用 verify_account(..., proxy=...) 显式覆写（"" 或 "direct" 表示直连）。
+DEFAULT_PROXY = "http://127.0.0.1:7891"
 
 #: 探测结果里表示“不用再验证了”的状态
 PROBE_PASS = ("no_verification_needed", "already_verified")
@@ -98,6 +102,7 @@ def verify_account(
     gate: Callable[..., dict[str, Any]] | None = None,
     udid: str | None = None,
     runs_root: str | Path = RUNS_ROOT,
+    proxy: str | None = None,
 ) -> VerifyResult:
     """跑一次完整验证。
 
@@ -106,10 +111,12 @@ def verify_account(
         click_confirm_choice: 最后一页若是「是，继续 / 不允许」二选一，是否点肯定项。默认 False。
         clicks: 手机最多点几次（默认 1）。
         probe / gate: 可注入替身（单测用），默认走真实的浏览器探测与真机过闸。
+        proxy: 探测浏览器与 OAuth/Cloud Code 接口使用的代理；None 时默认走 VERIFY_PROXY 或 7891 代理。
     """
     started = time.monotonic()
     probe = probe or _probe_profile
     gate = gate or pass_gate
+    effective_proxy = _resolve_proxy(proxy)
     stages = _new_stages()
     result = VerifyResult(passed=False, code="failed", reason="", address=str(address), stages=stages)
 
@@ -123,7 +130,7 @@ def verify_account(
     result.run_dir = run_dir
     _set(stages, "precheck", "ok", f"目录可用：{profile}")
 
-    before = probe(profile, screenshot_dir=run_dir / "probe", qr_dir=run_dir / "qr")
+    before = probe(profile, screenshot_dir=run_dir / "probe", qr_dir=run_dir / "qr", proxy=effective_proxy)
     result.before = before
     before_status = str(before.get("status") or "")
     _add_evidence(result, before, "前置探测", run_dir)
@@ -167,7 +174,7 @@ def verify_account(
     _set(stages, "gate", "ok" if gate_ok else ("failed" if gate_code.startswith("failed") else "blocked"),
          f"{gate_code}｜{phone.get('reason') or ''}")
 
-    after = probe(profile, screenshot_dir=run_dir / "recheck", qr_dir=run_dir / "qr2")
+    after = probe(profile, screenshot_dir=run_dir / "recheck", qr_dir=run_dir / "qr2", proxy=effective_proxy)
     result.after = after
     after_status = str(after.get("status") or "")
     _add_evidence(result, after, "复探测", run_dir)
@@ -257,13 +264,29 @@ def _check_address(address: str | Path) -> tuple[str, Path | None, str]:
     return raw, path, ""
 
 
-def _probe_profile(profile_dir: Path, *, screenshot_dir: Path, qr_dir: Path) -> dict[str, Any]:
+def _resolve_proxy(explicit: str | None) -> str | None:
+    if explicit is not None:
+        return str(explicit).strip()
+    env_val = os.environ.get("VERIFY_PROXY")
+    if env_val is not None:
+        return env_val.strip()
+    return DEFAULT_PROXY
+
+
+def _probe_profile(
+    profile_dir: Path,
+    *,
+    screenshot_dir: Path,
+    qr_dir: Path,
+    proxy: str | None = None,
+) -> dict[str, Any]:
     """默认探测实现：任何异常都收敛成 status=error 的字典。"""
     try:
         from tools.antigravity_verify_link import get_antigravity_verify_link
 
         result = get_antigravity_verify_link(
             str(profile_dir),
+            proxy=_resolve_proxy(proxy),
             headless=True,
             fetch_qr_link=True,
             save_qr_image=True,
