@@ -8,6 +8,7 @@
 - 高频脆弱服务底层原理与开源验活哨兵手册：[`supply/FRAGILE_SERVICES_LIVENESS_MAP.md`](./supply/FRAGILE_SERVICES_LIVENESS_MAP.md)
 - 可稳健代理绿灯选品清单与开源验活指南：[`supply/GREENLIGHT_PROXY_CATALOG.md`](./supply/GREENLIGHT_PROXY_CATALOG.md)
 - 高价值虚拟商品零信任动手自验实战手册：[`supply/SELF_VERIFICATION_LABS.md`](./supply/SELF_VERIFICATION_LABS.md)
+- 科技羊毛、免费 AI 额度与行业情报站收藏总表：[`supply/INTELLIGENCE_SITES_DIRECTORY.md`](./supply/INTELLIGENCE_SITES_DIRECTORY.md)
 - 全球公用引流工具矩阵百科与选品思路库：[`tools/TRAFFIC_TOOLS_CATALOG.md`](./tools/TRAFFIC_TOOLS_CATALOG.md)
 
 ---
