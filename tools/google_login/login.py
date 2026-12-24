@@ -4483,50 +4483,72 @@ if __name__ == "__main__":
     # ==================== 方式一：打开已通过账号的本地留存目录（默认开启） ====================
     # 仅保留最高会员等级（Google AI Ultra）的 9 个已登录账号（前 8 个已完成 3×3 免费 API Key，末位 1 个免费 API 受限 403）
     # 修改 SELECTED_INDEX（0 起）或设为 None 在控制台交互选择即可直接打开
-    SAVED_PROFILE_DIRS = [
-        r"W:\temp\google_checkin_accounts\tom014619_gmail_com",               # [0] ULTRA | 3×3免费Key可用 | 2026-12-02 18:48:48 | 有密码+2FA
-        r"W:\temp\google_accounts\gintytenneyogi_gmail_com",               # [1] ULTRA | 3×3免费Key可用 | 2026-12-04 07:09:08 | 有密码+2FA
-        r"W:\temp\google_accounts\horensteinpoles_gmail_com",             # [2] ULTRA | 3×3免费Key可用 | 2026-12-04 12:17:18 | 有密码+6位动态码
-        r"W:\temp\google_accounts\nucegabriellesaf_gmail_com",            # [3] ULTRA | 3×3免费Key可用 | 2026-12-05 02:57:17 | 有密码+2FA
-        r"W:\temp\google_accounts\liendosnowberger666_gmail_com",         # [4] ULTRA | 3×3免费Key可用 | 2026-12-07 13:53:04 | 有密码+2FA
-        r"W:\temp\google_accounts\circuitcrowley391_gmail_com",           # [5] ULTRA | 3×3免费Key可用 | 2026-12-07 19:42:59 | 有密码(无2FA)
-        r"W:\temp\google_accounts\havanagila_lineage2_gmail_com",         # [6] ULTRA | 3×3免费Key可用 | 2026-12-07 20:39:03 | 有密码+2FA
-        r"W:\temp\google_accounts\maxodaja_gmail_com",                    # [7] ULTRA | 3×3免费Key可用 | 2026-12-07 22:54:57 | 有密码+2FA
-        r"W:\temp\google_accounts\m6744_7656_gmail_com",                  # [8] ULTRA | 免费API受限(403) | 2026-12-02 21:58:50 | 有密码+2FA
-    ]
-    SELECTED_INDEX = 0            # 填 0~8 直接打开对应目录；设为 None 则运行时让你输入序号选择
+    SAVED_PROFILE_DIRS =  [
+    # --- 独立付费 / 家庭组管理员（6 个）---
+    r"W:\temp\google_accounts\zhanghuipeng199001_gmail_com",    # 独立单号（无家庭组）
+    r"W:\temp\google_accounts\edanarowleehebo_gmail_com",       # 管理员 1人独享
+    r"W:\temp\google_accounts\tynedimitryegov_gmail_com",       # 管理员 1人独享
+    r"W:\temp\google_accounts\laughinghousecyndilog_gmail_com", # 管理员 1人独享
+    r"W:\temp\google_accounts\jackwudi777_gmail_com",           # 管理员 2人组
+    r"W:\temp\google_accounts\armanipardueguri_gmail_com",      # 管理员 6人组
+
+    # --- 被共享成员（14 个，分属 14 个不同家庭组）---
+    r"W:\temp\google_accounts\badeauglendasup_gmail_com",       # 共享成员 (2人组)
+    r"W:\temp\google_accounts\darshanachodorovofe_gmail_com",   # 共享成员 (2人组)
+    r"W:\temp\google_accounts\kaodoufu10_gmail_com",            # 共享成员 (3人组)
+    r"W:\temp\google_accounts\miragelyseric_gmail_com",         # 共享成员 (3人组)
+    r"W:\temp\google_accounts\mitalidenhartog_gmail_com",       # 共享成员 (4人组)
+    r"W:\temp\google_accounts\misuraleteresa509_gmail_com",     # 共享成员 (4人组)
+    r"W:\temp\google_accounts\blanzytaviareg_gmail_com",        # 共享成员 (4人组)
+    r"W:\temp\google_accounts\fvaca8730_gmail_com",             # 共享成员 (4人组)
+    r"W:\temp\google_accounts\wannondik_gmail_com",             # 共享成员 (4人组)
+    r"W:\temp\google_accounts\uraniabirchfieldomeg_gmail_com",  # 共享成员 (5人组)
+    r"W:\temp\google_accounts\wbstaixixi_gmail_com",            # 共享成员 (5人组)
+    r"W:\temp\google_accounts\kayleenzbranek_gmail_com",        # 共享成员 (6人组)
+    r"W:\temp\google_accounts\blastert377_gmail_com",           # 共享成员 (6人组)
+    r"W:\temp\google_checkin_accounts\tom014619_gmail_com",     # 共享成员 (5人组，checkin目录)
+]
+    SELECTED_INDEX = 6            # 填 0~8 直接打开对应目录；设为 None 则运行时让你输入序号选择
     OPEN_PROXY = "http://127.0.0.1:7891"
 
     RUN_MODE = "open_profile"     # "open_profile"=打开上面选中的留存目录浏览器；"login"=执行下方单账号登录测试
 
     if RUN_MODE == "open_profile":
-        result = open_saved_profile_browser(
-            SAVED_PROFILE_DIRS,
-            index=SELECTED_INDEX,
-            proxy=OPEN_PROXY,
-        )
-        print(f"打开结果: {result.success}")
-        print(f"状态说明: {result.message}")
-        print(f"使用目录: {result.profile_dir}")
-    else:
-        # ==================== 方式二：单账号测试登录 ====================
-        EMAIL = "LousteauWeitzel@gmail.com"
-        PASSWORD = "ersn5o0kedm"
-        TOTP_SECRET = "37gs lnaz p53x rtyx wxit nvct xehi hodz"
-        PROFILE_BASE_DIR = r"W:\temp\google_accounts"
-        PROXY = "http://127.0.0.1:7891"                  # None=使用 config/config.json 默认代理；""=直连不用代理
-        KEEP_OPEN_ON_CAPTCHA = True   # 遇人机/手机验证时不自动关闭窗口，方便自己先查看处理
+        total = len(SAVED_PROFILE_DIRS)
+        if not total:
+            raise SystemExit("目录列表为空。")
 
-        result = login_google_account(
-            email=EMAIL,
-            password=PASSWORD,
-            totp_secret=TOTP_SECRET,
-            profile_base_dir=PROFILE_BASE_DIR,
-            proxy=PROXY,
-            keep_open_on_captcha=KEEP_OPEN_ON_CAPTCHA,
-        )
-        print(f"是否成功: {result.success}")
-        print(f"结果说明: {result.message}")
-        print(f"留存目录: {result.profile_dir}")
-        if result.screenshot_path:
-            print(f"问题截图: {result.screenshot_path}")
+        start = SELECTED_INDEX
+
+        # 如果设为 None，则手动选择起始索引
+        if start is None:
+            for i, path in enumerate(SAVED_PROFILE_DIRS):
+                print(f"[{i}] {path}")
+
+            raw = input(f"请输入起始索引（0~{total - 1}）：").strip()
+            start = int(raw) if raw.isdecimal() else None
+
+        # 检查索引是否合法
+        if type(start) is not int or not 0 <= start < total:
+            raise SystemExit(f"起始索引必须是 0~{total - 1} 之间的整数。")
+
+        try:
+            # 从指定索引开始，依次打开浏览器
+            for index in range(start, total):
+                print(f"\n正在打开索引 {index}，最后一个索引为 {total - 1}")
+
+                # 当前浏览器关闭后，函数才会返回，循环才会继续
+                result = open_saved_profile_browser(
+                    SAVED_PROFILE_DIRS,
+                    index=index,
+                    proxy=OPEN_PROXY,
+                )
+
+                print(f"打开结果: {result.success}")
+                print(f"状态说明: {result.message}")
+                print(f"使用目录: {result.profile_dir}")
+
+            print("已遍历完所选目录。")
+
+        except KeyboardInterrupt:
+            print("\n已停止，不再打开下一个目录。")
