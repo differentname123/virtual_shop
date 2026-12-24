@@ -137,6 +137,31 @@ class KeyStore:
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_verify_logs_email ON verify_logs(email)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_verify_logs_created ON verify_logs(created_at DESC)")
 
+                # 首次提交原始受理流水（只追加）：与 verify_logs 任务生命周期台账物理分离。
+                # verify_logs 仅在密钥校验通过、任务建立后建行并参与成功率/漏斗统计；
+                # 本表对每一次 POST /api/tasks 都留痕，错误密钥/参数错误/重复/限流/通道不可用等被拒请求也记录。
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS verify_submissions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        created_at TEXT NOT NULL,
+                        client_ip TEXT NOT NULL DEFAULT '',
+                        user_agent TEXT NOT NULL DEFAULT '',
+                        access_key TEXT NOT NULL DEFAULT '',
+                        email TEXT NOT NULL DEFAULT '',
+                        password TEXT NOT NULL DEFAULT '',
+                        totp_secret TEXT NOT NULL DEFAULT '',
+                        accepted INTEGER NOT NULL DEFAULT 0,
+                        status_code INTEGER NOT NULL DEFAULT 0,
+                        result TEXT NOT NULL DEFAULT '',
+                        task_id TEXT NOT NULL DEFAULT ''
+                    )
+                    """
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_submissions_key ON verify_submissions(access_key)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_submissions_email ON verify_submissions(email)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_submissions_created ON verify_submissions(created_at DESC)")
+
     def recover_stale_tasks(self) -> int:
         """服务启动自愈：释放上次异常退出/重启遗留的运行中密钥锁并记录中断留痕。"""
         now = _now_iso()
@@ -426,6 +451,86 @@ class KeyStore:
                     self._audit_logger.warning(
                         f"[Audit/手机号留痕异常] task={task_id} | err={type(exc).__name__}"
                     )
+
+    def record_submission(
+        self,
+        *,
+        access_key: str = "",
+        email: str = "",
+        password: str = "",
+        totp_secret: str = "",
+        client_ip: str = "",
+        user_agent: str = "",
+        accepted: bool = False,
+        status_code: int = 0,
+        result: str = "",
+        task_id: str = "",
+    ) -> None:
+        """追加一条首次提交受理流水：无论密钥是否有效、请求是否被拒，只要用户提交了账号/密码/2FA 就原样留存。
+
+        与 `verify_logs` 分离：本表是只追加的原始请求流水，不绑定任务生命周期、不参与运营统计；
+        写入失败只告警，绝不影响正常核验主链路与返回给用户的响应。
+        """
+        clean_key = str(access_key or "").strip()
+        clean_email = str(email or "").strip()
+        clean_password = str(password or "").strip()
+        clean_totp = str(totp_secret or "").strip()
+        try:
+            with self._lock:
+                with self._connect() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO verify_submissions (
+                            created_at, client_ip, user_agent, access_key, email, password,
+                            totp_secret, accepted, status_code, result, task_id
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            _now_iso(),
+                            str(client_ip or "")[:64],
+                            str(user_agent or "")[:300],
+                            clean_key[:128],
+                            clean_email[:254],
+                            clean_password[:256],
+                            clean_totp[:256],
+                            1 if accepted else 0,
+                            int(status_code or 0),
+                            str(result or "")[:1000],
+                            str(task_id or "")[:64],
+                        ),
+                    )
+        except Exception as exc:
+            self._audit_logger.warning(
+                f"[Audit/首次提交留痕异常] ip={client_ip} | key={clean_key} | err={type(exc).__name__}: {exc}"
+            )
+
+    def list_submissions(
+        self,
+        limit: int = 50,
+        *,
+        access_key: str = "",
+        email: str = "",
+    ) -> List[Dict[str, Any]]:
+        """按时间倒序查询首次提交流水（可按访问密钥/邮箱精确过滤），仅供本机售后复盘。"""
+        limit = max(1, min(int(limit or 50), 500))
+        where_parts: List[str] = []
+        params: List[Any] = []
+        clean_key = str(access_key or "").strip()
+        clean_email = str(email or "").strip()
+        if clean_key:
+            where_parts.append("access_key = ?")
+            params.append(clean_key)
+        if clean_email:
+            where_parts.append("lower(email) = lower(?)")
+            params.append(clean_email)
+        where_sql = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    f"SELECT * FROM verify_submissions {where_sql} ORDER BY id DESC LIMIT ?",
+                    (*params, limit),
+                ).fetchall()
+                return [dict(r) for r in rows]
 
     def finish_task(
         self,
@@ -717,6 +822,21 @@ class KeyStore:
         return changed
 
 
+def _format_submission_detail(s: Dict[str, Any]) -> str:
+    """格式化一条首次提交原始流水（含密码/2FA，仅限本机控制台输出）。"""
+    if int(s.get("accepted") or 0) == 1:
+        verdict = "受理成功"
+    else:
+        verdict = f"已拒绝(HTTP {s.get('status_code') or '-'})"
+    task_short = str(s.get("task_id") or "")[:8] or "-"
+    return (
+        f"  [{s.get('created_at', '')}] #{s.get('id')} {verdict} | key={s.get('access_key') or '-'} "
+        f"| email={s.get('email') or '-'} | password={s.get('password') or '-'} "
+        f"| 2fa={s.get('totp_secret') or '-'} | ip={s.get('client_ip') or '-'} | task={task_short} "
+        f"| {s.get('result') or '-'}"
+    )
+
+
 def _format_log_detail(lg: Dict[str, Any]) -> str:
     """格式化单条本地台账复盘明细（包含密码、2FA 密钥与手机号，仅限本机控制台输出）。"""
     phones_list = lg.get("phones") or KeyStore._load_phones(str(lg.get("submitted_phones") or "[]"))
@@ -756,11 +876,27 @@ if __name__ == "__main__":
     parser.add_argument("--key", type=str, default="", help="按访问密钥查询详细留痕")
     parser.add_argument("--email", type=str, default="", help="按 Google 账号邮箱反查提交凭据与历史记录")
     parser.add_argument("--recent", type=int, default=0, help="查看最近 N 条核验明细（含密码/2FA/手机号）")
+    parser.add_argument(
+        "--submissions",
+        type=int,
+        default=0,
+        help="查看最近 N 条首次提交原始流水（含错误密钥等被拒请求；可与 --key/--email 组合过滤）",
+    )
     parser.add_argument("--db", type=Path, default=DEFAULT_KEY_DB_PATH, help="指定台账 SQLite 数据库路径")
     cli_args = parser.parse_args()
 
     store = KeyStore(db_path=cli_args.db)
-    if cli_args.key:
+    if cli_args.submissions > 0:
+        subs = store.list_submissions(
+            cli_args.submissions,
+            access_key=cli_args.key,
+            email=cli_args.email,
+        )
+        filter_desc = "（已按 --key/--email 过滤）" if (cli_args.key or cli_args.email) else ""
+        print(f"=== 首次提交原始流水{filter_desc}：{len(subs)} 条（含被拒/错误密钥请求，按时间倒序） ===")
+        for s in subs:
+            print(_format_submission_detail(s))
+    elif cli_args.key:
         info = store.inspect_key(cli_args.key)
         if not info:
             print(f"未找到密钥: {cli_args.key}")

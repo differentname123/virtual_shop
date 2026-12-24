@@ -33,6 +33,8 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel
@@ -702,6 +704,41 @@ def create_app(
     )
     fastapi_app.add_middleware(_SelectiveGZipMiddleware, minimum_size=1024)
 
+    @fastapi_app.exception_handler(RequestValidationError)
+    async def _record_invalid_initial_submission(request: Request, exc: RequestValidationError):
+        # 框架进入路由前拦截的 422（缺必填字段/请求体不是合法 JSON）：仅给首次提交接口补留痕，
+        # 尽量从原始请求体解析用户已提供的账号/密码/2FA；响应原样走 FastAPI 默认 422，不改前端契约。
+        if request.method == "POST" and request.url.path.rstrip("/").endswith("/api/tasks"):
+            try:
+                raw_body = await request.body()
+                data: Dict[str, Any] = {}
+                parse_note = ""
+                try:
+                    parsed = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    if isinstance(parsed, dict):
+                        data = parsed
+                    else:
+                        parse_note = "请求体不是 JSON 对象"
+                except Exception:
+                    parse_note = "请求体不是合法 JSON"
+                detail = "请求参数校验失败: " + json.dumps(
+                    exc.errors(), ensure_ascii=False, default=str
+                )[:800]
+                _get_manager().key_store.record_submission(
+                    access_key=data.get("access_key", ""),
+                    email=data.get("email", ""),
+                    password=data.get("password", ""),
+                    totp_secret=data.get("totp_secret", ""),
+                    client_ip=_resolve_client_ip(request),
+                    user_agent=request.headers.get("user-agent", ""),
+                    accepted=False,
+                    status_code=422,
+                    result=(f"{parse_note} | {detail}" if parse_note else detail)[:1000],
+                )
+            except Exception:
+                resolved_audit_log.warning("[Audit/首次提交留痕] 422 原始请求记录失败", exc_info=True)
+        return await request_validation_exception_handler(request, exc)
+
     @fastapi_app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
         if not resolved_index_path.is_file():
@@ -730,8 +767,41 @@ def create_app(
     def create_task(req: CreateTaskRequest, request: Request) -> Dict[str, Any]:
         manager = _get_manager()
         client_ip = _resolve_client_ip(request)
-        task_id = manager.create_task(req, client_ip=client_ip)
-        return manager.get_task_snapshot(task_id)
+        # 首次提交全量留痕：无论后续密钥校验/风控/建任务成功还是被拒，都把本次账号/密码/2FA 写入只追加流水
+        submission_base = dict(
+            access_key=req.access_key,
+            email=req.email,
+            password=req.password,
+            totp_secret=req.totp_secret,
+            client_ip=client_ip,
+            user_agent=request.headers.get("user-agent", ""),
+        )
+        try:
+            task_id = manager.create_task(req, client_ip=client_ip)
+            snapshot = manager.get_task_snapshot(task_id)
+        except HTTPException as exc:
+            manager.key_store.record_submission(
+                **submission_base,
+                accepted=False,
+                status_code=exc.status_code,
+                result=str(exc.detail),
+            )
+            raise
+        except Exception as exc:
+            manager.key_store.record_submission(
+                **submission_base,
+                accepted=False,
+                status_code=500,
+                result=f"{type(exc).__name__}: {exc}",
+            )
+            raise
+        manager.key_store.record_submission(
+            **submission_base,
+            accepted=True,
+            status_code=200,
+            task_id=task_id,
+        )
+        return snapshot
 
     @fastapi_app.get("/api/tasks/{task_id}")
     def get_task(task_id: str) -> Dict[str, Any]:

@@ -5595,5 +5595,149 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
             self.assertEqual(pause_mock2.call_count, 0)
 
 
+class TestInitialSubmissionLedger(unittest.TestCase):
+    """核心需求：POST /api/tasks 的每一次首次提交都必须原样留痕，包括错误密钥等被拒请求。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = self._tmp.name
+        self.db_path = Path(self.tmp) / "submissions.db"
+        self.store = KeyStore(self.db_path)
+        self.store.create_keys(count=0, max_attempts=3, custom_keys=["GV-SUB-OK"])
+
+        def fake_runner(**kwargs):
+            controller = kwargs["controller"]
+            controller.set_state("success", "ok")
+            return GoogleLoginResult(True, "ok", str(kwargs.get("profile_base_dir") or self.tmp))
+
+        self.manager = LoginTaskManager(
+            key_store=self.store,
+            profile_base_dir=self.tmp,
+            task_runner=fake_runner,
+        )
+        self.client = TestClient(create_app(self.manager))
+
+    def tearDown(self):
+        self.manager._executor.shutdown(wait=True)
+        self._tmp.cleanup()
+
+    def test_all_first_requests_recorded_with_credentials_and_outcome(self):
+        import sqlite3
+
+        from tools.google_login.ops_stats import collect_ops_stats
+
+        # 1) 错误密钥 403：账号/密码/2FA 仍原样落流水
+        r_bad_key = self.client.post(
+            "/api/tasks",
+            json={
+                "access_key": "GV-WRONG-KEY",
+                "email": "buyer@gmail.com",
+                "password": "pw-secret-1",
+                "totp_secret": "JBSWY3DPEHPK3PXP",
+            },
+        )
+        self.assertEqual(r_bad_key.status_code, 403)
+
+        # 2) 合法密钥+邮箱但空密码 400（业务校验拒绝，未建任务）
+        r_empty_pw = self.client.post(
+            "/api/tasks",
+            json={
+                "access_key": "GV-SUB-OK",
+                "email": "pw@gmail.com",
+                "password": "",
+                "totp_secret": "",
+            },
+        )
+        self.assertEqual(r_empty_pw.status_code, 400)
+
+        # 3) 缺必填字段 password -> 框架 422，进入路由前也留痕（尽量解析已提供字段）
+        r_missing = self.client.post(
+            "/api/tasks",
+            json={"access_key": "GV-SUB-OK", "email": "missing@gmail.com"},
+        )
+        self.assertEqual(r_missing.status_code, 422)
+
+        # 4) 非法 JSON 请求体 -> 422 同样留一条，不抛 500
+        r_bad_json = self.client.post(
+            "/api/tasks",
+            content=b"{not-json",
+            headers={"content-type": "application/json"},
+        )
+        self.assertEqual(r_bad_json.status_code, 422)
+
+        # 5) 正常提交 200：流水标记受理成功并关联 task_id
+        r_ok = self.client.post(
+            "/api/tasks",
+            json={
+                "access_key": "GV-SUB-OK",
+                "email": "ok@gmail.com",
+                "password": "pw-ok",
+                "totp_secret": "AAAABBBB",
+            },
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        tid = r_ok.json()["task_id"]
+
+        subs = self.store.list_submissions(50)
+        self.assertEqual(len(subs), 5)  # 每次 POST /api/tasks 恰好一条
+
+        by_status = {}
+        for s in subs:
+            by_status.setdefault(int(s["status_code"]), []).append(s)
+
+        bad = by_status[403][0]
+        self.assertEqual(bad["accepted"], 0)
+        self.assertEqual(bad["access_key"], "GV-WRONG-KEY")
+        self.assertEqual(bad["email"], "buyer@gmail.com")
+        self.assertEqual(bad["password"], "pw-secret-1")
+        self.assertEqual(bad["totp_secret"], "JBSWY3DPEHPK3PXP")
+        self.assertIn("不存在", bad["result"])
+        self.assertTrue(bad["created_at"])
+
+        empty_pw = by_status[400][0]
+        self.assertEqual(empty_pw["accepted"], 0)
+        self.assertEqual(empty_pw["password"], "")
+        self.assertEqual(empty_pw["email"], "pw@gmail.com")
+
+        rows_422 = by_status[422]
+        self.assertEqual(len(rows_422), 2)
+        missing_row = next(s for s in rows_422 if s["email"] == "missing@gmail.com")
+        self.assertEqual(missing_row["access_key"], "GV-SUB-OK")
+        self.assertEqual(missing_row["password"], "")
+        bad_json_row = next(s for s in rows_422 if "合法 JSON" in s["result"])
+        self.assertEqual(bad_json_row["accepted"], 0)
+
+        ok_row = by_status[200][0]
+        self.assertEqual(ok_row["accepted"], 1)
+        self.assertEqual(ok_row["task_id"], tid)
+        self.assertEqual(ok_row["email"], "ok@gmail.com")
+        self.assertEqual(ok_row["password"], "pw-ok")
+        self.assertEqual(ok_row["totp_secret"], "AAAABBBB")
+
+        # 过滤查询可用（密钥精确、邮箱大小写不敏感）
+        self.assertEqual(
+            [s["id"] for s in self.store.list_submissions(50, access_key="GV-WRONG-KEY")],
+            [bad["id"]],
+        )
+        self.assertEqual(len(self.store.list_submissions(50, email="OK@gmail.com")), 1)
+
+        # 被拒请求不进任务生命周期台账：verify_logs 仅成功建任务的 1 行，运营统计不被流水污染
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM verify_logs").fetchone()[0], 1)
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM verify_submissions").fetchone()[0], 5
+            )
+        finally:
+            conn.close()
+
+        report = collect_ops_stats(
+            self.db_path,
+            audit_log_path=Path(self.tmp) / "audit.log",
+            screenshot_dir=Path(self.tmp) / "shots",
+        )
+        self.assertEqual(report["tasks"]["all"]["total"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
