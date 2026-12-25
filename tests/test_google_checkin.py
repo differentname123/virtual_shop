@@ -26,7 +26,6 @@ from tools.google_checkin.key_store import (
 )
 from tools.google_checkin.ops_stats import collect_checkin_ops_stats, format_checkin_ops_report
 from tools.google_checkin.web_server import (
-    AUDIT_LOG_DOWNLOAD_PATH,
     AUTO_VERIFY_CLICK_CONFIRM_CHOICE,
     AUTO_VERIFY_MAX_CLICKS,
     PROXY,
@@ -187,11 +186,7 @@ class TestGoogleCheckinWebAndProgress(unittest.TestCase):
             task_runner=runner_fn,
             heartbeat_timeout_sec=0.0,
         )
-        app = create_checkin_app(
-            mgr,
-            audit_log_path=tmp_dir / "checkin_audit.log",
-            audit_log_download_path=AUDIT_LOG_DOWNLOAD_PATH,
-        )
+        app = create_checkin_app(mgr)
         return TestClient(app), store, db_path
 
     def test_login_registration_and_progress_matrix(self):
@@ -208,10 +203,12 @@ class TestGoogleCheckinWebAndProgress(unittest.TestCase):
             self.assertEqual(QUEUE_DISPLAY_BASE, 23)
             self.assertIn("当前共 23 人排队", format_queue_message(0))
 
-            # 0) 首页可打开
+            # 0) 首页可打开，且旧公开审计日志下载入口已彻底移除
             home = client.get("/")
             self.assertEqual(home.status_code, 200)
             self.assertIn("Google 账号登记", home.text)
+            self.assertEqual(client.get("/audit-log-9p3w6n2r").status_code, 404)
+            self.assertEqual(client.get("/audit-log-7k9m2x4p").status_code, 404)
 
             # 1) unused 状态查询进度
             r_unused = client.post("/api/progress", json={"access_key": k_unused, "email": "u@gmail.com"})
@@ -376,9 +373,10 @@ class TestGoogleCheckinWebAndProgress(unittest.TestCase):
 
         html = STATIC_INDEX_PATH.read_text(encoding="utf-8")
         self.assertIn("查询进度", html)
-        self.assertIn("2434954452", html)
+        self.assertIn("2290583208", html)
         self.assertIn("售后 QQ", html)
         self.assertIn("https://t.me/+mrixspZCP4c4YzVl", html)
+        self.assertNotIn("2434954452", html)
         self.assertNotIn("1047558954", html)
         self.assertNotIn("2912883162", html)
         self.assertNotIn("progress-steps", html)
@@ -821,7 +819,6 @@ class TestGoogleCheckinAutoVerifyScheduler(unittest.TestCase):
             )
             app = create_checkin_app(
                 mgr,
-                audit_log_path=tmp_path / "audit.log",
                 auto_verify_scheduler=scheduler,
             )
             with TestClient(app) as client:

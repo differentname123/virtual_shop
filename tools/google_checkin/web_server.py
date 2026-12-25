@@ -114,8 +114,6 @@ _SHARED_FRPC_EXE = (
 FRPC_EXE_PATH = _LOCAL_FRPC_EXE if _LOCAL_FRPC_EXE.is_file() else _SHARED_FRPC_EXE
 FRPC_CONFIG_PATH = TUNNEL_DIR / "frpc.toml"
 PUBLIC_CHECKIN_URL = "https://gemini.easyeverything.cn"
-AUDIT_LOG_PATH = DEFAULT_LOG_DIR / "google_checkin_audit.log"
-AUDIT_LOG_DOWNLOAD_PATH = "/audit-log-9p3w6n2r"
 
 # 独立代理配置（仅当 PROXY = None 时启用）
 DEDICATED_PROXY_ENABLED = False
@@ -1031,8 +1029,6 @@ def create_checkin_task_manager(
 def create_checkin_app(
     task_manager: Optional[LoginTaskManager] = None,
     *,
-    audit_log_path: Optional[Path] = None,
-    audit_log_download_path: Optional[str] = None,
     auto_verify_scheduler: Optional[PendingVerifyScheduler] = None,
 ) -> FastAPI:
     holder: Dict[str, Optional[LoginTaskManager]] = {"mgr": task_manager}
@@ -1047,12 +1043,6 @@ def create_checkin_app(
 
     fastapi_app = create_app(
         task_manager=task_manager,
-        audit_log_path=audit_log_path if audit_log_path is not None else AUDIT_LOG_PATH,
-        audit_log_download_path=(
-            AUDIT_LOG_DOWNLOAD_PATH
-            if audit_log_download_path is None
-            else audit_log_download_path
-        ),
         task_manager_factory=_get_or_create_manager,
         index_html_path=STATIC_INDEX_PATH,
         app_title="Google 账号登记",
@@ -1238,11 +1228,6 @@ if __name__ == "__main__":
 
     display_host = "127.0.0.1" if HOST in ("0.0.0.0", "::", "") else HOST
     print(f"[google_checkin] 本机页面（点击访问）: http://{display_host}:{PORT}")
-    if AUDIT_LOG_DOWNLOAD_PATH:
-        dl_route = AUDIT_LOG_DOWNLOAD_PATH if AUDIT_LOG_DOWNLOAD_PATH.startswith("/") else f"/{AUDIT_LOG_DOWNLOAD_PATH}"
-        print(f"[google_checkin] 审计日志下载直链（仅内部使用）: http://{display_host}:{PORT}{dl_route}")
-        if PUBLIC_CHECKIN_URL:
-            print(f"[google_checkin] 公网审计日志下载直链: {PUBLIC_CHECKIN_URL.rstrip('/')}{dl_route}")
     try:
         uvicorn.run(run_app, host=HOST, port=PORT, workers=1)
     finally:

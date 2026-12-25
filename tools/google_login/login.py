@@ -4484,31 +4484,11 @@ if __name__ == "__main__":
     # 仅保留最高会员等级（Google AI Ultra）的 9 个已登录账号（前 8 个已完成 3×3 免费 API Key，末位 1 个免费 API 受限 403）
     # 修改 SELECTED_INDEX（0 起）或设为 None 在控制台交互选择即可直接打开
     SAVED_PROFILE_DIRS =  [
-    # --- 独立付费 / 家庭组管理员（6 个）---
-    r"W:\temp\google_accounts\zhanghuipeng199001_gmail_com",    # 独立单号（无家庭组）
-    r"W:\temp\google_accounts\edanarowleehebo_gmail_com",       # 管理员 1人独享
-    r"W:\temp\google_accounts\tynedimitryegov_gmail_com",       # 管理员 1人独享
-    r"W:\temp\google_accounts\laughinghousecyndilog_gmail_com", # 管理员 1人独享
-    r"W:\temp\google_accounts\jackwudi777_gmail_com",           # 管理员 2人组
-    r"W:\temp\google_accounts\armanipardueguri_gmail_com",      # 管理员 6人组
-
-    # --- 被共享成员（14 个，分属 14 个不同家庭组）---
-    r"W:\temp\google_accounts\badeauglendasup_gmail_com",       # 共享成员 (2人组)
-    r"W:\temp\google_accounts\darshanachodorovofe_gmail_com",   # 共享成员 (2人组)
-    r"W:\temp\google_accounts\kaodoufu10_gmail_com",            # 共享成员 (3人组)
-    r"W:\temp\google_accounts\miragelyseric_gmail_com",         # 共享成员 (3人组)
-    r"W:\temp\google_accounts\mitalidenhartog_gmail_com",       # 共享成员 (4人组)
-    r"W:\temp\google_accounts\misuraleteresa509_gmail_com",     # 共享成员 (4人组)
-    r"W:\temp\google_accounts\blanzytaviareg_gmail_com",        # 共享成员 (4人组)
-    r"W:\temp\google_accounts\fvaca8730_gmail_com",             # 共享成员 (4人组)
-    r"W:\temp\google_accounts\wannondik_gmail_com",             # 共享成员 (4人组)
-    r"W:\temp\google_accounts\uraniabirchfieldomeg_gmail_com",  # 共享成员 (5人组)
-    r"W:\temp\google_accounts\wbstaixixi_gmail_com",            # 共享成员 (5人组)
-    r"W:\temp\google_accounts\kayleenzbranek_gmail_com",        # 共享成员 (6人组)
-    r"W:\temp\google_accounts\blastert377_gmail_com",           # 共享成员 (6人组)
-    r"W:\temp\google_checkin_accounts\tom014619_gmail_com",     # 共享成员 (5人组，checkin目录)
+    r"W:\temp\google_accounts\vanderwegesommons549_gmail_com",  # 本人付费共享中 (3人组, Jan 20)
+    r"W:\temp\google_accounts\horensteinpoles_gmail_com",       # 家庭组管理员 (4人组, Jan 18)
+    r"W:\temp\google_accounts\brynnebedford_gmail_com",         # 共享成员 (3人组, Shakera共享)
 ]
-    SELECTED_INDEX = 6            # 填 0~8 直接打开对应目录；设为 None 则运行时让你输入序号选择
+    SELECTED_INDEX = 0            # 填 0~8 直接打开对应目录；设为 None 则运行时让你输入序号选择
     OPEN_PROXY = "http://127.0.0.1:7891"
 
     RUN_MODE = "open_profile"     # "open_profile"=打开上面选中的留存目录浏览器；"login"=执行下方单账号登录测试

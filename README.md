@@ -5,6 +5,7 @@
 - 最高工程与 AI 协作准则：[`AGENTS.md`](./AGENTS.md)
 - 产品本质、商业闭环与四层业务蓝图：[`BLUEPRINT.md`](./BLUEPRINT.md)
 - 上游货源与承接渠道实证清单：[`supply/UPSTREAM_SOURCES.md`](./supply/UPSTREAM_SOURCES.md)
+- 双平台（链动小铺 / 16688）货源排名、审核与运营实证手册：[`channels/PLATFORM_OPERATIONS_PLAYBOOK.md`](./channels/PLATFORM_OPERATIONS_PLAYBOOK.md)
 - 高频脆弱服务底层原理与开源验活哨兵手册：[`supply/FRAGILE_SERVICES_LIVENESS_MAP.md`](./supply/FRAGILE_SERVICES_LIVENESS_MAP.md)
 - 可稳健代理绿灯选品清单与开源验活指南：[`supply/GREENLIGHT_PROXY_CATALOG.md`](./supply/GREENLIGHT_PROXY_CATALOG.md)
 - 高价值虚拟商品零信任动手自验实战手册：[`supply/SELF_VERIFICATION_LABS.md`](./supply/SELF_VERIFICATION_LABS.md)
@@ -50,6 +51,7 @@ virtual_shop/
 ├── telemetry/                  # Layer 4: 按日浏览与外跳转化统计层（MongoDB telemetry_daily）
 ├── workbench/                  # 本地内部运营工作台（仅限本机 127.0.0.1:8889：比价/代码生成/毛利巡检/告警）
 ├── channels/                   # 双平台（16688 / 链动小铺）统一货架运维底座（建品/改价/急停下架/自动补码/代理开关）
+│   └── PLATFORM_OPERATIONS_PLAYBOOK.md # 双平台搜索排序底层公式（含链动 sort 顶格技巧）、审核红线与运营实证手册
 ├── prompts/                    # 全仓 LLM 提示词模板单一真源（严禁硬编码在业务代码里）
 │
 ├── tools/                      # 独立实用工具区（与主商店进程及重依赖物理隔离）

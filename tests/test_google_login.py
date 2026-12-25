@@ -29,7 +29,7 @@ from tools.google_login.login import (
 )
 import tools.google_login.login as _login_mod
 from tools.google_login.totp import get_totp_code, normalize_totp_secret
-from tools.google_login.web_server import AUDIT_LOG_DOWNLOAD_PATH, LoginTaskManager, TunnelSupervisor, _resolve_client_ip, create_app, get_lan_ipv4_addresses
+from tools.google_login.web_server import LoginTaskManager, TunnelSupervisor, _resolve_client_ip, create_app, get_lan_ipv4_addresses
 
 _ORIG_LOGGER_STATES = []
 
@@ -1466,13 +1466,16 @@ class TestWebServer(unittest.TestCase):
             self.assertIn("恕不退款", home.text)
             self.assertIn("Google 账号验证", home.text)
             self.assertIn("https://t.me/+mrixspZCP4c4YzVl", home.text)
-            self.assertIn("1047558954", home.text)
+            self.assertIn("2290583208", home.text)
+            self.assertIn("售后 QQ", home.text)
+            self.assertNotIn("2434954452", home.text)
+            self.assertNotIn("1047558954", home.text)
             self.assertNotIn("2912883162", home.text)
             self.assertIn("const CHANNELS =", home.text)
             self.assertIn('id="tg-join-btn"', home.text)
             self.assertNotIn('id="success-tg-link"', home.text)
             self.assertIn('id="copy-tg-btn"', home.text)
-            self.assertIn('id="copy-qq-group-btn"', home.text)
+            self.assertIn('id="copy-qq-btn"', home.text)
             self.assertIn("推荐 Telegram", home.text)
             self.assertIn('id="key-acquire-link"', home.text)
             self.assertIn("开始验证", home.text)
@@ -2941,7 +2944,9 @@ class TestProxyManager(unittest.TestCase):
                 detail = resp_down.json()["detail"]
                 self.assertIn("重试", detail)
                 self.assertIn("联系客服", detail)
-                self.assertIn("2912883162", detail)
+                self.assertIn("2290583208", detail)
+                self.assertNotIn("2434954452", detail)
+                self.assertNotIn("2912883162", detail)
                 self.assertIn("不扣次数", detail)
 
                 info_after_reject = store.inspect_key("GV-HEALTH-1")
@@ -4970,7 +4975,9 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
             self.assertIn(tok, html)
         for forbidden in ("Chrome", "Patchright", "Playwright", "Cookies", "Screencast", "代理", "脚本"):
             self.assertNotIn(forbidden, html)
-        self.assertNotIn(AUDIT_LOG_DOWNLOAD_PATH, html)
+        self.assertNotIn("/audit-log-7k9m2x4p", html)
+        self.assertNotIn("1047558954", html)
+        self.assertNotIn("2912883162", html)
 
     def test_interactive_wait_states_expose_context_screenshots_including_retries(self):
         # 1. need_phone 首次输入与“号码次数过多”被拒后重试，均实时暴露原始页面参考截图；完成后自动清除
@@ -5284,75 +5291,13 @@ class TestStabilityAndInteractionFixes(unittest.TestCase):
             self.assertEqual(sms_snaps[1][1], b"\xff\xd8SMS_RETRY_ERROR")
             self.assertGreater(sms_snaps[1][0]["screenshot_seq"], sms_snaps[0][0]["screenshot_seq"])
 
-    def test_audit_log_direct_download_route(self):
+    def test_audit_log_public_download_route_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            db_path = root / "google_verify_audit.db"
-            log_dir = root / "logs"
-            log_dir.mkdir(parents=True, exist_ok=True)
-            log_path = log_dir / "google_login_audit.log"
-
-            # 1. 日期切分归档（故意不带末尾换行，验证拼接时自动补换行）+ 数字轮转归档（.2 -> .1）+ 当前活跃日志
-            (log_dir / "google_login_audit.log.2026-12-01").write_text(
-                "2026-12-01 09:00:00 [INFO] old-dated-entry",
-                encoding="utf-8",
-            )
-            (log_dir / "google_login_audit.log.2").write_text(
-                "2026-12-02 09:00:00 [INFO] rotated-2-entry\n",
-                encoding="utf-8",
-            )
-            (log_dir / "google_login_audit.log.1").write_text(
-                "2026-12-03 09:00:00 [INFO] rotated-1-entry\n",
-                encoding="utf-8",
-            )
-            log_path.write_text(
-                "2026-12-09 10:00:00 [INFO] [Audit/领码] key=GV-OK01-0001-AAAA | email=alice@gmail.com | ip=203.0.113.10\n"
-                "2026-12-09 10:01:00 [INFO] [Audit/结单] key=GV-OK01-0001-AAAA | result=success\n",
-                encoding="utf-8",
-            )
-            # 同目录无关或敏感文件绝不能被合并进去
-            (log_dir / "google_login.log").write_text("runtime-log-must-not-appear\n", encoding="utf-8")
-            (log_dir / "google_verify_audit.db").write_text("sqlite-must-not-appear\n", encoding="utf-8")
-            (log_dir / "generated_keys_20261204.txt").write_text("unused-keys-must-not-appear\n", encoding="utf-8")
-            (log_dir / "google_login_audit.log.tmp.bad").write_text("bad-suffix-must-not-appear\n", encoding="utf-8")
-
+            db_path = Path(tmp) / "google_verify_audit.db"
             mgr = LoginTaskManager(key_store=KeyStore(db_path=db_path), task_runner=lambda **_kw: GoogleLoginResult(True, "ok", ""))
-            client = TestClient(create_app(mgr, audit_log_path=log_path))
-
-            res = client.get(AUDIT_LOG_DOWNLOAD_PATH)
-            self.assertEqual(res.status_code, 200)
-            self.assertEqual(res.headers.get("x-robots-tag"), "noindex, nofollow")
-            self.assertEqual(res.headers.get("cache-control"), "no-store")
-            self.assertIn('filename="google_login_audit.log"', res.headers.get("content-disposition", ""))
-
-            lines = res.text.splitlines()
-            self.assertEqual(
-                lines,
-                [
-                    "2026-12-01 09:00:00 [INFO] old-dated-entry",
-                    "2026-12-02 09:00:00 [INFO] rotated-2-entry",
-                    "2026-12-03 09:00:00 [INFO] rotated-1-entry",
-                    "2026-12-09 10:00:00 [INFO] [Audit/领码] key=GV-OK01-0001-AAAA | email=alice@gmail.com | ip=203.0.113.10",
-                    "2026-12-09 10:01:00 [INFO] [Audit/结单] key=GV-OK01-0001-AAAA | result=success",
-                ],
-            )
-            for forbidden in (
-                "runtime-log-must-not-appear",
-                "sqlite-must-not-appear",
-                "unused-keys-must-not-appear",
-                "bad-suffix-must-not-appear",
-            ):
-                self.assertNotIn(forbidden, res.text)
-
-            # 文件不存在时返回 404
-            empty_dir = root / "empty_logs"
-            empty_dir.mkdir(parents=True, exist_ok=True)
-            missing_client = TestClient(create_app(mgr, audit_log_path=empty_dir / "google_login_audit.log"))
-            self.assertEqual(missing_client.get(AUDIT_LOG_DOWNLOAD_PATH).status_code, 404)
-
-            # 置空路由时关闭入口
-            disabled_client = TestClient(create_app(mgr, audit_log_path=log_path, audit_log_download_path=""))
-            self.assertEqual(disabled_client.get(AUDIT_LOG_DOWNLOAD_PATH).status_code, 404)
+            client = TestClient(create_app(mgr))
+            for legacy_path in ("/audit-log-7k9m2x4p", "/audit-log-9p3w6n2r", "/google_login_audit.log"):
+                self.assertEqual(client.get(legacy_path).status_code, 404)
 
     def test_extract_masked_phone_tail_handles_plain_and_masked_numbers(self):
         self.assertEqual(

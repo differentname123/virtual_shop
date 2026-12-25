@@ -38,7 +38,7 @@ DEFAULT_CHECKIN_DB_PATH = DEFAULT_LOG_DIR / "google_checkin_audit.db"
 DEFAULT_CHECKIN_KEY_PREFIX = "GM"
 DEFAULT_CHECKIN_PROFILE_BASE_DIR = r"W:\temp\google_checkin_accounts"
 DEFAULT_PROXY_URL = "http://127.0.0.1:7891"
-SUPPORT_QQ = "2434954452"
+SUPPORT_QQ = "2290583208"
 # 排队展示基数：真实未处理排单数叠加基数，稳定用户等待预期并为人工处理留出缓冲时间
 QUEUE_DISPLAY_BASE = 23
 

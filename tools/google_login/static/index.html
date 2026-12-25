@@ -1251,7 +1251,7 @@
           <div class="status-title">验证未通过</div>
           <div id="failed-msg" class="status-msg"></div>
           <img id="failed-shot" class="shot-preview hidden" alt="验证结果截图" />
-          <div id="failed-tip" class="failed-tip">提示：如未显示账号停用/封号、强制扫码等明确无法通过的情况，可尝试重新提交 1 次；若仍未通过请勿反复重试，截图进下方群联系即可。</div>
+          <div id="failed-tip" class="failed-tip">提示：如未显示账号停用/封号、强制扫码等明确无法通过的情况，可尝试重新提交 1 次；若仍未通过请勿反复重试，截图联系下方售后 QQ（2290583208）处理。</div>
           <div class="actions actions-left">
             <button id="reset-err-btn" type="button" class="btn btn-secondary">重新提交</button>
           </div>
@@ -1260,7 +1260,7 @@
 
       <div id="support-bar" class="support-bar">
         <div id="contact-box" class="support-contact">
-          <div class="channel-note">售后交流、批量拿货及更多低价资源，欢迎进群（推荐 Telegram，长期稳定）：</div>
+          <div class="channel-note">售后交流、批量拿货及更多资源，请联系售后 QQ 或加入交流群（推荐 Telegram，长期稳定）：</div>
           <div class="channel-sub-list">
             <div class="channel-row">
               <div class="channel-row-meta">
@@ -1279,12 +1279,12 @@
             </div>
             <div class="channel-row">
               <div class="channel-row-meta">
-                <span class="channel-row-label">QQ 群</span>
-                <span class="channel-row-hint">国内备用</span>
+                <span class="channel-row-label">售后 QQ</span>
+                <span class="channel-row-hint">人工售后</span>
               </div>
               <div class="channel-row-ctrl">
-                <span class="channel-code" data-channel-text="qqGroup">1047558954</span>
-                <button id="copy-qq-group-btn" type="button" class="copy-btn" data-copy-channel="qqGroup">复制群号</button>
+                <span class="channel-code" data-channel-text="supportQq">2290583208</span>
+                <button id="copy-qq-btn" type="button" class="copy-btn" data-copy-channel="supportQq">复制 QQ 号</button>
               </div>
             </div>
           </div>
@@ -2176,10 +2176,10 @@
       });
     }
 
-    // 统一群渠道单一配置（后续更换 TG 群链接 / QQ 群号仅改此处）
+    // 统一售后渠道单一配置（后续更换 TG 群链接 / 售后 QQ 仅改此处）
     const CHANNELS = {
       tgGroup: { value: "https://t.me/+mrixspZCP4c4YzVl" },
-      qqGroup: { value: "1047558954" },
+      supportQq: { value: "2290583208" },
     };
 
     function syncChannels() {
