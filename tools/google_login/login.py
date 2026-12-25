@@ -1937,6 +1937,101 @@ def _is_page_visually_busy(page: Any) -> bool:
     return False
 
 
+def _probe_email_page_ready(page: Any) -> Optional[bool]:
+    """探测 Google 登录首页前端脚本是否已就绪（W3C readyState=complete 或页面 JS 已自动聚焦 #identifierId）。
+
+    返回值：
+    - `True`  : 核心登录脚本已就绪，可安全输入并点击下一步；
+    - `False` : 页面仍处于 SSR 初始态，外部核心 JS 尚在下载/初始化；
+    - `None`  : 无法探测（如离线测试桩返回不相关结构），调用方应立即放行避免空等。
+    """
+    eval_fn = getattr(page, "evaluate", None)
+    if not callable(eval_fn):
+        return None
+    try:
+        res = eval_fn(
+            """() => {
+                const state = String(document.readyState || '');
+                const activeId = (document.activeElement && document.activeElement.id) ? String(document.activeElement.id) : '';
+                return {
+                    email_ready: (state === 'complete') || (activeId === 'identifierId'),
+                    ready_state: state,
+                    active_id: activeId,
+                };
+            }"""
+        )
+    except Exception:
+        return None
+    if isinstance(res, dict) and isinstance(res.get("email_ready"), bool):
+        return bool(res["email_ready"])
+    return None
+
+
+def _wait_email_page_ready(
+    page: Any,
+    *,
+    timeout_sec: float = 28.0,
+    controller: Optional[LoginInteractionController] = None,
+    task_deadline: Optional[float] = None,
+    loading_tip: str = "",
+) -> str:
+    """可取消地等待 Google 登录页核心脚本就绪，避免在弱网下抢跑点击无响应的 SSR 按钮。
+
+    返回状态：`"ready"`（立即就绪）、`"ready_waited"`（等待后就绪）、`"timeout"`、`"task_timeout"`、`"cancelled"`。
+    """
+    initial = _probe_email_page_ready(page)
+    if initial is None or initial is True:
+        return "ready"
+
+    if loading_tip:
+        _notify_controller(controller, "running", loading_tip)
+    start = time.monotonic()
+    deadline = start + max(0.5, float(timeout_sec))
+    if task_deadline is not None:
+        deadline = min(deadline, float(task_deadline))
+
+    while time.monotonic() < deadline:
+        if _is_deadline_exceeded(task_deadline) or (controller is not None and controller.is_timed_out()):
+            return "task_timeout"
+        if controller is not None and controller.is_cancelled():
+            return "cancelled"
+        state = _probe_email_page_ready(page)
+        if state is None or state is True:
+            waited = time.monotonic() - start
+            logger.info(f"[GoogleLogin] 登录页前端组件就绪 | waited={waited:.2f}s")
+            return "ready_waited"
+        _human_pause(180, 240, page=page)
+
+    if _is_deadline_exceeded(task_deadline) or (controller is not None and controller.is_timed_out()):
+        return "task_timeout"
+    if controller is not None and controller.is_cancelled():
+        return "cancelled"
+    logger.warning(f"[GoogleLogin] 登录页前端组件等待达上限 ({timeout_sec:.0f}s)，继续尝试提交")
+    return "timeout"
+
+
+def _is_email_submit_busy(page: Any) -> bool:
+    """判断点击邮箱下一步后页面是否仍处于有效提交加载态（复用进度条探测 + 按钮禁用态检测）。"""
+    if _is_page_visually_busy(page):
+        return True
+    eval_fn = getattr(page, "evaluate", None)
+    if not callable(eval_fn):
+        return False
+    try:
+        res = eval_fn(
+            """() => {
+                const btn = document.querySelector('#identifierNext button');
+                const disabled = !!(btn && (btn.disabled || btn.getAttribute('aria-disabled') === 'true'));
+                return { submit_busy: disabled };
+            }"""
+        )
+    except Exception:
+        return False
+    if isinstance(res, dict) and isinstance(res.get("submit_busy"), bool):
+        return bool(res["submit_busy"])
+    return False
+
+
 def _terminal_body_rendered(kind: str, low_body: str) -> bool:
     """判断 URL 抢先触发型的终局页面是否已渲染出真实业务正文（避免仅凭页脚语言栏提前截出白卡/旧页）。"""
     if kind == "account_disabled":
@@ -3760,6 +3855,31 @@ def login_google_account(
                     if email_submits >= 2:
                         logger.warning(f"[GoogleLogin] after_email_timeout | url={page.url}")
                         return _fail_with_shot("after_email_timeout", "账号信息验证超时，请重试")
+
+                    # 弱网/冷启下 Google 核心登录脚本（~3.5MB）可能尚未下载就绪；先可取消地等待就绪，
+                    # 防止抢跑点击尚未绑定事件的按钮导致无响应（节点快或缓存命中时 0ms~2s 立即放行）。
+                    ready_state = _wait_email_page_ready(
+                        page,
+                        timeout_sec=28.0,
+                        controller=controller,
+                        task_deadline=task_deadline,
+                        loading_tip=(
+                            "验证已通过，正在同步登录状态..."
+                            if osid_upgrade_started
+                            else "正在加载验证页面组件，请稍候..."
+                        ),
+                    )
+                    if ready_state == "task_timeout":
+                        return _finish_timeout()
+                    if ready_state == "cancelled":
+                        return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
+                    if ready_state in ("ready_waited", "timeout"):
+                        re_kind, re_payload = _classify_page(page, context, clean_email)
+                        if re_kind != "email_input":
+                            pending_kind = ""
+                            continue
+                        payload = re_payload
+
                     _notify_controller(
                         controller,
                         "running",
@@ -3768,6 +3888,15 @@ def login_google_account(
                     logger.info(f"[GoogleLogin] 正在输入邮箱: {clean_email}")
                     pre_alerts = _snapshot_alert_texts(page)
                     _human_type(page, payload, clean_email)
+                    try:
+                        typed_val = str(payload.input_value(timeout=1500) or "")
+                    except Exception:
+                        typed_val = clean_email
+                    if typed_val != clean_email:
+                        logger.warning(
+                            f"[GoogleLogin] 邮箱输入回读不一致，清空重填 | expected_len={len(clean_email)} | actual_len={len(typed_val)}"
+                        )
+                        _human_type(page, payload, clean_email)
                     _human_pause(200, 380, page=page)
                     _submit_with_next(page, ("#identifierNext button", "#identifierNext"), payload)
                     email_submits += 1
@@ -3781,6 +3910,19 @@ def login_google_account(
                         task_deadline=task_deadline,
                         ignore_alerts=pre_alerts,
                     )
+                    # 15s 时若页面进度条/按钮仍处于加载态（慢节点请求仍在途），不强杀，顺延最多 15s 等其自然返回
+                    if new_kind == "email_input" and not err_txt and _is_email_submit_busy(page):
+                        logger.info(f"[GoogleLogin] 邮箱提交仍在加载中，顺延等待最多 15s | email={clean_email}")
+                        new_kind, new_payload, err_txt = _wait_state_change(
+                            page,
+                            context,
+                            clean_email,
+                            "email_input",
+                            timeout_sec=15.0,
+                            controller=controller,
+                            task_deadline=task_deadline,
+                            ignore_alerts=pre_alerts,
+                        )
                     if new_kind == "task_timeout":
                         return _finish_timeout()
                     if new_kind == "cancelled":
@@ -3792,6 +3934,32 @@ def login_google_account(
                             return _fail_with_shot("account_not_found", "未找到该 Google 账号，请核对邮箱")
                         return _fail_with_shot("after_email_timeout", err_txt)
                     if new_kind == "email_input":
+                        # 首次无报错超时多由核心 JS 下载断流或按钮事件未响应引起：刷新页面补齐资源后自愈重试 1 次
+                        if email_submits < 2 and _remaining_budget(task_deadline, 30.0) >= 20.0:
+                            logger.warning(
+                                f"[GoogleLogin] 首次提交邮箱无响应，刷新登录页重试 (1/2) | email={clean_email} | url={page.url}"
+                            )
+                            _notify_controller(
+                                controller,
+                                "running",
+                                (
+                                    "验证已通过，正在同步登录状态..."
+                                    if osid_upgrade_started
+                                    else "验证页面响应较慢，正在自动刷新重试..."
+                                ),
+                            )
+                            reload_fn = getattr(page, "reload", None)
+                            nav_ms = int(max(1.0, _remaining_budget(task_deadline, 30.0)) * 1000)
+                            try:
+                                if callable(reload_fn):
+                                    reload_fn(wait_until="domcontentloaded", timeout=nav_ms)
+                                else:
+                                    page.goto(GOOGLE_LOGIN_URL, wait_until="domcontentloaded", timeout=nav_ms)
+                            except Exception as exc:
+                                logger.warning(f"[GoogleLogin] 邮箱页自动刷新异常，继续原地重提 | err={exc}")
+                            _human_pause(300, 500, page=page)
+                            pending_kind = ""
+                            continue
                         logger.warning(f"[GoogleLogin] after_email_timeout | url={page.url}")
                         return _fail_with_shot("after_email_timeout", "账号信息验证超时，请重试")
                     pending_kind = ""

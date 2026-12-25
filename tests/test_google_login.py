@@ -5684,5 +5684,222 @@ class TestInitialSubmissionLedger(unittest.TestCase):
         self.assertEqual(report["tasks"]["all"]["total"], 1)
 
 
+class TestEmailInputResilience(unittest.TestCase):
+    """弱网/冷启下邮箱提交页 4 层稳态加固专项回归测试（JS 就绪等待、回读防漏字、加载态顺延、死点刷新自愈）。"""
+
+    def test_wait_email_page_ready_waits_and_respects_cancel(self):
+        ctx = _FakeContext()
+        calls = {"n": 0}
+
+        class _ReadyProbePage(_FakePage):
+            def evaluate(self, expr: str):
+                if "email_ready" in expr:
+                    calls["n"] += 1
+                    return {"email_ready": calls["n"] >= 3}
+                return super().evaluate(expr)
+
+        page = _ReadyProbePage(ctx)
+        ctrl = LoginInteractionController("ready@gmail.com")
+        state = _login_mod._wait_email_page_ready(
+            page,
+            timeout_sec=5.0,
+            controller=ctrl,
+            loading_tip="正在加载验证页面组件，请稍候...",
+        )
+        self.assertEqual(state, "ready_waited")
+        self.assertEqual(calls["n"], 3)
+        self.assertIn("组件", ctrl.snapshot()["message"])
+
+        # 用户取消时必须立刻退出等待，绝不挂起
+        calls["n"] = 0
+        ctrl_cancel = LoginInteractionController("cancel@gmail.com")
+
+        class _AlwaysUnhydratedPage(_FakePage):
+            def evaluate(self, expr: str):
+                if "email_ready" in expr:
+                    calls["n"] += 1
+                    if calls["n"] >= 2:
+                        ctrl_cancel.cancel()
+                    return {"email_ready": False}
+                return super().evaluate(expr)
+
+        state_c = _login_mod._wait_email_page_ready(
+            _AlwaysUnhydratedPage(ctx),
+            timeout_sec=10.0,
+            controller=ctrl_cancel,
+        )
+        self.assertEqual(state_c, "cancelled")
+        self.assertLessEqual(calls["n"], 3)
+
+    def test_email_input_retypes_when_first_type_truncated(self):
+        ctx = _FakeContext()
+        email = "retype_user@gmail.com"
+        type_calls = {"n": 0}
+
+        def handler(p: _FakePage, event: str, target):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/identifier"
+                p.visible_selectors = {"input#identifierId", "#identifierNext button"}
+            elif event == "click" and target == "#identifierNext button":
+                self.assertEqual(p._input_values.get("input#identifierId"), email)
+                p.url = "https://myaccount.google.com/personal-info"
+                p.visible_selectors = set()
+                p.body_text = email
+                ctx.cookie_list = [
+                    {"name": "SID", "value": "sid"},
+                    {"name": "SAPISID", "value": "sapisid"},
+                    {"name": "__Secure-1PSID", "value": "1psid"},
+                ]
+
+        page = _FakePage(ctx, step_handler=handler)
+        orig_human_type = _login_mod._human_type
+
+        def flaky_type(pg, loc, txt):
+            type_calls["n"] += 1
+            if type_calls["n"] == 1:
+                # 模拟首次失焦导致仅输入后半段
+                pg._input_values[loc._selector] = "mail.com"
+                return
+            orig_human_type(pg, loc, txt)
+
+        @contextmanager
+        def fake_open(*_a, **_kw):
+            yield ctx, page
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", fake_open), \
+             patch.object(_login_mod, "_human_type", flaky_type), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            res = login_google_account(email, "pw123", profile_base_dir=tmp, proxy="")
+
+        self.assertTrue(res.success)
+        self.assertEqual(type_calls["n"], 2)
+
+    def test_email_input_extends_wait_when_submit_busy(self):
+        ctx = _FakeContext()
+        email = "slow_submit@gmail.com"
+        wait_calls = []
+
+        def handler(p: _FakePage, event: str, target):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/identifier"
+                p.visible_selectors = {"input#identifierId", "#identifierNext button"}
+
+        page = _FakePage(ctx, step_handler=handler)
+
+        def fake_wait(pg, c, em, from_kind, **kwargs):
+            wait_calls.append((from_kind, kwargs.get("timeout_sec")))
+            if len(wait_calls) == 1:
+                return "email_input", pg.locator("input#identifierId").first, ""
+            pg.url = "https://myaccount.google.com/personal-info"
+            pg.visible_selectors = set()
+            pg.body_text = email
+            c.cookie_list = [
+                {"name": "SID", "value": "sid"},
+                {"name": "SAPISID", "value": "sapisid"},
+                {"name": "__Secure-1PSID", "value": "1psid"},
+            ]
+            return "logged_in", None, ""
+
+        @contextmanager
+        def fake_open(*_a, **_kw):
+            yield ctx, page
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", fake_open), \
+             patch.object(_login_mod, "_wait_state_change", fake_wait), \
+             patch.object(_login_mod, "_is_email_submit_busy", return_value=True), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            res = login_google_account(email, "pw123", profile_base_dir=tmp, proxy="")
+
+        self.assertTrue(res.success)
+        # 首次 15s 命中加载态后顺延第 2 次 15s 等待即成功，未触发整页刷新
+        self.assertEqual(len(wait_calls), 2)
+
+    def test_email_input_reloads_once_on_dead_click_and_caps_at_two_attempts(self):
+        # 场景 A：第 1 次死点无响应 → 自动 reload → 第 2 次成功
+        ctx_ok = _FakeContext()
+        email = "reload_heal@gmail.com"
+        reloads = []
+        submits = {"n": 0}
+
+        class _ReloadPage(_FakePage):
+            def reload(self, wait_until: str = "domcontentloaded", timeout: int = 30000):
+                reloads.append(wait_until)
+                self._input_values.clear()
+
+        def handler_ok(p: _FakePage, event: str, target):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/identifier"
+                p.visible_selectors = {"input#identifierId", "#identifierNext button"}
+            elif event == "click" and target == "#identifierNext button":
+                submits["n"] += 1
+                if submits["n"] >= 2:
+                    p.url = "https://myaccount.google.com/personal-info"
+                    p.visible_selectors = set()
+                    p.body_text = email
+                    ctx_ok.cookie_list = [
+                        {"name": "SID", "value": "sid"},
+                        {"name": "SAPISID", "value": "sapisid"},
+                        {"name": "__Secure-1PSID", "value": "1psid"},
+                    ]
+
+        page_ok = _ReloadPage(ctx_ok, step_handler=handler_ok)
+
+        @contextmanager
+        def fake_open_ok(*_a, **_kw):
+            yield ctx_ok, page_ok
+
+        def fast_wait(pg, c, em, from_kind, **kwargs):
+            k, pl = _classify_page(pg, c, em)
+            return k, pl, ""
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", fake_open_ok), \
+             patch.object(_login_mod, "_wait_state_change", fast_wait), \
+             patch.object(_login_mod, "_is_email_submit_busy", return_value=False), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            res_ok = login_google_account(email, "pw123", profile_base_dir=tmp, proxy="")
+
+        self.assertTrue(res_ok.success)
+        self.assertEqual(submits["n"], 2)
+        self.assertEqual(len(reloads), 1)
+
+        # 场景 B：连续 2 次均死点无响应 → 严格封顶 2 次，返回 after_email_timeout（不死循环）
+        ctx_fail = _FakeContext()
+        reloads_fail = []
+        submits_fail = {"n": 0}
+
+        class _DeadPage(_FakePage):
+            def reload(self, wait_until: str = "domcontentloaded", timeout: int = 30000):
+                reloads_fail.append(wait_until)
+
+        def handler_fail(p: _FakePage, event: str, target):
+            if event == "goto":
+                p.url = "https://accounts.google.com/v3/signin/identifier"
+                p.visible_selectors = {"input#identifierId", "#identifierNext button"}
+            elif event == "click" and target == "#identifierNext button":
+                submits_fail["n"] += 1
+
+        page_fail = _DeadPage(ctx_fail, step_handler=handler_fail)
+
+        @contextmanager
+        def fake_open_fail(*_a, **_kw):
+            yield ctx_fail, page_fail
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", fake_open_fail), \
+             patch.object(_login_mod, "_wait_state_change", fast_wait), \
+             patch.object(_login_mod, "_is_email_submit_busy", return_value=False), \
+             patch.object(_login_mod, "_save_screenshot", return_value="fake_shot.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            res_fail = login_google_account(email, "pw123", profile_base_dir=tmp, proxy="")
+
+        self.assertFalse(res_fail.success)
+        self.assertEqual(res_fail.error_tag, "after_email_timeout")
+        self.assertEqual(submits_fail["n"], 2)
+        self.assertEqual(len(reloads_fail), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
