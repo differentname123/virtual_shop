@@ -243,12 +243,6 @@ class SmsStore:
             finally:
                 conn.close()
 
-    def get_active_activation(self, raw_code: str) -> ActivationRecord | None:
-        rec = self.get_code(raw_code)
-        if rec is None or not rec.active_activation_id:
-            return None
-        return self.get_activation(rec.active_activation_id)
-
     def record_new_activation(
         self,
         raw_code: str,

@@ -1,6 +1,7 @@
-"""配置与套餐定义模块。
+"""配置与服务线路定义模块。
 
-单一职责：加载运行配置与套餐目录（config.local.json + 环境变量），不依赖网络、数据库或 Web 框架。
+单一职责：加载运行配置、对外服务与按优先级排序的精选国家线路列表（config.local.json + 环境变量）。
+不依赖网络、数据库或 Web 框架。
 """
 
 from __future__ import annotations
@@ -18,20 +19,37 @@ DEFAULT_DB_PATH = REPO_ROOT / "logs" / "hero_sms.db"
 
 
 @dataclass(frozen=True)
-class PlanConfig:
-    """单个对外售卖的接码套餐配置。"""
+class RouteConfig:
+    """单条备选接码线路（代表一个具体国家 + 可选运营商 + 硬性价格上限）。"""
 
-    plan_id: str
-    name: str
-    service: str
     country_id: int
     country_name: str
     dial_code: str
     max_price: float
     operator: str = ""
     fixed_price: bool = False
+
+
+@dataclass(frozen=True)
+class PlanConfig:
+    """单个对外售卖的接码服务套餐。
+
+    以「业务目标」（如 Google 一次性验证码）而非具体国家定义商品；
+    routes 按你判断的成功率从高到低排列，取号时自动优先拿最优线路，缺号/涨价自动顺延下一条。
+    """
+
+    plan_id: str
+    name: str
+    service: str
+    routes: tuple[RouteConfig, ...]
     # 每张卡密允许免费换号的默认上限；去掉会导致恶意用户无限刷取/取消号码触发上游风控或账号限流
     default_max_swaps: int = 5
+
+    def find_route(self, country_id: int) -> RouteConfig | None:
+        for route in self.routes:
+            if route.country_id == country_id:
+                return route
+        return None
 
 
 @dataclass(frozen=True)
@@ -50,78 +68,68 @@ class AppConfig:
     plans: dict[str, PlanConfig] = field(default_factory=dict)
 
 
-# 经 Hero-SMS 官方 getCountries 接口与实盘送达率核验的默认 Google 接码套餐
+# 默认只保留最纯粹的单品服务：Google 一次性验证码，按实盘送达率从高到低排好优选接力线路
 DEFAULT_PLANS: dict[str, PlanConfig] = {
-    "google_poland": PlanConfig(
-        plan_id="google_poland",
-        name="Google 一次性验证码（波兰）",
+    "google": PlanConfig(
+        plan_id="google",
+        name="Google 一次性短信验证码",
         service="go",
-        country_id=15,
-        country_name="波兰 Poland",
-        dial_code="+48",
-        operator="",
-        max_price=0.30,
-        fixed_price=False,
         default_max_swaps=5,
-    ),
-    "google_portugal": PlanConfig(
-        plan_id="google_portugal",
-        name="Google 一次性验证码（葡萄牙）",
-        service="go",
-        country_id=117,
-        country_name="葡萄牙 Portugal",
-        dial_code="+351",
-        operator="",
-        max_price=0.20,
-        fixed_price=False,
-        default_max_swaps=5,
-    ),
-    "google_argentina": PlanConfig(
-        plan_id="google_argentina",
-        name="Google 一次性验证码（阿根廷）",
-        service="go",
-        country_id=39,
-        country_name="阿根廷 Argentina",
-        dial_code="+54",
-        operator="",
-        max_price=0.18,
-        fixed_price=False,
-        default_max_swaps=5,
-    ),
-    "google_canada": PlanConfig(
-        plan_id="google_canada",
-        name="Google 一次性验证码（加拿大）",
-        service="go",
-        country_id=36,
-        country_name="加拿大 Canada",
-        dial_code="+1",
-        operator="",
-        max_price=0.05,
-        fixed_price=False,
-        default_max_swaps=5,
+        routes=(
+            RouteConfig(
+                country_id=15,
+                country_name="波兰 Poland",
+                dial_code="+48",
+                max_price=0.30,
+            ),
+            RouteConfig(
+                country_id=117,
+                country_name="葡萄牙 Portugal",
+                dial_code="+351",
+                max_price=0.20,
+            ),
+            RouteConfig(
+                country_id=39,
+                country_name="阿根廷 Argentina",
+                dial_code="+54",
+                max_price=0.18,
+            ),
+        ),
     ),
 }
+
+
+def _parse_route(plan_id: str, raw: dict[str, Any]) -> RouteConfig:
+    if not isinstance(raw, dict):
+        raise ValueError(f"套餐 {plan_id!r} 的线路配置必须为 JSON 对象")
+    max_price = float(raw["max_price"])
+    if max_price <= 0:
+        raise ValueError(f"套餐 {plan_id!r} 的线路 max_price 必须大于 0（Fail-Closed 防爆价）")
+    dial_code = str(raw.get("dial_code") or "").strip()
+    if dial_code and not dial_code.startswith("+"):
+        dial_code = f"+{dial_code}"
+    return RouteConfig(
+        country_id=int(raw["country_id"]),
+        country_name=str(raw.get("country_name") or f"国家 #{raw['country_id']}").strip(),
+        dial_code=dial_code,
+        max_price=max_price,
+        operator=str(raw.get("operator") or "").strip(),
+        fixed_price=bool(raw.get("fixed_price", False)),
+    )
 
 
 def _parse_plan(plan_id: str, raw: dict[str, Any]) -> PlanConfig:
     if not isinstance(raw, dict):
         raise ValueError(f"套餐 {plan_id!r} 配置格式无效，必须为 JSON 对象")
-    max_price = float(raw["max_price"])
-    if max_price <= 0:
-        raise ValueError(f"套餐 {plan_id!r} 的 max_price 必须大于 0（Fail-Closed 防爆价）")
-    dial_code = str(raw.get("dial_code", "")).strip()
-    if dial_code and not dial_code.startswith("+"):
-        dial_code = f"+{dial_code}"
+    raw_routes = raw.get("routes")
+    if not isinstance(raw_routes, list) or not raw_routes:
+        raise ValueError(f"套餐 {plan_id!r} 必须包含至少一条非空 routes 线路列表")
+    routes = tuple(_parse_route(plan_id, item) for item in raw_routes)
     return PlanConfig(
         plan_id=plan_id,
         name=str(raw.get("name") or plan_id).strip(),
         service=str(raw.get("service") or "go").strip(),
-        country_id=int(raw["country_id"]),
-        country_name=str(raw.get("country_name") or "").strip(),
-        dial_code=dial_code,
-        operator=str(raw.get("operator") or "").strip(),
-        max_price=max_price,
-        fixed_price=bool(raw.get("fixed_price", False)),
+        routes=routes,
         default_max_swaps=max(0, int(raw.get("default_max_swaps", 5))),
     )
 
@@ -146,7 +154,8 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
     raw_plans = data.get("plans")
     if isinstance(raw_plans, dict):
         for pid, pcfg in raw_plans.items():
-            plans[str(pid).strip()] = _parse_plan(str(pid).strip(), pcfg)
+            clean_id = str(pid).strip()
+            plans[clean_id] = _parse_plan(clean_id, pcfg)
 
     api_key = (
         os.environ.get("HERO_SMS_API_KEY")

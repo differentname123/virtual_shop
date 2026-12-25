@@ -1,12 +1,11 @@
-"""接码核心业务编排层。
+"""接码核心业务编排层（极简可靠版）。
 
-单一职责：胶合 HeroSmsClient、SmsStore 与 PlanConfig，维护四大核心不变量：
-1. 单卡单飞（同卡密并发请求串行化，杜绝连点买重号）；
-2. 价格封顶（严格按套餐 max_price 下单，Fail-Closed 防爆价）；
-3. 先退后买（换号前必须收到上游确认取消退款，若瞬间来码则抢救交付）；
-4. 瞬态隔离（上游网络/限流抖动返回 503，绝不误判为取消或重置卡密）。
-
-不依赖 FastAPI 或命令行框架。
+单一职责：只做 3 件事——领号（acquire）、查码（poll）、换号（swap）。
+用最简单、最朴素的机制守住所有安全边界：
+1. 冷却期直接设 125 秒（官方 120 秒 + 5 秒安全缓冲），自然避开踩点时钟偏差；
+2. 凡涉及状态裁决（是否已来码、是否已到期关闭、取消被拒怎么办），统一以 get_status 一次查询为唯一真源；
+3. 全局串行锁保证单卡绝不并发买重号，无任何复杂锁表回收逻辑；
+4. 缺号/超封顶价自动顺延下一条线路；换号自动切到下一条独立国家线路。
 """
 
 from __future__ import annotations
@@ -14,19 +13,20 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from typing import Any, Callable
 
-from .client import HeroSmsClient, HeroSmsError
-from .config import PlanConfig
+from .client import Activation, HeroSmsClient, HeroSmsError
+from .config import PlanConfig, RouteConfig
 from .store import ActivationRecord, RedeemCodeRecord, SmsStore, normalize_code
 
-# Hero-SMS 官方硬性限制：买号后 120 秒内无法免费取消（返回 409 EARLY_CANCEL_DENIED）
-CANCEL_COOLDOWN_SEC = 120
-# Hero-SMS 标准单次接码窗口（20 分钟），仅在上游未返回 activationEndTime 时兜底使用
-DEFAULT_ACTIVATION_TTL_SEC = 1200
-# 单卡锁表有界阈值；去掉会导致长运行进程中按卡密累积的 Lock 对象持续增长
-MAX_LOCK_ENTRIES = 4096
+# Hero-SMS 官方限制 120 秒内不可退号，额外多留 5 秒安全缓冲自然避开服务器时钟差
+CANCEL_COOLDOWN_SEC = 125
+# Hero-SMS 标准 20 分钟接码窗口（仅用于前端倒计时展示，实际终态以上游 get_status 为准）
+ACTIVATION_WINDOW_SEC = 1200
+# 刚领号 5 秒内重复点击领号直接回显当前号，省去无意义的二次上游查询
+FRESH_ACQUIRE_GRACE_SEC = 5
+# 仅对“当前线路暂时无货/超价/不可用”顺延下一条线路；余额不足或限流立刻停止
+_FALLBACK_ERRORS = frozenset({"NO_NUMBERS", "WRONG_MAX_PRICE", "SERVICE_NOT_AVAILABLE"})
 
 
 class ServiceError(Exception):
@@ -49,7 +49,7 @@ class ServiceError(Exception):
 
 @dataclass(frozen=True)
 class SmsSessionView:
-    """面向前端买家的纯净会话视图（隔离上游成本价与内部激活单 ID）。"""
+    """面向前端买家的纯净会话视图（不暴露上游成本价与内部单号）。"""
 
     code: str
     plan_id: str
@@ -72,48 +72,31 @@ class SmsSessionView:
         return asdict(self)
 
 
-def _parse_iso_epoch(raw: str) -> int | None:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    try:
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        return int(datetime.fromisoformat(text).timestamp())
-    except ValueError:
-        return None
-
-
-def _translate_upstream_error(err: HeroSmsError) -> ServiceError:
+def _to_service_error(err: HeroSmsError) -> ServiceError:
     if err.transient:
         return ServiceError(
             "UPSTREAM_TEMPORARY_ERROR",
-            "上游接码通道暂时繁忙，请稍后几秒重试（您的卡密和当前号码不受影响）",
+            "上游接码通道暂时繁忙，请稍等几秒重试（您的卡密和当前号码不受影响）",
             http_status=503,
         )
     if err.code == "NO_NUMBERS":
-        return ServiceError(
-            "NO_NUMBERS",
-            "当前地区暂时缺号，请稍等片刻再试",
-            http_status=503,
-        )
+        return ServiceError("NO_NUMBERS", "当前精选线路暂时缺号，请稍等片刻再试", http_status=503)
     if err.code == "WRONG_MAX_PRICE":
-        return ServiceError(
-            "PRICE_ABOVE_LIMIT",
-            "当前上游号码价格临时高于套餐保护上限，已暂停分配，请稍后再试",
-            http_status=503,
-        )
+        return ServiceError("PRICE_ABOVE_LIMIT", "当前所有备选线路价格高于保护上限，已暂停分配，请稍后再试", http_status=503)
     if err.code in {"NO_BALANCE", "BAD_KEY", "NO_KEY", "ACCOUNT_INACTIVE", "BANNED"}:
-        return ServiceError(
-            "SERVICE_UNAVAILABLE",
-            "接码通道暂时不可用，请联系商家处理",
-            http_status=503,
-        )
-    return ServiceError(
-        err.code or "UPSTREAM_ERROR",
-        f"上游通道返回异常（{err.code}），请稍后重试",
-        http_status=502,
-    )
+        return ServiceError("SERVICE_UNAVAILABLE", "接码通道暂时不可用，请联系商家处理", http_status=503)
+    return ServiceError(err.code or "UPSTREAM_ERROR", f"上游通道返回异常（{err.code}），请稍后重试", http_status=502)
+
+
+def _route_order(plan: PlanConfig, *, after_country_id: int | None = None) -> list[RouteConfig]:
+    routes = list(plan.routes)
+    if after_country_id is None or len(routes) <= 1:
+        return routes
+    for idx, route in enumerate(routes):
+        if route.country_id == after_country_id:
+            start = (idx + 1) % len(routes)
+            return routes[start:] + routes[:start]
+    return routes
 
 
 class HeroSmsService:
@@ -130,24 +113,10 @@ class HeroSmsService:
         self.client = client
         self.store = store
         self.plans = dict(plans)
-        self._now_fn = now_fn or (lambda: int(time.time()))
-        self._locks_guard = threading.Lock()
-        self._code_locks: dict[str, threading.Lock] = {}
+        self._now = now_fn or (lambda: int(time.time()))
+        self._lock = threading.Lock()
 
-    def _get_code_lock(self, code: str) -> threading.Lock:
-        with self._locks_guard:
-            lock = self._code_locks.get(code)
-            if lock is None:
-                if len(self._code_locks) >= MAX_LOCK_ENTRIES:
-                    # 仅回收当前未持锁的条目，保证并发安全性且内存有界
-                    idle_keys = [k for k, lk in self._code_locks.items() if not lk.locked()]
-                    for k in idle_keys[: MAX_LOCK_ENTRIES // 2]:
-                        self._code_locks.pop(k, None)
-                lock = threading.Lock()
-                self._code_locks[code] = lock
-            return lock
-
-    def _load_valid_code_and_plan(self, raw_code: str) -> tuple[RedeemCodeRecord, PlanConfig]:
+    def _load(self, raw_code: str) -> tuple[RedeemCodeRecord, PlanConfig]:
         code = normalize_code(raw_code)
         if not code:
             raise ServiceError("EMPTY_CODE", "请输入卡密", http_status=400)
@@ -157,40 +126,40 @@ class HeroSmsService:
         if rec.status == "voided":
             raise ServiceError("CODE_VOIDED", "该卡密已作废", http_status=403)
         plan = self.plans.get(rec.plan_id)
-        if plan is None:
-            raise ServiceError(
-                "PLAN_NOT_CONFIGURED",
-                f"该卡密对应套餐（{rec.plan_id}）未启用，请联系商家",
-                http_status=500,
-            )
-        if plan.max_price <= 0:
-            raise ServiceError(
-                "INVALID_PLAN_LIMIT",
-                "套餐缺少安全价格上限配置，已拒绝下单",
-                http_status=500,
-            )
+        if plan is None or not plan.routes or any(r.max_price <= 0 for r in plan.routes):
+            raise ServiceError("PLAN_NOT_CONFIGURED", "服务线路未正确配置，请联系商家", http_status=500)
         return rec, plan
 
-    def _build_view(
+    @staticmethod
+    def _country_label(plan: PlanConfig, act: ActivationRecord | None) -> tuple[str, str]:
+        if act is None:
+            return "自动优选高成功率线路", ""
+        route = plan.find_route(act.country_id)
+        if route is not None:
+            return route.country_name, act.dial_code or route.dial_code
+        return f"国家 #{act.country_id}", act.dial_code
+
+    def _view(
         self,
         rec: RedeemCodeRecord,
         plan: PlanConfig,
         *,
-        activation: ActivationRecord | None = None,
+        act: ActivationRecord | None = None,
         message: str = "",
-        now: int | None = None,
+        now: int,
     ) -> SmsSessionView:
-        ts = self._now_fn() if now is None else now
+        country_name, dial_code = self._country_label(plan, act)
+
         if rec.status == "completed":
             return SmsSessionView(
                 code=rec.code,
                 plan_id=plan.plan_id,
                 plan_name=plan.name,
-                country_name=plan.country_name,
+                country_name=country_name,
                 status="received",
-                phone_full=activation.phone_full if activation else "",
-                dial_code=activation.dial_code if activation else plan.dial_code,
-                phone_local=activation.phone_local if activation else "",
+                phone_full=act.phone_full if act else "",
+                dial_code=dial_code,
+                phone_local=act.phone_local if act else "",
                 sms_code=rec.sms_code,
                 sms_text=rec.sms_text,
                 swap_count=rec.swap_count,
@@ -198,89 +167,98 @@ class HeroSmsService:
                 message=message or "验证码已收到并永久保存，刷新页面仍可凭此卡密查看。",
             )
 
-        if rec.status == "active" and activation is not None:
-            cooldown_left = max(0, (activation.created_at + CANCEL_COOLDOWN_SEC) - ts)
-            expires_in = max(0, activation.expires_at - ts)
-            swaps_available = rec.max_swaps == 0 or rec.swap_count < rec.max_swaps
+        if rec.status == "active" and act is not None:
+            cooldown_left = max(0, (act.created_at + CANCEL_COOLDOWN_SEC) - now)
+            expires_in = max(0, act.expires_at - now)
+            swaps_left = rec.max_swaps == 0 or rec.swap_count < rec.max_swaps
             return SmsSessionView(
                 code=rec.code,
                 plan_id=plan.plan_id,
                 plan_name=plan.name,
-                country_name=plan.country_name,
+                country_name=country_name,
                 status="waiting",
-                phone_full=activation.phone_full,
-                dial_code=activation.dial_code or plan.dial_code,
-                phone_local=activation.phone_local or activation.phone_full,
+                phone_full=act.phone_full,
+                dial_code=dial_code,
+                phone_local=act.phone_local or act.phone_full,
                 swap_count=rec.swap_count,
                 max_swaps=rec.max_swaps,
                 cooldown_left_sec=cooldown_left,
                 expires_in_sec=expires_in,
-                can_swap=cooldown_left == 0 and swaps_available,
-                message=message or "号码已分配，请前往目标页面填号触发短信，系统将自动轮询验证码。",
+                can_swap=cooldown_left == 0 and swaps_left,
+                message=message or f"已为您匹配优选号码（{country_name} {dial_code}），请填号触发短信。",
             )
 
         return SmsSessionView(
             code=rec.code,
             plan_id=plan.plan_id,
             plan_name=plan.name,
-            country_name=plan.country_name,
+            country_name=country_name,
             status="unused",
-            dial_code=plan.dial_code,
             swap_count=rec.swap_count,
             max_swaps=rec.max_swaps,
-            message=message or "卡密有效，点击获取号码即可开始接码。",
+            message=message or "卡密有效，点击获取号码，系统将自动为您匹配当前高成功率线路。",
         )
 
-    def _finalize_received(
+    def _save_received(
         self,
         rec: RedeemCodeRecord,
         plan: PlanConfig,
-        activation: ActivationRecord,
+        act: ActivationRecord,
         *,
         sms_code: str,
         sms_text: str,
         message: str,
         now: int,
     ) -> SmsSessionView:
-        saved_rec, saved_act = self.store.mark_received(
+        done_rec, done_act = self.store.mark_received(
             rec.code,
-            activation.activation_id,
+            act.activation_id,
             sms_code=sms_code,
             sms_text=sms_text,
             now=now,
         )
-        # 通知上游完成激活单属尽力而为；即便网络抖动也不能妨碍把已到手的验证码展示给买家
         try:
-            self.client.complete_activation(activation.activation_id)
+            self.client.complete_activation(act.activation_id)
         except HeroSmsError:
             pass
-        return self._build_view(saved_rec, plan, activation=saved_act, message=message, now=now)
+        return self._view(done_rec, plan, act=done_act, message=message, now=now)
 
-    def _purchase_fresh_number(
+    def _buy_next_number(
         self,
         rec: RedeemCodeRecord,
         plan: PlanConfig,
         *,
         client_ip: str,
         now: int,
-        message: str,
+        message_template: str,
+        after_country_id: int | None = None,
     ) -> SmsSessionView:
-        try:
-            upstream = self.client.request_number(
-                plan.service,
-                plan.country_id,
-                operator=plan.operator,
-                max_price=plan.max_price,
-                fixed_price=plan.fixed_price,
-            )
-        except HeroSmsError as err:
-            raise _translate_upstream_error(err) from err
+        last_err: HeroSmsError | None = None
+        chosen: RouteConfig | None = None
+        upstream: Activation | None = None
 
-        parsed_end = _parse_iso_epoch(upstream.activation_end_time)
-        expires_at = parsed_end if (parsed_end is not None and parsed_end > now) else (now + DEFAULT_ACTIVATION_TTL_SEC)
-        dial_code = upstream.dial_code or plan.dial_code
-        phone_local = upstream.phone_local or upstream.phone_full
+        for route in _route_order(plan, after_country_id=after_country_id):
+            try:
+                upstream = self.client.request_number(
+                    plan.service,
+                    route.country_id,
+                    operator=route.operator,
+                    max_price=route.max_price,
+                    fixed_price=route.fixed_price,
+                )
+                chosen = route
+                break
+            except HeroSmsError as err:
+                if err.code in _FALLBACK_ERRORS:
+                    last_err = err
+                    continue
+                raise _to_service_error(err) from err
 
+        if upstream is None or chosen is None:
+            assert last_err is not None
+            raise _to_service_error(last_err) from last_err
+
+        dial_code = upstream.dial_code or chosen.dial_code
         new_rec, new_act = self.store.record_new_activation(
             rec.code,
             activation_id=upstream.activation_id,
@@ -289,224 +267,132 @@ class HeroSmsService:
             operator=upstream.operator,
             phone_full=upstream.phone_full,
             dial_code=dial_code,
-            phone_local=phone_local,
+            phone_local=upstream.phone_local or upstream.phone_full,
             cost_usd=upstream.cost_usd,
-            expires_at=expires_at,
+            expires_at=now + ACTIVATION_WINDOW_SEC,
             client_ip=client_ip,
             now=now,
         )
-        return self._build_view(new_rec, plan, activation=new_act, message=message, now=now)
+        msg = message_template.format(country=chosen.country_name, dial=dial_code)
+        return self._view(new_rec, plan, act=new_act, message=msg, now=now)
 
-    def _safe_cancel_active(
+    def _sync_active(
         self,
         rec: RedeemCodeRecord,
         plan: PlanConfig,
-        activation: ActivationRecord,
+        act: ActivationRecord,
         *,
-        increment_swap: bool,
-        release_status: str,
         now: int,
-    ) -> tuple[RedeemCodeRecord | None, SmsSessionView | None]:
-        """先向 Hero-SMS 确认取消/退款，若瞬间来码则抢救返回视图。
-
-        返回 (released_record, rescued_view) 二选一；取消被拒或瞬态故障直接抛 ServiceError。
-        """
+    ) -> tuple[str, RedeemCodeRecord, SmsSessionView | None]:
+        """向唯一真源 get_status 同步活跃号码状态，返回 (state, updated_rec, ready_view)。"""
         try:
-            cancel_res = self.client.cancel_activation(activation.activation_id)
+            st = self.client.get_status(act.activation_id)
         except HeroSmsError as err:
-            raise _translate_upstream_error(err) from err
+            raise _to_service_error(err) from err
 
-        if cancel_res.state == "otp_received":
-            rescued = self._finalize_received(
+        if st.state == "received":
+            view = self._save_received(
                 rec,
                 plan,
-                activation,
-                sms_code=cancel_res.code,
-                sms_text=cancel_res.text,
-                message="取消前刚好收到验证码，已自动为您保留！",
+                act,
+                sms_code=st.code,
+                sms_text=st.text,
+                message="验证码已收到，请尽快使用！",
                 now=now,
             )
-            return None, rescued
+            return "received", rec, view
 
-        if cancel_res.state == "early_denied":
-            cooldown_left = max(1, (activation.created_at + CANCEL_COOLDOWN_SEC) - now)
-            wait_sec = min(cancel_res.wait_seconds, cooldown_left) if cooldown_left > 0 else cancel_res.wait_seconds
-            raise ServiceError(
-                "CANCEL_COOLDOWN",
-                f"号码刚分配未满 2 分钟，请等待 {wait_sec} 秒后再操作",
-                http_status=409,
-                detail={"cooldown_left_sec": wait_sec},
-            )
+        if st.state == "cancelled":
+            released = self.store.mark_released(rec.code, act.activation_id, activation_status="cancelled", now=now)
+            return "cancelled", released, None
 
-        if cancel_res.state == "not_active":
-            # 严禁猜测终态：必须向 get_status 复核是“已来码”还是“已取消/超时”
-            try:
-                status_res = self.client.get_status(activation.activation_id)
-            except HeroSmsError as err:
-                raise _translate_upstream_error(err) from err
-
-            if status_res.state == "received":
-                rescued = self._finalize_received(
-                    rec,
-                    plan,
-                    activation,
-                    sms_code=status_res.code,
-                    sms_text=status_res.text,
-                    message="该号码已收到验证码，已为您自动取回！",
-                    now=now,
-                )
-                return None, rescued
-
-            if status_res.state != "cancelled":
-                raise ServiceError(
-                    "CANCEL_STATE_UNCERTAIN",
-                    "当前号码状态未确认结束，请先刷新状态后再试",
-                    http_status=409,
-                )
-
-        # state == "cancelled" 或 not_active 复核确认为 cancelled
-        released = self.store.mark_released(
-            rec.code,
-            activation.activation_id,
-            activation_status=release_status,
-            increment_swap=increment_swap,
-            now=now,
-        )
-        return released, None
+        return "waiting", rec, None
 
     def acquire(self, raw_code: str, *, client_ip: str = "") -> SmsSessionView:
-        """凭卡密获取号码（幂等：已完成直接回显短信，活跃中直接返回当前号码）。"""
-        code = normalize_code(raw_code)
-        if not code:
-            raise ServiceError("EMPTY_CODE", "请输入卡密", http_status=400)
-
-        with self._get_code_lock(code):
-            now = self._now_fn()
-            rec, plan = self._load_valid_code_and_plan(code)
+        """凭卡密领号（幂等：已完成回显短信，活跃中先同步状态，已过期退号则自动重买）。"""
+        with self._lock:
+            now = self._now()
+            rec, plan = self._load(raw_code)
 
             if rec.status == "completed":
-                act = self.store.get_activation(rec.active_activation_id)
-                return self._build_view(rec, plan, activation=act, now=now)
+                return self._view(rec, plan, act=self.store.get_activation(rec.active_activation_id), now=now)
 
             if rec.status == "active":
                 act = self.store.get_activation(rec.active_activation_id)
-                if act is not None and now < act.expires_at:
-                    return self._build_view(
-                        rec,
-                        plan,
-                        activation=act,
-                        message="已恢复您当前正在等待短信的号码。",
-                        now=now,
-                    )
                 if act is not None:
-                    # 本地记录已超过有效期：先核查是否压哨来码，确认终止后再申请新号
-                    released, rescued = self._safe_cancel_active(
-                        rec,
-                        plan,
-                        act,
-                        increment_swap=False,
-                        release_status="expired",
-                        now=now,
-                    )
-                    if rescued is not None:
-                        return rescued
-                    rec = released  # type: ignore[assignment]
+                    if now - act.created_at < FRESH_ACQUIRE_GRACE_SEC:
+                        return self._view(rec, plan, act=act, message="已恢复您当前正在等待短信的号码。", now=now)
+                    state, updated_rec, ready_view = self._sync_active(rec, plan, act, now=now)
+                    if ready_view is not None:
+                        return ready_view
+                    if state == "waiting":
+                        return self._view(rec, plan, act=act, message="已恢复您当前正在等待短信的号码。", now=now)
+                    rec = updated_rec  # 上游已超时退号，直接顺手给买家领新号
 
-            return self._purchase_fresh_number(
+            return self._buy_next_number(
                 rec,
                 plan,
                 client_ip=client_ip,
                 now=now,
-                message="号码已分配，请前往目标页面填写本地号码触发短信。",
+                message_template="已自动为您匹配优选号码（{country} {dial}），请先在目标页选好对应国家再粘贴纯号码。",
             )
 
     def poll(self, raw_code: str) -> SmsSessionView:
-        """轮询卡密对应的短信验证码。"""
-        code = normalize_code(raw_code)
-        if not code:
-            raise ServiceError("EMPTY_CODE", "请输入卡密", http_status=400)
-
-        with self._get_code_lock(code):
-            now = self._now_fn()
-            rec, plan = self._load_valid_code_and_plan(code)
+        """轮询短信状态。"""
+        with self._lock:
+            now = self._now()
+            rec, plan = self._load(raw_code)
 
             if rec.status == "completed":
-                act = self.store.get_activation(rec.active_activation_id)
-                return self._build_view(rec, plan, activation=act, now=now)
+                return self._view(rec, plan, act=self.store.get_activation(rec.active_activation_id), now=now)
 
             if rec.status != "active":
-                return self._build_view(rec, plan, now=now)
+                return self._view(rec, plan, now=now)
 
             act = self.store.get_activation(rec.active_activation_id)
             if act is None:
-                return self._build_view(rec, plan, now=now)
+                return self._view(rec, plan, now=now)
 
-            try:
-                status_res = self.client.get_status(act.activation_id)
-            except HeroSmsError as err:
-                raise _translate_upstream_error(err) from err
-
-            if status_res.state == "received":
-                return self._finalize_received(
-                    rec,
+            state, updated_rec, ready_view = self._sync_active(rec, plan, act, now=now)
+            if ready_view is not None:
+                return ready_view
+            if state == "cancelled":
+                return self._view(
+                    updated_rec,
                     plan,
-                    act,
-                    sms_code=status_res.code,
-                    sms_text=status_res.text,
-                    message="验证码已收到，请尽快使用！",
+                    message="上一个号码已超时关闭并退回，点击「获取号码」即可重新分配。",
                     now=now,
                 )
-
-            if status_res.state == "cancelled":
-                released = self.store.mark_released(
-                    rec.code,
-                    act.activation_id,
-                    activation_status="expired" if now >= act.expires_at else "cancelled",
-                    increment_swap=False,
-                    now=now,
-                )
-                return self._build_view(
-                    released,
-                    plan,
-                    message="上一个号码已超时关闭并退回，您可以直接重新获取新号码。",
-                    now=now,
-                )
-
-            return self._build_view(
+            return self._view(
                 rec,
                 plan,
-                activation=act,
+                act=act,
                 message="正在等待短信到达，请保持页面开启（每 5 秒自动刷新）。",
                 now=now,
             )
 
     def swap(self, raw_code: str, *, client_ip: str = "") -> SmsSessionView:
-        """免费换号：严格满 120 秒、先确认取消退款（防重复扣费/抢救压哨来码），再分配新号。"""
-        code = normalize_code(raw_code)
-        if not code:
-            raise ServiceError("EMPTY_CODE", "请输入卡密", http_status=400)
-
-        with self._get_code_lock(code):
-            now = self._now_fn()
-            rec, plan = self._load_valid_code_and_plan(code)
+        """免费换号：满 125 秒 -> 查码 -> 确认退款 -> 自动切下一条国家线路买新号。"""
+        with self._lock:
+            now = self._now()
+            rec, plan = self._load(raw_code)
 
             if rec.status == "completed":
-                act = self.store.get_activation(rec.active_activation_id)
-                return self._build_view(
+                return self._view(
                     rec,
                     plan,
-                    activation=act,
+                    act=self.store.get_activation(rec.active_activation_id),
                     message="该卡密已成功收到验证码，无需换号。",
                     now=now,
                 )
 
             if rec.status == "unused":
-                return self._purchase_fresh_number(
+                return self._buy_next_number(
                     rec,
                     plan,
                     client_ip=client_ip,
                     now=now,
-                    message="已为您分配新号码。",
+                    message_template="已为您匹配新号码（{country} {dial}）。",
                 )
 
             act = self.store.get_activation(rec.active_activation_id)
@@ -529,77 +415,46 @@ class HeroSmsService:
                     detail={"cooldown_left_sec": cooldown_left},
                 )
 
-            released, rescued = self._safe_cancel_active(
-                rec,
-                plan,
-                act,
-                increment_swap=True,
-                release_status="cancelled",
-                now=now,
-            )
-            if rescued is not None:
-                return rescued
+            # 第 1 步：退号前先同步一次，已来码直接交付，已自动退号直接买新号
+            state, updated_rec, ready_view = self._sync_active(rec, plan, act, now=now)
+            if ready_view is not None:
+                return ready_view
 
-            assert released is not None
-            return self._purchase_fresh_number(
-                released,
+            prev_country = act.country_id
+            if state == "waiting":
+                # 第 2 步：向上游发取消退款
+                try:
+                    cancelled_ok = self.client.cancel_activation(act.activation_id)
+                except HeroSmsError as err:
+                    raise _to_service_error(err) from err
+
+                if not cancelled_ok:
+                    # 取消未获明确放行时，统一再查一次权威状态：刚来码就抢救交付，仍在等就保留不动
+                    post_state, post_rec, post_view = self._sync_active(rec, plan, act, now=now)
+                    if post_view is not None:
+                        return post_view
+                    if post_state != "cancelled":
+                        raise ServiceError(
+                            "CANCEL_RETRY_LATER",
+                            "上游暂未放行退号，请等待几秒后重试",
+                            http_status=409,
+                            detail={"cooldown_left_sec": 5},
+                        )
+                    updated_rec = post_rec
+                else:
+                    updated_rec = self.store.mark_released(
+                        rec.code,
+                        act.activation_id,
+                        activation_status="cancelled",
+                        increment_swap=True,
+                        now=now,
+                    )
+
+            return self._buy_next_number(
+                updated_rec,
                 plan,
                 client_ip=client_ip,
                 now=now,
-                message="旧号码已免费取消，已为您分配全新号码！",
-            )
-
-    def release(self, raw_code: str) -> SmsSessionView:
-        """取消当前号码并保留卡密（满 120 秒后可取消退款，卡密恢复 unused 供稍后使用）。"""
-        code = normalize_code(raw_code)
-        if not code:
-            raise ServiceError("EMPTY_CODE", "请输入卡密", http_status=400)
-
-        with self._get_code_lock(code):
-            now = self._now_fn()
-            rec, plan = self._load_valid_code_and_plan(code)
-
-            if rec.status == "completed":
-                act = self.store.get_activation(rec.active_activation_id)
-                return self._build_view(
-                    rec,
-                    plan,
-                    activation=act,
-                    message="该卡密已收到验证码，无法取消。",
-                    now=now,
-                )
-
-            if rec.status != "active":
-                return self._build_view(rec, plan, now=now)
-
-            act = self.store.get_activation(rec.active_activation_id)
-            if act is None:
-                return self._build_view(rec, plan, now=now)
-
-            cooldown_left = max(0, (act.created_at + CANCEL_COOLDOWN_SEC) - now)
-            if cooldown_left > 0:
-                raise ServiceError(
-                    "CANCEL_COOLDOWN",
-                    f"号码刚分配，请等待 {cooldown_left} 秒后再取消",
-                    http_status=409,
-                    detail={"cooldown_left_sec": cooldown_left},
-                )
-
-            released, rescued = self._safe_cancel_active(
-                rec,
-                plan,
-                act,
-                increment_swap=False,
-                release_status="cancelled",
-                now=now,
-            )
-            if rescued is not None:
-                return rescued
-
-            assert released is not None
-            return self._build_view(
-                released,
-                plan,
-                message="当前号码已取消，卡密已保留，您可以随时再次点击获取号码。",
-                now=now,
+                after_country_id=prev_country,
+                message_template="旧号码已免费取消，已为您切换新号码（{country} {dial}），请留意更新目标页国家区号！",
             )

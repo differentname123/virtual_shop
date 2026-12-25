@@ -1,12 +1,11 @@
 """Hero-SMS 站长运维命令行入口。
 
-单一职责：提供极简命令用于查询余额/送达率/报价、批量生成或管理卡密、启动独立接码 Web 服务。
+单一职责：提供极简命令用于查看当前服务线路、查询余额与实时国家成功率/报价排行、批量发卡、查账与启服务。
 示例：
     python -m tools.hero_sms.cli plans
     python -m tools.hero_sms.cli balance
-    python -m tools.hero_sms.cli stats --service go
-    python -m tools.hero_sms.cli offers --service go --countries 15,117,36
-    python -m tools.hero_sms.cli gen --plan google_poland --count 5
+    python -m tools.hero_sms.cli rank --service go
+    python -m tools.hero_sms.cli gen --count 10
     python -m tools.hero_sms.cli list
     python -m tools.hero_sms.cli serve
 """
@@ -17,9 +16,9 @@ import argparse
 import json
 import sys
 from datetime import datetime
-from typing import Sequence
+from typing import Any, Sequence
 
-from .client import HeroSmsClient, HeroSmsError
+from .client import CountryInfo, HeroSmsClient, HeroSmsError
 from .config import AppConfig, load_config
 from .store import SmsStore
 from .web_server import run_server
@@ -40,15 +39,97 @@ def _fmt_ts(epoch: int) -> str:
     return datetime.fromtimestamp(epoch).strftime("%m-%d %H:%M:%S")
 
 
-def _cmd_plans(cfg: AppConfig, _: argparse.Namespace) -> int:
-    print(f"{'PLAN_ID':<18} {'SERVICE':<7} {'COUNTRY':<10} {'DIAL':<6} {'OP':<10} {'MAX_USD':<8} {'SWAPS':<5} NAME")
-    print("-" * 88)
-    for pid, plan in cfg.plans.items():
-        op = plan.operator or "any"
-        print(
-            f"{pid:<18} {plan.service:<7} {plan.country_id:<10} {plan.dial_code:<6} "
-            f"{op:<10} ${plan.max_price:<7.4f} {plan.default_max_swaps:<5} {plan.name}"
+def _extract_deliverability_rows(payload: Any, service: str) -> list[dict[str, Any]]:
+    """解析 REST v1 /api/v1/stats/deliverability 返回的国家送达率列表（按 OpenAPI 3.2.0 契约）。"""
+    if not isinstance(payload, dict):
+        return []
+    container = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    rows = container.get(service)
+    if isinstance(rows, list):
+        return [r for r in rows if isinstance(r, dict) and "country" in r]
+    return []
+
+
+def _extract_offer_map(payload: Any, service: str) -> dict[int, dict[str, Any]]:
+    """解析 REST v1 /api/v1/activations/offers/sms 返回的国家报价与库存映射。"""
+    if not isinstance(payload, dict):
+        return {}
+    container = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    by_country = container.get(service)
+    if not isinstance(by_country, dict):
+        return {}
+    result: dict[int, dict[str, Any]] = {}
+    for cid_str, info in by_country.items():
+        if isinstance(info, dict):
+            try:
+                result[int(cid_str)] = info
+            except ValueError:
+                continue
+    return result
+
+
+def format_rank_table(
+    *,
+    service: str,
+    deliverability_payload: Any,
+    offers_payload: Any,
+    countries: list[CountryInfo],
+    limit: int = 15,
+) -> str:
+    """将实时送达率、国家名称与报价库存整理成站长决策表格。"""
+    country_map = {c.country_id: c for c in countries}
+    rows = _extract_deliverability_rows(deliverability_payload, service)[:limit]
+    offer_map = _extract_offer_map(offers_payload, service)
+
+    if not rows:
+        return f"暂无服务 {service!r} 的实时送达率数据。"
+
+    lines = [
+        f"{'排名':<4} {'国家ID':<6} {'国家名称':<24} {'送达率':<9} {'最低价':<9} {'参考库存':<10} 优选运营商",
+        "-" * 92,
+    ]
+    for rank, row in enumerate(rows, start=1):
+        cid = int(row["country"])
+        rate = float(row.get("successRate") or 0.0)
+        cinfo = country_map.get(cid)
+        cname = f"{cinfo.chn} {cinfo.eng}".strip() if cinfo else f"Country #{cid}"
+
+        offer = offer_map.get(cid, {})
+        prices = offer.get("prices") if isinstance(offer.get("prices"), dict) else {}
+        counts = offer.get("counts") if isinstance(offer.get("counts"), dict) else {}
+        min_price = prices.get("min") or prices.get("default")
+        total_cnt = counts.get("total")
+        price_txt = f"${float(min_price):.4f}" if min_price is not None else "-"
+        cnt_txt = str(int(total_cnt)) if total_cnt is not None else "-"
+
+        ops = row.get("operators")
+        top_ops: list[str] = []
+        if isinstance(ops, list):
+            sorted_ops = sorted(
+                (o for o in ops if isinstance(o, dict) and o.get("code")),
+                key=lambda o: float(o.get("successRate") or 0.0),
+                reverse=True,
+            )
+            for op in sorted_ops[:2]:
+                top_ops.append(f"{op['code']}({float(op.get('successRate') or 0.0):.1f}%)")
+        op_txt = ", ".join(top_ops) if top_ops else "-"
+
+        lines.append(
+            f"{rank:<6} {cid:<8} {cname:<24} {rate:<8.1f}% {price_txt:<9} {cnt_txt:<10} {op_txt}"
         )
+    return "\n".join(lines)
+
+
+def _cmd_plans(cfg: AppConfig, _: argparse.Namespace) -> int:
+    for pid, plan in cfg.plans.items():
+        print(f"服务 [{pid}] {plan.name} | 上游业务码={plan.service} | 默认换号上限={plan.default_max_swaps}")
+        for idx, route in enumerate(plan.routes, start=1):
+            op = route.operator or "不限运营商"
+            mode = "固定价" if route.fixed_price else "封顶价"
+            print(
+                f"  #{idx} {route.country_name} (ID={route.country_id}, {route.dial_code}) "
+                f"| {mode} ${route.max_price:.4f} | {op}"
+            )
     return 0
 
 
@@ -79,30 +160,43 @@ def _cmd_countries(cfg: AppConfig, args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_stats(cfg: AppConfig, args: argparse.Namespace) -> int:
+def _cmd_rank(cfg: AppConfig, args: argparse.Namespace) -> int:
     with _build_client(cfg) as client:
-        data = client.get_deliverability(
+        stats = client.get_deliverability(
             service=args.service,
             interval=args.interval,
             success_count=args.success_count,
-            with_operators=not args.no_operators,
+            with_operators=True,
         )
-    print(json.dumps(data, ensure_ascii=False, indent=2))
-    return 0
-
-
-def _cmd_offers(cfg: AppConfig, args: argparse.Namespace) -> int:
-    countries = [int(x.strip()) for x in args.countries.split(",") if x.strip()] if args.countries else None
-    with _build_client(cfg) as client:
-        data = client.get_offers(service=args.service, countries=countries)
-    print(json.dumps(data, ensure_ascii=False, indent=2))
+        if args.raw:
+            print(json.dumps(stats, ensure_ascii=False, indent=2))
+            return 0
+        rows = _extract_deliverability_rows(stats, args.service)[: args.limit]
+        top_ids = [int(r["country"]) for r in rows]
+        countries = client.get_countries()
+        offers: Any = {}
+        if top_ids:
+            try:
+                offers = client.get_offers(service=args.service, countries=top_ids)
+            except HeroSmsError:
+                offers = {}
+    print(f"=== Hero-SMS 实时优选榜（业务={args.service}，近 {args.interval} 小时） ===")
+    print(
+        format_rank_table(
+            service=args.service,
+            deliverability_payload=stats,
+            offers_payload=offers,
+            countries=countries,
+            limit=args.limit,
+        )
+    )
     return 0
 
 
 def _cmd_gen(cfg: AppConfig, args: argparse.Namespace) -> int:
     plan = cfg.plans.get(args.plan)
     if plan is None:
-        print(f"[错误] 未找到套餐 {args.plan!r}，可用套餐: {', '.join(cfg.plans.keys())}", file=sys.stderr)
+        print(f"[错误] 未找到服务 {args.plan!r}，可用服务: {', '.join(cfg.plans.keys())}", file=sys.stderr)
         return 2
     max_swaps = plan.default_max_swaps if args.max_swaps is None else max(0, int(args.max_swaps))
     store = SmsStore(cfg.db_path)
@@ -113,7 +207,9 @@ def _cmd_gen(cfg: AppConfig, args: argparse.Namespace) -> int:
         max_swaps=max_swaps,
         note=args.note or "",
     )
-    print(f"# 已生成 {len(codes)} 张卡密 | 套餐: {plan.plan_id} ({plan.name}) | 换号上限: {max_swaps}")
+    route_names = " -> ".join(r.country_name for r in plan.routes)
+    print(f"# 已生成 {len(codes)} 张卡密 | 服务: {plan.plan_id} ({plan.name}) | 换号上限: {max_swaps}")
+    print(f"# 当前自动优选线路顺序: {route_names}")
     for code in codes:
         print(code)
     return 0
@@ -128,11 +224,11 @@ def _cmd_list(cfg: AppConfig, args: argparse.Namespace) -> int:
         f"成功收码成本=${summary['received_cost_usd']:.4f} ({summary['received_activations']}单)"
     )
     print("-" * 104)
-    print(f"{'CODE':<20} {'PLAN':<16} {'STATUS':<10} {'SWAPS':<7} {'SMS_CODE':<12} {'UPDATED':<15} NOTE")
+    print(f"{'CODE':<20} {'PLAN':<14} {'STATUS':<10} {'SWAPS':<7} {'SMS_CODE':<12} {'UPDATED':<15} NOTE")
     for rec in store.list_codes(status=args.status, limit=args.limit):
         swaps = f"{rec.swap_count}/{rec.max_swaps}"
         print(
-            f"{rec.code:<20} {rec.plan_id:<16} {rec.status:<10} {swaps:<7} "
+            f"{rec.code:<20} {rec.plan_id:<14} {rec.status:<10} {swaps:<7} "
             f"{(rec.sms_code or '-'):<12} {_fmt_ts(rec.updated_at):<15} {rec.note}"
         )
     return 0
@@ -167,25 +263,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("plans", help="查看当前配置的接码套餐")
+    sub.add_parser("plans", help="查看当前配置的服务与自动优选线路顺序")
     sub.add_parser("balance", help="查询 Hero-SMS 账户美元余额")
 
     p_countries = sub.add_parser("countries", help="查询 Hero-SMS 官方国家 ID（无需 API Key）")
     p_countries.add_argument("--query", default="", help="按英文/中文/ID 过滤")
     p_countries.add_argument("--limit", type=int, default=40, help="最多显示条数")
 
-    p_stats = sub.add_parser("stats", help="查询 REST API v1 实时送达率统计")
-    p_stats.add_argument("--service", default="go", help="业务代码，默认 go (Google)")
-    p_stats.add_argument("--interval", type=int, default=12, help="统计窗口小时数 (1/6/12/24)")
-    p_stats.add_argument("--success-count", default="medium", choices=["low", "medium", "high"])
-    p_stats.add_argument("--no-operators", action="store_true", help="不返回运营商明细")
-
-    p_offers = sub.add_parser("offers", help="查询 REST API v1 实时价格档位与库存")
-    p_offers.add_argument("--service", default="go", help="业务代码，默认 go")
-    p_offers.add_argument("--countries", default="15,117,39,36", help="逗号分隔国家 ID")
+    p_rank = sub.add_parser("rank", help="查看实时送达率 + 最低价 + 库存综合排行表")
+    p_rank.add_argument("--service", default="go", help="业务代码，默认 go (Google)")
+    p_rank.add_argument("--interval", type=int, default=12, help="统计窗口小时数 (1/6/12/24)")
+    p_rank.add_argument("--success-count", default="medium", choices=["low", "medium", "high"])
+    p_rank.add_argument("--limit", type=int, default=15, help="显示前 N 名国家")
+    p_rank.add_argument("--raw", action="store_true", help="输出原始 JSON")
 
     p_gen = sub.add_parser("gen", help="批量生成发卡卡密")
-    p_gen.add_argument("--plan", required=True, help="套餐 ID（先用 plans 查看）")
+    p_gen.add_argument("--plan", default="google", help="服务 ID（默认 google）")
     p_gen.add_argument("--count", type=int, default=1, help="生成张数")
     p_gen.add_argument("--max-swaps", type=int, default=None, help="覆盖默认换号次数上限（0=不限）")
     p_gen.add_argument("--note", default="", help="备注（如发货批次/渠道）")
@@ -214,8 +307,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "plans": _cmd_plans,
         "balance": _cmd_balance,
         "countries": _cmd_countries,
-        "stats": _cmd_stats,
-        "offers": _cmd_offers,
+        "rank": _cmd_rank,
         "gen": _cmd_gen,
         "list": _cmd_list,
         "void": _cmd_void,

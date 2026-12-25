@@ -139,20 +139,6 @@
       background: #e2e8f0;
     }
 
-    .btn-danger-ghost {
-      height: 40px;
-      padding: 0 14px;
-      background: transparent;
-      border: 1px solid var(--border);
-      color: var(--muted);
-    }
-
-    .btn-danger-ghost:hover:not(:disabled) {
-      border-color: var(--danger-border);
-      color: var(--danger);
-      background: var(--danger-bg);
-    }
-
     .alert {
       display: none;
       margin-top: 12px;
@@ -368,6 +354,11 @@
 
       <!-- 等待短信区 -->
       <div id="waitingSection" style="display:none;">
+        <div class="field-box" style="margin-bottom:10px; display:flex; justify-content:space-between; align-items:center;">
+          <span class="k" style="margin:0;">当前自动匹配的归属国家</span>
+          <strong id="matchedCountry" style="font-size:15px;">-</strong>
+        </div>
+
         <div class="phone-grid">
           <div class="field-box">
             <div class="k">国家区号</div>
@@ -400,7 +391,6 @@
         <div class="action-row">
           <button id="pollBtn" class="btn-secondary" type="button">立即查码</button>
           <button id="swapBtn" class="btn-secondary" type="button" style="flex:1;">免费换号</button>
-          <button id="releaseBtn" class="btn-danger-ghost" type="button">取消并保留卡密</button>
         </div>
       </div>
 
@@ -517,7 +507,6 @@
       const cd = Math.max(0, currentView.cooldown_left_sec);
 
       const swapBtn = $("swapBtn");
-      const releaseBtn = $("releaseBtn");
 
       if (swapLimitReached) {
         swapBtn.disabled = true;
@@ -531,14 +520,6 @@
           ? "（剩 " + (currentView.max_swaps - currentView.swap_count) + " 次）"
           : "";
         swapBtn.textContent = "免费换号" + leftTxt;
-      }
-
-      if (cd > 0) {
-        releaseBtn.disabled = true;
-        releaseBtn.textContent = "取消（" + cd + "s）";
-      } else {
-        releaseBtn.disabled = busy;
-        releaseBtn.textContent = "取消并保留卡密";
       }
     }
 
@@ -558,6 +539,7 @@
         badge.className = "badge waiting";
         badge.innerHTML = '<span class="dot"></span>等待短信中';
         $("waitingSection").style.display = "block";
+        $("matchedCountry").textContent = (view.country_name || "-") + (view.dial_code ? (" (" + view.dial_code + ")") : "");
         $("dialCode").textContent = view.dial_code || "-";
         $("phoneLocal").textContent = view.phone_local || view.phone_full || "-";
         $("tipCountry").textContent = view.country_name || "";
@@ -641,7 +623,6 @@
     $("reacquireBtn").addEventListener("click", () => runAction("/api/sms/acquire"));
     $("pollBtn").addEventListener("click", () => runAction("/api/sms/poll"));
     $("swapBtn").addEventListener("click", () => runAction("/api/sms/swap"));
-    $("releaseBtn").addEventListener("click", () => runAction("/api/sms/release"));
 
     $("copyLocalBtn").addEventListener("click", () => {
       if (currentView) copyText(currentView.phone_local || currentView.phone_full, "纯号码");

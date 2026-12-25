@@ -9,49 +9,36 @@
   "key_prefix": "HS",
   "site_title": "短信验证码自助接码平台",
   "plans": {
-    "google_poland": {
-      "name": "Google 一次性验证码（波兰）",
+    "google": {
+      "name": "Google 一次性短信验证码",
       "service": "go",
-      "country_id": 15,
-      "country_name": "波兰 Poland",
-      "dial_code": "+48",
-      "operator": "",
-      "max_price": 0.30,
-      "fixed_price": false,
-      "default_max_swaps": 5
-    },
-    "google_portugal": {
-      "name": "Google 一次性验证码（葡萄牙）",
-      "service": "go",
-      "country_id": 117,
-      "country_name": "葡萄牙 Portugal",
-      "dial_code": "+351",
-      "operator": "",
-      "max_price": 0.20,
-      "fixed_price": false,
-      "default_max_swaps": 5
-    },
-    "google_argentina": {
-      "name": "Google 一次性验证码（阿根廷）",
-      "service": "go",
-      "country_id": 39,
-      "country_name": "阿根廷 Argentina",
-      "dial_code": "+54",
-      "operator": "",
-      "max_price": 0.18,
-      "fixed_price": false,
-      "default_max_swaps": 5
-    },
-    "google_canada": {
-      "name": "Google 一次性验证码（加拿大）",
-      "service": "go",
-      "country_id": 36,
-      "country_name": "加拿大 Canada",
-      "dial_code": "+1",
-      "operator": "",
-      "max_price": 0.05,
-      "fixed_price": false,
-      "default_max_swaps": 5
+      "default_max_swaps": 5,
+      "routes": [
+        {
+          "country_id": 15,
+          "country_name": "波兰 Poland",
+          "dial_code": "+48",
+          "operator": "",
+          "max_price": 0.30,
+          "fixed_price": false
+        },
+        {
+          "country_id": 117,
+          "country_name": "葡萄牙 Portugal",
+          "dial_code": "+351",
+          "operator": "",
+          "max_price": 0.20,
+          "fixed_price": false
+        },
+        {
+          "country_id": 39,
+          "country_name": "阿根廷 Argentina",
+          "dial_code": "+54",
+          "operator": "",
+          "max_price": 0.18,
+          "fixed_price": false
+        }
+      ]
     }
   }
 }
