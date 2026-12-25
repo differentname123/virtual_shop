@@ -213,6 +213,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 4px 8px;
       font-size: 13.5px;
       font-weight: 600;
       color: #1e293b;
@@ -226,6 +228,11 @@
       font-size: 12px;
       font-weight: 500;
       color: var(--muted);
+    }
+    .field label span.opt-strong {
+      font-size: 12px;
+      font-weight: 700;
+      color: #b91c1c;
     }
     .field input, .inline-form input {
       width: 100%;
@@ -848,7 +855,7 @@
         <div class="notice-banner">
           <div>
             <span class="notice-title">验证须知</span>
-            账号本身封禁或停用导致的无法办理<span class="hl-danger">恕不退款</span>。提交后请<span class="hl-danger">留在本页勿关闭</span>，按页面提示配合完成即可<span class="hl-blue">进入验证队列</span>；强烈建议填写<span class="hl-amber">联系 QQ</span>，方便出结果通知或需配合时联系您，后续也可在「<span class="hl-blue">查询进度</span>」随时查看结果。
+            提交后请<span class="hl-danger">留在本页勿关闭</span>，按提示配合完成即可<span class="hl-blue">进入验证队列</span>；建议填写<span class="hl-amber">联系 QQ</span>，后续可在「<span class="hl-blue">查询进度</span>」查看结果。
           </div>
         </div>
 
@@ -870,8 +877,8 @@
             <input id="password" type="text" autocomplete="off" spellcheck="false" placeholder="请输入账号密码" required />
           </div>
           <div class="field">
-            <label for="totp"><span>2FA 密钥</span><span class="opt">选填</span></label>
-            <input id="totp" type="text" autocomplete="off" spellcheck="false" placeholder="已开启两步验证请填写 2FA 密钥" />
+            <label for="totp"><span>2FA 密钥</span><span class="opt-strong">有 2FA 必须填写 · 仅未开启可留空</span></label>
+            <input id="totp" type="text" autocomplete="off" spellcheck="false" placeholder="账号已开启两步验证务必填写（不填无法完成验证），未开启留空" />
           </div>
           <div class="field">
             <label for="contact-qq"><span>联系 QQ</span><span class="opt">选填 · 强烈建议填写，方便通知结果与售后配合</span></label>

@@ -682,6 +682,9 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
     assert "1.6x" in html and "2.2x" in html
     qq_line = next(line for line in html.splitlines() if 'id="contact-qq"' in line)
     assert "required" not in qq_line
+    totp_line = next(line for line in html.splitlines() if 'id="totp"' in line)
+    assert "required" not in totp_line
+    assert "有 2FA 必须填写" in html
     assert 'LAST_CRED_KEY = "gcheckin_last_cred"' in html
     assert "prefillProgressInputs()" in html
     for forbidden in (
@@ -694,6 +697,8 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
         "登录登记未通过",
         "强制扫码等明确无法通过",
         "登记",
+        "恕不退款",
+        "退款",
     ):
         assert forbidden not in html
 

@@ -1,0 +1,14 @@
+# Hero-SMS 自助接码独立服务内网穿透示例配置
+# 使用时复制为 frpc.toml（已加入 .gitignore，不会提交敏感 token）
+
+serverAddr = "YOUR_VPS_IP"
+serverPort = 7000
+auth.method = "token"
+auth.token = "YOUR_FRP_TOKEN"
+
+[[proxies]]
+name = "hero-sms-web"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8090
+remotePort = 18090

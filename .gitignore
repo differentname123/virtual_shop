@@ -59,5 +59,7 @@ tools/google_login/proxy/
 tools/google_qr_sms/tunnel/*
 !tools/google_qr_sms/tunnel/frpc.example.toml
 tools/google_qr_sms/proxy/
+tools/hero_sms/tunnel/*
+!tools/hero_sms/tunnel/frpc.example.toml
 *.exe
 *.mmdb
