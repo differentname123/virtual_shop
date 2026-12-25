@@ -64,10 +64,10 @@ virtual_shop/
 │   │   ├── static/index.html   # 前端验证页（保持原样）
 │   │   ├── tunnel/frpc.example.toml
 │   │   └── web_server.py / login.py / key_store.py / proxy_manager.py / ops_stats.py / totp.py
-│   └── google_checkin/         # Google 账号登录登记与人工进度查询工具（独立运行，gemini.easyeverything.cn）
-│       ├── static/index.html   # 双 Tab 页面（账号登记 + 查询进度）
+│   └── google_qr_sms/          # Google 账号登录登记、进度查询与后台短链/短信处理模块（独立运行，gemini.easyeverything.cn）
+│       ├── static/index.html   # 双 Tab 页面（账号登记[含选填联系 QQ] + 查询进度）
 │       ├── tunnel/frpc.example.toml
-│       └── web_server.py / key_store.py / ops_stats.py
+│       └── web_server.py / key_store.py / ops_stats.py / parser.py / extractor.py / profile_sms.py / textverified_sender.py / run.py
 │
 └── tests/
     ├── test_ai_foundation.py   # 通用 AI 底座与基础设施单测
@@ -106,7 +106,7 @@ virtual_shop/
 
 ---
 
-## 四、外网工具服务共享架构与隔离框架（`google_login` / `google_checkin`）
+## 四、外网工具服务共享架构与隔离框架（`google_login` / `google_qr_sms`）
 
 这类基于本机真实浏览器与内网穿透对外提供服务的小工具采用**统一三段式架构**（代码复用同一套登录、代理与 WebSocket 交互底座，运行期全链路物理隔离）：
 
@@ -123,7 +123,7 @@ virtual_shop/
 | 服务模块 | 公网域名 | 端口映射 | 独立台账与前缀 | 独立日志 | 独立浏览器目录 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `tools/google_login` | `ai.easyeverything.cn` | `8088 -> 18088` | `logs/google_verify_audit.db` (`GV-`) | `google_login*.log` | `W:\temp\google_accounts` |
-| `tools/google_checkin` | `gemini.easyeverything.cn` | `8089 -> 18089` | `logs/google_checkin_audit.db` (`GM-`) | `google_checkin*.log` | `W:\temp\google_checkin_accounts` |
+| `tools/google_qr_sms` | `gemini.easyeverything.cn` | `8089 -> 18089` | `logs/google_checkin_audit.db` (`GM-`) | `google_checkin*.log` | `W:\temp\google_checkin_accounts` |
 
 **后续新增同类独立站点的极简扩展四步**：
 1. 在 `tools/` 下新建独立子包，复用登录/代理/WS 底座，单独指定端口、SQLite、密钥前缀、日志与浏览器会话目录；

@@ -32,8 +32,9 @@ from tools.google_qr_sms.extractor import (
     extract_sms,
     extract_sms_sync,
 )
-from tools.google_qr_sms.key_store import DEFAULT_US_PROXY_URL
 from tools.google_qr_sms.parser import classify_sms_target
+
+DEFAULT_US_PROXY_URL = "http://127.0.0.1:7891"
 
 # Statuses where Google confirms no QR/SMS verification is needed.
 _NO_VERIFY_STATUSES = frozenset({"no_verification_needed", "already_verified"})
@@ -358,8 +359,8 @@ async def fetch_and_parse_from_profile_async(
 
 
 # ==================== 直接改这里路径即可一键运行测试 ====================
-# 填入任意已登录的 Chrome 目录即可（如第一步登录保存在 W:\temp\google_qr_sms_accounts\<邮箱目录>）
-PROFILE_DIR = r"W:\temp\google_accounts\fofo517180_gmail_com"
+# 填入任意已登录的 Chrome 目录即可（客户经 gemini.easyeverything.cn 登录后保存在 W:\temp\google_checkin_accounts\<邮箱目录>）
+PROFILE_DIR = r"W:\temp\google_checkin_accounts\gintytenneyogi_gmail_com"
 PROXY: Optional[str] = DEFAULT_US_PROXY_URL  # 默认 http://127.0.0.1:7891
 HEADLESS = True
 DEBUG = False

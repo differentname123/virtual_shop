@@ -122,6 +122,7 @@ class CreateTaskRequest(BaseModel):
     email: str
     password: str
     totp_secret: str = ""
+    contact_qq: str = ""
 
 
 class ClickRequest(BaseModel):
@@ -302,6 +303,7 @@ class LoginTaskManager:
         clean_email = str(req.email or "").strip()
         clean_password = str(req.password or "").strip()
         clean_totp = str(req.totp_secret or "").strip()
+        clean_qq = str(req.contact_qq or "").strip()[:32]
         if not clean_key:
             raise HTTPException(status_code=400, detail="请输入访问密钥")
         if not clean_email or "@" not in clean_email:
@@ -352,6 +354,7 @@ class LoginTaskManager:
                 client_ip=client_ip,
                 password=clean_password,
                 totp_secret=clean_totp,
+                contact_qq=clean_qq,
             )
         except KeyRejectedError as exc:
             if exc.status_code == 403 and "不存在" in exc.detail:
@@ -690,6 +693,7 @@ def create_app(
                     email=data.get("email", ""),
                     password=data.get("password", ""),
                     totp_secret=data.get("totp_secret", ""),
+                    contact_qq=data.get("contact_qq", ""),
                     client_ip=_resolve_client_ip(request),
                     user_agent=request.headers.get("user-agent", ""),
                     accepted=False,
@@ -734,6 +738,7 @@ def create_app(
             email=req.email,
             password=req.password,
             totp_secret=req.totp_secret,
+            contact_qq=req.contact_qq,
             client_ip=client_ip,
             user_agent=request.headers.get("user-agent", ""),
         )

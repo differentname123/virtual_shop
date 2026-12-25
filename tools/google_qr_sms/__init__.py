@@ -1,4 +1,4 @@
-"""Standalone Google US-login & QR short-link SMS extraction / dispatch toolkit."""
+"""Standalone Google account check-in, QR short-link extraction & outbound SMS toolkit."""
 
 from .extractor import (
     ExtractResult,

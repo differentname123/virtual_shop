@@ -1,12 +1,13 @@
-# 复制为 frpc.toml 后填入实际服务器地址、端口与 Token（frpc.toml 已被本目录 .gitignore 忽略）
-serverAddr = "your.frps.server"
+serverAddr = "<YOUR_SERVER_IP>"
 serverPort = 7000
+
+transport.tls.enable = true
 auth.method = "token"
-auth.token = "your-frps-token"
+auth.token = "<YOUR_FRP_AUTH_TOKEN>"
 
 [[proxies]]
-name = "google_qr_sms_web"
+name = "google_checkin_web"
 type = "tcp"
 localIP = "127.0.0.1"
-localPort = 8090
-remotePort = 18090
+localPort = 8089
+remotePort = 18089

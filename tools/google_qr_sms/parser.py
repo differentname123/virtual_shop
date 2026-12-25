@@ -146,7 +146,7 @@ def classify_sms_target(recipient: str) -> SmsTargetClassification:
             send_to="",
             hint=(
                 f"非美区国际长号（{cleaned}），TextVerified 美区实卡不可发；"
-                "请确认登录阶段使用美国节点 + 无痕窗口 + 英文登录页（?hl=en-US）重新生成短链"
+                "请确认登录阶段使用干净的美国节点（US IP）重新生成短链"
             ),
         )
 
@@ -156,7 +156,7 @@ def classify_sms_target(recipient: str) -> SmsTargetClassification:
         send_to="",
         hint=(
             f"非美区短码（{cleaned}），不在 TextVerified 已验证美区 Google 短码列表中；"
-            "请确认登录阶段使用美国节点 + 英文登录页（?hl=en-US）重新生成短链"
+            "请确认登录阶段使用干净的美国节点（US IP）重新生成短链"
         ),
     )
 

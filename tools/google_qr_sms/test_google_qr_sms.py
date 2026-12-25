@@ -6,12 +6,14 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+import sqlite3
+import time
 
 from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from tools.google_login.key_store import KeyRejectedError
+from tools.google_login.key_store import KeyRejectedError, KeyStore
 from tools.google_login.login import GoogleLoginResult
 from tools.google_qr_sms.extractor import (
     ExtractResult,
@@ -19,7 +21,18 @@ from tools.google_qr_sms.extractor import (
     build_playwright_proxy,
     extract_sms,
 )
-from tools.google_qr_sms.key_store import QrSmsKeyStore
+from tools.google_qr_sms.key_store import (
+    DEFAULT_CHECKIN_KEY_PREFIX,
+    QUEUE_DISPLAY_BASE,
+    SUPPORT_QQ,
+    CheckinKeyStore,
+    format_queue_message,
+    normalize_review_status,
+)
+from tools.google_qr_sms.ops_stats import (
+    collect_checkin_ops_stats,
+    format_checkin_ops_report,
+)
 from tools.google_qr_sms.parser import (
     classify_sms_target,
     is_google_error_page,
@@ -30,7 +43,6 @@ from tools.google_qr_sms.parser import (
     parse_sms_uri,
 )
 from tools.google_qr_sms.profile_sms import (
-    ProfileSmsResult,
     fetch_and_parse_from_profile,
     fetch_and_parse_from_profile_async,
     validate_profile_dir,
@@ -42,10 +54,9 @@ from tools.google_qr_sms.textverified_sender import (
     load_textverified_config,
 )
 from tools.google_qr_sms.web_server import (
-    EN_GOOGLE_LOGIN_URL,
-    create_qr_sms_app,
-    create_qr_sms_task_manager,
-    english_login_runner,
+    STATIC_INDEX_PATH,
+    create_checkin_app,
+    create_checkin_task_manager,
 )
 
 
@@ -382,205 +393,8 @@ def test_load_textverified_config_from_local_file(tmp_path: Path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 5. Isolated QrSmsKeyStore & FastAPI two-step Web service tests
+# 5. Profile -> short link -> parsed SMS composition tests
 # ---------------------------------------------------------------------------
-
-def test_english_login_runner_passes_en_us_url_into_login_google_account(tmp_path: Path, monkeypatch):
-    """Verify english_login_runner actually navigates to EN_GOOGLE_LOGIN_URL (?hl=en-US)."""
-    from contextlib import contextmanager
-    import tools.google_login.login as login_mod
-
-    visited_urls = []
-
-    class _DummyContext:
-        def cookies(self, urls=None):
-            return []
-
-    class _DummyPage:
-        url = "about:blank"
-
-        def goto(self, url, **kwargs):
-            visited_urls.append(url)
-            self.url = url
-            raise RuntimeError("stop_after_first_goto")
-
-        def screenshot(self, **kwargs):
-            return b""
-
-        def locator(self, _sel):
-            raise RuntimeError("unused")
-
-    @contextmanager
-    def _fake_chrome(_profile_dir, _proxy, **_kw):
-        yield _DummyContext(), _DummyPage()
-
-    monkeypatch.setattr(login_mod, "_open_safe_chrome", _fake_chrome)
-    monkeypatch.setattr(login_mod, "_save_screenshot", lambda *a, **k: "")
-    res = english_login_runner(
-        email="en_test@gmail.com",
-        password="pw",
-        profile_base_dir=str(tmp_path),
-        proxy="http://127.0.0.1:7891",
-        headless=True,
-    )
-    assert res.success is False
-    assert "stop_after_first_goto" in res.message
-    assert visited_urls == [EN_GOOGLE_LOGIN_URL]
-    assert "hl=en-US" in visited_urls[0]
-
-
-def test_qr_sms_key_store_isolation_and_sms_quota(tmp_path: Path):
-    store = QrSmsKeyStore(db_path=tmp_path / "qr_sms.db", audit_log=_null_logger("test_qr_sms_audit"))
-    keys = store.create_keys(1, max_sms_sends=2)
-    assert len(keys) == 1
-    key = keys[0]
-    assert key.startswith("GQ-")
-
-    info = store.check_key_for_sms(key, require_quota=True)
-    assert info["remaining_sms_sends"] == 2
-
-    # Parse does NOT consume quota.
-    rem = store.record_sms_dispatch(key, action="parse", status="ok", recipient="244444", consume_quota=False)
-    assert rem == 2
-
-    # Successful sends consume quota atomically.
-    assert store.record_sms_dispatch(key, action="send", status="ok", recipient="244444", consume_quota=True) == 1
-    assert store.record_sms_dispatch(key, action="send", status="ok", recipient="244444", consume_quota=True) == 0
-
-    with pytest.raises(KeyRejectedError) as exc_info:
-        store.check_key_for_sms(key, require_quota=True)
-    assert exc_info.value.status_code == 403
-
-
-def test_web_server_two_step_english_login_and_sms_dispatch(tmp_path: Path):
-    store = QrSmsKeyStore(db_path=tmp_path / "web_qr_sms.db", audit_log=_null_logger("test_web_audit"))
-    key = store.create_keys(1, max_sms_sends=2)[0]
-
-    login_calls = []
-
-    def fake_login_runner(**kwargs):
-        login_calls.append(kwargs)
-        ctrl = kwargs["controller"]
-        ctrl.set_state("success", "英文登录测试通过")
-        return GoogleLoginResult(True, "英文登录测试通过", str(tmp_path / "prof"))
-
-    # Wrap like english_login_runner to verify EN_GOOGLE_LOGIN_URL propagation.
-    def en_runner(**kwargs):
-        kwargs.setdefault("login_url", EN_GOOGLE_LOGIN_URL)
-        return fake_login_runner(**kwargs)
-
-    extract_calls = []
-
-    async def fake_extractor(url: str, proxy=None):
-        extract_calls.append((url, proxy))
-        if "belgium" in url:
-            return ExtractResult(
-                recipient="+32460252344",
-                body="原样发送此消息。(BE001)",
-                source="mtflnb",
-                input_url=url,
-                final_url=url,
-            )
-        return ExtractResult(
-            recipient="244444",
-            body="原样发送此消息。(US001)",
-            source="mtflnb",
-            input_url=url,
-            final_url=url,
-        )
-
-    sent_sms = []
-
-    def tv_handler(req: httpx.Request) -> httpx.Response:
-        if req.url.path == "/api/pub/v2/auth":
-            return httpx.Response(200, json={"token": "tok", "expiresAt": "2099-01-01T00:00:00Z"})
-        if req.url.path == "/api/pub/v2/reservations/rental/nonrenewable":
-            return httpx.Response(
-                200,
-                json={"data": [{"id": "ren-1", "serviceName": "googlesend", "state": "nonrenewableActive", "number": "2025550111"}]},
-            )
-        if req.url.path == "/api/pub/v2/sms/send":
-            sent_sms.append(json.loads(req.content.decode("utf-8")))
-            return httpx.Response(200, json={"ok": True})
-        raise AssertionError(req.url.path)
-
-    sender = TextVerifiedSender(
-        TextVerifiedConfig(api_key="k", api_username="u@example.com"),
-        transport=httpx.MockTransport(tv_handler),
-    )
-    mgr = create_qr_sms_task_manager(
-        key_store=store,
-        profile_base_dir=str(tmp_path / "profiles"),
-        proxy="http://127.0.0.1:7891",
-        task_runner=en_runner,
-    )
-    app = create_qr_sms_app(mgr, sms_sender=sender, extractor_fn=fake_extractor, proxy="http://127.0.0.1:7891")
-
-    with TestClient(app) as client:
-        assert client.get("/").status_code == 200
-        status = client.get("/api/sms/status").json()
-        assert status["sender_configured"] is True
-        assert status["login_url_locale"] == "en-US"
-
-        # Step 1: Login task uses EN_GOOGLE_LOGIN_URL (?hl=en-US)
-        r_login = client.post(
-            "/api/tasks",
-            json={"access_key": key, "email": "demo@gmail.com", "password": "pw", "totp_secret": ""},
-        )
-        assert r_login.status_code == 200
-        tid = r_login.json()["task_id"]
-        for _ in range(30):
-            snap = client.get(f"/api/tasks/{tid}").json()
-            if snap["state"] in ("success", "failed"):
-                break
-        assert snap["state"] == "success"
-        assert login_calls and login_calls[0]["login_url"] == EN_GOOGLE_LOGIN_URL
-        assert "hl=en-US" in login_calls[0]["login_url"]
-
-        # Step 2a: Parse non-US link -> succeeds parse, marks incompatible, consumes 0 quota
-        r_be = client.post("/api/sms/parse", json={"access_key": key, "short_url": "g.co/verify/belgium1"})
-        assert r_be.status_code == 200
-        assert r_be.json()["textverified_compatible"] is False
-        assert r_be.json()["remaining_sms_sends"] == 2
-
-        # Step 2b: Attempting to send non-US target fails closed (400), zero SMS sent, zero quota lost
-        r_be_send = client.post("/api/sms/send", json={"access_key": key, "short_url": "g.co/verify/belgium1"})
-        assert r_be_send.status_code == 400
-        assert sent_sms == []
-
-        # Step 2c: Parse US link then send pre-parsed (recipient, body) WITHOUT re-calling extractor
-        extract_calls.clear()
-        r_us_parse = client.post("/api/sms/parse", json={"access_key": key, "short_url": "g.co/verify/uslink1"})
-        assert r_us_parse.status_code == 200
-        parsed = r_us_parse.json()
-        assert parsed["textverified_compatible"] is True
-        assert len(extract_calls) == 1
-
-        r_us_send = client.post(
-            "/api/sms/send",
-            json={
-                "access_key": key,
-                "short_url": "g.co/verify/uslink1",
-                "recipient": parsed["recipient"],
-                "body": parsed["body"],
-            },
-        )
-        assert r_us_send.status_code == 200
-        assert len(extract_calls) == 1  # Did NOT re-open short link!
-        assert r_us_send.json()["remaining_sms_sends"] == 1
-        assert len(sent_sms) == 1
-        assert sent_sms[0]["sendTo"] == "244444"
-
-        # Step 2d: One-shot parse+send directly via short_url consumes 2nd (final) quota
-        r_oneshot = client.post("/api/sms/send", json={"access_key": key, "short_url": "g.co/verify/uslink2"})
-        assert r_oneshot.status_code == 200
-        assert r_oneshot.json()["remaining_sms_sends"] == 0
-        assert len(sent_sms) == 2
-
-        # Quota exhausted -> rejected 403
-        r_exhausted = client.post("/api/sms/send", json={"access_key": key, "short_url": "g.co/verify/uslink3"})
-        assert r_exhausted.status_code == 403
-
 
 def test_profile_sms_validate_and_terminal_states(tmp_path: Path):
     # Invalid / empty directories fail closed before launching probe
@@ -756,120 +570,451 @@ def test_profile_sms_sync_and_async_extract_and_parse(tmp_path: Path):
     assert probe_tids and probe_tids[0] != main_tid
 
 
-def test_web_server_parse_from_profile_boundary_and_flow(tmp_path: Path):
-    store = QrSmsKeyStore(db_path=tmp_path / "profile_flow.db", audit_log=_null_logger("test_profile_web"))
-    key_fresh, key_logged, key_tampered = store.create_keys(3, max_sms_sends=2)
+# ---------------------------------------------------------------------------
+# 6. Unified Check-in Web Service (gemini.easyeverything.cn), KeyStore & Contact QQ
+# ---------------------------------------------------------------------------
 
-    profiles_root = tmp_path / "profiles"
-    acct_dir = profiles_root / "alice_gmail_com"
-    (acct_dir / "Default").mkdir(parents=True)
+def _wait_task_done(
+    client: TestClient,
+    task_id: str,
+    timeout_sec: float = 4.0,
+    *,
+    store: CheckinKeyStore | None = None,
+    access_key: str = "",
+):
+    deadline = time.monotonic() + timeout_sec
+    last = None
+    while time.monotonic() < deadline:
+        resp = client.get(f"/api/tasks/{task_id}")
+        if resp.status_code == 200:
+            last = resp.json()
+            if last.get("state") in ("success", "failed"):
+                if store is None or not access_key:
+                    return last
+                info = store.inspect_key(access_key)
+                if info is not None and info.get("status") != "running":
+                    return last
+        time.sleep(0.03)
+    return last
 
-    # Record a succeeded Step-1 login for key_logged pointing inside profiles_root
-    store.acquire_for_task(key_logged, "alice@gmail.com", "task-ok-1")
-    store.finish_task(key_logged, "task-ok-1", success=True, message="ok", profile_dir=str(acct_dir))
-    assert store.get_latest_profile_dir(key_logged)["profile_dir"] == str(acct_dir)
 
-    # Record a tampered outside path for key_tampered (must be blocked Fail-Closed)
-    outside_dir = tmp_path / "outside_secret"
-    (outside_dir / "Default").mkdir(parents=True)
-    store.acquire_for_task(key_tampered, "eve@gmail.com", "task-bad-1")
-    store.finish_task(key_tampered, "task-bad-1", success=True, message="ok", profile_dir=str(outside_dir))
+def test_checkin_key_store_isolation_queue_and_contact_qq(tmp_path: Path):
+    login_store = KeyStore(db_path=tmp_path / "login.db", audit_log=_null_logger("t_login"))
+    checkin_store = CheckinKeyStore(db_path=tmp_path / "checkin.db", audit_log=_null_logger("t_checkin"))
 
-    fetcher_calls = []
+    gv_key = login_store.create_keys(count=1, note="主站")[0]
+    gm1, gm2, gm3 = checkin_store.create_keys(count=3, max_attempts=2, note="验证")
+    assert gv_key.startswith("GV-")
+    assert gm1.startswith(f"{DEFAULT_CHECKIN_KEY_PREFIX}-")
 
-    async def fake_profile_fetcher(pdir, proxy=None):
-        fetcher_calls.append((str(pdir), proxy))
-        return ProfileSmsResult(
-            ok=True,
-            status="sms_ready",
-            profile_dir=str(pdir),
-            email="alice@gmail.com",
-            logged_in=True,
-            short_url="https://g.co/verify/PROF001",
-            recipient="244444",
-            body="Send this message.(PROF001)",
-            source="mtflnb",
-            final_url="https://accounts.google.com/devicephoneverification/consent",
-            target_kind="us_shortcode",
-            textverified_compatible=True,
-            send_to="244444",
-            target_hint="美区 Google 官方短码（244444）",
-            message="ok",
-        )
+    # Cross-DB key isolation
+    with pytest.raises(KeyRejectedError):
+        checkin_store.acquire_for_task(gv_key, "a@gmail.com", "t0")
+    with pytest.raises(KeyRejectedError):
+        checkin_store.query_progress(gv_key, "a@gmail.com")
 
-    sent_sms = []
+    # FIFO pending queue + contact_qq persistence + entry_mode recording
+    checkin_store.acquire_for_task(gm1, "first@gmail.com", "t1", password="p1", contact_qq="123456789")
+    assert checkin_store.finish_task(gm1, "t1", success=True, message="ok") == "succeeded"
+    checkin_store.acquire_for_task(gm2, "second@gmail.com", "t2", password="p2")
+    assert checkin_store.finish_task(gm2, "t2", success=True, message="ok", error_tag="qr_verify") == "succeeded"
 
-    def tv_handler(req: httpx.Request) -> httpx.Response:
-        if req.url.path == "/api/pub/v2/auth":
-            return httpx.Response(200, json={"token": "tok", "expiresAt": "2099-01-01T00:00:00Z"})
-        if req.url.path == "/api/pub/v2/reservations/rental/nonrenewable":
-            return httpx.Response(
-                200,
-                json={"data": [{"id": "ren-p1", "serviceName": "googlesend", "state": "nonrenewableActive", "number": "2025550111"}]},
-            )
-        if req.url.path == "/api/pub/v2/sms/send":
-            sent_sms.append(json.loads(req.content.decode("utf-8")))
-            return httpx.Response(200, json={"ok": True})
-        raise AssertionError(req.url.path)
+    pending = checkin_store.list_pending()
+    assert [r["access_key"] for r in pending] == [gm1, gm2]
+    assert pending[0]["contact_qq"] == "123456789"
+    assert pending[0]["entry_mode"] == "logged_in"
+    assert pending[1]["contact_qq"] == ""
+    assert pending[1]["entry_mode"] == "qr_verify"
 
-    sender = TextVerifiedSender(
-        TextVerifiedConfig(api_key="k", api_username="u@example.com"),
-        transport=httpx.MockTransport(tv_handler),
-    )
-    mgr = create_qr_sms_task_manager(
+    # Duplicate login on same succeeded account guides user to progress tab
+    with pytest.raises(KeyRejectedError) as exc_same:
+        checkin_store.acquire_for_task(gm1, "first@gmail.com", "t-dup", password="p1")
+    assert "查询进度" in exc_same.value.detail
+
+    # set_review_status removes item from pending queue; unknown statuses fail closed
+    updated = checkin_store.set_review_status(gm1, "通过", "已处理完成")
+    assert updated["review_status"] == "approved"
+    assert [r["access_key"] for r in checkin_store.list_pending()] == [gm2]
+    assert normalize_review_status("未知自定义状态") == "custom"
+    with pytest.raises(ValueError):
+        checkin_store.set_review_status(gm2, "unknown_state")
+
+    # reset_key clears review fields, entry_mode and contact_qq
+    checkin_store.acquire_for_task(gm3, "third@gmail.com", "t3", password="p3", contact_qq="888888")
+    checkin_store.finish_task(gm3, "t3", success=False, message="密码错误")
+    assert checkin_store.inspect_key(gm3)["contact_qq"] == "888888"
+    reset = checkin_store.reset_key(gm3)
+    assert reset["status"] == "unused"
+    assert reset["contact_qq"] == ""
+    assert reset["entry_mode"] == ""
+    assert reset["review_status"] == ""
+
+
+def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
+    db_path = tmp_path / "web_checkin.db"
+    store = CheckinKeyStore(db_path=db_path, audit_log=_null_logger("t_web_checkin"))
+    k_qq, k_no_qq, k_unused = store.create_keys(count=3, max_attempts=2, note="保密内部备注")
+
+    def fake_runner(**kwargs):
+        ctrl = kwargs["controller"]
+        ctrl.set_state("running", "正在验证...")
+        return GoogleLoginResult(True, "登录成功", kwargs["profile_base_dir"])
+
+    mgr = create_checkin_task_manager(
         key_store=store,
-        profile_base_dir=str(profiles_root),
-        proxy="http://127.0.0.1:7891",
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_runner,
+        heartbeat_timeout_sec=0.0,
     )
-    app = create_qr_sms_app(
-        mgr,
-        sms_sender=sender,
-        profile_fetcher_fn=fake_profile_fetcher,
-        proxy="http://127.0.0.1:7891",
-    )
+    app = create_checkin_app(mgr, rate_limit_enabled=False)
+
+    # Static HTML guardrails: verification positioning, optional QQ + post-submit QQ forms, ZERO internal/checkin jargon
+    html = STATIC_INDEX_PATH.read_text(encoding="utf-8")
+    assert "Google 账号验证" in html
+    assert "提交验证" in html
+    assert "开始验证" in html
+    assert "查询进度" in html
+    assert 'id="success-qq-form"' in html
+    assert 'id="progress-qq-form"' in html
+    assert SUPPORT_QQ in html
+    assert "https://t.me/+mrixspZCP4c4YzVl" in html
+    assert "1.6x" in html and "2.2x" in html
+    qq_line = next(line for line in html.splitlines() if 'id="contact-qq"' in line)
+    assert "required" not in qq_line
+    assert 'LAST_CRED_KEY = "gcheckin_last_cred"' in html
+    assert "prefillProgressInputs()" in html
+    for forbidden in (
+        "美区代理",
+        "英文登录",
+        "TextVerified",
+        "短链解析",
+        "保存账号会话",
+        "账号登记",
+        "登录登记未通过",
+        "强制扫码等明确无法通过",
+        "登记",
+    ):
+        assert forbidden not in html
 
     with TestClient(app) as client:
-        # Unknown key -> 403
-        assert client.post("/api/sms/parse_from_profile", json={"access_key": "GQ-NOPE"}).status_code == 403
+        assert client.get("/").status_code == 200
 
-        # Unused key without Step-1 login -> 400
-        r_fresh = client.post("/api/sms/parse_from_profile", json={"access_key": key_fresh})
-        assert r_fresh.status_code == 400
+        # Unused progress query
+        r_unused = client.post("/api/progress", json={"access_key": k_unused, "email": "u@gmail.com"})
+        assert r_unused.status_code == 200
+        assert r_unused.json()["stage"] == "not_registered"
 
-        # Path outside profile_base_dir -> 403 Fail-Closed, never touches fetcher
-        r_tampered = client.post("/api/sms/parse_from_profile", json={"access_key": key_tampered})
-        assert r_tampered.status_code == 403
-        assert fetcher_calls == []
-
-        # Valid logged-in key -> fetches short link + parses without deducting SMS quota
-        r_ok = client.post("/api/sms/parse_from_profile", json={"access_key": key_logged})
-        assert r_ok.status_code == 200
-        data = r_ok.json()
-        assert data["profile_status"] == "sms_ready"
-        assert data["short_url"] == "https://g.co/verify/PROF001"
-        assert data["recipient"] == "244444"
-        assert data["body"] == "Send this message.(PROF001)"
-        assert data["textverified_compatible"] is True
-        assert data["remaining_sms_sends"] == 2
-        assert len(fetcher_calls) == 1
-
-        # Send pre-parsed SMS directly without re-opening short link -> consumes 1 quota
-        r_send = client.post(
-            "/api/sms/send",
+        # Submit WITH optional contact_qq -> queue message matches progress query & QQ never leaks
+        r1 = client.post(
+            "/api/tasks",
             json={
-                "access_key": key_logged,
-                "short_url": data["short_url"],
-                "recipient": data["recipient"],
-                "body": data["body"],
+                "access_key": k_qq,
+                "email": "Buyer@Gmail.com",
+                "password": "secret-pw",
+                "totp_secret": "JBSWY3DPEHPK3PXP",
+                "contact_qq": "  987654321  ",
             },
         )
-        assert r_send.status_code == 200
-        assert r_send.json()["remaining_sms_sends"] == 1
-        assert len(sent_sms) == 1 and sent_sms[0]["sendTo"] == "244444"
+        assert r1.status_code == 200
+        snap1 = _wait_task_done(client, r1.json()["task_id"], store=store, access_key=k_qq)
+        assert snap1["state"] == "success"
+        assert snap1["entry_mode"] == "logged_in"
+        assert f"当前共 {QUEUE_DISPLAY_BASE + 1} 人排队" in snap1["message"]
+        assert "12 小时内一定会有结果" in snap1["message"]
+
+        info1 = store.inspect_key(k_qq)
+        assert info1["contact_qq"] == "987654321"
+        assert info1["entry_mode"] == "logged_in"
+        assert info1["logs"][0]["contact_qq"] == "987654321"
+        assert store.list_submissions(5, access_key=k_qq)[0]["contact_qq"] == "987654321"
+
+        ops = collect_checkin_ops_stats(
+            db_path=db_path,
+            audit_log_path=tmp_path / "none.log",
+            screenshot_dir=tmp_path / "shots",
+        )
+        assert ops["review_queue"]["counts"]["pending"] == 1
+        ops_text = format_checkin_ops_report(ops)
+        assert "QQ=987654321" in ops_text
+        assert "方式=已登录(有目录)" in ops_text
+
+        p1 = client.post("/api/progress", json={"access_key": k_qq, "email": "buyer@gmail.com"}).json()
+        assert p1["stage"] == "pending"
+        assert p1["has_contact_qq"] is True
+        assert p1["message"] == snap1["message"]
+        assert "987654321" not in json.dumps(p1, ensure_ascii=False)
+        for sensitive in ("password", "totp_secret", "submitted_phones", "profile_dir", "client_ip", "note", "contact_qq"):
+            assert sensitive not in p1
+
+        # Submit WITHOUT contact_qq -> also succeeds cleanly, queue count increments by 1
+        r2 = client.post(
+            "/api/tasks",
+            json={"access_key": k_no_qq, "email": "buyer2@gmail.com", "password": "pw2"},
+        )
+        assert r2.status_code == 200
+        snap2 = _wait_task_done(client, r2.json()["task_id"], store=store, access_key=k_no_qq)
+        assert snap2["state"] == "success"
+        assert f"当前共 {QUEUE_DISPLAY_BASE + 2} 人排队" in snap2["message"]
+        assert store.inspect_key(k_no_qq)["contact_qq"] == ""
+        p2 = client.post("/api/progress", json={"access_key": k_no_qq, "email": "buyer2@gmail.com"}).json()
+        assert p2["has_contact_qq"] is False
+
+        # Wrong email rejected 403 without leaking bound_email
+        r_wrong = client.post("/api/progress", json={"access_key": k_qq, "email": "intruder@gmail.com"})
+        assert r_wrong.status_code == 403
+        assert "buyer@gmail.com" not in r_wrong.json()["detail"]
+
+        # Direct SQLite manual review updates work across Chinese/English aliases
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("UPDATE access_keys SET review_status = '通过', review_message = '' WHERE access_key = ?", (k_qq,))
+            conn.commit()
+        finally:
+            conn.close()
+        p_done = client.post("/api/progress", json={"access_key": k_qq, "email": "buyer@gmail.com"}).json()
+        assert p_done["stage"] == "approved"
+        assert "已处理通过" in p_done["message"]
+
+        # Bad-key rate limit -> 429 after 10 misses
+        for _ in range(10):
+            assert client.post("/api/progress", json={"access_key": "GM-NOPE-0000-0000", "email": "x@gmail.com"}).status_code == 403
+        assert client.post("/api/progress", json={"access_key": "GM-NOPE-0000-0000", "email": "x@gmail.com"}).status_code == 429
+
+
+def test_verify_handoff_no_red_flash_and_real_failures_rejected(tmp_path: Path):
+    """Handoff error_tags (e.g. qr_verify) enter queue smoothly without red flash; real failures stay failed."""
+    db_path = tmp_path / "handoff.db"
+    store = CheckinKeyStore(db_path=db_path, audit_log=_null_logger("t_handoff"))
+    k_qr, k_pw, k_disabled = store.create_keys(count=3, max_attempts=3)
+
+    scenario_by_email = {
+        "qr@gmail.com": ("qr_verify", "Google 强制要求使用手机扫描二维码验证，请提交给售后处理"),
+        "badpw@gmail.com": ("wrong_password", "密码错误，请确认后重新提交"),
+        "banned@gmail.com": ("account_disabled", "该 Google 账号已被停用或封禁，无法办理"),
+    }
+
+    def fake_login_engine(email: str, password: str, controller, profile_base_dir: str, **_kwargs):
+        tag, msg = scenario_by_email[email.lower()]
+        controller.set_state("running", "正在核验账号凭据...")
+        # Mirrors tools/google_login/login.py _fail_with_shot(): sets failed BEFORE returning GoogleLoginResult
+        controller.set_state("failed", msg, screenshot_path="/tmp/fake.png")
+        return GoogleLoginResult(False, msg, profile_base_dir, "/tmp/fake.png", error_tag=tag)
+
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_login_engine,
+        heartbeat_timeout_sec=0.0,
+    )
+    app = create_checkin_app(mgr, rate_limit_enabled=False)
+
+    with TestClient(app) as client:
+        # 1) qr_verify -> promoted to accepted queue handoff, ZERO premature failed event
+        r_qr = client.post(
+            "/api/tasks",
+            json={"access_key": k_qr, "email": "qr@gmail.com", "password": "good-pw"},
+        )
+        assert r_qr.status_code == 200
+        snap_qr = _wait_task_done(client, r_qr.json()["task_id"], store=store, access_key=k_qr)
+        assert snap_qr["state"] == "success"
+        assert snap_qr["entry_mode"] == "qr_verify"
+        assert "error_tag" not in snap_qr
+        assert f"当前共 {QUEUE_DISPLAY_BASE + 1} 人排队" in snap_qr["message"]
+
+        info_qr = store.inspect_key(k_qr)
+        assert info_qr["status"] == "succeeded"
+        assert info_qr["review_status"] == "pending"
+        assert info_qr["entry_mode"] == "qr_verify"
+        events = json.loads(info_qr["logs"][0]["events_json"] or "[]")
+        assert all(ev.get("state") != "failed" for ev in events), f"Premature failed event leaked: {events}"
+
+        ops = collect_checkin_ops_stats(
+            db_path=db_path,
+            audit_log_path=tmp_path / "none.log",
+            screenshot_dir=tmp_path / "shots",
+        )
+        assert "方式=登录即扫码(需账密)" in format_checkin_ops_report(ops)
+
+        # 2) wrong_password -> remains failed, NOT queued
+        r_pw = client.post(
+            "/api/tasks",
+            json={"access_key": k_pw, "email": "badpw@gmail.com", "password": "wrong"},
+        )
+        assert r_pw.status_code == 200
+        snap_pw = _wait_task_done(client, r_pw.json()["task_id"], store=store, access_key=k_pw)
+        assert snap_pw["state"] == "failed"
+        assert snap_pw["error_tag"] == "wrong_password"
+        assert "entry_mode" not in snap_pw
+        assert store.inspect_key(k_pw)["status"] != "succeeded"
+
+        # 3) account_disabled -> remains failed with explicit error_tag, NOT queued
+        r_ban = client.post(
+            "/api/tasks",
+            json={"access_key": k_disabled, "email": "banned@gmail.com", "password": "pw"},
+        )
+        assert r_ban.status_code == 200
+        snap_ban = _wait_task_done(client, r_ban.json()["task_id"], store=store, access_key=k_disabled)
+        assert snap_ban["state"] == "failed"
+        assert snap_ban["error_tag"] == "account_disabled"
+        assert [r["access_key"] for r in store.list_pending()] == [k_qr]
+
+
+def test_contact_qq_bind_update_find_and_fail_closed(tmp_path: Path):
+    """POST /api/contact_qq validates ownership strictly, updates DB & logs, and never leaks QQ in progress."""
+    store = CheckinKeyStore(db_path=tmp_path / "qq.db", audit_log=_null_logger("t_qq"))
+    k_main, k_unused = store.create_keys(count=2, max_attempts=3)
+
+    def fake_runner(**kwargs):
+        return GoogleLoginResult(False, "触发扫码验证", kwargs["profile_base_dir"], error_tag="qr_verify")
+
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_runner,
+        heartbeat_timeout_sec=0.0,
+    )
+    app = create_checkin_app(mgr, rate_limit_enabled=False)
+
+    with TestClient(app) as client:
+        # Unbound/unused key cannot be polluted via /api/contact_qq
+        r_unbound = client.post(
+            "/api/contact_qq",
+            json={"access_key": k_unused, "email": "any@gmail.com", "contact_qq": "12345678"},
+        )
+        assert r_unbound.status_code == 400
+
+        # Submit without QQ -> progress reports has_contact_qq=False
+        r_task = client.post(
+            "/api/tasks",
+            json={"access_key": k_main, "email": "NoQQ@Gmail.com", "password": "pw"},
+        )
+        assert r_task.status_code == 200
+        _wait_task_done(client, r_task.json()["task_id"], store=store, access_key=k_main)
+
+        p_before = client.post("/api/progress", json={"access_key": k_main, "email": "noqq@gmail.com"}).json()
+        assert p_before["stage"] == "pending"
+        assert p_before["has_contact_qq"] is False
+
+        # Short QQ -> 400; wrong email -> 403 without leaking bound email; unknown key -> 403
+        assert (
+            client.post(
+                "/api/contact_qq",
+                json={"access_key": k_main, "email": "noqq@gmail.com", "contact_qq": "123"},
+            ).status_code
+            == 400
+        )
+        r_mismatch = client.post(
+            "/api/contact_qq",
+            json={"access_key": k_main, "email": "other@gmail.com", "contact_qq": "2233445566"},
+        )
+        assert r_mismatch.status_code == 403
+        assert "noqq@gmail.com" not in r_mismatch.json()["detail"]
+        assert (
+            client.post(
+                "/api/contact_qq",
+                json={"access_key": "GM-MISSING-0000", "email": "noqq@gmail.com", "contact_qq": "2233445566"},
+            ).status_code
+            == 403
+        )
+
+        # Valid bind -> updates access_keys & latest verify_logs, find_by_qq works, progress hides raw QQ
+        r_bind = client.post(
+            "/api/contact_qq",
+            json={"access_key": k_main, "email": "noqq@gmail.com", "contact_qq": "  2233445566  "},
+        )
+        assert r_bind.status_code == 200
+        assert r_bind.json()["ok"] is True
+        assert r_bind.json()["has_contact_qq"] is True
+
+        info = store.inspect_key(k_main)
+        assert info["contact_qq"] == "2233445566"
+        assert info["logs"][0]["contact_qq"] == "2233445566"
+
+        p_after = client.post("/api/progress", json={"access_key": k_main, "email": "noqq@gmail.com"}).json()
+        assert p_after["has_contact_qq"] is True
+        assert "2233445566" not in json.dumps(p_after, ensure_ascii=False)
+
+        # Update to a new QQ -> find_by_qq reflects updated value only
+        r_upd = client.post(
+            "/api/contact_qq",
+            json={"access_key": k_main, "email": "noqq@gmail.com", "contact_qq": "9988776655"},
+        )
+        assert r_upd.status_code == 200
+        found_new = store.find_by_qq("9988776655")
+        assert len(found_new) == 1 and found_new[0]["access_key"] == k_main
+        assert store.find_by_qq("2233445566") == []
+
+
+def test_ip_rate_limit_middleware_isolates_per_ip_and_buckets(tmp_path: Path):
+    """Per-IP sliding-window middleware throttles abusive IPs cleanly without affecting healthy IPs."""
+    store = CheckinKeyStore(db_path=tmp_path / "rl.db", audit_log=_null_logger("t_rl"))
+    k1 = store.create_keys(count=1)[0]
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        heartbeat_timeout_sec=0.0,
+    )
+    app = create_checkin_app(
+        mgr,
+        rate_limit_enabled=True,
+        write_limit_per_min=3,
+        general_limit_per_min=5,
+    )
+
+    def _with_peer(inner_app, peer_host: str):
+        async def _asgi(scope, receive, send):
+            if scope.get("type") == "http":
+                scope = dict(scope, client=(peer_host, 50000))
+            await inner_app(scope, receive, send)
+
+        return _asgi
+
+    # Behind loopback reverse proxy (frpc/Nginx), X-Real-IP isolates per-client buckets
+    with TestClient(_with_peer(app, "127.0.0.1")) as client:
+        ip_a = {"X-Real-IP": "198.51.100.10"}
+        ip_b = {"X-Real-IP": "198.51.100.11"}
+
+        # Write bucket for IP A: 3 allowed, 4th blocked with 429 + Retry-After
+        for _ in range(3):
+            r = client.post("/api/progress", json={"access_key": k1, "email": "a@gmail.com"}, headers=ip_a)
+            assert r.status_code == 200
+        r_blocked = client.post("/api/progress", json={"access_key": k1, "email": "a@gmail.com"}, headers=ip_a)
+        assert r_blocked.status_code == 429
+        assert int(r_blocked.headers.get("Retry-After", "0")) >= 1
+        assert "过于频繁" in r_blocked.json()["detail"]
+
+        # General bucket for IP A is separate from write bucket: 5 GET / allowed, 6th blocked
+        for _ in range(5):
+            assert client.get("/", headers=ip_a).status_code == 200
+        assert client.get("/", headers=ip_a).status_code == 429
+
+        # Different IP B is completely unaffected (isolated per-IP bucket)
+        r_other = client.post("/api/progress", json={"access_key": k1, "email": "a@gmail.com"}, headers=ip_b)
+        assert r_other.status_code == 200
+
+    # Direct non-loopback peer cannot spoof X-Real-IP to bypass its own IP rate limit
+    with TestClient(_with_peer(app, "203.0.113.5")) as direct_client:
+        for i in range(3):
+            r = direct_client.post(
+                "/api/progress",
+                json={"access_key": k1, "email": "a@gmail.com"},
+                headers={"X-Real-IP": f"10.0.0.{i + 1}"},
+            )
+            assert r.status_code == 200
+        r_spoof = direct_client.post(
+            "/api/progress",
+            json={"access_key": k1, "email": "a@gmail.com"},
+            headers={"X-Real-IP": "10.0.0.99"},
+        )
+        assert r_spoof.status_code == 429
 
 
 # ---------------------------------------------------------------------------
-# 6. Offline real-Chrome Playwright end-to-end tests
+# 7. Offline real-Chrome Playwright end-to-end tests
 # ---------------------------------------------------------------------------
 
 def test_e2e_mtflnb_rpc_capture_without_sms_link():

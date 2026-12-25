@@ -1,11 +1,9 @@
-# Google 美区登录与短链发信工具 (`tools/google_qr_sms`)
+# Google 账号验证、短链提取与短信处理模块 (`tools/google_qr_sms`)
 
-高内聚、低耦合、完全物理隔离的两步式工具（与 `tools/google_login` :8088、`tools/google_checkin` :8089 并列运行，互不干扰）：
+高内聚、低耦合的单一收口模块（承接 **`https://gemini.easyeverything.cn/`**，与主站 `tools/google_login` :8088 物理隔离；已彻底移除无关的 iPhone 自动验证定时任务，仅保留必要职责）：
 
-- **独立端口**：`127.0.0.1:8090`（`tunnel/frpc.example.toml` 映射 `8090 -> 18090`）
-- **独立密钥台账与前缀**：`logs/google_qr_sms_audit.db`（前缀 **`GQ-`**）+ `logs/google_qr_sms_audit.log`
-- **独立浏览器目录**：`W:\temp\google_qr_sms_accounts`
-- **一键清理**：后续不需要时删除整个 `tools/google_qr_sms/` 目录即可彻底移除。
+- **公网入口与端口**：`https://gemini.easyeverything.cn`（本机 `127.0.0.1:8089`，`tunnel/frpc.toml` 映射 `8089 -> 18089`）
+- **密钥台账与账号目录**：沿用 `logs/google_checkin_audit.db`（前缀 `GM-`）与 `W:\temp\google_checkin_accounts`，平滑承接全部历史订单与存量密钥
 
 ---
 
@@ -13,25 +11,50 @@
 
 | 模块 | 唯一职责 | 依赖关系 |
 | :--- | :--- | :--- |
+| [`web_server.py`](./web_server.py) + [`static/index.html`](./static/index.html) | 客户前台双 Tab 服务：Tab 1 **提交验证**（含选填联系 QQ + 完整 `gv` 人机缩放交互 + 受理成功页补填/更新 QQ）；Tab 2 **查询进度**（本地自动预填最近密钥/邮箱 + 随时补填/更新联系 QQ）；内置**单 IP 滑动窗口防刷中间件**与**验证入队终态归类**；不暴露任何内部代理/发信术语 | 复用 `tools.google_login` 登录与 WS 底座 + `key_store.py` |
+| [`key_store.py`](./key_store.py) | `GM-` 验证密钥、客户联系 QQ（`contact_qq`）、入队方式（`entry_mode`）、待处理队列、按 QQ 反查与进度查询台账（`CheckinKeyStore`） | 仅复用 `tools.google_login.key_store.KeyStore` |
+| [`ops_stats.py`](./ops_stats.py) | 本地运营统计与待处理验证队列概览（含客户联系 QQ 与入队方式） | 复用 `tools.google_login.ops_stats` + `key_store.py` |
 | [`parser.py`](./parser.py) | 短链白名单校验、`sms:`/`smsto:`/`intent:` 与 `MTflnb` XSSI 解析、美区目标号判定（`classify_sms_target`） | 纯标准库（零外部依赖） |
 | [`extractor.py`](./extractor.py) | 无头移动端打开 `g.co/verify/...` 并三通道提取 `(recipient, body)` | 仅依赖 `parser.py` + Playwright |
-| [`profile_sms.py`](./profile_sms.py) | **已登录目录 → 取短链 + 解析出收信号码与正文**（既可独立直跑脚本，也可被 Web 端第二步调用） | 复用 `tools/antigravity_verify_link.py` + `extractor.py` + `parser.py` |
+| [`profile_sms.py`](./profile_sms.py) | 已登录目录 → 拉取验证短链 + 解析出收信号码与正文（不碰登录、不碰发信） | 复用 `tools/antigravity_verify_link.py` + `extractor.py` + `parser.py` |
 | [`textverified_sender.py`](./textverified_sender.py) | TextVerified API v2 鉴权、复用/租用 `googlesend` 1 天实卡、`POST /api/pub/v2/sms/send` | 仅依赖 `parser.py` + `httpx` |
-| [`key_store.py`](./key_store.py) | 独立 `GQ-` 密钥台账与第二步发信配额/留痕（`QrSmsKeyStore`） | 仅复用 `google_login.key_store.KeyStore` |
-| [`web_server.py`](./web_server.py) + [`static/index.html`](./static/index.html) | 双 Tab Web 服务：Tab 1 复用登录底座（仅换英文入口 `hl=en-US`）；Tab 2 支持手工贴短链或从已登录账号自动取短链并解析发信 | 仅做薄组装，不复制登录/WS/OAuth 源码 |
-| [`run.py`](./run.py) | 直接改顶部的 `URL` 即可单独测试已知短链解析/发信 | 调 `extractor` + `parser` (+ 可选 `textverified_sender`) |
+| [`run.py`](./run.py) | 直接改顶部 `URL` 即可单独测试已知短链解析/发信 | 调 `extractor` + `parser` (+ 可选 `textverified_sender`) |
+
+### 验证终态入队规则与安全防刷边界
+- **终态归类（业务边界收口于 `web_server.py` + `key_store.py`，零侵入 `login.py`）**：
+  - **已受理入队（绿页）**：登录成功（`entry_mode=logged_in`，已有本地会话目录），或凭据有效并已抵达目标验证页（`entry_mode` 记为 `qr_verify` / `unsupported_challenge` / `phone_input_missing`，后台凭已存档账密接手过验证）。未填联系 QQ 时在结果页和查询页均高亮引导一键补填（`POST /api/contact_qq`）。
+  - **未入队 / 不可办理（红页）**：账号密码错误、账号不存在、缺 2FA/辅助邮箱、人机未完、超时或取消，以及账号已停用/封禁（`account_disabled` 明确提示无法办理）。
+- **单 IP 频率限制（HTTP 中间件统一防刷）**：
+  - 写接口（`POST /api/tasks`、`POST /api/progress`、`POST /api/contact_qq`）默认每 IP 每分钟上限 `20` 次；常规静态/查询请求默认 `180` 次/分；内存表上限 `2000` 键并自动驱逐过期项，超限返回 `429` + `Retry-After`。
+  - 如需在公网反代层进一步挡住 L3/L4 大流量洪泛，可在云服务器 Nginx `server` 前加两行 `limit_req_zone $binary_remote_addr zone=gverify:10m rate=10r/m;` 与 `limit_req zone=gverify burst=10 nodelay;` 即可，应用层代码无需改动。
 
 ---
 
-## 二、明天充完值后的 3 步快速启用清单
+## 二、日常运维与运行命令
 
-### 1. 生成独立访问密钥（`GQ-`）
 ```powershell
-python tools/google_qr_sms/key_store.py --generate 10
+# 1) 启动前台客户提交验证与查进度服务（https://gemini.easyeverything.cn / http://127.0.0.1:8089）
+python tools/google_qr_sms/web_server.py
+
+# 2) 生成 GM- 验证密钥 / 查看待处理队列（含联系 QQ 与入队方式）/ 按 QQ 反查 / 更新办理结果
+python tools/google_qr_sms/key_store.py --generate 20
+python tools/google_qr_sms/key_store.py --pending
+python tools/google_qr_sms/key_store.py --qq 123456789
+python tools/google_qr_sms/key_store.py --approve GM-XXXX-XXXX-XXXX --msg "已处理完成"
+python tools/google_qr_sms/key_store.py --reject GM-XXXX-XXXX-XXXX --msg "账号异常未通过"
+
+# 3) 查看运营与待办队列统计
+python tools/google_qr_sms/ops_stats.py
+
+# 4) 后台从已登录目录拉取短链并解析收信号码与正文
+python tools/google_qr_sms/profile_sms.py "W:\temp\google_checkin_accounts\xxx_gmail_com"
+
+# 5) 或直接改 run.py 顶部 URL 测试已知短链解析 / TextVerified 发信（AUTO_RENT_NEW_CARD 默认 False）
+python tools/google_qr_sms/run.py
 ```
 
-### 2. 配置 TextVerified API 凭据（充完值并在 `/api/configure` 打开 `Enable API` 后）
-复制 [`config.example.json`](./config.example.json) 为同目录下的 **`config.local.json`**（已被 `.gitignore` 忽略，不会入 git），填入：
+### TextVerified 发信凭据配置（发短信时才需要）
+复制 [`config.example.json`](./config.example.json) 为同目录下的 **`config.local.json`**（已被根目录 `.gitignore` 忽略），填入：
 ```json
 {
   "textverified": {
@@ -41,44 +64,25 @@ python tools/google_qr_sms/key_store.py --generate 10
   }
 }
 ```
-*(也可直接通过环境变量 `TEXTVERIFIED_API_KEY` / `TEXTVERIFIED_API_USERNAME` 传入。)*
-
-### 3. 启动独立 Web 服务（或直接跑 `run.py`）
-```powershell
-# 启动独立双 Tab Web 服务（默认 http://127.0.0.1:8090）
-python tools/google_qr_sms/web_server.py
-
-# 或直接拿第一步保存好的登录目录一键提取短链并解析出收信号码与正文（不发短信）
-python tools/google_qr_sms/profile_sms.py "W:\temp\google_qr_sms_accounts\xxx_gmail_com"
-
-# 或直接改 run.py 里的 URL 单独测试已知短链解析/发信
-python tools/google_qr_sms/run.py
-```
-
-> **安全默认策略**：`web_server.py` 和 `run.py` 中 `AUTO_RENT_NEW_CARD` 默认为 **`False`**（只复用你在 TextVerified 已买好的活跃 1 天卡，绝不静默扣 \$2.00）；等你手动测通第一张卡并确认要全自动买卡时，再改为 `True`。
+*(也可通过环境变量 `TEXTVERIFIED_API_KEY` / `TEXTVERIFIED_API_USERNAME` 传入。)*
 
 ---
 
-## 三、实盘验证铁律（2026-12-25 抓包与后台实测沉淀）
+## 三、实盘实证与纠偏记录（2026-12-25 ～ 12-26）
 
-### 1. 稳定刷出美区目标号（`244444` / `+1`）的 2 个必要条件
-1. **登录走美国节点（US IP）+ 独立全新浏览器会话**（避免残留非美区 Cookie）。
-2. **登录入口必须使用英文 URL（`?hl=en-US`）**——`web_server.py` 第一步已固定使用 `https://accounts.google.com/ServiceLogin?hl=en-US&continue=...`。
-   - *A/B 实测实证*：同一美国节点（即使未开全局代理、仅智能分流），中文登录页下 Google `yIUmVe` 会给会话打标 `"CN"` 并下发比利时 `+32460252xxx`；改用 `?hl=en-US` 英文登录页后，即使登录后账号偏好自动变回中文界面，二维码依然正常下发美区目标号。
-3. **防踩坑**：
-   - 二维码原网页在发短信期间**切勿关闭或刷新**。
-   - **同一条短链只解析一次**（重复打开会刷新验证码）；Web 端「仅解析查看」后点「发送上面这条已解析短信」会直接发送已解析结果，不会二次打开短链。
-   - 出现「人脸视频 + 扫码」双选项时直接免费人脸过一验，只剩扫码单选项时再发短信。
-   - **短链提取路由实证（2026-12-26）**：Google 打开 `validation_url` 后会先落到 `path='/signin/continue'` 且查询参数带 `continue=https://accounts.google.com/uplevelingstep/selection`，并在该路径上提前 3～4 秒把二维码和 `g.co/verify/...` 渲染出来，之后才 `replaceState` 变为 `/v3/signin/challenge/iap/qrcode`。[`tools/antigravity_verify_link.py`](../antigravity_verify_link.py) 已修复为严格按 `urlparse(url).path` 判定路由、并在 `/signin/continue` 渲染出短链/二维码时直接提取，避免被 `continue=` 误判成 `no_qr_option`。
+### 1. 稳定刷出美区短码（`244444` / `96831` / `22000` / `7664400` / `+1`）的真正条件
+- **核心决定因素是干净的美国节点 IP（US IP）**，与登录页是中文还是英文**无关**。
+  - **2026-12-26 实测纠偏（已证伪旧假设）**：此前 12-25 首次对比测试曾误以为必须用英文登录页（`?hl=en-US`）才能避免下发比利时 `+32460252xxx`；后续换用干净稳定的美区 IP 后实测证实，**中文登录与英文登录均可正常下发美区短码**，之前的比利时号系早期节点 IP 质量问题所致。已撤销对 `tools/google_login/login.py` 的英文 URL 改动，保持底层登录引擎零侵入。
+- **操作防踩坑**：
+  - 二维码原网页在发短信期间**切勿关闭或刷新**；同一条短链只解析一次。
+  - 出现「人脸视频 + 扫码」双选项时直接免费人脸过一验，只剩扫码单选项时再发短信。
+  - **短链提取路由实证（2026-12-26）**：Google 打开 `validation_url` 后会先落到 `path='/signin/continue'` 且查询参数带 `continue=https://accounts.google.com/uplevelingstep/selection`，并在该路径上提前 3～4 秒把二维码和 `g.co/verify/...` 渲染出来，之后才 `replaceState` 为 `/v3/signin/challenge/iap/qrcode`。[`tools/antigravity_verify_link.py`](../antigravity_verify_link.py) 已修复为严格按 `urlparse(url).path` 判定路由、并在 `/signin/continue` 渲染出短链/二维码时直接提取，避免被 `continue=` 误判成 `no_qr_option`。
 
-### 2. TextVerified 购买与充值防坑速查
+### 2. TextVerified 购买、充值与 API 契约核验
 - **唯一正确套餐**：`Rentals` → `Purchase New Rental` → **`Google (Send)`**（带 `Enhanced` 标签）→ **`1 Day`（\$2.00）**；**绝不勾选 `Custom Area Code`（+\$2.00）**。
-- **千万别买错**：
-  - ❌ `Verifications` 里的 `Google (Send)`（\$1.50）：一次性收码，**不支持发短信**。
-  - ❌ `Rentals` 里普通 `Google` / `Gmail`（\$1.40/天）：无 `(Send)`，只能收不能发。
-  - ❌ `Rentals` 里 `30/90/365 Day`：**默认勾选自动续费**，且单卡同样撞谷歌 2～4 号上限。
-- **充值推荐**：有农行外币信用卡先用 `Card (Stripe)` 充 **\$2.50** 试水，跑通后单笔 **\$50～\$100**（勿高频小额连刷防风控）；备用走 **LTC（\$5 起）** 或 **USDT-TRC20（\$20/\$100+ 起，须外加提币费保证精确金额到账，永不退款）**。
-- **发信号码格式**：API `sendTo` 仅收纯数字（短码 `244444`；美区 10 位长号去掉 `+1` 传 10 位数字），已由 `parser.classify_sms_target()` 统一校验并拦截非美区号码。
+- **避坑**：`Verifications` 里的 `Google (Send)`（\$1.50）与普通 `Rentals → Google`（\$1.40）均**不能主动发短信**；`30/90/365 Day` 默认勾选自动续费。
+- **充值推荐**：农行外币信用卡走 `Card (Stripe)` 首充 **\$2.50** 试水，跑通后单笔 **\$50～\$100**；备用走 **LTC（\$5 起）** 或 **USDT-TRC20（\$20 起，永不退款）**。
+- **发信号码规则（已对照现网 FAQ + 官方 Python SDK + 现网 Swagger v2 核验）**：`sendTo` 仅接受纯数字（无 `+` 号），支持官方 FAQ 列出的美区 Google 短码（`244444` / `96831` / `7664400` / `22000`）与去 `+1` 后的美区 10 位长号，其余非美区号码由 `parser.classify_sms_target()` 提前拦截。
 
 ---
 

@@ -1,43 +1,47 @@
-"""Minimal standalone Web service for the two-step US Google login & short-link SMS flow.
-
-Physical isolation (alongside ``google_login`` :8088 and ``google_checkin`` :8089):
-- Independent port: ``127.0.0.1:8090``
-- Independent SQLite ledger & key prefix: ``logs/google_qr_sms_audit.db`` (``GQ-``)
-- Independent browser profile dir: ``W:\\temp\\google_qr_sms_accounts``
-- Independent tunnel config: ``tools/google_qr_sms/tunnel/frpc.toml``
-
-High cohesion / low coupling:
-- Step 1 (English US Google login): reuses ``tools.google_login.web_server.create_app`` and
-  ``LoginTaskManager`` verbatim, injecting only a 6-line English login URL runner.
-- Step 2 (Short-link parse + TextVerified SMS send): thin routes delegating exclusively to
-  ``extractor.extract_sms``, ``parser.classify_sms_target``, and ``textverified_sender.TextVerifiedSender``.
+# -*- coding: utf-8 -*-
 """
+Google 账号验证与进度查询 Web 服务 (`tools/google_qr_sms/web_server.py`)。
 
+极简职责边界（高内聚、低耦合）：
+- 承接 `https://gemini.easyeverything.cn`（独立端口 `127.0.0.1:8089`、`GM-` 密钥、`logs/google_checkin_audit.db`、`W:\\temp\\google_checkin_accounts`）
+- 100% 复用 `tools.google_login` 登录与 WebSocket 交互底座，零侵入 `login.py`
+- 本层只负责 3 件业务边界职责：
+  1. 凭据核验入队归类（登录成功与抵达 `HANDOFF_ERROR_TAGS` 验证页均统一受理入队，密码错/缺 2FA/取消等仍退回重提）
+  2. `POST /api/progress` 进度查询与 `POST /api/contact_qq` 联系 QQ 绑定/更新
+  3. 轻量有界单 IP 滑动窗口限流中间件，防止单 IP 高频刷接口
+"""
 from __future__ import annotations
 
-import asyncio
 import atexit
+from collections import deque
+import inspect
+import math
 import os
 from pathlib import Path
 import sys
 import threading
-from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
+import time
+from typing import Any, Callable, Deque, Dict, Optional, Tuple
 
 if __name__ == "__main__":
-    os.environ.setdefault("GOOGLE_LOGIN_LOG_NAME", "google_qr_sms")
-    os.environ.setdefault("GOOGLE_LOGIN_SCREENSHOT_DIR_NAME", "google_qr_sms_screenshots")
+    os.environ.setdefault("GOOGLE_LOGIN_LOG_NAME", "google_checkin")
+    os.environ.setdefault("GOOGLE_LOGIN_SCREENSHOT_DIR_NAME", "google_checkin_screenshots")
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import uvicorn
 
+from core.config_loader import get_proxy_url
 from tools.google_login.key_store import KeyRejectedError
 from tools.google_login.login import (
     DEFAULT_MAX_TASK_DURATION_SEC,
+    GoogleLoginResult,
+    LoginInteractionController,
     login_google_account,
 )
 from tools.google_login.proxy_manager import (
@@ -52,38 +56,24 @@ from tools.google_login.web_server import (
     create_app,
     get_lan_ipv4_addresses,
 )
-from tools.google_qr_sms.extractor import ExtractResult, SmsExtractionError, extract_sms
 from tools.google_qr_sms.key_store import (
-    DEFAULT_QR_SMS_PROFILE_BASE_DIR,
-    DEFAULT_US_PROXY_URL,
-    QrSmsKeyStore,
-    qr_sms_audit_logger,
-)
-from tools.google_qr_sms.parser import classify_sms_target
-from tools.google_qr_sms.profile_sms import (
-    ProfileSmsResult,
-    fetch_and_parse_from_profile_async,
-)
-from tools.google_qr_sms.textverified_sender import (
-    SmsDispatchResult,
-    TextVerifiedError,
-    TextVerifiedSender,
-    load_textverified_config,
+    DEFAULT_CHECKIN_PROFILE_BASE_DIR,
+    DEFAULT_PROXY_URL,
+    HANDOFF_ERROR_TAGS,
+    QUEUE_DISPLAY_BASE,
+    SUPPORT_QQ,
+    CheckinKeyStore,
+    checkin_audit_logger,
+    format_queue_message,
 )
 
 # ==============================================================================
-# 常用独立服务配置（直接修改此处即可）
+# 服务配置（与 tools/google_login/web_server.py :8088 物理隔离）
 # ==============================================================================
-# 实证铁律：登录入口必须带 hl=en-US + 美区代理，确保后续二维码下发美区号码而非比利时 +32
-EN_GOOGLE_LOGIN_URL = (
-    "https://accounts.google.com/ServiceLogin"
-    "?hl=en-US&continue=https%3A%2F%2Fmyaccount.google.com%2Fpersonal-info"
-)
-
-PROFILE_BASE_DIR = DEFAULT_QR_SMS_PROFILE_BASE_DIR
-PROXY: Optional[str] = DEFAULT_US_PROXY_URL  # 固定美区代理端口（如 http://127.0.0.1:7891）
+PROFILE_BASE_DIR = DEFAULT_CHECKIN_PROFILE_BASE_DIR
+PROXY: Optional[str] = DEFAULT_PROXY_URL  # 统一走 7891 美区代理端口
 HOST = "127.0.0.1"
-PORT = 8090
+PORT = 8089
 
 MAX_CONCURRENT_BROWSERS = 4
 MAX_QUEUED_TASKS = 10
@@ -91,10 +81,15 @@ BACKGROUND_HEADLESS = True
 MAX_TASK_DURATION_SEC = DEFAULT_MAX_TASK_DURATION_SEC
 INTERACTION_TIMEOUT_SEC = 300.0
 HEARTBEAT_TIMEOUT_SEC = 45.0
+SUPPORT_CONTACT = f"售后 QQ：{SUPPORT_QQ}"
 
-# Fail-Closed：默认优先复用 TextVerified 已有活跃 1 天卡，不自动扣 $2.00 买新卡；
-# 明天充完值确认全流程跑通、想无人值守自动买卡时，再将此项改为 True
-AUTO_RENT_NEW_CARD = False
+# 单 IP 滑动窗口防刷保护（去掉该限制的可验证风险：单 IP 恶意并发刷写接口耗尽 SQLite 锁、浏览器槽位或带宽）
+IP_RATE_LIMIT_WINDOW_SEC = 60.0
+IP_WRITE_LIMIT_PER_MIN = 20
+IP_GENERAL_LIMIT_PER_MIN = 180
+# 限流表最大追踪键数（去掉该上限的可验证风险：伪造大量不同来源 IP 导致内存无界增长）
+IP_RATE_LIMIT_MAX_KEYS = 2000
+_WRITE_RATE_LIMIT_PATHS = frozenset({"/api/tasks", "/api/progress", "/api/contact_qq"})
 
 AUTO_START_TUNNEL = True
 TUNNEL_DIR = Path(__file__).resolve().parent / "tunnel"
@@ -108,38 +103,244 @@ _SHARED_FRPC_EXE = (
 )
 FRPC_EXE_PATH = _LOCAL_FRPC_EXE if _LOCAL_FRPC_EXE.is_file() else _SHARED_FRPC_EXE
 FRPC_CONFIG_PATH = TUNNEL_DIR / "frpc.toml"
-PUBLIC_URL = ""  # 配好独立域名后填如 "https://sms.easyeverything.cn"
+PUBLIC_CHECKIN_URL = "https://gemini.easyeverything.cn"
 
 STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
+SUCCESS_CHECKIN_MESSAGE = format_queue_message(QUEUE_DISPLAY_BASE)
 
 
-class ParseSmsRequest(BaseModel):
+class ProgressQueryRequest(BaseModel):
     access_key: str
-    short_url: str
+    email: str
 
 
-class ParseFromProfileRequest(BaseModel):
+class ContactQqRequest(BaseModel):
     access_key: str
+    email: str
+    contact_qq: str
 
 
-class SendSmsRequestModel(BaseModel):
-    access_key: str
-    short_url: str = ""
-    recipient: str = ""
-    body: str = ""
-    reservation_id: str = ""
-    auto_rent: Optional[bool] = None
+class _IpRateLimiter:
+    """线程安全、内存有界的单 IP 滑动窗口限流器（按写接口与常规请求分桶）。"""
+
+    def __init__(
+        self,
+        *,
+        window_sec: float = IP_RATE_LIMIT_WINDOW_SEC,
+        write_limit: int = IP_WRITE_LIMIT_PER_MIN,
+        general_limit: int = IP_GENERAL_LIMIT_PER_MIN,
+        max_keys: int = IP_RATE_LIMIT_MAX_KEYS,
+    ) -> None:
+        self.window_sec = max(1.0, float(window_sec))
+        self.write_limit = max(1, int(write_limit))
+        self.general_limit = max(1, int(general_limit))
+        self.max_keys = max(64, int(max_keys))
+        self._lock = threading.Lock()
+        self._hits: Dict[Tuple[str, str], Deque[float]] = {}
+
+    def allow(self, client_ip: str, *, is_write: bool) -> Tuple[bool, int]:
+        """返回 `(allowed, retry_after_sec)`。"""
+        now = time.monotonic()
+        cutoff = now - self.window_sec
+        bucket = "write" if is_write else "general"
+        limit = self.write_limit if is_write else self.general_limit
+        key = (bucket, str(client_ip or "unknown"))
+
+        with self._lock:
+            q = self._hits.get(key)
+            if q is not None:
+                while q and q[0] <= cutoff:
+                    q.popleft()
+                if not q:
+                    self._hits.pop(key, None)
+                    q = None
+
+            if q is not None and len(q) >= limit:
+                retry_after = max(1, int(math.ceil(q[0] + self.window_sec - now)))
+                return False, retry_after
+
+            if q is None:
+                if len(self._hits) >= self.max_keys:
+                    self._evict_locked(cutoff)
+                q = deque()
+                self._hits[key] = q
+            q.append(now)
+            return True, 0
+
+    def _evict_locked(self, cutoff: float) -> None:
+        stale = [k for k, dq in self._hits.items() if not dq or dq[-1] <= cutoff]
+        for k in stale:
+            self._hits.pop(k, None)
+        while len(self._hits) >= self.max_keys:
+            oldest_key = min(self._hits, key=lambda k: self._hits[k][-1] if self._hits[k] else 0.0)
+            self._hits.pop(oldest_key, None)
 
 
-def english_login_runner(**kwargs: Any) -> Any:
-    """Thin adapter that delegates login cleanly to ``google_login`` with English ``hl=en-US`` URL."""
-    kwargs.setdefault("login_url", EN_GOOGLE_LOGIN_URL)
-    return login_google_account(**kwargs)
+class VerifyIntakeController(LoginInteractionController):
+    """在登录引擎执行期间暂存终态，交由业务包装器按 `error_tag` 统一产出单一终态，避免先闪红再变绿。"""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._defer_terminal = False
+        self._entry_mode = ""
+        self._error_tag = ""
+
+    def begin_runner_scope(self) -> None:
+        with self._lock:
+            self._defer_terminal = True
+
+    def end_runner_scope(self) -> None:
+        with self._lock:
+            self._defer_terminal = False
+
+    def set_state(
+        self,
+        state: str,
+        message: str,
+        *,
+        profile_dir: Optional[str] = None,
+        screenshot_path: Optional[str] = None,
+        context_screenshot_bytes: Optional[bytes] = None,
+        clear_frame: bool = True,
+    ) -> None:
+        if state in ("success", "failed"):
+            with self._lock:
+                if self._defer_terminal and not self.timed_out:
+                    if profile_dir:
+                        self.profile_dir = profile_dir
+                    if screenshot_path:
+                        self.screenshot_path = screenshot_path
+                    return
+        super().set_state(
+            state,
+            message,
+            profile_dir=profile_dir,
+            screenshot_path=screenshot_path,
+            context_screenshot_bytes=context_screenshot_bytes,
+            clear_frame=clear_frame,
+        )
+
+    def emit_terminal(
+        self,
+        state: str,
+        message: str,
+        *,
+        profile_dir: Optional[str] = None,
+        screenshot_path: Optional[str] = None,
+        entry_mode: str = "",
+        error_tag: str = "",
+    ) -> None:
+        with self._lock:
+            self._defer_terminal = False
+            self._entry_mode = str(entry_mode or "")
+            self._error_tag = str(error_tag or "")
+        super().set_state(
+            state,
+            message,
+            profile_dir=profile_dir,
+            screenshot_path=screenshot_path,
+            clear_frame=True,
+        )
+
+    def snapshot(self) -> Dict[str, Any]:
+        snap = super().snapshot()
+        with self._lock:
+            if self._entry_mode:
+                snap["entry_mode"] = self._entry_mode
+            if self._error_tag:
+                snap["error_tag"] = self._error_tag
+        return snap
 
 
-def create_qr_sms_task_manager(
+def _build_verify_intake_runner(
+    base_runner: Callable[..., Any],
+    store: CheckinKeyStore,
+) -> Callable[..., Any]:
+    """业务边界适配器：把登录成功与已到达目标验证页（HANDOFF_ERROR_TAGS）统一受理为入队成功。"""
+    accepts_max_duration = False
+    try:
+        for param in inspect.signature(base_runner).parameters.values():
+            if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "max_task_duration_sec":
+                accepts_max_duration = True
+                break
+    except (TypeError, ValueError):
+        accepts_max_duration = False
+
+    def _runner(**kwargs: Any) -> Any:
+        ctrl = kwargs.get("controller")
+        email = str(kwargs.get("email") or "")
+        call_kwargs = (
+            kwargs
+            if accepts_max_duration
+            else {k: v for k, v in kwargs.items() if k != "max_task_duration_sec"}
+        )
+        if isinstance(ctrl, VerifyIntakeController):
+            ctrl.begin_runner_scope()
+        try:
+            res = base_runner(**call_kwargs)
+        finally:
+            if isinstance(ctrl, VerifyIntakeController):
+                ctrl.end_runner_scope()
+
+        if not isinstance(res, GoogleLoginResult):
+            return res
+
+        tag = str(getattr(res, "error_tag", "") or "").strip()
+        is_timed_out = bool(ctrl and ctrl.is_timed_out())
+        is_cancelled = bool(ctrl and ctrl.is_cancelled())
+
+        if res.success:
+            queue_msg = store.build_queue_message(ensure_email_included=email)
+            if isinstance(ctrl, VerifyIntakeController) and not is_timed_out:
+                ctrl.emit_terminal(
+                    "success",
+                    queue_msg,
+                    profile_dir=res.profile_dir,
+                    screenshot_path=res.screenshot_path,
+                    entry_mode="logged_in",
+                )
+            return GoogleLoginResult(
+                True,
+                queue_msg,
+                res.profile_dir,
+                res.screenshot_path,
+                error_tag="",
+            )
+
+        if tag in HANDOFF_ERROR_TAGS and not is_timed_out and not is_cancelled:
+            queue_msg = store.build_queue_message(ensure_email_included=email)
+            if isinstance(ctrl, VerifyIntakeController):
+                ctrl.emit_terminal(
+                    "success",
+                    queue_msg,
+                    profile_dir=res.profile_dir,
+                    screenshot_path=res.screenshot_path,
+                    entry_mode=tag,
+                )
+            return GoogleLoginResult(
+                True,
+                queue_msg,
+                res.profile_dir,
+                res.screenshot_path,
+                error_tag=tag,
+            )
+
+        if isinstance(ctrl, VerifyIntakeController) and not is_timed_out:
+            ctrl.emit_terminal(
+                "failed",
+                str(res.message or "暂未完成验证提交，请核对信息后重试"),
+                profile_dir=res.profile_dir,
+                screenshot_path=res.screenshot_path,
+                error_tag=tag,
+            )
+        return res
+
+    return _runner
+
+
+def create_checkin_task_manager(
     *,
-    key_store: Optional[QrSmsKeyStore] = None,
+    key_store: Optional[CheckinKeyStore] = None,
     profile_base_dir: str = PROFILE_BASE_DIR,
     proxy: Optional[str] = PROXY,
     max_concurrent: int = MAX_CONCURRENT_BROWSERS,
@@ -151,8 +352,9 @@ def create_qr_sms_task_manager(
     task_runner: Optional[Callable[..., Any]] = None,
     proxy_health_checker: Optional[Callable[[], Tuple[bool, str]]] = None,
 ) -> LoginTaskManager:
-    """Build an isolated Step-1 login manager reusing ``LoginTaskManager`` with English login URL."""
-    store = key_store or QrSmsKeyStore()
+    """构建绑定 CheckinKeyStore 与验证入队适配器的任务管理器。"""
+    store = key_store or CheckinKeyStore()
+    wrapped_runner = _build_verify_intake_runner(task_runner or login_google_account, store)
     return LoginTaskManager(
         key_store=store,
         profile_base_dir=profile_base_dir,
@@ -163,357 +365,171 @@ def create_qr_sms_task_manager(
         interaction_timeout_sec=interaction_timeout_sec,
         max_task_duration_sec=max_task_duration_sec,
         heartbeat_timeout_sec=heartbeat_timeout_sec,
-        task_runner=task_runner or english_login_runner,
+        task_runner=wrapped_runner,
         proxy_health_checker=proxy_health_checker,
+        support_contact=SUPPORT_CONTACT,
+        controller_factory=lambda *args, **kwargs: VerifyIntakeController(*args, **kwargs),
     )
 
 
-def create_qr_sms_app(
+def create_checkin_app(
     task_manager: Optional[LoginTaskManager] = None,
     *,
-    sms_sender: Optional[TextVerifiedSender] = None,
-    extractor_fn: Optional[Callable[..., Awaitable[ExtractResult]]] = None,
-    profile_fetcher_fn: Optional[Callable[..., Awaitable[ProfileSmsResult]]] = None,
-    proxy: Optional[str] = PROXY,
-    auto_rent_default: bool = AUTO_RENT_NEW_CARD,
+    rate_limit_enabled: bool = True,
+    write_limit_per_min: int = IP_WRITE_LIMIT_PER_MIN,
+    general_limit_per_min: int = IP_GENERAL_LIMIT_PER_MIN,
 ) -> FastAPI:
     holder: Dict[str, Optional[LoginTaskManager]] = {"mgr": task_manager}
     mgr_lock = threading.Lock()
-    active_extractor = extractor_fn or extract_sms
-    active_profile_fetcher = profile_fetcher_fn or fetch_and_parse_from_profile_async
-    active_sender = sms_sender or TextVerifiedSender(load_textverified_config(proxy=proxy))
+    rate_limiter = (
+        _IpRateLimiter(
+            window_sec=IP_RATE_LIMIT_WINDOW_SEC,
+            write_limit=write_limit_per_min,
+            general_limit=general_limit_per_min,
+        )
+        if rate_limit_enabled
+        else None
+    )
 
     def _get_or_create_manager() -> LoginTaskManager:
         if holder["mgr"] is None:
             with mgr_lock:
                 if holder["mgr"] is None:
-                    holder["mgr"] = create_qr_sms_task_manager(proxy=proxy)
+                    holder["mgr"] = create_checkin_task_manager()
         return holder["mgr"]
-
-    def _get_qr_store() -> QrSmsKeyStore:
-        store = _get_or_create_manager().key_store
-        if not isinstance(store, QrSmsKeyStore):
-            raise HTTPException(status_code=500, detail="当前台账不支持短链发信记录")
-        return store
 
     fastapi_app = create_app(
         task_manager=task_manager,
         task_manager_factory=_get_or_create_manager,
         index_html_path=STATIC_INDEX_PATH,
-        app_title="Google 美区登录与短链发信",
-        shop_from_prefix="qrsms",
-        audit_log=qr_sms_audit_logger,
+        app_title="Google 账号验证",
+        shop_from_prefix="checkin",
+        audit_log=checkin_audit_logger,
     )
 
-    @fastapi_app.get("/api/sms/status")
-    def sms_status() -> Dict[str, Any]:
-        return {
-            "sender_configured": active_sender.is_configured,
-            "auto_rent_default": bool(auto_rent_default),
-            "login_url_locale": "en-US",
-        }
+    if rate_limiter is not None:
 
-    @fastapi_app.post("/api/sms/parse")
-    async def parse_short_link(req: ParseSmsRequest, request: Request) -> Dict[str, Any]:
-        manager = _get_or_create_manager()
-        store = _get_qr_store()
-        client_ip = _resolve_client_ip(request)
-        manager._check_bad_key_rate(client_ip)
-
-        try:
-            key_info = store.check_key_for_sms(req.access_key, require_quota=False, client_ip=client_ip)
-        except KeyRejectedError as exc:
-            if exc.status_code == 403 and "不存在" in exc.detail:
-                manager._record_bad_key_hit(client_ip)
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-        manager._clear_bad_key_hits(client_ip)
-
-        clean_url = str(req.short_url or "").strip()
-        if not clean_url:
-            raise HTTPException(status_code=400, detail="请输入 Google 验证短链接（如 g.co/verify/...）")
-
-        try:
-            extracted = await active_extractor(clean_url, proxy=proxy)
-        except SmsExtractionError as exc:
-            store.record_sms_dispatch(
-                key_info["access_key"],
-                action="parse",
-                status="failed",
-                short_url=clean_url,
-                message=exc.message,
-                client_ip=client_ip,
-                consume_quota=False,
-            )
-            status_code = 400 if exc.code in ("invalid_input", "expired") else 502
-            raise HTTPException(status_code=status_code, detail=exc.message)
-
-        target = classify_sms_target(extracted.recipient)
-        remaining = store.record_sms_dispatch(
-            key_info["access_key"],
-            action="parse",
-            status="ok" if target.textverified_compatible else "rejected",
-            short_url=extracted.input_url,
-            recipient=extracted.recipient,
-            target_kind=target.kind,
-            sms_body=extracted.body,
-            message=target.hint,
-            client_ip=client_ip,
-            consume_quota=False,
-        )
-        return {
-            "recipient": extracted.recipient,
-            "body": extracted.body,
-            "source": extracted.source,
-            "final_url": extracted.final_url,
-            "target_kind": target.kind,
-            "textverified_compatible": target.textverified_compatible,
-            "textverified_send_to": target.send_to,
-            "target_hint": target.hint,
-            "sender_configured": active_sender.is_configured,
-            "remaining_sms_sends": remaining,
-        }
-
-    @fastapi_app.post("/api/sms/parse_from_profile")
-    async def parse_from_logged_in_profile(req: ParseFromProfileRequest, request: Request) -> Dict[str, Any]:
-        manager = _get_or_create_manager()
-        store = _get_qr_store()
-        client_ip = _resolve_client_ip(request)
-        manager._check_bad_key_rate(client_ip)
-
-        try:
-            key_info = store.check_key_for_sms(req.access_key, require_quota=False, client_ip=client_ip)
-        except KeyRejectedError as exc:
-            if exc.status_code == 403 and "不存在" in exc.detail:
-                manager._record_bad_key_hit(client_ip)
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-        manager._clear_bad_key_hits(client_ip)
-
-        prof = store.get_latest_profile_dir(key_info["access_key"])
-        raw_profile_dir = str(prof.get("profile_dir") or "").strip()
-        if not raw_profile_dir:
-            raise HTTPException(
-                status_code=400,
-                detail="该密钥尚未完成第一步登录，暂无已保存的账号目录；请先完成第一步英文登录，或直接粘贴短链接解析。",
-            )
-
-        # Fail-Closed boundary: web endpoint only ever touches subdirectories under this service's profile_base_dir.
-        base_root = Path(manager.profile_base_dir).resolve()
-        profile_path = Path(raw_profile_dir).resolve()
-        if profile_path == base_root or not profile_path.is_relative_to(base_root):
-            raise HTTPException(status_code=403, detail="账号目录不在当前服务受控目录内，已拒绝访问。")
-
-        res = await active_profile_fetcher(profile_path, proxy=proxy)
-        if not res.ok:
-            store.record_sms_dispatch(
-                key_info["access_key"],
-                action="profile_parse",
-                status="failed",
-                short_url=res.short_url,
-                message=res.message,
-                client_ip=client_ip,
-                consume_quota=False,
-            )
-            http_status = (
-                400
-                if res.status in ("invalid_profile", "not_logged_in", "oauth_2fa_required", "oauth_reauth_required", "forbidden")
-                else 502
-            )
-            raise HTTPException(status_code=http_status, detail=res.message)
-
-        log_status = "ok" if (res.status != "sms_ready" or res.textverified_compatible) else "rejected"
-        remaining = store.record_sms_dispatch(
-            key_info["access_key"],
-            action="profile_parse",
-            status=log_status,
-            short_url=res.short_url,
-            recipient=res.recipient,
-            target_kind=res.target_kind,
-            sms_body=res.body,
-            message=res.target_hint or res.message,
-            client_ip=client_ip,
-            consume_quota=False,
-        )
-        return {
-            "profile_status": res.status,
-            "email": res.email or prof.get("email", ""),
-            "short_url": res.short_url,
-            "recipient": res.recipient,
-            "body": res.body,
-            "source": res.source,
-            "final_url": res.final_url,
-            "target_kind": res.target_kind,
-            "textverified_compatible": res.textverified_compatible,
-            "textverified_send_to": res.send_to,
-            "target_hint": res.target_hint,
-            "sender_configured": active_sender.is_configured,
-            "remaining_sms_sends": remaining,
-            "message": res.message,
-        }
-
-    @fastapi_app.post("/api/sms/send")
-    async def send_verification_sms(req: SendSmsRequestModel, request: Request) -> Dict[str, Any]:
-        manager = _get_or_create_manager()
-        store = _get_qr_store()
-        client_ip = _resolve_client_ip(request)
-        manager._check_bad_key_rate(client_ip)
-
-        try:
-            key_info = store.check_key_for_sms(req.access_key, require_quota=True, client_ip=client_ip)
-        except KeyRejectedError as exc:
-            if exc.status_code == 403 and "不存在" in exc.detail:
-                manager._record_bad_key_hit(client_ip)
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-        manager._clear_bad_key_hits(client_ip)
-
-        recipient = str(req.recipient or "").strip()
-        body = str(req.body or "").strip()
-        short_url = str(req.short_url or "").strip()
-        source = "pre_parsed"
-
-        # Support BOTH one-shot short_url (parses once) and pre-parsed (recipient, body) so users
-        # who previewed first do not re-open the short link and invalidate the previous code.
-        if not (recipient and body):
-            if not short_url:
-                raise HTTPException(status_code=400, detail="请提供验证短链接，或先解析得到目标号码与正文")
-            try:
-                extracted = await active_extractor(short_url, proxy=proxy)
-            except SmsExtractionError as exc:
-                store.record_sms_dispatch(
-                    key_info["access_key"],
-                    action="send",
-                    status="failed",
-                    short_url=short_url,
-                    message=exc.message,
-                    client_ip=client_ip,
-                    consume_quota=False,
+        @fastapi_app.middleware("http")
+        async def _ip_rate_limit_middleware(request: Request, call_next: Any) -> Any:
+            client_ip = _resolve_client_ip(request)
+            path = request.url.path.rstrip("/") or "/"
+            is_write = request.method.upper() == "POST" and path in _WRITE_RATE_LIMIT_PATHS
+            allowed, retry_after = rate_limiter.allow(client_ip, is_write=is_write)
+            if not allowed:
+                checkin_audit_logger.warning(
+                    f"[Audit/单IP限流] ip={client_ip} | method={request.method} | path={path} | retry={retry_after}s"
                 )
-                status_code = 400 if exc.code in ("invalid_input", "expired") else 502
-                raise HTTPException(status_code=status_code, detail=exc.message)
-            recipient = extracted.recipient
-            body = extracted.body
-            short_url = extracted.input_url
-            source = extracted.source
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "当前请求过于频繁，请稍后再试"},
+                    headers={"Retry-After": str(retry_after)},
+                )
+            return await call_next(request)
 
-        target = classify_sms_target(recipient)
-        if not target.textverified_compatible:
-            store.record_sms_dispatch(
-                key_info["access_key"],
-                action="send",
-                status="rejected",
-                short_url=short_url,
-                recipient=recipient,
-                target_kind=target.kind,
-                sms_body=body,
-                message=target.hint,
-                client_ip=client_ip,
-                consume_quota=False,
-            )
-            raise HTTPException(status_code=400, detail=target.hint)
+    @fastapi_app.post("/api/progress")
+    def query_progress(req: ProgressQueryRequest, request: Request) -> Dict[str, Any]:
+        manager = _get_or_create_manager()
+        client_ip = _resolve_client_ip(request)
+        manager._check_bad_key_rate(client_ip)
 
-        use_auto_rent = auto_rent_default if req.auto_rent is None else bool(req.auto_rent)
+        clean_key = str(req.access_key or "").strip()
+        clean_email = str(req.email or "").strip()
+        if not clean_key:
+            raise HTTPException(status_code=400, detail="请输入访问密钥")
+        if not clean_email or "@" not in clean_email:
+            raise HTTPException(status_code=400, detail="请输入有效的 Google 账号邮箱")
+
+        store = manager.key_store
+        if not isinstance(store, CheckinKeyStore):
+            raise HTTPException(status_code=500, detail="当前台账不支持进度查询")
+
         try:
-            dispatch: SmsDispatchResult = await asyncio.to_thread(
-                active_sender.send_sms,
-                recipient,
-                body,
-                reservation_id=req.reservation_id.strip() or None,
-                auto_rent=use_auto_rent,
-            )
-        except TextVerifiedError as exc:
-            store.record_sms_dispatch(
-                key_info["access_key"],
-                action="send",
-                status="failed",
-                short_url=short_url,
-                recipient=recipient,
-                target_kind=target.kind,
-                sms_body=body,
-                message=exc.message,
-                client_ip=client_ip,
-                consume_quota=False,
-            )
-            http_status = 503 if exc.code in ("not_configured", "network_error", "rate_limited") else 400
-            raise HTTPException(status_code=http_status, detail=exc.message)
+            res = store.query_progress(clean_key, clean_email, client_ip=client_ip)
+        except KeyRejectedError as exc:
+            if exc.status_code == 403 and "不存在" in exc.detail:
+                manager._record_bad_key_hit(client_ip)
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
-        remaining = store.record_sms_dispatch(
-            key_info["access_key"],
-            action="send",
-            status="ok",
-            short_url=short_url,
-            recipient=dispatch.recipient_raw,
-            target_kind=dispatch.target_kind,
-            sms_body=dispatch.body,
-            reservation_id=dispatch.reservation_id,
-            message="短信已提交 TextVerified 发送",
-            client_ip=client_ip,
-            consume_quota=True,
-        )
-        return {
-            "ok": True,
-            "source": source,
-            "recipient": dispatch.recipient_raw,
-            "send_to": dispatch.send_to,
-            "body": dispatch.body,
-            "reservation_id": dispatch.reservation_id,
-            "sender_number": dispatch.sender_number,
-            "rented_new": dispatch.rented_new,
-            "remaining_sms_sends": remaining,
-            "message": "验证短信已提交发送，请保持原二维码页面打开等待自动通过",
-        }
+        manager._clear_bad_key_hits(client_ip)
+        return res
+
+    @fastapi_app.post("/api/contact_qq")
+    def update_contact_qq(req: ContactQqRequest, request: Request) -> Dict[str, Any]:
+        manager = _get_or_create_manager()
+        client_ip = _resolve_client_ip(request)
+        manager._check_bad_key_rate(client_ip)
+
+        store = manager.key_store
+        if not isinstance(store, CheckinKeyStore):
+            raise HTTPException(status_code=500, detail="当前台账不支持绑定联系 QQ")
+
+        try:
+            res = store.update_contact_qq(
+                req.access_key,
+                req.email,
+                req.contact_qq,
+                client_ip=client_ip,
+            )
+        except KeyRejectedError as exc:
+            if exc.status_code == 403 and "不存在" in exc.detail:
+                manager._record_bad_key_hit(client_ip)
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+        manager._clear_bad_key_hits(client_ip)
+        return res
 
     return fastapi_app
 
 
-app = create_qr_sms_app()
+app = create_checkin_app()
 
 
 if __name__ == "__main__":
-    store = QrSmsKeyStore()
-    usable_cnt = store.count_usable_keys()
-    print(f"[google_qr_sms] 当前可用密钥数 (GQ-): {usable_cnt}")
+    usable_cnt = CheckinKeyStore().count_usable_keys()
+    print(f"当前可用验证密钥数: {usable_cnt}")
+    print(f"浏览器运行模式: {'后台零窗口静默（不抢占主机焦点）' if BACKGROUND_HEADLESS else '可见窗口模式'}")
     if usable_cnt == 0:
-        print("[提示] 暂无可用密钥，请运行: python tools/google_qr_sms/key_store.py --generate 10")
-
-    tv_cfg = load_textverified_config(proxy=PROXY)
-    print(
-        f"[google_qr_sms] TextVerified 发信状态: "
-        f"{'已配置 (' + tv_cfg.api_username + ')' if tv_cfg.is_configured else '未配置（可先用登录和短链解析；配置 config.local.json 后即可发短信）'}"
-    )
-    print(f"[google_qr_sms] 登录入口: {EN_GOOGLE_LOGIN_URL}")
+        print("[提示] 当前暂无可用验证密钥，请运行 python tools/google_qr_sms/key_store.py --generate 20 生成密钥")
+    print(f"本机访问地址: http://127.0.0.1:{PORT}")
+    for lan_ip in get_lan_ipv4_addresses():
+        print(f"手机/局域网访问地址: http://{lan_ip}:{PORT}")
 
     if PROXY is not None:
-        print(f"[Proxy] 使用代理: {PROXY or '直连'}")
+        print(f"[Proxy] 使用指定代理: {PROXY or '直连'}")
         conflict_tip = get_windows_system_proxy_conflict(PROXY)
         if conflict_tip:
-            print(f"[Proxy/提示] {conflict_tip}")
-        ok, ms, err = probe_proxy_connectivity(PROXY, timeout_sec=6.0)
-        print(
-            f"[Proxy] 代理自检通过 (Google {ms}ms)"
-            if ok
-            else f"[Proxy/警告] 代理暂未连通 ({err})"
+            print(f"[Proxy/省流警告] {conflict_tip}")
+        ok, ms, probe_err = probe_proxy_connectivity(PROXY, timeout_sec=6.0)
+        if ok:
+            print(f"[Proxy] 代理连通性自检通过 (Google 响应 {ms}ms)")
+        else:
+            print(f"[Proxy/警告] 代理暂未连通 ({probe_err})，客户提交时将提示联系售后")
+        task_manager = create_checkin_task_manager(
+            proxy=PROXY,
+            proxy_health_checker=make_cached_proxy_checker(PROXY),
+        )
+    else:
+        fallback_proxy = get_proxy_url()
+        task_manager = create_checkin_task_manager(
+            proxy=None,
+            proxy_health_checker=make_cached_proxy_checker(fallback_proxy),
         )
 
-    mgr = create_qr_sms_task_manager(
-        key_store=store,
-        proxy=PROXY,
-        proxy_health_checker=make_cached_proxy_checker(PROXY),
-    )
-    run_app = create_qr_sms_app(mgr, sms_sender=TextVerifiedSender(tv_cfg), proxy=PROXY)
+    run_app = create_checkin_app(task_manager)
 
     tunnel = TunnelSupervisor(
         exe_path=FRPC_EXE_PATH,
         config_path=FRPC_CONFIG_PATH,
-        public_url=PUBLIC_URL,
+        public_url=PUBLIC_CHECKIN_URL,
     )
     if AUTO_START_TUNNEL and tunnel.start():
-        print(f"[Tunnel] 已拉起独立 frpc 穿透 -> {PUBLIC_URL or '已连接'}")
+        print(f"已随服务自动拉起内网穿透 -> 公网地址: {PUBLIC_CHECKIN_URL}")
         atexit.register(tunnel.stop)
+    elif AUTO_START_TUNNEL:
+        print(f"[提示] 未检测到内网穿透文件 ({FRPC_EXE_PATH} / {FRPC_CONFIG_PATH})，当前仅本机/局域网可访问")
 
     display_host = "127.0.0.1" if HOST in ("0.0.0.0", "::", "") else HOST
-    print(f"[google_qr_sms] 本机页面: http://{display_host}:{PORT}")
-    for lan_ip in get_lan_ipv4_addresses():
-        print(f"[google_qr_sms] 局域网地址: http://{lan_ip}:{PORT}")
-
+    print(f"[google_qr_sms] 本机页面（点击访问）: http://{display_host}:{PORT}")
     try:
         uvicorn.run(run_app, host=HOST, port=PORT, workers=1)
     finally:
