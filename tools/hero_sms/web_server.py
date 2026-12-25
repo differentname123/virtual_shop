@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -123,15 +124,38 @@ def create_app(
     return app
 
 
+def configure_logging() -> None:
+    """精简运行日志：屏蔽轮询刷屏与底层 HTTP 明文 URL，只保留核心业务事件与告警。"""
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", datefmt="%H:%M:%S"))
+
+    pkg_logger = logging.getLogger("hero_sms")
+    pkg_logger.handlers.clear()
+    pkg_logger.addHandler(handler)
+    pkg_logger.setLevel(logging.INFO)
+    pkg_logger.propagate = False
+
+    # 关闭 httpx/httpcore 与 uvicorn 普通访问日志（既消除 /poll 刷屏，也避免 URL 里的 api_key 出现在日志中）
+    for noisy in ("httpx", "httpcore", "uvicorn", "uvicorn.access", "uvicorn.error"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
 def run_server(
     *,
     config_path: str | None = None,
     host: str | None = None,
     port: int | None = None,
 ) -> None:
+    configure_logging()
     cfg = load_config(config_path)
     app = create_app(config=cfg)
-    uvicorn.run(app, host=host or cfg.host, port=int(port or cfg.port), log_level="info")
+    uvicorn.run(
+        app,
+        host=host or cfg.host,
+        port=int(port or cfg.port),
+        log_level="warning",
+        access_log=False,
+    )
 
 
 if __name__ == "__main__":

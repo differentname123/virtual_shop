@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import logging
 import sys
 from pathlib import Path
 
@@ -18,21 +17,13 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from tools.hero_sms.config import load_config
-from tools.hero_sms.web_server import run_server
+from tools.hero_sms.web_server import configure_logging, run_server
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
-    )
+    configure_logging()
     cfg = load_config()
-    print("=" * 64)
-    print(f"Hero-SMS 自助接码服务启动中 -> http://{cfg.host}:{cfg.port}")
-    print(f"定时排名任务：启动后立即刷新，随后每 {cfg.rank_refresh_sec // 60} 分钟自动更新近 12h 分组榜单")
-    print("按 Ctrl + C 即可安全停止服务")
-    print("=" * 64)
+    print(f"Hero-SMS 接码服务已启动: http://{cfg.host}:{cfg.port} （每 {cfg.rank_refresh_sec // 60} 分钟自动更新榜单，Ctrl+C 停止）")
     run_server()
 
 

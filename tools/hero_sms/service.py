@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -18,6 +19,12 @@ from typing import Any, Callable
 from .client import Activation, HeroSmsClient, HeroSmsError
 from .config import PlanConfig, RouteConfig
 from .store import ActivationRecord, RedeemCodeRecord, SmsStore, normalize_code
+
+logger = logging.getLogger("hero_sms.service")
+
+
+def _mask_code(code: str) -> str:
+    return f"{code[:8]}****" if len(code) > 8 else code
 
 # Hero-SMS 官方限制 120 秒内不可退号，额外仅留 2 秒微小缓冲（与官方 2 分钟体验基本一致且避开时钟差）
 CANCEL_COOLDOWN_SEC = 122
@@ -199,6 +206,7 @@ class HeroSmsService:
 
         self.store.mark_expired(rec.code, activation_id=act_id, now=now)
         mins = max(1, plan.default_ttl_sec // 60)
+        logger.info("[失效] %s 满 %d 分钟未收码，已自动失效", _mask_code(rec.code), mins)
         raise ServiceError(
             "CODE_EXPIRED",
             f"该卡密自首次领号起已超过 {mins} 分钟有效期，已自动失效",
@@ -296,6 +304,14 @@ class HeroSmsService:
             self.client.complete_activation(act.activation_id)
         except HeroSmsError:
             pass
+        country_name, _ = self._country_label(plan, done_act)
+        logger.info(
+            "[成单] %s 已收码 (%s, 换号 %d 次, 成本 $%.4f)",
+            _mask_code(rec.code),
+            country_name,
+            done_rec.swap_count,
+            done_act.cost_usd,
+        )
         return self._view(done_rec, plan, act=done_act, message=message, now=now)
 
     def _buy_next_number(
@@ -327,10 +343,12 @@ class HeroSmsService:
                 if err.code in _FALLBACK_ERRORS:
                     last_err = err
                     continue
+                logger.warning("[异常] %s 买号中断: %s", _mask_code(rec.code), err.code)
                 raise _to_service_error(err) from err
 
         if upstream is None or chosen is None:
             assert last_err is not None
+            logger.warning("[异常] %s 全部线路暂无可购号码: %s", _mask_code(rec.code), last_err.code)
             raise _to_service_error(last_err) from last_err
 
         dial_code = upstream.dial_code or chosen.dial_code
@@ -348,6 +366,8 @@ class HeroSmsService:
             client_ip=client_ip,
             now=now,
         )
+        tag = f"[换号 {new_rec.swap_count}/{new_rec.max_swaps}]" if after_country_id is not None else "[领号]"
+        logger.info("%s %s → %s (%s) | $%.4f", tag, _mask_code(rec.code), chosen.country_name, dial_code, upstream.cost_usd)
         msg = message_template.format(country=chosen.country_name, dial=dial_code)
         return self._view(new_rec, plan, act=new_act, message=msg, now=now)
 

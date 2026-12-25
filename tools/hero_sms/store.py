@@ -24,13 +24,14 @@ class RedeemCodeRecord:
 
     code: str
     plan_id: str
-    status: str  # unused | active | completed | voided
+    status: str  # unused | active | completed | expired | voided
     max_swaps: int
     swap_count: int
     active_activation_id: str
     sms_code: str
     sms_text: str
     note: str
+    first_used_at: int
     created_at: int
     completed_at: int
     updated_at: int
@@ -73,6 +74,7 @@ def _row_to_code(row: sqlite3.Row) -> RedeemCodeRecord:
         sms_code=row["sms_code"],
         sms_text=row["sms_text"],
         note=row["note"],
+        first_used_at=int(row["first_used_at"]),
         created_at=int(row["created_at"]),
         completed_at=int(row["completed_at"]),
         updated_at=int(row["updated_at"]),
@@ -131,6 +133,7 @@ class SmsStore:
                     sms_code TEXT NOT NULL DEFAULT '',
                     sms_text TEXT NOT NULL DEFAULT '',
                     note TEXT NOT NULL DEFAULT '',
+                    first_used_at INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL,
                     completed_at INTEGER NOT NULL DEFAULT 0,
                     updated_at INTEGER NOT NULL
@@ -162,6 +165,20 @@ class SmsStore:
                     ON activations(code, created_at DESC);
                 """
             )
+            # 兼容既有数据库自动补齐 first_used_at，并按历史最早激活时间回填
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(redeem_codes)").fetchall()}
+            if "first_used_at" not in cols:
+                conn.execute("ALTER TABLE redeem_codes ADD COLUMN first_used_at INTEGER NOT NULL DEFAULT 0")
+                conn.execute(
+                    """
+                    UPDATE redeem_codes
+                    SET first_used_at = COALESCE(
+                        (SELECT MIN(created_at) FROM activations WHERE activations.code = redeem_codes.code),
+                        0
+                    )
+                    WHERE first_used_at = 0
+                    """
+                )
 
     @staticmethod
     def _generate_token(prefix: str) -> str:
@@ -197,8 +214,8 @@ class SmsStore:
                             INSERT INTO redeem_codes (
                                 code, plan_id, status, max_swaps, swap_count,
                                 active_activation_id, sms_code, sms_text, note,
-                                created_at, completed_at, updated_at
-                            ) VALUES (?, ?, 'unused', ?, 0, '', '', '', ?, ?, 0, ?)
+                                first_used_at, created_at, completed_at, updated_at
+                            ) VALUES (?, ?, 'unused', ?, 0, '', '', '', ?, 0, ?, 0, ?)
                             """,
                             (token, plan_id, max(0, int(max_swaps)), note.strip(), ts, ts),
                         )
@@ -302,10 +319,13 @@ class SmsStore:
                 conn.execute(
                     """
                     UPDATE redeem_codes
-                    SET status = 'active', active_activation_id = ?, updated_at = ?
+                    SET status = 'active',
+                        active_activation_id = ?,
+                        first_used_at = CASE WHEN first_used_at = 0 THEN ? ELSE first_used_at END,
+                        updated_at = ?
                     WHERE code = ?
                     """,
-                    (activation_id, ts, code),
+                    (activation_id, ts, ts, code),
                 )
                 code_row = conn.execute("SELECT * FROM redeem_codes WHERE code = ?", (code,)).fetchone()
                 act_row = conn.execute(
@@ -418,6 +438,49 @@ class SmsStore:
             finally:
                 conn.close()
 
+    def mark_expired(
+        self,
+        raw_code: str,
+        *,
+        activation_id: str = "",
+        now: int | None = None,
+    ) -> RedeemCodeRecord:
+        """将超过 1 小时首次使用有效期且未收码的卡密标记为已失效。"""
+        code = normalize_code(raw_code)
+        ts = int(time.time()) if now is None else int(now)
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                if activation_id:
+                    conn.execute(
+                        """
+                        UPDATE activations
+                        SET status = 'expired', updated_at = ?
+                        WHERE activation_id = ? AND code = ? AND status = 'waiting'
+                        """,
+                        (ts, activation_id, code),
+                    )
+                conn.execute(
+                    """
+                    UPDATE redeem_codes
+                    SET status = 'expired', active_activation_id = '', updated_at = ?
+                    WHERE code = ? AND status IN ('unused', 'active')
+                    """,
+                    (ts, code),
+                )
+                row = conn.execute("SELECT * FROM redeem_codes WHERE code = ?", (code,)).fetchone()
+                if row is None:
+                    raise KeyError(f"卡密不存在: {code}")
+                conn.execute("COMMIT")
+                return _row_to_code(row)
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+
     def void_code(
         self,
         raw_code: str,
@@ -501,6 +564,7 @@ class SmsStore:
                     "unused": counts.get("unused", 0),
                     "active": counts.get("active", 0),
                     "completed": counts.get("completed", 0),
+                    "expired": counts.get("expired", 0),
                     "voided": counts.get("voided", 0),
                     "received_activations": int(cost_row["received_activations"]),
                     "received_cost_usd": round(float(cost_row["received_cost_usd"]), 4),

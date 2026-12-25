@@ -246,7 +246,7 @@ class HourlyRouteRanker:
                 with self._lock:
                     self._country_map = {c.country_id: c for c in countries}
         except HeroSmsError as exc:
-            logger.warning("拉取 Hero-SMS 国家列表失败（将继续尝试刷新排名）: %s", exc.message)
+            logger.warning("[告警] 拉取国家列表失败: %s", exc.message)
 
         with self._lock:
             cmap = dict(self._country_map)
@@ -262,21 +262,21 @@ class HourlyRouteRanker:
                         self._snapshots[pid] = routes
                         self._last_updated_at = int(time.time())
                         self._last_error = ""
-                    preview = " -> ".join(
-                        f"{e.route.country_name}[{e.tier_label}/${e.min_price:.3f}]"
+                    preview = " → ".join(
+                        f"{e.route.country_name}(${e.min_price:.3f})"
                         if e.min_price is not None
-                        else f"{e.route.country_name}[{e.tier_label}]"
-                        for e in entries[:4]
+                        else e.route.country_name
+                        for e in entries[:3]
                     )
-                    logger.info("已更新 [%s] 近12h分组优选榜（共 %d 国）: %s", pid, len(entries), preview)
+                    logger.info("[榜单] 已更新 [%s] 共 %d 国: %s", pid, len(entries), preview)
                 else:
                     all_ok = False
-                    logger.warning("刷新 [%s] 优选榜无满足价格上限的可用国家，保留现有线路", pid)
+                    logger.warning("[告警] [%s] 暂无符合上限的可用国家，沿用现有线路", pid)
             except HeroSmsError as exc:
                 all_ok = False
                 with self._lock:
                     self._last_error = f"{exc.code}: {exc.message}"
-                logger.warning("刷新 [%s] 优选榜失败，保留上一版/兜底线路: %s", pid, exc.message)
+                logger.warning("[告警] 刷新 [%s] 榜单失败，沿用上一版: %s", pid, exc.code)
 
         return all_ok
 
