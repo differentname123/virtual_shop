@@ -91,9 +91,12 @@ GET /stubs/handler_api.php?action=setStatus&api_key={KEY}&id={activationId}&stat
 
 - **实时送达率统计**（对应前台看到的国家/运营商成功率）：
   ```http
-  GET /api/v1/stats/deliverability?services[]=go&interval=12&successCount=medium&withOperators=true
+  GET /api/v1/stats/deliverability?services[]=go&interval=12&successCount=medium&size=25&withOperators=false
   Authorization: ApiKey {KEY}
   ```
+  - `interval`：仅支持 `12`（近 12 小时）或 `24`（近 24 小时）。
+  - `successCount` 官方枚举：`low`（`<50` 次成功）、`medium`（`>=50` 次成功）、`high`（`>=500` 次成功）、`very_high`（`>=1000` 次成功）。
+  - `size`：单次返回数量 `1~25`，已按 `successRate` 从高到低排好序。
 - **实时分档报价与库存**：
   ```http
   GET /api/v1/activations/offers/sms?services=go&countries=15,117,39,36

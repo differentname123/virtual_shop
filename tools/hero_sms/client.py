@@ -216,15 +216,17 @@ class HeroSmsClient:
         *,
         interval: int = 12,
         success_count: str = "medium",
+        size: int = 25,
         with_operators: bool = True,
     ) -> Any:
-        """查询 REST API v1 实时送达率排行。"""
+        """查询 REST API v1 实时送达率排行（interval 仅支持 12 或 24，size 范围 1~25）。"""
         return self._rest(
             "/api/v1/stats/deliverability",
             params={
                 "services[]": service,
-                "interval": interval,
+                "interval": int(interval),
                 "successCount": success_count,
+                "size": max(1, min(25, int(size))),
                 "withOperators": "true" if with_operators else "false",
             },
         )

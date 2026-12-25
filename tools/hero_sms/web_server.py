@@ -1,7 +1,7 @@
 """面向买家的轻量 FastAPI HTTP 入口。
 
-单一职责：暴露 3 个极简业务接口（领号/查码/换号）、托管单页界面、退出时释放 HTTP 连接。
-不做任何业务规则判断，也不在应用层堆砌复杂限流状态（防刷与公网限流交由边缘反代处理）。
+单一职责：暴露 3 个极简业务接口（领号/查码/换号）、托管单页界面、
+在服务启停生命周期中管理每小时自动排名刷新与 HTTP 连接释放。
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from .client import HeroSmsClient
 from .config import AppConfig, load_config
+from .ranker import HourlyRouteRanker
 from .service import HeroSmsService, ServiceError
 from .store import SmsStore
 
@@ -44,6 +45,7 @@ def create_app(
     """构造 FastAPI 应用；测试场景可直接注入自定义 service。"""
     cfg = config or load_config()
     owned_client: HeroSmsClient | None = None
+    owned_ranker: HourlyRouteRanker | None = None
 
     if service is None:
         owned_client = HeroSmsClient(
@@ -52,15 +54,30 @@ def create_app(
             proxy=cfg.proxy,
             timeout_sec=cfg.timeout_sec,
         )
-        svc = HeroSmsService(client=owned_client, store=SmsStore(cfg.db_path), plans=cfg.plans)
+        owned_ranker = HourlyRouteRanker(
+            client=owned_client,
+            plans=cfg.plans,
+            refresh_interval_sec=cfg.rank_refresh_sec,
+        )
+        svc = HeroSmsService(
+            client=owned_client,
+            store=SmsStore(cfg.db_path),
+            plans=cfg.plans,
+            route_provider=owned_ranker.get_routes,
+            country_name_lookup=owned_ranker.get_country_name,
+        )
     else:
         svc = service
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        if owned_ranker is not None:
+            owned_ranker.start()
         try:
             yield
         finally:
+            if owned_ranker is not None:
+                owned_ranker.stop()
             if owned_client is not None:
                 owned_client.close()
 
@@ -83,7 +100,10 @@ def create_app(
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
-        return {"ok": True, "service": "hero-sms", "site_title": cfg.site_title}
+        payload: dict[str, Any] = {"ok": True, "service": "hero-sms", "site_title": cfg.site_title}
+        if owned_ranker is not None:
+            payload["ranker"] = owned_ranker.get_status()
+        return payload
 
     @app.post("/api/sms/acquire")
     async def acquire(payload: CodeRequest, request: Request) -> dict[str, Any]:

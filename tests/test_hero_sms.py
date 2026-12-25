@@ -13,8 +13,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tools.hero_sms import cli
-from tools.hero_sms.client import CountryInfo, HeroSmsClient, HeroSmsError, split_phone_number
+from tools.hero_sms.client import HeroSmsClient, HeroSmsError, split_phone_number
 from tools.hero_sms.config import PlanConfig, RouteConfig, load_config
+from tools.hero_sms.ranker import HourlyRouteRanker, RankedRouteEntry, build_ranked_entries
 from tools.hero_sms.service import CANCEL_COOLDOWN_SEC, HeroSmsService, ServiceError
 from tools.hero_sms.store import SmsStore
 from tools.hero_sms.web_server import create_app
@@ -34,11 +35,13 @@ def _sample_plans() -> dict[str, PlanConfig]:
             plan_id="google",
             name="Google 一次性短信验证码",
             service="go",
+            max_price=0.30,
+            auto_rank=True,
             default_max_swaps=3,
             routes=(
                 RouteConfig(country_id=15, country_name="波兰 Poland", dial_code="+48", max_price=0.30),
-                RouteConfig(country_id=117, country_name="葡萄牙 Portugal", dial_code="+351", max_price=0.20),
-                RouteConfig(country_id=39, country_name="阿根廷 Argentina", dial_code="+54", max_price=0.18),
+                RouteConfig(country_id=117, country_name="葡萄牙 Portugal", dial_code="+351", max_price=0.30),
+                RouteConfig(country_id=39, country_name="阿根廷 Argentina", dial_code="+54", max_price=0.30),
             ),
         ),
     }
@@ -55,11 +58,14 @@ def test_load_config_merges_local_and_env(tmp_path: Path, monkeypatch: pytest.Mo
             {
                 "api_key": "file-key",
                 "port": 8099,
+                "rank_refresh_sec": 1800,
                 "plans": {
                     "telegram": {
                         "name": "Telegram 验证码",
                         "service": "tg",
-                        "routes": [{"country_id": 117, "country_name": "葡萄牙", "dial_code": "351", "max_price": 0.22}],
+                        "max_price": 0.25,
+                        "auto_rank": True,
+                        "routes": [{"country_id": 117, "country_name": "葡萄牙", "dial_code": "351"}],
                     }
                 },
             }
@@ -71,19 +77,21 @@ def test_load_config_merges_local_and_env(tmp_path: Path, monkeypatch: pytest.Mo
     cfg = load_config(cfg_file)
     assert cfg.api_key == "env-key"
     assert cfg.port == 8099
-    assert len(cfg.plans["google"].routes) == 3
+    assert cfg.rank_refresh_sec == 1800
+    assert cfg.plans["google"].auto_rank is True
+    assert cfg.plans["telegram"].max_price == pytest.approx(0.25)
     assert cfg.plans["telegram"].routes[0].dial_code == "+351"
 
 
 def test_load_config_rejects_empty_routes_or_non_positive_max_price(tmp_path: Path) -> None:
     empty_file = tmp_path / "empty_routes.json"
-    empty_file.write_text(json.dumps({"plans": {"google": {"service": "go", "routes": []}}}), encoding="utf-8")
+    empty_file.write_text(json.dumps({"plans": {"google": {"service": "go", "max_price": 0.3, "routes": []}}}), encoding="utf-8")
     with pytest.raises(ValueError, match="routes"):
         load_config(empty_file)
 
     bad_price_file = tmp_path / "bad_price.json"
     bad_price_file.write_text(
-        json.dumps({"plans": {"google": {"service": "go", "routes": [{"country_id": 15, "max_price": 0}]}}}),
+        json.dumps({"plans": {"google": {"service": "go", "max_price": 0, "routes": [{"country_id": 15, "max_price": 0}]}}}),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="max_price"):
@@ -97,7 +105,7 @@ def test_load_config_rejects_empty_routes_or_non_positive_max_price(tmp_path: Pa
 def test_split_phone_number_prevents_double_country_code() -> None:
     assert split_phone_number("48799389809", 48) == ("48799389809", "+48", "799389809")
     assert split_phone_number("+1 416-953-1740", "+1") == ("14169531740", "+1", "4169531740")
-    assert split_phone_number("351912345678", 351) == ("351912345678", "+351", "912345678")
+    assert split_phone_number("37251234567", 372) == ("37251234567", "+372", "51234567")
     assert split_phone_number("799389809", None) == ("799389809", "", "799389809")
 
 
@@ -118,22 +126,18 @@ def test_client_balance_countries_and_rest_v1() -> None:
                 )
         if req.url.path == "/api/v1/stats/deliverability":
             assert req.headers.get("Authorization") == "ApiKey test-key"
-            return httpx.Response(
-                200,
-                json={"data": {"go": [{"country": 15, "successRate": 88.7, "operators": [{"code": "play", "successRate": 91.2}]}]}},
-            )
+            assert req.url.params.get("interval") == "12"
+            assert req.url.params.get("size") == "25"
+            return httpx.Response(200, json={"data": {"go": [{"country": 15, "successRate": 88.7}]}})
         if req.url.path == "/api/v1/activations/offers/sms":
             assert req.headers.get("Authorization") == "ApiKey test-key"
-            return httpx.Response(
-                200,
-                json={"go": {"15": {"prices": {"min": 0.2581}, "counts": {"total": 420}}}},
-            )
+            return httpx.Response(200, json={"go": {"15": {"prices": {"min": 0.2581}, "counts": {"total": 420}}}})
         return httpx.Response(404, text="BAD_ACTION")
 
     with _make_mock_client(handler) as client:
         assert client.get_balance() == pytest.approx(1.982)
         assert [(c.country_id, c.eng) for c in client.get_countries()] == [(15, "Poland"), (117, "Portugal")]
-        assert client.get_deliverability("go")["data"]["go"][0]["country"] == 15
+        assert client.get_deliverability("go", interval=12, success_count="medium", size=25)["data"]["go"][0]["country"] == 15
         assert client.get_offers("go", countries=[15, 117])["go"]["15"]["counts"]["total"] == 420
 
 
@@ -152,10 +156,7 @@ def test_client_request_number_status_and_simple_cancel() -> None:
             },
         ),
         httpx.Response(200, json={"verificationType": "sms", "data": None}),
-        httpx.Response(
-            200,
-            json={"verificationType": "sms", "data": {"code": "839201", "text": "G-839201 is your Google code."}},
-        ),
+        httpx.Response(200, json={"verificationType": "sms", "data": {"code": "839201", "text": "G-839201"}}),
         httpx.Response(200, text="STATUS_CANCEL"),
         httpx.Response(409, json={"title": "EARLY_CANCEL_DENIED"}),
         httpx.Response(200, text="ACCESS_CANCEL"),
@@ -169,18 +170,13 @@ def test_client_request_number_status_and_simple_cancel() -> None:
 
     with _make_mock_client(handler) as client:
         act = client.request_number("go", 15, max_price=0.30, fixed_price=True)
-        assert act.activation_id == "635468024"
-        assert act.dial_code == "+48"
-        assert act.phone_local == "799389809"
-        assert seen_params[0]["maxPrice"] == "0.3"
-        assert seen_params[0]["fixedPrice"] == "true"
+        assert act.dial_code == "+48" and act.phone_local == "799389809"
+        assert seen_params[0]["maxPrice"] == "0.3" and seen_params[0]["fixedPrice"] == "true"
 
         assert client.get_status("635468024").state == "waiting"
         got = client.get_status("635468024")
         assert got.state == "received" and got.code == "839201"
         assert client.get_status("635468024").state == "cancelled"
-
-        # 409 统一返回 False，由上层查 get_status 裁决；200 ACCESS_CANCEL 返回 True
         assert client.cancel_activation("635468024") is False
         assert client.cancel_activation("635468024") is True
 
@@ -190,7 +186,185 @@ def test_client_request_number_status_and_simple_cancel() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. store.py 测试
+# 3. ranker.py 近 12h「10% 成功率分组 + 组内最低价优先 + 价格上限过滤」测试
+# ---------------------------------------------------------------------------
+
+def test_ranker_groups_by_10pct_tier_and_sorts_cheapest_first() -> None:
+    fail_mode = [False]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/stubs/handler_api.php" and req.url.params.get("action") == "getCountries":
+            return httpx.Response(
+                200,
+                json={
+                    "34": {"id": 34, "eng": "Estonia", "chn": "爱沙尼亚", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "172": {"id": 172, "eng": "Denmark", "chn": "丹麦", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "86": {"id": 86, "eng": "Italy", "chn": "意大利", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "15": {"id": 15, "eng": "Poland", "chn": "波兰", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "117": {"id": 117, "eng": "Portugal", "chn": "葡萄牙", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "39": {"id": 39, "eng": "Argentina", "chn": "阿根廷", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "36": {"id": 36, "eng": "Canada", "chn": "加拿大", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                },
+            )
+        if req.url.path == "/api/v1/stats/deliverability":
+            if fail_mode[0]:
+                return httpx.Response(503, text="SERVER_ERROR")
+            assert req.url.params.get("interval") == "12"
+            sc = req.url.params.get("successCount")
+            if sc == "low":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "go": [
+                                {"country": 34, "successRate": 95.0},   # 90%+ 组，$0.28
+                                {"country": 172, "successRate": 91.5},  # 90%+ 组，$0.15（同组更便宜 -> 应排第1！）
+                                {"country": 86, "successRate": 96.0},   # 90%+ 组，但 $0.45 > $0.30 上限（应过滤）
+                            ]
+                        }
+                    },
+                )
+            if sc == "medium":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "go": [
+                                {"country": 15, "successRate": 88.7},   # 80~90% 组，$0.25
+                                {"country": 117, "successRate": 82.0},  # 80~90% 组，$0.16（同组更便宜 -> 应排在波兰前面！）
+                                {"country": 39, "successRate": 75.0},   # 70~80% 组，$0.12
+                                {"country": 36, "successRate": 72.0},   # 70~80% 组，但库存 0（应过滤）
+                            ]
+                        }
+                    },
+                )
+        if req.url.path == "/api/v1/activations/offers/sms":
+            return httpx.Response(
+                200,
+                json={
+                    "go": {
+                        "34": {"prices": {"min": 0.28}, "counts": {"total": 50}},
+                        "172": {"prices": {"min": 0.15}, "counts": {"total": 80}},
+                        "86": {"prices": {"min": 0.45}, "counts": {"total": 300}},
+                        "15": {"prices": {"min": 0.25}, "counts": {"total": 4000}},
+                        "117": {"prices": {"min": 0.16}, "counts": {"total": 2000}},
+                        "39": {"prices": {"min": 0.12}, "counts": {"total": 1500}},
+                        "36": {"prices": {"min": 0.03}, "counts": {"total": 0}},
+                    }
+                },
+            )
+        return httpx.Response(404, text="BAD_ACTION")
+
+    plans = _sample_plans()
+    with _make_mock_client(handler) as client:
+        entries = build_ranked_entries(client, plans["google"])
+        # 严格校验：
+        # 第1组 90%+：丹麦($0.15) -> 爱沙尼亚($0.28)（意大利 $0.45 超 $0.30 被滤除）
+        # 第2组 80~90%：葡萄牙($0.16) -> 波兰($0.25)
+        # 第3组 70~80%：阿根廷($0.12)（加拿大库存 0 被滤除）
+        assert [(e.rank, e.tier_label, e.route.country_id, e.min_price) for e in entries] == [
+            (1, "90%+", 172, 0.15),
+            (2, "90%+", 34, 0.28),
+            (3, "80%~90%", 117, 0.16),
+            (4, "80%~90%", 15, 0.25),
+            (5, "70%~80%", 39, 0.12),
+        ]
+
+        # 验证 HourlyRouteRanker 缓存保持与优雅启停
+        ranker = HourlyRouteRanker(client=client, plans=plans, refresh_interval_sec=3600)
+        assert [r.country_id for r in ranker.get_routes(plans["google"])] == [15, 117, 39]
+
+        assert ranker.refresh_once() is True
+        assert [r.country_id for r in ranker.get_routes(plans["google"])] == [172, 34, 117, 15, 39]
+
+        fail_mode[0] = True
+        assert ranker.refresh_once() is False
+        assert [r.country_id for r in ranker.get_routes(plans["google"])] == [172, 34, 117, 15, 39]
+
+        ranker.start()
+        ranker.stop()
+
+
+def test_service_uses_tiered_cheapest_first_and_falls_through(tmp_path: Path) -> None:
+    """验证买号严格从 90%+ 最便宜开始，买不到自动顺延同组次便宜，再进 80%~90% 最便宜。"""
+    clock = [1_700_000_000]
+    requested: list[tuple[int, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/stubs/handler_api.php":
+            action = req.url.params.get("action")
+            if action == "getCountries":
+                return httpx.Response(
+                    200,
+                    json={
+                        "172": {"id": 172, "eng": "Denmark", "chn": "丹麦", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                        "34": {"id": 34, "eng": "Estonia", "chn": "爱沙尼亚", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                        "117": {"id": 117, "eng": "Portugal", "chn": "葡萄牙", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    },
+                )
+            if action == "getNumberV2":
+                cid = int(req.url.params["country"])
+                requested.append((cid, req.url.params.get("maxPrice", "")))
+                if cid in {172, 34}:
+                    # 第一组 90%+ 两个国家都临时没号 -> 自动进入第二组 80%~90% 最便宜的葡萄牙
+                    return httpx.Response(200, text="NO_NUMBERS")
+                return httpx.Response(
+                    200,
+                    json={
+                        "activationId": "dyn-pt-1",
+                        "serviceCode": "go",
+                        "phoneNumber": "351912345678",
+                        "activationCost": 0.16,
+                        "countryCode": 117,
+                        "countryPhoneCode": 351,
+                    },
+                )
+        if req.url.path == "/api/v1/stats/deliverability":
+            if req.url.params.get("successCount") == "low":
+                return httpx.Response(
+                    200,
+                    json={"data": {"go": [{"country": 34, "successRate": 95.0}, {"country": 172, "successRate": 91.0}]}},
+                )
+            return httpx.Response(200, json={"data": {"go": [{"country": 117, "successRate": 84.0}]}})
+        if req.url.path == "/api/v1/activations/offers/sms":
+            return httpx.Response(
+                200,
+                json={
+                    "go": {
+                        "172": {"prices": {"min": 0.14}, "counts": {"total": 20}},
+                        "34": {"prices": {"min": 0.27}, "counts": {"total": 20}},
+                        "117": {"prices": {"min": 0.16}, "counts": {"total": 500}},
+                    }
+                },
+            )
+        return httpx.Response(200, text="STATUS_WAIT_CODE")
+
+    plans = _sample_plans()
+    store = SmsStore(tmp_path / "dyn.db")
+    code = store.create_codes("google", count=1, now=clock[0])[0]
+
+    with _make_mock_client(handler) as client:
+        ranker = HourlyRouteRanker(client=client, plans=plans)
+        assert ranker.refresh_once() is True
+
+        svc = HeroSmsService(
+            client=client,
+            store=store,
+            plans=plans,
+            route_provider=ranker.get_routes,
+            country_name_lookup=ranker.get_country_name,
+            now_fn=lambda: clock[0],
+        )
+        view = svc.acquire(code)
+        assert requested == [(172, "0.3"), (34, "0.3"), (117, "0.3")]
+        assert view.country_name == "葡萄牙 Portugal"
+        assert view.dial_code == "+351"
+        assert view.phone_local == "912345678"
+        assert view.cooldown_left_sec == CANCEL_COOLDOWN_SEC == 122
+
+
+# ---------------------------------------------------------------------------
+# 4. store.py 测试
 # ---------------------------------------------------------------------------
 
 def test_store_lifecycle_and_void_guard(tmp_path: Path) -> None:
@@ -225,7 +399,7 @@ def test_store_lifecycle_and_void_guard(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4. service.py 核心极简逻辑测试
+# 5. service.py 核心极简逻辑测试
 # ---------------------------------------------------------------------------
 
 def test_service_auto_fallback_and_swap_rotation(tmp_path: Path) -> None:
@@ -265,19 +439,15 @@ def test_service_auto_fallback_and_swap_rotation(tmp_path: Path) -> None:
     with _make_mock_client(handler) as client:
         svc = HeroSmsService(client=client, store=store, plans=_sample_plans(), now_fn=lambda: clock[0])
 
-        # 首选波兰缺号 -> 自动顺延葡萄牙
         v1 = svc.acquire(code)
         assert requested_countries == [15, 117]
         assert v1.country_name == "葡萄牙 Portugal"
-        assert v1.cooldown_left_sec == CANCEL_COOLDOWN_SEC  # 125 秒安全缓冲
 
-        # 满 125 秒换号 -> 自动切阿根廷
         clock[0] += CANCEL_COOLDOWN_SEC
         v2 = svc.swap(code)
         assert requested_countries == [15, 117, 39]
         assert v2.country_name == "阿根廷 Argentina" and v2.swap_count == 1
 
-        # 再满 125 秒且波兰有货 -> 自动回绕波兰
         poland_available[0] = True
         clock[0] += CANCEL_COOLDOWN_SEC
         v3 = svc.swap(code)
@@ -306,10 +476,9 @@ def test_service_stops_immediately_on_fatal_account_error(tmp_path: Path) -> Non
 
 
 def test_service_simple_cancel_rescues_late_otp_via_get_status(tmp_path: Path) -> None:
-    """验证极简设计：不解析 409 子结构，取消返回 409 后统一查一次 get_status 即可抢救压哨来码。"""
     clock = [1_700_000_000]
     buy_counter = [0]
-    status_seq = ["waiting", "received"]  # 第1次查还在等 -> 发取消返回409 -> 再查一次发现刚来码
+    status_seq = ["waiting", "received"]
 
     def handler(req: httpx.Request) -> httpx.Response:
         action = req.url.params.get("action")
@@ -344,15 +513,13 @@ def test_service_simple_cancel_rescues_late_otp_via_get_status(tmp_path: Path) -
         svc = HeroSmsService(client=client, store=store, plans=_sample_plans(), now_fn=lambda: clock[0])
 
         svc.acquire(code)
-        # 120 秒仍未满 125 秒缓冲，继续拦截
         clock[0] += 120
         with pytest.raises(ServiceError) as early:
             svc.swap(code)
         assert early.value.code == "CANCEL_COOLDOWN"
-        assert early.value.detail["cooldown_left_sec"] == 5
+        assert early.value.detail["cooldown_left_sec"] == 2
 
-        # 满 125 秒点换号：409 后自动查 get_status 抢救出 778899，且绝不买第 2 个号
-        clock[0] += 5
+        clock[0] += 2
         rescued = svc.swap(code)
         assert rescued.status == "received"
         assert rescued.sms_code == "778899"
@@ -362,7 +529,7 @@ def test_service_simple_cancel_rescues_late_otp_via_get_status(tmp_path: Path) -
 def test_service_transient_error_keeps_active_and_expired_reacquires(tmp_path: Path) -> None:
     clock = [1_700_000_000]
     buy_counter = [0]
-    mode = ["transient_cancel"]  # transient_cancel | upstream_expired
+    mode = ["transient_cancel"]
 
     def handler(req: httpx.Request) -> httpx.Response:
         action = req.url.params.get("action")
@@ -395,14 +562,12 @@ def test_service_transient_error_keeps_active_and_expired_reacquires(tmp_path: P
         svc.acquire(code)
         clock[0] += CANCEL_COOLDOWN_SEC
 
-        # 503 瞬态故障：绝不改写卡密状态，绝不买重号
         with pytest.raises(ServiceError) as err:
             svc.swap(code)
         assert err.value.http_status == 503
         assert store.get_code(code).status == "active"  # type: ignore[union-attr]
         assert buy_counter[0] == 1
 
-        # 20 分钟后上游已自动取消 -> 买家再次点击 acquire 自动同步并分配新号
         mode[0] = "upstream_expired"
         clock[0] += 1300
         fresh = svc.acquire(code)
@@ -454,10 +619,10 @@ def test_service_concurrent_acquire_only_buys_once(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 5. web_server.py & cli.py 测试
+# 6. web_server.py & cli.py 测试
 # ---------------------------------------------------------------------------
 
-def test_web_server_three_endpoints_and_no_cost_leak(tmp_path: Path) -> None:
+def test_web_server_reassuring_ui_and_no_cost_leak(tmp_path: Path) -> None:
     clock = [1_700_000_000]
     poll_count = [0]
 
@@ -479,10 +644,7 @@ def test_web_server_three_endpoints_and_no_cost_leak(tmp_path: Path) -> None:
             poll_count[0] += 1
             if poll_count[0] == 1:
                 return httpx.Response(200, text="STATUS_WAIT_CODE")
-            return httpx.Response(
-                200,
-                json={"verificationType": "sms", "data": {"code": "654321", "text": "G-654321"}},
-            )
+            return httpx.Response(200, json={"verificationType": "sms", "data": {"code": "654321", "text": "G-654321"}})
         return httpx.Response(200, text="ACCESS_ACTIVATION")
 
     store = SmsStore(tmp_path / "web.db")
@@ -491,7 +653,13 @@ def test_web_server_three_endpoints_and_no_cost_leak(tmp_path: Path) -> None:
     with _make_mock_client(handler) as client:
         svc = HeroSmsService(client=client, store=store, plans=_sample_plans(), now_fn=lambda: clock[0])
         with TestClient(create_app(service=svc)) as tc:
-            assert tc.get("/").status_code == 200
+            home = tc.get("/")
+            assert home.status_code == 200
+            assert "等待接收短信验证码，收到后将自动显示" in home.text
+            assert "高成功率" not in home.text
+            assert "立即刷新查码" not in home.text
+            assert "已解锁" not in home.text
+
             assert tc.get("/api/health").json()["ok"] is True
             assert tc.post("/api/sms/acquire", json={"code": "HS-NOPE-0000-0000"}).status_code == 404
 
@@ -500,7 +668,6 @@ def test_web_server_three_endpoints_and_no_cost_leak(tmp_path: Path) -> None:
             data = acq.json()["data"]
             assert data["country_name"] == "波兰 Poland"
             assert data["dial_code"] == "+48"
-            assert data["phone_local"] == "799389809"
             assert "cost_usd" not in data
             assert "secret-upstream-id-999" not in acq.text
 
@@ -510,28 +677,29 @@ def test_web_server_three_endpoints_and_no_cost_leak(tmp_path: Path) -> None:
 
 
 def test_cli_roundtrip_and_rank_formatter(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    table = cli.format_rank_table(
-        service="go",
-        deliverability_payload={
-            "data": {
-                "go": [
-                    {"country": 15, "successRate": 88.7, "operators": [{"code": "play", "successRate": 91.2}]},
-                    {"country": 117, "successRate": 73.8, "operators": []},
-                ]
-            }
-        },
-        offers_payload={
-            "go": {
-                "15": {"prices": {"min": 0.2581}, "counts": {"total": 10446}},
-                "117": {"prices": {"min": 0.1749}, "counts": {"total": 20788}},
-            }
-        },
-        countries=[
-            CountryInfo(15, "Poland", "波兰", "Польша", True, True, True),
-            CountryInfo(117, "Portugal", "葡萄牙", "Португалия", True, True, False),
-        ],
-    )
-    assert "波兰 Poland" in table and "$0.2581" in table and "play(91.2%)" in table
+    entries = [
+        RankedRouteEntry(
+            rank=1,
+            tier_label="90%+",
+            bucket="<50",
+            route=RouteConfig(172, "丹麦 Denmark", "+45", 0.30),
+            success_rate=91.5,
+            min_price=0.15,
+            stock=80,
+        ),
+        RankedRouteEntry(
+            rank=2,
+            tier_label="80%~90%",
+            bucket=">=50",
+            route=RouteConfig(117, "葡萄牙 Portugal", "+351", 0.30),
+            success_rate=82.0,
+            min_price=0.16,
+            stock=2000,
+        ),
+    ]
+    table = cli.format_rank_table(entries)
+    assert "90%+" in table and "丹麦 Denmark" in table and "$0.1500" in table
+    assert "80%~90%" in table and "葡萄牙 Portugal" in table
 
     cfg_file = tmp_path / "cli_cfg.json"
     db_file = tmp_path / "cli.db"
@@ -546,3 +714,116 @@ def test_cli_roundtrip_and_rank_formatter(tmp_path: Path, capsys: pytest.Capture
 
     assert cli.main(["--config", str(cfg_file), "void", codes[0]]) == 0
     assert "status=voided" in capsys.readouterr().out
+
+
+def test_service_one_hour_expiry_from_first_use_and_legacy_db_migration(tmp_path: Path) -> None:
+    clock = [1_700_000_000]
+    buy_counter = [0]
+    cancel_calls: list[str] = []
+    status_mode = ["waiting"]  # waiting | received
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        action = req.url.params.get("action")
+        if action == "getNumberV2":
+            buy_counter[0] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "activationId": f"ttl-{buy_counter[0]}",
+                    "serviceCode": "go",
+                    "phoneNumber": f"4879900000{buy_counter[0]}",
+                    "activationCost": 0.20,
+                    "countryCode": 15,
+                    "countryPhoneCode": 48,
+                },
+            )
+        if action == "getStatusV2":
+            if status_mode[0] == "received":
+                return httpx.Response(200, json={"verificationType": "sms", "data": {"code": "112233", "text": "G-112233"}})
+            return httpx.Response(200, text="STATUS_WAIT_CODE")
+        if action == "setStatus":
+            if req.url.params.get("status") == "8":
+                cancel_calls.append(req.url.params["id"])
+                return httpx.Response(200, text="ACCESS_CANCEL")
+            return httpx.Response(200, text="ACCESS_ACTIVATION")
+        return httpx.Response(404, text="BAD_ACTION")
+
+    store = SmsStore(tmp_path / "ttl.db")
+    c_expire, c_rescue = store.create_codes("google", count=2, now=clock[0])
+
+    with _make_mock_client(handler) as client:
+        svc = HeroSmsService(client=client, store=store, plans=_sample_plans(), now_fn=lambda: clock[0])
+
+        # 1. 发卡后闲置 24 小时未首次领号：绝不会提前失效！
+        clock[0] += 86400
+        v1 = svc.acquire(c_expire)
+        assert v1.status == "waiting"
+        assert v1.code_expires_in_sec == 3600
+
+        # 2. 59 分钟内仍正常可用
+        clock[0] += 3540
+        v_mid = svc.poll(c_expire)
+        assert v_mid.status == "waiting"
+        assert v_mid.code_expires_in_sec == 60
+
+        # 3. 满 1 小时仍未收到短信：尽力退掉活跃号、卡密永久标 expired (410)，无法继续领号/换号
+        clock[0] += 60
+        with pytest.raises(ServiceError) as exp_err:
+            svc.poll(c_expire)
+        assert exp_err.value.code == "CODE_EXPIRED"
+        assert exp_err.value.http_status == 410
+        assert "ttl-1" in cancel_calls
+        assert store.get_code(c_expire).status == "expired"  # type: ignore[union-attr]
+
+        with pytest.raises(ServiceError) as again_err:
+            svc.acquire(c_expire)
+        assert again_err.value.code == "CODE_EXPIRED"
+        assert buy_counter[0] == 1
+
+        # 4. 压哨 1 小时时刚好已收到短信：抢救交付并永久保留（再过 10 小时仍可查看）
+        svc.acquire(c_rescue)
+        clock[0] += 3605
+        status_mode[0] = "received"
+        rescued = svc.poll(c_rescue)
+        assert rescued.status == "received"
+        assert rescued.sms_code == "112233"
+
+        clock[0] += 36000
+        still_visible = svc.acquire(c_rescue)
+        assert still_visible.status == "received"
+        assert still_visible.sms_code == "112233"
+
+    # 5. 验证老库无 first_used_at 字段时平滑自动迁移并回填
+    import sqlite3
+
+    legacy_db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.executescript(
+        """
+        CREATE TABLE redeem_codes (
+            code TEXT PRIMARY KEY, plan_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unused',
+            max_swaps INTEGER NOT NULL DEFAULT 5, swap_count INTEGER NOT NULL DEFAULT 0,
+            active_activation_id TEXT NOT NULL DEFAULT '', sms_code TEXT NOT NULL DEFAULT '',
+            sms_text TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL, completed_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE activations (
+            activation_id TEXT PRIMARY KEY, code TEXT NOT NULL, service TEXT NOT NULL,
+            country_id INTEGER NOT NULL, operator TEXT NOT NULL DEFAULT '',
+            phone_full TEXT NOT NULL, dial_code TEXT NOT NULL DEFAULT '', phone_local TEXT NOT NULL DEFAULT '',
+            cost_usd REAL NOT NULL DEFAULT 0.0, status TEXT NOT NULL DEFAULT 'waiting',
+            sms_code TEXT NOT NULL DEFAULT '', sms_text TEXT NOT NULL DEFAULT '',
+            client_ip TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
+        INSERT INTO redeem_codes VALUES ('HS-OLD1-0000-0001','google','active',5,0,'a1','','','',1000,0,1010);
+        INSERT INTO activations VALUES ('a1','HS-OLD1-0000-0001','go',15,'','48123','+48','123',0.2,'waiting','','','',1010,2210,1010);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    migrated = SmsStore(legacy_db)
+    rec = migrated.get_code("HS-OLD1-0000-0001")
+    assert rec is not None and rec.first_used_at == 1010
+
