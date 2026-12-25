@@ -53,6 +53,19 @@ def test_classify_auth_gate_distinguishes_identifier_totp_pwd() -> None:
     assert mod._classify_auth_gate_url("https://accounts.google.com/v3/signin/challenge/pwd?TL=1")[0] == "pwd"
     assert mod._classify_auth_gate_url("https://accounts.google.com/v3/signin/challenge/dp?TL=1")[0] == "dp"
     assert mod._classify_auth_gate_url("https://accounts.google.com/signin/oauth/v3/firstparty/nativeapp") is None
+    # Query parameters (e.g. continue=...) must NOT trigger false auth-gate matches.
+    assert (
+        mod._classify_auth_gate_url(
+            "https://accounts.google.com/signin/continue?continue=https://accounts.google.com/v3/signin/challenge/totp"
+        )
+        is None
+    )
+    assert (
+        mod._classify_auth_gate_url(
+            "https://accounts.google.com/signin/continue?continue=https://accounts.google.com/uplevelingstep/selection"
+        )
+        is None
+    )
 
 
 def test_parse_cloudcode_error_extracts_validation_url() -> None:
@@ -236,3 +249,59 @@ def test_missing_oauth_credentials_returns_error(
     assert res["ok"] is False
     assert res["status"] == "error"
     assert "OAuth 凭据" in res["message"]
+
+
+def test_signin_continue_with_uplevelingstep_query_extracts_qr_without_no_qr_option(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces real live bug: path='/signin/continue' with '?continue=.../uplevelingstep/selection'
+    must NOT trigger the /uplevelingstep/selection 4s no_qr_option failure, and should immediately
+    capture short_url + QR PNG even before URL replaceState switches to /qrcode."""
+    import base64
+
+    qrcode = pytest.importorskip("qrcode")
+    buf = io.BytesIO()
+    qrcode.make("https://g.co/verify/TestQR99").convert("1").save(buf, format="PNG")
+    data_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    class _SigninContinueQrPage(_FakePage):
+        def __init__(self) -> None:
+            super().__init__(
+                "https://accounts.google.com/signin/continue?TL=ABC"
+                "&continue=https://accounts.google.com/uplevelingstep/selection?TL=XYZ"
+            )
+            self.ticks = 0
+
+        def wait_for_timeout(self, ms: int) -> None:
+            self.ticks += 1
+
+        def evaluate(self, script: str) -> Any:
+            # Simulate 2 blank loading ticks before the QR DOM renders (still on /signin/continue).
+            return data_uri if self.ticks >= 2 else None
+
+        def inner_text(self, selector: str) -> str:
+            if self.ticks < 2:
+                return ""
+            # English QR copy intentionally contains "scan the QR code" (not "Scan QR code").
+            return "Use your phone to scan the QR code\nOr visit g.co/verify/TestQR99 on your device."
+
+    fake_ctx = _FakeContext(_SigninContinueQrPage())
+    monkeypatch.setattr(mod, "_obtain_oauth_code", lambda *a, **kw: ("code", "http://127.0.0.1:9/oauth-callback"))
+    monkeypatch.setattr(mod, "_exchange_code", lambda *a, **kw: {"access_token": "tok"})
+    monkeypatch.setattr(
+        mod,
+        "_check_cloudcode_status",
+        lambda *a, **kw: ("validation_required", "https://accounts.google.com/v3/signin/continue?plt=TEST", ""),
+    )
+
+    res = mod.get_antigravity_verify_link_from_context(
+        fake_ctx,
+        email="en_user@gmail.com",
+        screenshot_dir=tmp_path / "shots",
+        qr_dir=tmp_path / "qr",
+    )
+    assert res["ok"] is True
+    assert res["status"] == "qr_ready"
+    assert res["short_url"] == "https://g.co/verify/TestQR99"
+    assert res["qr_url"] == "https://g.co/verify/TestQR99"
+    assert res["screenshot"] == ""

@@ -3251,6 +3251,7 @@ def login_google_account(
     *,
     profile_base_dir: str = DEFAULT_PROFILE_BASE_DIR,
     proxy: Optional[str] = None,
+    login_url: Optional[str] = None,
     keep_open_on_captcha: bool = False,
     interaction_timeout_sec: float = 300.0,
     max_task_duration_sec: float = DEFAULT_MAX_TASK_DURATION_SEC,
@@ -3283,6 +3284,8 @@ def login_google_account(
         _notify_controller(controller, "failed", msg)
         return GoogleLoginResult(False, msg, "", error_tag="invalid_password")
 
+    effective_login_url = str(login_url or "").strip() or GOOGLE_LOGIN_URL
+    has_custom_login_url = bool(str(login_url or "").strip())
     effective_headless = (
         bool(headless)
         if headless is not None
@@ -3414,16 +3417,20 @@ def login_google_account(
                     logger.info(f"[GoogleLogin] {local_msg} | email={clean_email}")
                     return GoogleLoginResult(True, local_msg, profile_dir)
                 if "myaccount.google.com/intro" in str(page.url or "").lower():
-                    signin_link = _first_visible(page, ('a[href*="accounts.google.com/ServiceLogin"]',), timeout_ms=800)
+                    signin_link = (
+                        None
+                        if has_custom_login_url
+                        else _first_visible(page, ('a[href*="accounts.google.com/ServiceLogin"]',), timeout_ms=800)
+                    )
                     if signin_link is not None:
                         _human_click(page, signin_link)
                     else:
                         nav_ms = int(max(1.0, _remaining_budget(task_deadline, 60.0)) * 1000)
-                        page.goto(GOOGLE_LOGIN_URL, wait_until="domcontentloaded", timeout=nav_ms)
+                        page.goto(effective_login_url, wait_until="domcontentloaded", timeout=nav_ms)
                     _human_pause(300, 500, page=page)
             else:
                 # 首次无鉴权 Cookie 的账号直接进入登录页，跳过 myaccount -> intro 二次重定向节省 3~5 秒
-                page.goto(GOOGLE_LOGIN_URL, wait_until="domcontentloaded", timeout=nav_ms)
+                page.goto(effective_login_url, wait_until="domcontentloaded", timeout=nav_ms)
                 _human_pause(300, 500, page=page)
 
             email_submits = 0
@@ -3597,7 +3604,7 @@ def login_google_account(
                         )
                         try:
                             nav_ms = int(min(15.0, max(1.0, _remaining_budget(task_deadline, 15.0))) * 1000)
-                            page.goto(GOOGLE_LOGIN_URL, wait_until="domcontentloaded", timeout=nav_ms)
+                            page.goto(effective_login_url, wait_until="domcontentloaded", timeout=nav_ms)
                             _human_pause(300, 500, page=page)
                             continue
                         except Exception as exc:
@@ -3748,12 +3755,16 @@ def login_google_account(
                         "running",
                         "验证已通过，正在同步登录状态..." if osid_upgrade_started else "正在打开登录页面...",
                     )
-                    signin_link = _first_visible(page, ('a[href*="accounts.google.com/ServiceLogin"]',), timeout_ms=800)
+                    signin_link = (
+                        None
+                        if has_custom_login_url
+                        else _first_visible(page, ('a[href*="accounts.google.com/ServiceLogin"]',), timeout_ms=800)
+                    )
                     if signin_link is not None:
                         _safe_click(page, signin_link, desc="intro_signin")
                     else:
                         nav_ms = int(max(1.0, _remaining_budget(task_deadline, 60.0)) * 1000)
-                        page.goto(GOOGLE_LOGIN_URL, wait_until="domcontentloaded", timeout=nav_ms)
+                        page.goto(effective_login_url, wait_until="domcontentloaded", timeout=nav_ms)
                     intro_clicks += 1
                     _human_pause(350, 600, page=page)
                     continue
@@ -3818,7 +3829,7 @@ def login_google_account(
                             "验证已通过，正在同步登录状态..." if osid_upgrade_started else "正在切换目标账号...",
                         )
                         nav_ms = int(max(1.0, _remaining_budget(task_deadline, 30.0)) * 1000)
-                        page.goto(GOOGLE_LOGIN_URL, wait_until="domcontentloaded", timeout=nav_ms)
+                        page.goto(effective_login_url, wait_until="domcontentloaded", timeout=nav_ms)
                         confirm_identifier_clicks += 1
                         _human_pause(350, 600, page=page)
                         pending_kind = ""
@@ -3954,7 +3965,7 @@ def login_google_account(
                                 if callable(reload_fn):
                                     reload_fn(wait_until="domcontentloaded", timeout=nav_ms)
                                 else:
-                                    page.goto(GOOGLE_LOGIN_URL, wait_until="domcontentloaded", timeout=nav_ms)
+                                    page.goto(effective_login_url, wait_until="domcontentloaded", timeout=nav_ms)
                             except Exception as exc:
                                 logger.warning(f"[GoogleLogin] 邮箱页自动刷新异常，继续原地重提 | err={exc}")
                             _human_pause(300, 500, page=page)
@@ -4652,7 +4663,7 @@ if __name__ == "__main__":
     # 仅保留最高会员等级（Google AI Ultra）的 9 个已登录账号（前 8 个已完成 3×3 免费 API Key，末位 1 个免费 API 受限 403）
     # 修改 SELECTED_INDEX（0 起）或设为 None 在控制台交互选择即可直接打开
     SAVED_PROFILE_DIRS =  [
-    r"W:\temp\google_accounts\vanderwegesommons549_gmail_com",  # 本人付费共享中 (3人组, Jan 20)
+    r"W:\temp\google_accounts\gintytenneyogi_gmail_com",  # 本人付费共享中 (3人组, Jan 20)
     r"W:\temp\google_accounts\horensteinpoles_gmail_com",       # 家庭组管理员 (4人组, Jan 18)
     r"W:\temp\google_accounts\brynnebedford_gmail_com",         # 共享成员 (3人组, Shakera共享)
 ]

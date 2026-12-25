@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Google 美区登录与短链发信</title>
+  <style>
+    :root {
+      --bg: #f3f6fb;
+      --card: #ffffff;
+      --text: #111827;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --primary: #1a73e8;
+      --primary-2: #0284c7;
+      --ok-bg: #ecfdf5;
+      --ok-bd: #6ee7b7;
+      --ok-fg: #065f46;
+      --warn-bg: #fffbeb;
+      --warn-bd: #fcd34d;
+      --warn-fg: #92400e;
+      --err-bg: #fef2f2;
+      --err-bd: #fca5a5;
+      --err-fg: #991b1b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      padding: 32px 16px 56px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at top center, #e9f0fe 0%, var(--bg) 58%, #eef2f7 100%);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .wrap { max-width: 620px; margin: 0 auto; transition: max-width .2s ease; }
+    .wrap.wide { max-width: 840px; }
+    .card {
+      position: relative;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 26px 26px 28px;
+      box-shadow: 0 16px 40px rgba(15, 23, 42, 0.07);
+      overflow: hidden;
+    }
+    .card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 4px;
+      background: linear-gradient(90deg, var(--primary), var(--primary-2));
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 700; }
+    .sub { margin: 4px 0 16px; font-size: 13px; color: var(--muted); }
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding: 5px;
+      border-radius: 12px;
+      background: #f1f5f9;
+      border: 1px solid var(--border);
+      margin-bottom: 18px;
+    }
+    .tab {
+      border: none;
+      background: transparent;
+      color: #475569;
+      font-size: 14px;
+      font-weight: 700;
+      padding: 9px 10px;
+      border-radius: 9px;
+      cursor: pointer;
+    }
+    .tab.active {
+      background: #fff;
+      color: var(--primary);
+      box-shadow: 0 2px 8px rgba(15, 23, 42, .08);
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .field { margin-bottom: 14px; }
+    .field label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13.5px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      color: #1e293b;
+    }
+    .field label .opt { font-size: 12px; font-weight: 500; color: var(--muted); }
+    .field input, .field textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 14px;
+      background: #fafcff;
+      outline: none;
+    }
+    .field input:focus, .field textarea:focus {
+      background: #fff;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(26, 115, 232, .13);
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .btn {
+      flex: 1;
+      min-width: 120px;
+      border: none;
+      border-radius: 10px;
+      padding: 11px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .btn-primary { background: linear-gradient(135deg, var(--primary), var(--primary-2)); color: #fff; }
+    .btn-secondary { background: #f1f5f9; color: #1e293b; border: 1px solid var(--border); }
+    .btn-danger { background: #fee2e2; color: #991b1b; }
+    .btn-sm { flex: 0 0 auto; min-width: auto; padding: 6px 12px; font-size: 12.5px; }
+    .box {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 13.5px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+    }
+    .box.ok { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok-fg); }
+    .box.warn { background: var(--warn-bg); border-color: var(--warn-bd); color: var(--warn-fg); }
+    .box.err { background: var(--err-bg); border-color: var(--err-bd); color: var(--err-fg); }
+    .hidden { display: none !important; }
+    .kv {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      margin-top: 8px;
+      font-family: Consolas, Menlo, monospace;
+      font-size: 13.5px;
+      word-break: break-all;
+    }
+    .stage-img {
+      width: 100%;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      cursor: crosshair;
+      display: block;
+      margin-top: 10px;
+      background: #0f172a;
+    }
+    .inline-form { display: flex; gap: 8px; margin-top: 10px; }
+    .inline-form input { flex: 1; padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px; font-size: 14px; }
+    .hint { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="wrap" id="wrap">
+    <div class="card">
+      <h1>Google 美区登录与短链发信</h1>
+      <p class="sub">第一步固定使用美区代理 + 英文登录页保存账号会话；第二步解析 g.co/verify 短链并按美区规则发送验证短信。</p>
+
+      <div class="tabs" role="tablist">
+        <button class="tab active" id="tabBtnLogin" type="button">第一步：英文登录登记</button>
+        <button class="tab" id="tabBtnSms" type="button">第二步：短链解析与发信</button>
+      </div>
+
+      <!-- ==================== 第一步：英文登录登记 ==================== -->
+      <section class="panel active" id="panelLogin">
+        <form id="loginForm">
+          <div class="field">
+            <label>访问密钥 <span class="opt">前缀 GQ-</span></label>
+            <input id="loginKey" type="text" placeholder="例如 GQ-XXXX-XXXX-XXXX" required autocomplete="off" />
+          </div>
+          <div class="field">
+            <label>Google 账号邮箱</label>
+            <input id="loginEmail" type="email" placeholder="example@gmail.com" required autocomplete="off" />
+          </div>
+          <div class="field">
+            <label>登录密码</label>
+            <input id="loginPassword" type="password" placeholder="请输入 Google 账号密码" required autocomplete="off" />
+          </div>
+          <div class="field">
+            <label>2FA 两步验证密钥 <span class="opt">选填（支持 Base32 密钥或 6 位动态码）</span></label>
+            <input id="loginTotp" type="text" placeholder="如未开启两步验证可留空" autocomplete="off" />
+          </div>
+          <div class="row">
+            <button class="btn btn-primary" id="loginSubmitBtn" type="submit">开始英文美区登录</button>
+            <button class="btn btn-danger hidden" id="loginCancelBtn" type="button">取消当前任务</button>
+          </div>
+        </form>
+
+        <div id="loginStatusBox" class="box hidden"></div>
+
+        <!-- 实时人机交互画面 -->
+        <div id="captchaWrap" class="hidden">
+          <div class="hint">请直接在下方实时画面中点击对应验证位置：</div>
+          <img id="captchaImg" class="stage-img" alt="实时验证画面" />
+        </div>
+
+        <!-- 白名单输入区（手机号 / 短信码 / 2FA / 手机确认切换） -->
+        <div id="actionInputWrap" class="box hidden">
+          <div id="actionPromptText" style="font-weight:600"></div>
+          <div id="actionFormRow" class="inline-form">
+            <input id="actionInput" type="text" autocomplete="off" />
+            <button id="actionSubmitBtn" class="btn btn-primary btn-sm" type="button">提交</button>
+          </div>
+          <div id="altMethodRow" class="row hidden" style="margin-top:10px">
+            <button id="altMethodBtn" class="btn btn-secondary btn-sm" type="button">换其他验证方式</button>
+          </div>
+          <img id="contextShotImg" class="stage-img hidden" alt="当前页面参考图" />
+        </div>
+      </section>
+
+      <!-- ==================== 第二步：短链解析与发短信 ==================== -->
+      <section class="panel" id="panelSms">
+        <div id="senderStatusBanner" class="box warn">正在检测发信通道配置状态...</div>
+
+        <div class="field" style="margin-top:14px">
+          <label>访问密钥 <span class="opt">前缀 GQ-</span></label>
+          <input id="smsKey" type="text" placeholder="例如 GQ-XXXX-XXXX-XXXX" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label>Google 验证短链接 <span class="opt">手工粘贴 g.co/verify/... 或下方自动从已登录账号获取</span></label>
+          <input id="shortUrlInput" type="text" placeholder="例如 https://g.co/verify/xxxxxx（也可直接点下方按钮从已登录账号自动提取）" autocomplete="off" />
+          <div class="hint">提示：发送前请保持电脑端二维码页面一直打开，勿刷新或关闭；若已完成第一步登录，可直接自动提取短链并解析。</div>
+        </div>
+
+        <div class="row" style="margin-bottom:10px">
+          <button class="btn btn-secondary" id="fetchFromProfileBtn" type="button">从已登录账号取短链并解析</button>
+        </div>
+        <div class="row">
+          <button class="btn btn-secondary" id="parseOnlyBtn" type="button">按上方短链仅解析（不发信）</button>
+          <button class="btn btn-primary" id="parseAndSendBtn" type="button">一键解析并发送短信</button>
+        </div>
+
+        <div id="smsMsgBox" class="box hidden"></div>
+
+        <div id="parsedResultCard" class="box hidden">
+          <div id="targetBadge" style="font-weight:700"></div>
+          <div class="kv">
+            <span>收信号码：<strong id="resRecipient"></strong></span>
+            <button class="btn btn-secondary btn-sm" id="copyRecipientBtn" type="button">复制号码</button>
+          </div>
+          <div class="kv">
+            <span>短信正文：<strong id="resBody"></strong></span>
+            <button class="btn btn-secondary btn-sm" id="copyBodyBtn" type="button">复制正文</button>
+          </div>
+          <div class="hint" id="resMeta"></div>
+          <div class="row" style="margin-top:12px">
+            <button class="btn btn-primary hidden" id="sendParsedBtn" type="button">发送上面这条已解析短信（不重复打开短链）</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    // ==================== Tab 切换 & 密钥同步 ====================
+    function switchTab(name) {
+      const isLogin = name === "login";
+      $("tabBtnLogin").classList.toggle("active", isLogin);
+      $("tabBtnSms").classList.toggle("active", !isLogin);
+      $("panelLogin").classList.toggle("active", isLogin);
+      $("panelSms").classList.toggle("active", !isLogin);
+      if (!isLogin && !$("smsKey").value.trim() && $("loginKey").value.trim()) {
+        $("smsKey").value = $("loginKey").value.trim();
+      }
+      if (isLogin && !$("loginKey").value.trim() && $("smsKey").value.trim()) {
+        $("loginKey").value = $("smsKey").value.trim();
+      }
+    }
+    $("tabBtnLogin").addEventListener("click", () => switchTab("login"));
+    $("tabBtnSms").addEventListener("click", () => switchTab("sms"));
+
+    // ==================== 第一步：复用 google_login /api/tasks + WS ====================
+    let currentTaskId = "";
+    let currentState = "";
+    let ws = null;
+    let pollTimer = null;
+    let lastFrameUrl = "";
+
+    function setLoginStatus(msg, cls = "") {
+      const box = $("loginStatusBox");
+      box.className = "box" + (cls ? " " + cls : "");
+      box.textContent = msg;
+      box.classList.remove("hidden");
+    }
+
+    function cleanupTaskConn() {
+      if (ws) { try { ws.close(); } catch {} ws = null; }
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (lastFrameUrl) { URL.revokeObjectURL(lastFrameUrl); lastFrameUrl = ""; }
+      $("wrap").classList.remove("wide");
+    }
+
+    function renderTaskState(snap) {
+      const st = snap.state || "";
+      currentState = st;
+      const msg = snap.message || st;
+      const done = st === "success" || st === "failed";
+
+      setLoginStatus(msg, st === "success" ? "ok" : st === "failed" ? "err" : "warn");
+      $("loginSubmitBtn").disabled = !done;
+      $("loginCancelBtn").classList.toggle("hidden", done);
+
+      const isCaptcha = st === "need_captcha";
+      $("captchaWrap").classList.toggle("hidden", !isCaptcha);
+      $("wrap").classList.toggle("wide", isCaptcha);
+
+      const needInput = ["need_phone", "need_sms_code", "need_totp", "need_device_prompt"].includes(st);
+      $("actionInputWrap").classList.toggle("hidden", !needInput);
+      if (needInput) {
+        $("actionPromptText").textContent = msg;
+        const hideForm = st === "need_device_prompt";
+        $("actionFormRow").classList.toggle("hidden", hideForm);
+        if (!hideForm) {
+          $("actionInput").placeholder =
+            st === "need_phone" ? "输入接收短信的手机号（境外号带 +区号）" :
+            st === "need_sms_code" ? "输入收到的短信验证码" :
+            "输入 6 位两步验证码";
+        }
+        const allowAlt = st === "need_device_prompt" || st === "need_sms_code";
+        $("altMethodRow").classList.toggle("hidden", !allowAlt);
+      }
+
+      if (snap.has_screenshot && currentTaskId) {
+        $("contextShotImg").src = `/api/tasks/${encodeURIComponent(currentTaskId)}/screenshot?seq=${snap.screenshot_seq || Date.now()}`;
+        $("contextShotImg").classList.remove("hidden");
+        if (st === "failed") $("actionInputWrap").classList.remove("hidden");
+      } else if (!needInput) {
+        $("contextShotImg").classList.add("hidden");
+      }
+
+      if (done) cleanupTaskConn();
+    }
+
+    function connectTaskStream(taskId) {
+      cleanupTaskConn();
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${location.host}/ws/tasks/${encodeURIComponent(taskId)}`);
+      ws.binaryType = "arraybuffer";
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === "string") {
+          try {
+            const data = JSON.parse(ev.data);
+            if (data.type === "state") renderTaskState(data);
+          } catch {}
+        } else if (ev.data instanceof ArrayBuffer && ev.data.byteLength > 5) {
+          const view = new DataView(ev.data);
+          const seq = view.getUint32(0, false);
+          const fmt = view.getUint8(4);
+          const mime = fmt === 1 ? "image/webp" : "image/jpeg";
+          const blob = new Blob([ev.data.slice(5)], { type: mime });
+          const url = URL.createObjectURL(blob);
+          if (lastFrameUrl) URL.revokeObjectURL(lastFrameUrl);
+          lastFrameUrl = url;
+          $("captchaImg").src = url;
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "ack", seq }));
+          }
+        }
+      };
+      ws.onerror = () => {
+        if (!pollTimer && currentTaskId) {
+          pollTimer = setInterval(async () => {
+            try {
+              const r = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}`);
+              if (r.ok) renderTaskState(await r.json());
+            } catch {}
+          }, 1500);
+        }
+      };
+    }
+
+    $("loginForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      $("captchaWrap").classList.add("hidden");
+      $("actionInputWrap").classList.add("hidden");
+      $("contextShotImg").classList.add("hidden");
+      $("loginSubmitBtn").disabled = true;
+      setLoginStatus("正在提交英文美区登录任务...", "warn");
+
+      try {
+        const resp = await fetch("/api/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            access_key: $("loginKey").value.trim(),
+            email: $("loginEmail").value.trim(),
+            password: $("loginPassword").value,
+            totp_secret: $("loginTotp").value.trim(),
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          $("loginSubmitBtn").disabled = false;
+          setLoginStatus(data.detail || `提交失败 (${resp.status})`, "err");
+          return;
+        }
+        currentTaskId = data.task_id;
+        renderTaskState(data);
+        connectTaskStream(currentTaskId);
+      } catch (err) {
+        $("loginSubmitBtn").disabled = false;
+        setLoginStatus("网络错误，请重试", "err");
+      }
+    });
+
+    $("loginCancelBtn").addEventListener("click", async () => {
+      if (!currentTaskId) return;
+      await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/cancel`, { method: "POST" }).catch(() => {});
+    });
+
+    $("captchaImg").addEventListener("click", (ev) => {
+      if (!currentTaskId || currentState !== "need_captcha") return;
+      const rect = ev.target.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "click", nx, ny }));
+      } else {
+        fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/click`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ nx, ny }),
+        }).catch(() => {});
+      }
+    });
+
+    $("actionSubmitBtn").addEventListener("click", async () => {
+      if (!currentTaskId) return;
+      const val = $("actionInput").value.trim();
+      if (!val) return;
+      let endpoint = "";
+      let payload = {};
+      if (currentState === "need_phone") { endpoint = "phone"; payload = { phone: val }; }
+      else if (currentState === "need_sms_code") { endpoint = "sms_code"; payload = { code: val }; }
+      else if (currentState === "need_totp") { endpoint = "totp_code"; payload = { code: val }; }
+      if (!endpoint) return;
+      const resp = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (resp.ok) $("actionInput").value = "";
+      else {
+        const err = await resp.json().catch(() => ({}));
+        setLoginStatus(err.detail || "提交失败", "err");
+      }
+    });
+
+    $("altMethodBtn").addEventListener("click", async () => {
+      if (!currentTaskId) return;
+      await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/alt_method`, { method: "POST" }).catch(() => {});
+    });
+
+    // ==================== 第二步：短链解析与发短信 ====================
+    let lastParsed = null;
+    let senderConfigured = false;
+
+    async function refreshSenderStatus() {
+      try {
+        const r = await fetch("/api/sms/status");
+        const d = await r.json();
+        senderConfigured = Boolean(d.sender_configured);
+        const banner = $("senderStatusBanner");
+        if (senderConfigured) {
+          banner.className = "box ok";
+          banner.textContent = "TextVerified 发信通道已就绪，可直接解析并发送美区验证短信。";
+        } else {
+          banner.className = "box warn";
+          banner.textContent = "当前为「仅解析模式」：TextVerified API 凭据尚未配置（填好 config.local.json 重启即可自动发信）。";
+        }
+      } catch {}
+    }
+    refreshSenderStatus();
+
+    function setSmsMsg(text, cls = "") {
+      const box = $("smsMsgBox");
+      box.className = "box" + (cls ? " " + cls : "");
+      box.textContent = text;
+      box.classList.remove("hidden");
+    }
+
+    function setSmsBusy(busy) {
+      $("fetchFromProfileBtn").disabled = busy;
+      $("parseOnlyBtn").disabled = busy;
+      $("parseAndSendBtn").disabled = busy;
+      $("sendParsedBtn").disabled = busy;
+    }
+
+    function renderParsedCard(access_key, short_url, d) {
+      lastParsed = { access_key, short_url, recipient: d.recipient, body: d.body };
+      $("resRecipient").textContent = d.recipient;
+      $("resBody").textContent = d.body;
+      $("targetBadge").textContent = (d.textverified_compatible ? "✅ " : "⚠️ ") + d.target_hint;
+      $("resMeta").textContent = `解析来源：${d.source} ｜ 密钥剩余发信次数：${d.remaining_sms_sends}`;
+      $("parsedResultCard").className = "box " + (d.textverified_compatible ? "ok" : "warn");
+      $("parsedResultCard").classList.remove("hidden");
+      $("sendParsedBtn").classList.toggle("hidden", !d.textverified_compatible);
+    }
+
+    $("fetchFromProfileBtn").addEventListener("click", async () => {
+      const access_key = $("smsKey").value.trim();
+      if (!access_key) {
+        setSmsMsg("请填写访问密钥（需先用该密钥完成第一步英文登录）。", "err");
+        return;
+      }
+      setSmsBusy(true);
+      $("parsedResultCard").classList.add("hidden");
+      setSmsMsg("正在从已登录账号目录获取验证短链并解析收信号码与正文（约 15～40 秒）...", "warn");
+      try {
+        const r = await fetch("/api/sms/parse_from_profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ access_key }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          setSmsMsg(d.detail || `提取解析失败 (${r.status})`, "err");
+          return;
+        }
+        if (d.short_url) {
+          $("shortUrlInput").value = d.short_url;
+        }
+        if (d.profile_status === "no_verification_needed" || d.profile_status === "already_verified") {
+          setSmsMsg(d.message || "账号状态正常，无需短信验证。", "ok");
+          return;
+        }
+        renderParsedCard(access_key, d.short_url || "", d);
+        setSmsMsg("已从登录目录自动提取短链并完成解析（本次未消耗发信次数）。", "ok");
+      } catch {
+        setSmsMsg("网络错误，请重试。", "err");
+      } finally {
+        setSmsBusy(false);
+      }
+    });
+
+    $("parseOnlyBtn").addEventListener("click", async () => {
+      const access_key = $("smsKey").value.trim();
+      const short_url = $("shortUrlInput").value.trim();
+      if (!access_key || !short_url) {
+        setSmsMsg("请填写访问密钥和 Google 验证短链接。", "err");
+        return;
+      }
+      setSmsBusy(true);
+      $("parsedResultCard").classList.add("hidden");
+      setSmsMsg("正在解析短链接（约 5～15 秒）...", "warn");
+      try {
+        const r = await fetch("/api/sms/parse", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ access_key, short_url }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          setSmsMsg(d.detail || `解析失败 (${r.status})`, "err");
+          return;
+        }
+        renderParsedCard(access_key, short_url, d);
+        setSmsMsg("解析成功（本次未消耗发信次数）。", "ok");
+      } catch {
+        setSmsMsg("网络错误，请重试。", "err");
+      } finally {
+        setSmsBusy(false);
+      }
+    });
+
+    async function doSendSms(payload) {
+      setSmsBusy(true);
+      setSmsMsg("正在校验并通过 TextVerified 发送短信...", "warn");
+      try {
+        const r = await fetch("/api/sms/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          setSmsMsg(d.detail || `发送失败 (${r.status})`, "err");
+          return;
+        }
+        setSmsMsg(
+          `发送成功！发信租用ID：${d.reservation_id}${d.sender_number ? "（" + d.sender_number + "）" : ""} -> 目标：${d.send_to}，剩余发信次数：${d.remaining_sms_sends}。${d.message}`,
+          "ok"
+        );
+      } catch {
+        setSmsMsg("网络错误，请重试。", "err");
+      } finally {
+        setSmsBusy(false);
+      }
+    }
+
+    $("parseAndSendBtn").addEventListener("click", () => {
+      const access_key = $("smsKey").value.trim();
+      const short_url = $("shortUrlInput").value.trim();
+      if (!access_key || !short_url) {
+        setSmsMsg("请填写访问密钥和 Google 验证短链接。", "err");
+        return;
+      }
+      doSendSms({ access_key, short_url });
+    });
+
+    $("sendParsedBtn").addEventListener("click", () => {
+      if (!lastParsed) return;
+      doSendSms({
+        access_key: $("smsKey").value.trim() || lastParsed.access_key,
+        short_url: lastParsed.short_url,
+        recipient: lastParsed.recipient,
+        body: lastParsed.body,
+      });
+    });
+
+    $("copyRecipientBtn").addEventListener("click", () => {
+      navigator.clipboard?.writeText($("resRecipient").textContent || "");
+      setSmsMsg("已复制收信号码。", "ok");
+    });
+    $("copyBodyBtn").addEventListener("click", () => {
+      navigator.clipboard?.writeText($("resBody").textContent || "");
+      setSmsMsg("已复制短信正文。", "ok");
+    });
+  </script>
+</body>
+</html>

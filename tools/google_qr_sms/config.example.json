@@ -1,0 +1,7 @@
+{
+  "textverified": {
+    "api_key": "在 TextVerified 后台 /api/configure 开启 Enable API 后粘贴 X-API-KEY",
+    "api_username": "你的 TextVerified 登录邮箱（如 zhuxiaohu98@gmail.com）",
+    "proxy": "http://127.0.0.1:7891"
+  }
+}

@@ -277,6 +277,14 @@ def _is_verified_success_url(url: str) -> bool:
     )
 
 
+def _url_path(url: str) -> str:
+    """提取 URL 路径部分（小写），避免 continue= 等查询参数污染页面路由判定。"""
+    try:
+        return (urllib.parse.urlparse(str(url or "")).path or "").lower()
+    except Exception:
+        return ""
+
+
 def _classify_auth_gate_url(url: str) -> Optional[Tuple[str, str]]:
     """
     识别 Google 登录/二次验证拦截页类型，返回 `(gate_kind, human_hint)`；非拦截页返回 None。
@@ -289,21 +297,21 @@ def _classify_auth_gate_url(url: str) -> Optional[Tuple[str, str]]:
       - "captcha":    人机校验
       - "rejected":   登录被拒绝
     """
-    low = str(url or "").lower()
-    if "/deniedsigninrejected" in low:
+    path = _url_path(url)
+    if "/deniedsigninrejected" in path:
         return "rejected", "Google 拒绝当前登录会话"
-    if "/v3/signin/identifier" in low or "/signin/v2/identifier" in low:
+    if "/v3/signin/identifier" in path or "/signin/v2/identifier" in path:
         return "identifier", "要求输入账号登录"
-    if "recaptcha" in low:
+    if "recaptcha" in path:
         return "captcha", "触发人机校验"
-    if "/challenge/totp" in low:
+    if "/challenge/totp" in path:
         return "totp", "Google Authenticator 2FA 验证码"
-    if "/challenge/dp" in low:
+    if "/challenge/dp" in path:
         return "dp", "手机 Google 弹窗确认"
-    if "/challenge/pwd" in low:
+    if "/challenge/pwd" in path:
         return "pwd", "重新输入密码确认身份"
     if any(
-        m in low
+        m in path
         for m in (
             "/challenge/bc",
             "/challenge/sk",
@@ -314,7 +322,7 @@ def _classify_auth_gate_url(url: str) -> Optional[Tuple[str, str]]:
         )
     ):
         return "2fa_other", "2FA 二次验证"
-    if "/v3/signin/challenge/" in low or "/signin/v2/challenge/" in low:
+    if "/v3/signin/challenge/" in path or "/signin/v2/challenge/" in path:
         return "reauth_other", "身份二次确认"
     return None
 
@@ -810,18 +818,20 @@ def _extract_qr_link_on_page(
         deadline = time.time() + timeout_sec
         clicked_qr_option = False
         selection_seen_at: Optional[float] = None
+        short_only_seen_at: Optional[float] = None
 
         while time.time() < deadline:
             cur_url = str(page.url or "")
-            low_url = cur_url.lower()
+            cur_path = _url_path(cur_url)
 
             if _is_verified_success_url(cur_url):
                 out["verified"] = True
                 out["message"] = "账号已登录，打开验证页后直接通过验证。"
                 return out
 
-            # 注意：/challenge/iap/qrcode 是正常二维码页，不视为登录阻断
-            if "/qrcode" not in low_url:
+            # 注意：/challenge/iap/qrcode 是正常二维码页，不视为登录阻断；
+            # 所有路由判断严格基于 cur_path，防止 ?continue=.../uplevelingstep/selection 等查询参数误触发。
+            if "/qrcode" not in cur_path:
                 gate = _classify_auth_gate_url(cur_url)
                 if gate is not None:
                     gate_kind, gate_hint = gate
@@ -837,7 +847,49 @@ def _extract_qr_link_on_page(
                     out["message"] = f"已拿到验证入口链接，但进入验证页后 Google 要求{gate_hint}（详见截图）。"
                     return out
 
-            if "/uplevelingstep/selection" in low_url and not clicked_qr_option:
+            # Google 经常在 path 仍为 /signin/continue 时就已把二维码和 g.co/verify/... 渲染到 DOM 中
+            # （延迟 3~4 秒才 replaceState 为 /qrcode），因此只要页面已出现短链或二维码就直接提取。
+            if any(seg in cur_path for seg in ("/qrcode", "/signin/continue", "/uplevelingstep/")):
+                try:
+                    qr_src = page.evaluate(
+                        """() => {
+                            for (const el of document.querySelectorAll('img')) {
+                                const r = el.getBoundingClientRect();
+                                const s = el.getAttribute('src') || '';
+                                if (r.width >= 100 && s.startsWith('data:image/')) return s;
+                            }
+                            return null;
+                        }"""
+                    )
+                    body_text = page.inner_text("body")
+                except Exception:
+                    qr_src = None
+                    body_text = ""
+
+                m_short = re.search(
+                    r"(?:https?://)?(g\.co/verify/[A-Za-z0-9_-]+)", body_text
+                )
+                if m_short:
+                    out["short_url"] = "https://" + m_short.group(1)
+                    if short_only_seen_at is None:
+                        short_only_seen_at = time.time()
+
+                if qr_src and "base64," in qr_src:
+                    raw_png = base64.b64decode(qr_src.split("base64,", 1)[1])
+                    out["qr_url"] = _decode_qr_png(raw_png)
+                    if save_qr_image:
+                        qr_dir.mkdir(parents=True, exist_ok=True)
+                        qr_file = qr_dir / f"{_safe_stem(label)}_qr.png"
+                        qr_file.write_bytes(raw_png)
+                        out["qr_image"] = str(qr_file.resolve())
+                    if out["short_url"] or out["qr_url"]:
+                        break
+
+                # 若已拿到 g.co/verify 短链但页面 2 秒内未出现 data:image 二维码（如未来改用 SVG/Canvas），直接返回短链
+                if out["short_url"] and short_only_seen_at is not None and (time.time() - short_only_seen_at >= 2.0):
+                    break
+
+            if "/uplevelingstep/selection" in cur_path and not clicked_qr_option:
                 if selection_seen_at is None:
                     selection_seen_at = time.time()
                 try:
@@ -852,47 +904,16 @@ def _extract_qr_link_on_page(
                     pass
                 if clicked_qr_option:
                     continue
-                if time.time() - selection_seen_at >= 4.0:
+                # 慢代理下选择页按钮渲染可能超过 4 秒，放宽至 8 秒再判定确实无扫码选项
+                if time.time() - selection_seen_at >= 8.0:
                     out["error_status"] = "qr_failed"
                     out["screenshot"] = _save_screenshot(
                         page, label=label, tag="no_qr_option", enabled=save_error_screenshot, screenshot_dir=screenshot_dir
                     )
                     out["message"] = "已拿到验证入口链接，但验证选择页没有「扫描二维码」选项（详见截图）。"
                     return out
-
-            if "/qrcode" in low_url:
-                try:
-                    qr_src = page.evaluate(
-                        """() => {
-                            for (const el of document.querySelectorAll('img')) {
-                                const r = el.getBoundingClientRect();
-                                const s = el.getAttribute('src') || '';
-                                if (r.width >= 100 && s.startsWith('data:image/')) return s;
-                            }
-                            return null;
-                        }"""
-                    )
-                    body_text = page.inner_text("body")
-                except Exception:
-                    page.wait_for_timeout(400)
-                    continue
-
-                m_short = re.search(
-                    r"(?:https?://)?(g\.co/verify/[A-Za-z0-9_-]+)", body_text
-                )
-                if m_short:
-                    out["short_url"] = "https://" + m_short.group(1)
-
-                if qr_src and "base64," in qr_src:
-                    raw_png = base64.b64decode(qr_src.split("base64,", 1)[1])
-                    out["qr_url"] = _decode_qr_png(raw_png)
-                    if save_qr_image:
-                        qr_dir.mkdir(parents=True, exist_ok=True)
-                        qr_file = qr_dir / f"{_safe_stem(label)}_qr.png"
-                        qr_file.write_bytes(raw_png)
-                        out["qr_image"] = str(qr_file.resolve())
-                    if out["short_url"] or out["qr_url"]:
-                        break
+            elif "/uplevelingstep/selection" not in cur_path:
+                selection_seen_at = None
 
             page.wait_for_timeout(400)
 
