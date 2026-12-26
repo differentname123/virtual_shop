@@ -18,7 +18,7 @@ from tools.hero_sms.config import PlanConfig, RouteConfig, load_config
 from tools.hero_sms.ranker import HourlyRouteRanker, RankedRouteEntry, build_ranked_entries
 from tools.hero_sms.service import CANCEL_COOLDOWN_SEC, HeroSmsService, ServiceError
 from tools.hero_sms.store import SmsStore
-from tools.hero_sms.web_server import IpGuard, create_app
+from tools.hero_sms.web_server import IpGuard, configure_logging, create_app
 
 
 def _make_mock_client(handler: Callable[[httpx.Request], httpx.Response], *, api_key: str = "test-key") -> HeroSmsClient:
@@ -939,4 +939,111 @@ def test_service_one_hour_expiry_from_first_use_and_legacy_db_migration(tmp_path
     migrated = SmsStore(legacy_db)
     rec = migrated.get_code("HS-OLD1-0000-0001")
     assert rec is not None and rec.first_used_at == 1010
+
+
+def test_cli_trace_by_code_or_phone_and_native_backup(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_file = tmp_path / "trace.db"
+    cfg_file = tmp_path / "trace_cfg.json"
+    cfg_file.write_text(json.dumps({"db_path": str(db_file)}), encoding="utf-8")
+
+    store = SmsStore(db_file)
+    code = store.create_codes("google", count=1, note="16688第一批", now=1_700_000_000)[0]
+    # 模拟：第 1 个号未收码被换掉，第 2 个号成功收到验证码
+    store.record_new_activation(
+        code,
+        activation_id="act-swap-1",
+        service="go",
+        country_id=15,
+        operator="play",
+        phone_full="48799000111",
+        dial_code="+48",
+        phone_local="799000111",
+        cost_usd=0.25,
+        expires_at=1_700_001_200,
+        client_ip="198.51.100.21",
+        now=1_700_000_010,
+    )
+    store.mark_released(code, "act-swap-1", activation_status="cancelled", increment_swap=True, now=1_700_000_140)
+    store.record_new_activation(
+        code,
+        activation_id="act-win-2",
+        service="go",
+        country_id=117,
+        operator="meo",
+        phone_full="351912345678",
+        dial_code="+351",
+        phone_local="912345678",
+        cost_usd=0.22,
+        expires_at=1_700_001_340,
+        client_ip="198.51.100.21",
+        now=1_700_000_145,
+    )
+    store.mark_received(
+        code,
+        "act-win-2",
+        sms_code="987654",
+        sms_text="G-987654 is your Google verification code.",
+        now=1_700_000_180,
+    )
+
+    # 1. 按卡密查完整中文证据单
+    assert cli.main(["--config", str(cfg_file), "trace", code]) == 0
+    txt = capsys.readouterr().out
+    assert "卡密售后溯源证据单" in txt
+    assert "已完整履约" in txt
+    assert "act-swap-1" in txt and "act-win-2" in txt
+    assert "198.51.100.21" in txt
+    assert "987654" in txt and "G-987654" in txt
+    assert "$0.2200" in txt  # 仅统计实际收码那单成本，不含退号单
+
+    # 2. 买家只发手机号截图时，按纯号码反查同样命中并支持 --json
+    assert cli.main(["--config", str(cfg_file), "trace", "912345678", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["code"] == code
+    assert payload["sms_code"] == "987654"
+    assert len(payload["activations"]) == 2
+
+    # 3. 查不存在的卡密返回非零
+    assert cli.main(["--config", str(cfg_file), "trace", "HS-NONE-0000-0000"]) == 2
+    capsys.readouterr()
+
+    # 4. 原生 SQLite 在线热备 + 自动清理超过 14 天的旧快照
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    stale = backup_dir / "hero_sms_2020-01-01.db"
+    stale.write_bytes(b"old")
+    old_mtime = time.time() - 30 * 86400
+    import os
+    os.utime(stale, (old_mtime, old_mtime))
+
+    assert cli.main(["--config", str(cfg_file), "backup", "--dir", str(backup_dir), "--keep-days", "14"]) == 0
+    out_bak = capsys.readouterr().out
+    assert "已热备数据库" in out_bak and "清理过期快照 1 份" in out_bak
+    assert not stale.exists()
+    snaps = list(backup_dir.glob("hero_sms_*.db"))
+    assert len(snaps) == 1
+    assert SmsStore(snaps[0]).get_code(code).sms_code == "987654"  # type: ignore[union-attr]
+
+    # 5. 验证滚动日志文件带完整日期且尊重 VIRTUAL_SHOP_LOG_DIR='-'
+    log_path = tmp_path / "hero_sms.log"
+    monkeypatch.setenv("VIRTUAL_SHOP_LOG_DIR", "-")
+    configure_logging(log_file=log_path)
+    assert not log_path.exists()
+
+    monkeypatch.delenv("VIRTUAL_SHOP_LOG_DIR", raising=False)
+    configure_logging(log_file=log_path)
+    import logging
+    logging.getLogger("hero_sms.test").info("audit-trace-line")
+    for h in list(logging.getLogger("hero_sms").handlers):
+        h.flush()
+        h.close()
+    logging.getLogger("hero_sms").handlers.clear()
+    content = log_path.read_text(encoding="utf-8")
+    assert "audit-trace-line" in content and "-20" not in content[:4]
+    # 日期前缀形如 YYYY-MM-DD HH:MM:SS
+    assert len(content) >= 19 and content[4] == "-" and content[7] == "-" and content[10] == " "
 

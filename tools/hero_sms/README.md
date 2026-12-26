@@ -49,6 +49,9 @@ python -m tools.hero_sms.cli gen --count 10 --note "第一批" --out auto
 
 # 查看卡密状态与成功收码总成本
 python -m tools.hero_sms.cli list
+
+# 售后溯源：按卡密或手机号查完整时间线证据（可直接粘贴给 AI 分析）
+python -m tools.hero_sms.cli trace HS-XXXX-XXXX-XXXX
 ```
 
 ### 第 3 步：直接运行脚本启动网站（无需记命令行）

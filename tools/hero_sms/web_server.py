@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections import deque
 from contextlib import asynccontextmanager
 import logging
+from logging.handlers import RotatingFileHandler
+import os
 from pathlib import Path
 import threading
 import time
@@ -275,14 +277,37 @@ def create_app(
     return app
 
 
-def configure_logging() -> None:
-    """精简运行日志：屏蔽轮询刷屏与底层 HTTP 明文 URL，只保留核心业务事件与告警。"""
-    handler = logging.StreamHandler()
-    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", datefmt="%H:%M:%S"))
+def configure_logging(*, log_file: str | Path | None = None) -> None:
+    """精简可追溯日志：带完整日期时间，同时写控制台与有界滚动日志文件（单测禁盘模式自动跳过写盘）。"""
+    fmt = logging.Formatter("%(asctime)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    stream_handler = logging.StreamHandler()
+    stream_handler.setFormatter(fmt)
 
     pkg_logger = logging.getLogger("hero_sms")
+    for old in list(pkg_logger.handlers):
+        try:
+            old.close()
+        except Exception:
+            pass
     pkg_logger.handlers.clear()
-    pkg_logger.addHandler(handler)
+    pkg_logger.addHandler(stream_handler)
+
+    # VIRTUAL_SHOP_LOG_DIR='-' 为全仓无盘单测开关；正式运行自动持久化到有界滚动日志（上限 25MB）
+    if os.environ.get("VIRTUAL_SHOP_LOG_DIR", "").strip() != "-":
+        target = Path(log_file) if log_file is not None else (Path(load_config().db_path).parent / "hero_sms.log")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            file_handler = RotatingFileHandler(
+                str(target),
+                maxBytes=5 * 1024 * 1024,
+                backupCount=5,
+                encoding="utf-8",
+            )
+            file_handler.setFormatter(fmt)
+            pkg_logger.addHandler(file_handler)
+        except OSError:
+            pass
+
     pkg_logger.setLevel(logging.INFO)
     pkg_logger.propagate = False
 
@@ -297,8 +322,8 @@ def run_server(
     host: str | None = None,
     port: int | None = None,
 ) -> None:
-    configure_logging()
     cfg = load_config(config_path)
+    configure_logging(log_file=Path(cfg.db_path).parent / "hero_sms.log")
     app = create_app(config=cfg)
     # 传入 app 实例强制单进程（workers=1），保证 HeroSmsService._lock 进程内串行锁严防单卡并发重买
     uvicorn.run(

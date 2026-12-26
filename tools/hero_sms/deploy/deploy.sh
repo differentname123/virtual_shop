@@ -65,6 +65,7 @@ ST_OPENAPI="❌ 未检测"
 ST_PUBLIC_HTTPS="⚠️ 未检测"
 ST_BALANCE="❌ 未检测"
 ST_DB="❌ 未检测"
+ST_BACKUP="⚠️ 未配置"
 MEM_INFO="-"
 
 log_step() {
@@ -293,6 +294,23 @@ else
   CRITICAL_ERRORS=$((CRITICAL_ERRORS + 1))
 fi
 
+# 自动收紧数据目录与数据库/日志文件权限，并确保每日凌晨 4 点自动无依赖热备（保留 14 天）
+mkdir -p "${REPO_ROOT}/logs"
+chmod 700 "${REPO_ROOT}/logs" 2>/dev/null || true
+chmod 600 "${REPO_ROOT}/logs/hero_sms.db" "${REPO_ROOT}/logs/hero_sms.log" 2>/dev/null || true
+
+BACKUP_CMD="cd ${REPO_ROOT} && ${VENV_PY} -m tools.hero_sms.cli backup --dir /root/backups/hero_sms --keep-days 14 >/dev/null 2>&1"
+if "${VENV_PY}" -m tools.hero_sms.cli backup --dir /root/backups/hero_sms --keep-days 14 >/dev/null 2>&1; then
+  if command -v crontab >/dev/null 2>&1; then
+    (crontab -l 2>/dev/null | grep -v 'hero_sms_auto_backup'; echo "0 4 * * * ${BACKUP_CMD} # hero_sms_auto_backup") | crontab -
+    ST_BACKUP="✅ 已执行今日热备 + 每日04:00自动热备(保留14天)"
+  else
+    ST_BACKUP="✅ 已执行今日热备 (系统未装 cron，可随时手动跑 cli backup)"
+  fi
+else
+  ST_BACKUP="⚠️ 热备失败（不影响线上服务，可手动排查 cli backup）"
+fi
+
 # ------------------------------------------------------------------------------
 # 6. 汇总状态报告
 # ------------------------------------------------------------------------------
@@ -309,6 +327,7 @@ echo "  6. 文档屏蔽   : ${ST_OPENAPI}"
 echo "  7. 公网 HTTPS : ${ST_PUBLIC_HTTPS}"
 echo "  8. 上游余额   : ${ST_BALANCE}"
 echo "  9. 卡密库状态 : ${ST_DB}"
+echo " 10. 自动热备   : ${ST_BACKUP}"
 echo "============================================================"
 
 if [[ "${CRITICAL_ERRORS}" -gt 0 ]]; then
@@ -318,4 +337,5 @@ fi
 
 echo "🎉 部署与全项检查全部通过！访问地址：https://${DOMAIN}/"
 echo "💡 生成可下载卡密文件：bash ${SCRIPT_DIR}/gen_codes.sh 20 \"批次备注\""
+echo "💡 买家售后一键查证据：bash ${SCRIPT_DIR}/trace_code.sh <卡密或手机号>"
 exit 0

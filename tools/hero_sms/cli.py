@@ -14,15 +14,17 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import sys
-from typing import Sequence
+import time
+from typing import Any, Sequence
 
 from .client import HeroSmsClient, HeroSmsError
 from .config import REPO_ROOT, AppConfig, load_config
 from .ranker import RankedRouteEntry, build_ranked_entries
-from .store import SmsStore
+from .store import ActivationRecord, RedeemCodeRecord, SmsStore
 from .web_server import run_server
 
 
@@ -39,6 +41,80 @@ def _fmt_ts(epoch: int) -> str:
     if not epoch:
         return "-"
     return datetime.fromtimestamp(epoch).strftime("%m-%d %H:%M:%S")
+
+
+def _fmt_full_ts(epoch: int) -> str:
+    if not epoch:
+        return "-"
+    return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _build_dispute_verdict(rec: RedeemCodeRecord, acts: list[ActivationRecord]) -> str:
+    """用通俗结论总结当前卡密履约事实，便于人工核对或直接交给 AI 写仲裁回复。"""
+    billed_cost = sum(a.cost_usd for a in acts if a.status == "received")
+    if rec.status == "completed":
+        return (
+            f"已完整履约：于 {_fmt_full_ts(rec.completed_at)} 成功收到验证码 [{rec.sms_code}] 并永久留存，"
+            f"累计尝试 {len(acts)} 个号码（换号 {rec.swap_count} 次），上游已实扣 ${billed_cost:.4f}，不符合未收码退款条件。"
+        )
+    if rec.status == "unused" and not acts:
+        return "未使用：买家从未领号（上游成本 $0.00）。若买家申请退款，请先执行 void 废码再同意退款。"
+    if rec.status == "unused":
+        return f"当前无活跃号（历史领过 {len(acts)} 次均未收码且已退回，上游实扣 $0.00），卡密仍可领号；若退款请先 void 废码。"
+    if rec.status == "active":
+        return f"正在接码中：当前有活跃号码等待短信（已领 {len(acts)} 个号，换号 {rec.swap_count} 次），请先确认是否已压哨来码再决定售后。"
+    if rec.status == "expired":
+        return f"已超时失效：自首次领号满有效期仍未收到短信（共试 {len(acts)} 个号，上游实扣 ${billed_cost:.4f}），未产生成单扣费。"
+    if rec.status == "voided":
+        return f"已作废：卡密已人工废止（历史尝试 {len(acts)} 次，上游实扣 ${billed_cost:.4f}）。"
+    return f"当前状态：{rec.status}"
+
+
+def format_trace_report(
+    rec: RedeemCodeRecord,
+    acts: list[ActivationRecord],
+    *,
+    cfg: AppConfig,
+) -> str:
+    """生成单张卡密完整时间线证据报告（兼顾人工阅读与直接粘贴给 AI 分析）。"""
+    plan = cfg.plans.get(rec.plan_id)
+    billed_cost = sum(a.cost_usd for a in acts if a.status == "received")
+    lines = [
+        "================ 卡密售后溯源证据单 ================",
+        f"卡密编号   : {rec.code}",
+        f"所属套餐   : {rec.plan_id}" + (f" ({plan.name})" if plan else ""),
+        f"当前状态   : {rec.status}",
+        f"批次备注   : {rec.note or '-'}",
+        f"换号次数   : {rec.swap_count}/{rec.max_swaps}",
+        f"生成时间   : {_fmt_full_ts(rec.created_at)}",
+        f"首次领号   : {_fmt_full_ts(rec.first_used_at)}",
+        f"收码完成   : {_fmt_full_ts(rec.completed_at)}",
+        f"最近更新   : {_fmt_full_ts(rec.updated_at)}",
+        f"最终验证码 : {rec.sms_code or '-'}",
+        f"短信原文   : {rec.sms_text or '-'}",
+        f"上游实扣   : ${billed_cost:.4f} USD（未收到短信的号码上游自动全额退款）",
+        f"仲裁结论   : {_build_dispute_verdict(rec, acts)}",
+        "---------------- 号码领取与操作明细 ----------------",
+    ]
+    if not acts:
+        lines.append("（无任何领号记录）")
+    else:
+        for idx, act in enumerate(acts, start=1):
+            route = plan.find_route(act.country_id) if plan else None
+            cname = route.country_name if route else f"国家#{act.country_id}"
+            phone_disp = f"{act.dial_code} {act.phone_local}".strip() if act.dial_code else act.phone_full
+            lines.append(
+                f"#{idx} [{_fmt_full_ts(act.created_at)} → {_fmt_full_ts(act.updated_at)}] "
+                f"状态={act.status} | 国家={cname} | 号码={phone_disp} (全号 {act.phone_full})"
+            )
+            lines.append(
+                f"    上游单号={act.activation_id} | 买家IP={act.client_ip or '-'} | "
+                f"报价=${act.cost_usd:.4f} | 验证码={act.sms_code or '-'}"
+            )
+            if act.sms_text:
+                lines.append(f"    短信原文={act.sms_text}")
+    lines.append("====================================================")
+    return "\n".join(lines)
 
 
 def format_rank_table(entries: list[RankedRouteEntry], *, limit: int = 25) -> str:
@@ -194,6 +270,97 @@ def _cmd_void(cfg: AppConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_trace(cfg: AppConfig, args: argparse.Namespace) -> int:
+    store = SmsStore(cfg.db_path)
+    query = str(args.query or "").strip()
+    rec = store.get_code(query)
+    matched_codes: list[str] = [rec.code] if rec is not None else store.find_codes_by_phone(query)
+    if not matched_codes:
+        print(f"[未找到] 数据库中不存在匹配 {query!r} 的卡密或手机号记录", file=sys.stderr)
+        return 2
+
+    records_out: list[dict[str, Any]] = []
+    for code in matched_codes:
+        r = store.get_code(code)
+        if r is None:
+            continue
+        acts = store.list_activations_for_code(code)
+        if args.json:
+            records_out.append(
+                {
+                    "code": r.code,
+                    "plan_id": r.plan_id,
+                    "status": r.status,
+                    "note": r.note,
+                    "swap_count": r.swap_count,
+                    "max_swaps": r.max_swaps,
+                    "created_at": _fmt_full_ts(r.created_at),
+                    "first_used_at": _fmt_full_ts(r.first_used_at),
+                    "completed_at": _fmt_full_ts(r.completed_at),
+                    "updated_at": _fmt_full_ts(r.updated_at),
+                    "sms_code": r.sms_code,
+                    "sms_text": r.sms_text,
+                    "verdict": _build_dispute_verdict(r, acts),
+                    "activations": [
+                        {
+                            "activation_id": a.activation_id,
+                            "status": a.status,
+                            "country_id": a.country_id,
+                            "phone_full": a.phone_full,
+                            "dial_code": a.dial_code,
+                            "phone_local": a.phone_local,
+                            "cost_usd": a.cost_usd,
+                            "client_ip": a.client_ip,
+                            "sms_code": a.sms_code,
+                            "sms_text": a.sms_text,
+                            "created_at": _fmt_full_ts(a.created_at),
+                            "updated_at": _fmt_full_ts(a.updated_at),
+                        }
+                        for a in acts
+                    ],
+                }
+            )
+        else:
+            print(format_trace_report(r, acts, cfg=cfg))
+
+    if args.json:
+        print(json.dumps(records_out if len(records_out) > 1 else records_out[0], ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_backup(cfg: AppConfig, args: argparse.Namespace) -> int:
+    store = SmsStore(cfg.db_path)
+    backup_dir = Path(args.dir).resolve()
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(backup_dir, 0o700)
+        except OSError:
+            pass
+    stamp = datetime.now().strftime("%Y-%m-%d")
+    dest = store.backup_to(backup_dir / f"hero_sms_{stamp}.db")
+    if os.name != "nt":
+        try:
+            os.chmod(dest, 0o600)
+        except OSError:
+            pass
+
+    removed = 0
+    keep_days = max(1, int(args.keep_days))
+    cutoff = time.time() - keep_days * 86400
+    for old in backup_dir.glob("hero_sms_*.db"):
+        if old.resolve() == dest.resolve():
+            continue
+        try:
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+                removed += 1
+        except OSError:
+            continue
+    print(f"已热备数据库: {dest} ({dest.stat().st_size} bytes, 清理过期快照 {removed} 份)")
+    return 0
+
+
 def _cmd_serve(cfg: AppConfig, args: argparse.Namespace) -> int:
     run_server(
         config_path=args.config,
@@ -239,6 +406,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_void.add_argument("code", help="要作废的卡密")
     p_void.add_argument("--force", action="store_true", help="强制允许作废 active/completed 卡密")
 
+    p_trace = sub.add_parser("trace", help="售后溯源：按卡密或手机号输出完整时间线证据（可直接发给 AI 分析）")
+    p_trace.add_argument("query", help="卡密（如 HS-XXXX-XXXX-XXXX）或手机号数字")
+    p_trace.add_argument("--json", action="store_true", help="输出结构化 JSON 格式")
+
+    p_backup = sub.add_parser("backup", help="使用 SQLite 原生热备导出安全快照并自动清理旧备份")
+    p_backup.add_argument("--dir", default="/root/backups/hero_sms", help="备份目录（默认 /root/backups/hero_sms）")
+    p_backup.add_argument("--keep-days", type=int, default=14, help="保留最近 N 天备份（默认 14 天）")
+
     p_serve = sub.add_parser("serve", help="启动面向买家的独立接码网站（含每小时自动刷新排名）")
     p_serve.add_argument("--host", default=None)
     p_serve.add_argument("--port", type=int, default=None)
@@ -259,6 +434,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "gen": _cmd_gen,
         "list": _cmd_list,
         "void": _cmd_void,
+        "trace": _cmd_trace,
+        "backup": _cmd_backup,
         "serve": _cmd_serve,
     }
     try:

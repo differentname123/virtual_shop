@@ -306,9 +306,11 @@ class HeroSmsService:
             pass
         country_name, _ = self._country_label(plan, done_act)
         logger.info(
-            "[成单] %s 已收码 (%s, 换号 %d 次, 成本 $%.4f)",
+            "[成单] %s 已收码 (%s, act=%s, ip=%s, 换号 %d 次, 成本 $%.4f)",
             _mask_code(rec.code),
             country_name,
+            done_act.activation_id,
+            done_act.client_ip or "-",
             done_rec.swap_count,
             done_act.cost_usd,
         )
@@ -367,7 +369,16 @@ class HeroSmsService:
             now=now,
         )
         tag = f"[换号 {new_rec.swap_count}/{new_rec.max_swaps}]" if after_country_id is not None else "[领号]"
-        logger.info("%s %s → %s (%s) | $%.4f", tag, _mask_code(rec.code), chosen.country_name, dial_code, upstream.cost_usd)
+        logger.info(
+            "%s %s → %s (%s) | act=%s | ip=%s | $%.4f",
+            tag,
+            _mask_code(rec.code),
+            chosen.country_name,
+            dial_code,
+            new_act.activation_id,
+            client_ip or "-",
+            upstream.cost_usd,
+        )
         msg = message_template.format(country=chosen.country_name, dial=dial_code)
         return self._view(new_rec, plan, act=new_act, message=msg, now=now)
 
