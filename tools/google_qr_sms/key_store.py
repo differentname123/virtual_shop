@@ -56,6 +56,13 @@ def sanitize_contact_qq(raw: str) -> str:
     return cleaned[:32]
 
 
+def sanitize_issue_desc(raw: str) -> str:
+    """清洗客户选择或手填的当前验证问题描述（去控制字符、合并空白、限长 120）。"""
+    cleaned = _CTRL_CHARS_RE.sub(" ", str(raw or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:120]
+
+
 def format_queue_message(display_count: int) -> str:
     """统一的排队提示话术（提交成功页与查询进度页共用同一模板）。"""
     cnt = max(QUEUE_DISPLAY_BASE, int(display_count))
@@ -130,6 +137,7 @@ class CheckinKeyStore(KeyStore):
                     ("reviewed_at", "TEXT NOT NULL DEFAULT ''"),
                     ("contact_qq", "TEXT NOT NULL DEFAULT ''"),
                     ("entry_mode", "TEXT NOT NULL DEFAULT ''"),
+                    ("issue_desc", "TEXT NOT NULL DEFAULT ''"),
                 ):
                     if col_name not in existing_cols:
                         conn.execute(
@@ -140,10 +148,11 @@ class CheckinKeyStore(KeyStore):
                         str(r["name"])
                         for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
                     }
-                    if "contact_qq" not in tcols:
-                        conn.execute(
-                            f"ALTER TABLE {table_name} ADD COLUMN contact_qq TEXT NOT NULL DEFAULT ''"
-                        )
+                    for extra_col in ("contact_qq", "issue_desc"):
+                        if extra_col not in tcols:
+                            conn.execute(
+                                f"ALTER TABLE {table_name} ADD COLUMN {extra_col} TEXT NOT NULL DEFAULT ''"
+                            )
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_access_keys_review ON access_keys(review_status, registered_at)"
                 )
@@ -178,8 +187,10 @@ class CheckinKeyStore(KeyStore):
         password: str = "",
         totp_secret: str = "",
         contact_qq: str = "",
+        issue_desc: str = "",
     ) -> int:
         clean_qq = sanitize_contact_qq(contact_qq)
+        clean_issue = sanitize_issue_desc(issue_desc)
         try:
             attempt_no = super().acquire_for_task(
                 access_key,
@@ -189,6 +200,7 @@ class CheckinKeyStore(KeyStore):
                 password=password,
                 totp_secret=totp_secret,
                 contact_qq=clean_qq,
+                issue_desc=clean_issue,
             )
         except KeyRejectedError as exc:
             if exc.status_code == 403 and "已完成核验" in exc.detail:
@@ -214,20 +226,30 @@ class CheckinKeyStore(KeyStore):
                 ) from exc
             raise
 
-        if clean_qq:
+        if clean_qq or clean_issue:
             clean_key = str(access_key or "").strip()
             with self._lock:
                 with self._connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     try:
-                        conn.execute(
-                            "UPDATE access_keys SET contact_qq = ? WHERE access_key = ?",
-                            (clean_qq, clean_key),
-                        )
-                        conn.execute(
-                            "UPDATE verify_logs SET contact_qq = ? WHERE task_id = ?",
-                            (clean_qq, task_id),
-                        )
+                        if clean_qq:
+                            conn.execute(
+                                "UPDATE access_keys SET contact_qq = ? WHERE access_key = ?",
+                                (clean_qq, clean_key),
+                            )
+                            conn.execute(
+                                "UPDATE verify_logs SET contact_qq = ? WHERE task_id = ?",
+                                (clean_qq, task_id),
+                            )
+                        if clean_issue:
+                            conn.execute(
+                                "UPDATE access_keys SET issue_desc = ? WHERE access_key = ?",
+                                (clean_issue, clean_key),
+                            )
+                            conn.execute(
+                                "UPDATE verify_logs SET issue_desc = ? WHERE task_id = ?",
+                                (clean_issue, task_id),
+                            )
                         conn.execute("COMMIT")
                     except Exception:
                         conn.execute("ROLLBACK")
@@ -242,6 +264,7 @@ class CheckinKeyStore(KeyStore):
         password: str = "",
         totp_secret: str = "",
         contact_qq: str = "",
+        issue_desc: str = "",
         client_ip: str = "",
         user_agent: str = "",
         accepted: bool = False,
@@ -249,12 +272,13 @@ class CheckinKeyStore(KeyStore):
         result: str = "",
         task_id: str = "",
     ) -> None:
-        """记录首次提交流水（含客户选填联系 QQ，供本机售后复盘）。"""
+        """记录首次提交流水（含客户选填联系 QQ 与当前问题描述，供本机售后复盘）。"""
         clean_key = str(access_key or "").strip()
         clean_email = str(email or "").strip()
         clean_password = str(password or "").strip()
         clean_totp = str(totp_secret or "").strip()
         clean_qq = sanitize_contact_qq(contact_qq)
+        clean_issue = sanitize_issue_desc(issue_desc)
         try:
             with self._lock:
                 with self._connect() as conn:
@@ -262,8 +286,8 @@ class CheckinKeyStore(KeyStore):
                         """
                         INSERT INTO verify_submissions (
                             created_at, client_ip, user_agent, access_key, email, password,
-                            totp_secret, contact_qq, accepted, status_code, result, task_id
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            totp_secret, contact_qq, issue_desc, accepted, status_code, result, task_id
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             _now_iso(),
@@ -274,6 +298,7 @@ class CheckinKeyStore(KeyStore):
                             clean_password[:256],
                             clean_totp[:256],
                             clean_qq,
+                            clean_issue,
                             1 if accepted else 0,
                             int(status_code or 0),
                             str(result or "")[:1000],
@@ -452,7 +477,7 @@ class CheckinKeyStore(KeyStore):
                             """
                             UPDATE access_keys
                             SET review_status = '', review_message = '', registered_at = '',
-                                reviewed_at = '', contact_qq = '', entry_mode = '', updated_at = ?
+                                reviewed_at = '', contact_qq = '', entry_mode = '', issue_desc = '', updated_at = ?
                             WHERE access_key = ?
                             """,
                             (now, clean_key),
@@ -501,6 +526,7 @@ class CheckinKeyStore(KeyStore):
         raw_review = str(row["review_status"] or "").strip()
         custom_msg = str(row["review_message"] or "").strip()
         has_contact_qq = bool(str(row["contact_qq"] or "").strip())
+        issue_desc = str(row["issue_desc"] or "").strip()
 
         if status == "revoked":
             raise KeyRejectedError(403, "该授权密钥已失效或停用")
@@ -516,6 +542,7 @@ class CheckinKeyStore(KeyStore):
             "updated_at": updated_at,
             "remaining_attempts": remaining_attempts,
             "has_contact_qq": has_contact_qq,
+            "issue_desc": issue_desc,
         }
 
         if status == "unused":
@@ -553,12 +580,14 @@ class CheckinKeyStore(KeyStore):
 
         canon_review = normalize_review_status(raw_review)
         if canon_review in ("pending", "processing"):
+            queue_count = QUEUE_DISPLAY_BASE + self.count_pending_queue()
             return {
                 **base_resp,
                 "stage": canon_review,
                 "badge": "排队处理中",
                 "title": "排队处理中",
-                "message": custom_msg or self.build_queue_message(),
+                "queue_count": queue_count,
+                "message": custom_msg or format_queue_message(queue_count),
             }
         if canon_review == "approved":
             return {
@@ -720,19 +749,21 @@ if __name__ == "__main__":
         for r in rows:
             st_label = normalize_review_status(str(r.get("review_status") or ""))
             mode_label = format_entry_mode_label(str(r.get("entry_mode") or ""))
+            issue_label = str(r.get("issue_desc") or "").strip() or "-"
             print(
                 f"  [{r.get('registered_at') or r.get('updated_at')}] key={r['access_key']} "
                 f"| email={r['bound_email'] or '-'} | QQ={r.get('contact_qq') or '-'} "
-                f"| 方式={mode_label} | 状态={st_label} | 说明={r.get('review_message') or '-'}"
+                f"| 问题={issue_label} | 方式={mode_label} | 状态={st_label} | 说明={r.get('review_message') or '-'}"
             )
     elif cli_args.qq:
         rows = store.find_by_qq(cli_args.qq)
         print(f"=== 按 QQ ({cli_args.qq}) 查询结果（{len(rows)} 条） ===")
         for r in rows:
             mode_label = format_entry_mode_label(str(r.get("entry_mode") or ""))
+            issue_label = str(r.get("issue_desc") or "").strip() or "-"
             print(
                 f"  key={r['access_key']} | email={r['bound_email'] or '-'} | 密钥态={r['status']} "
-                f"| 处理态={r.get('review_status') or '-'} | 方式={mode_label} | 更新={r.get('updated_at') or '-'}"
+                f"| 处理态={r.get('review_status') or '-'} | 问题={issue_label} | 方式={mode_label} | 更新={r.get('updated_at') or '-'}"
             )
     elif cli_args.approve:
         info = store.set_review_status(cli_args.approve, "approved", cli_args.msg)

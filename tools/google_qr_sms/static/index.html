@@ -234,6 +234,66 @@
       font-weight: 700;
       color: #b91c1c;
     }
+    .issue-options {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .field label.issue-chip {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: flex-start;
+      gap: 3px;
+      margin-bottom: 0;
+      padding: 9px 10px;
+      border-radius: 10px;
+      border: 1.5px solid var(--border);
+      background: #fafcff;
+      cursor: pointer;
+      transition: border-color 0.16s, background 0.16s, box-shadow 0.16s;
+      user-select: none;
+    }
+    .issue-chip input[type="radio"] {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+      width: 1px;
+      height: 1px;
+    }
+    .issue-chip-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #1e293b;
+      line-height: 1.35;
+    }
+    .issue-chip-sub {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: #64748b;
+      line-height: 1.35;
+    }
+    .issue-chip:hover {
+      border-color: #93c5fd;
+      background: #f8fbff;
+    }
+    .issue-chip.is-selected {
+      border-color: var(--primary);
+      background: #eff6ff;
+      box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.12);
+    }
+    .issue-chip.is-selected .issue-chip-title {
+      color: #1d4ed8;
+    }
+    .issue-custom-wrap {
+      margin-top: 8px;
+    }
+    @media (max-width: 520px) {
+      .issue-options {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
     .field input, .inline-form input {
       width: 100%;
       padding: 11px 13px;
@@ -624,6 +684,64 @@
       font-size: 12.5px;
       font-weight: 600;
     }
+    .progress-meta {
+      margin: 10px 0 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px 12px;
+      font-size: 12.5px;
+    }
+    .progress-meta-item {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+    .progress-meta-item.is-wide {
+      grid-column: 1 / -1;
+    }
+    .progress-meta-label {
+      font-size: 11.5px;
+      color: #64748b;
+      font-weight: 600;
+    }
+    .progress-meta-val {
+      color: #0f172a;
+      font-weight: 700;
+      word-break: break-word;
+    }
+    .progress-expect-box {
+      margin-top: 12px;
+      padding: 11px 13px;
+      border-radius: 11px;
+      background: #ffffff;
+      border: 1px solid #bfdbfe;
+      color: #1e3a8a;
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+    .progress-expect-title {
+      font-weight: 700;
+      color: #1d4ed8;
+      margin-bottom: 4px;
+    }
+    .progress-expect-list {
+      margin: 0;
+      padding-left: 17px;
+      color: #334155;
+    }
+    .progress-expect-list li + li {
+      margin-top: 3px;
+    }
+    @media (max-width: 480px) {
+      .progress-meta {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
     .failed-tip {
       margin-top: 12px;
       padding: 9px 12px;
@@ -881,6 +999,29 @@
             <input id="totp" type="text" autocomplete="off" spellcheck="false" placeholder="账号已开启两步验证务必填写（不填无法完成验证），未开启留空" />
           </div>
           <div class="field">
+            <label><span>当前遇到的问题<span class="req">*</span></span><span class="opt">方便后台针对性处理</span></label>
+            <div id="issue-options" class="issue-options" role="radiogroup" aria-label="当前遇到的问题">
+              <label class="issue-chip">
+                <input type="radio" name="issue-type" value="正常谷歌登录弹验证" />
+                <span class="issue-chip-title">正常谷歌登录弹验证</span>
+                <span class="issue-chip-sub">登录时弹手机验证码或扫码</span>
+              </label>
+              <label class="issue-chip">
+                <input type="radio" name="issue-type" value="反重力弹扫码验证" />
+                <span class="issue-chip-title">反重力弹扫码验证</span>
+                <span class="issue-chip-sub">Antigravity 扫码验证</span>
+              </label>
+              <label class="issue-chip">
+                <input type="radio" name="issue-type" value="__other__" />
+                <span class="issue-chip-title">其他问题</span>
+                <span class="issue-chip-sub">手动填写具体情况</span>
+              </label>
+            </div>
+            <div id="issue-custom-wrap" class="issue-custom-wrap hidden">
+              <input id="issue-custom" type="text" autocomplete="off" spellcheck="false" maxlength="100" placeholder="请简述您当前遇到的验证或报错情况" />
+            </div>
+          </div>
+          <div class="field">
             <label for="contact-qq"><span>联系 QQ</span><span class="opt">选填 · 强烈建议填写，方便通知结果与售后配合</span></label>
             <input id="contact-qq" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="32" placeholder="建议填写您的 QQ 号（验证非即时完成，方便联系您）" />
           </div>
@@ -1043,6 +1184,7 @@
           </div>
           <div style="margin-top:4px;">
             <button id="progress-btn" type="submit" class="btn btn-primary">查询当前进度</button>
+            <div id="progress-hint" class="stay-tip hidden"></div>
           </div>
         </form>
         <div id="progress-error" class="form-error"></div>
@@ -1052,7 +1194,16 @@
             <span id="progress-badge" class="progress-badge"></span>
             <span id="progress-email-label" style="font-size:12.5px;font-weight:600;color:#475569;"></span>
           </div>
+          <div id="progress-meta" class="progress-meta hidden"></div>
           <div id="progress-message" class="status-msg"></div>
+          <div id="progress-expect-box" class="progress-expect-box hidden">
+            <div class="progress-expect-title">排队与等待说明（无需反复刷新）</div>
+            <ul class="progress-expect-list">
+              <li><strong>人工按先后顺序逐个处理</strong>，并非系统自动秒过，短时间内反复刷新不会立刻变化。</li>
+              <li>当前前面排队单量较多，预计需等待 <strong>数小时（12 小时内一定出结果）</strong>。</li>
+              <li><strong>现在即可安心关闭页面</strong>，保存好密钥隔几个小时再查；已留联系 QQ 的订单会在完成后或需配合时主动联系您。</li>
+            </ul>
+          </div>
           <div id="progress-qq-box" class="qq-followup-box hidden">
             <div id="progress-qq-title" class="qq-followup-title">补充联系 QQ（方便出结果通知与售后配合）</div>
             <form id="progress-qq-form" class="inline-form" style="margin-top:8px;">
@@ -1124,13 +1275,20 @@
     const progressKeyInput = document.getElementById("progress-key");
     const progressEmailInput = document.getElementById("progress-email");
     const progressBtn = document.getElementById("progress-btn");
+    const progressHint = document.getElementById("progress-hint");
     const progressError = document.getElementById("progress-error");
     const progressResult = document.getElementById("progress-result");
     const progressBadge = document.getElementById("progress-badge");
     const progressEmailLabel = document.getElementById("progress-email-label");
+    const progressMeta = document.getElementById("progress-meta");
     const progressMessage = document.getElementById("progress-message");
+    const progressExpectBox = document.getElementById("progress-expect-box");
     const progressActions = document.getElementById("progress-actions");
     const progressToCheckinBtn = document.getElementById("progress-to-checkin-btn");
+    const issueChips = Array.from(document.querySelectorAll("#issue-options .issue-chip"));
+    const issueRadios = Array.from(document.querySelectorAll('input[name="issue-type"]'));
+    const issueCustomWrap = document.getElementById("issue-custom-wrap");
+    const issueCustomInput = document.getElementById("issue-custom");
 
     const views = {
       running: document.getElementById("view-running"),
@@ -1853,10 +2011,54 @@
       }
     }
 
+    function syncIssueSelectionUi(focusCustom = false) {
+      let selectedVal = "";
+      issueChips.forEach((chip) => {
+        const radio = chip.querySelector('input[type="radio"]');
+        const checked = Boolean(radio && radio.checked);
+        chip.classList.toggle("is-selected", checked);
+        if (checked) selectedVal = radio.value;
+      });
+      const isOther = selectedVal === "__other__";
+      if (issueCustomWrap) issueCustomWrap.classList.toggle("hidden", !isOther);
+      if (isOther && focusCustom && issueCustomInput) {
+        issueCustomInput.focus();
+      }
+    }
+
+    issueRadios.forEach((radio) => {
+      radio.addEventListener("change", () => {
+        formError.style.display = "none";
+        syncIssueSelectionUi(true);
+      });
+    });
+
+    function resolveSelectedIssueDesc() {
+      const checked = issueRadios.find((r) => r.checked);
+      if (!checked) return { ok: false, error: "请选择您当前遇到的问题类型" };
+      if (checked.value === "__other__") {
+        const custom = String((issueCustomInput && issueCustomInput.value) || "").trim();
+        if (!custom) {
+          if (issueCustomInput) issueCustomInput.focus();
+          return { ok: false, error: "请简述您当前遇到的具体验证或报错情况" };
+        }
+        return { ok: true, value: `其他：${custom.slice(0, 100)}` };
+      }
+      return { ok: true, value: checked.value };
+    }
+
     verifyForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (submitBtn.disabled) return;
       formError.style.display = "none";
       if (formQuickProgress) formQuickProgress.classList.add("hidden");
+
+      const issuePick = resolveSelectedIssueDesc();
+      if (!issuePick.ok) {
+        showFormError(issuePick.error);
+        return;
+      }
+
       submitBtn.disabled = true;
       submitBtn.textContent = "正在提交，请稍候...";
 
@@ -1873,6 +2075,7 @@
         password: document.getElementById("password").value,
         totp_secret: document.getElementById("totp").value.trim(),
         contact_qq: qqVal,
+        issue_desc: issuePick.value,
       };
 
       try {
@@ -1941,6 +2144,7 @@
     }
 
     async function submitContactQq(accessKey, email, qqVal, boxEl, titleEl, statusEl, btnEl) {
+      if (!btnEl || btnEl.disabled) return;
       const cleanQq = String(qqVal || "").trim();
       if (cleanQq.length < 5) {
         statusEl.textContent = "请输入至少 5 位的有效 QQ 号";
@@ -1996,7 +2200,44 @@
       });
     }
 
+    const PROGRESS_COOLDOWN_MS = 3000;
+    let progressInFlight = false;
+    let lastProgressQueryAt = 0;
+    let lastProgressQuerySig = "";
+
+    function clearProgressHint() {
+      if (!progressHint) return;
+      progressHint.textContent = "";
+      progressHint.classList.add("hidden");
+    }
+
+    [progressKeyInput, progressEmailInput].forEach((inp) => {
+      if (!inp) return;
+      inp.addEventListener("input", () => {
+        lastProgressQuerySig = "";
+        clearProgressHint();
+      });
+    });
+
     async function runProgressLookup(accessKey, email) {
+      if (progressInFlight) return;
+      const cleanKey = String(accessKey || "").trim();
+      const cleanEmail = String(email || "").trim();
+      const querySig = `${cleanKey}|${cleanEmail.toLowerCase()}`;
+      if (
+        querySig === lastProgressQuerySig
+        && !progressResult.classList.contains("hidden")
+        && (Date.now() - lastProgressQueryAt) < PROGRESS_COOLDOWN_MS
+      ) {
+        if (progressHint) {
+          progressHint.textContent = "刚刚已获取最新进度，无需频繁刷新（队列按顺序人工处理，建议稍后再查）";
+          progressHint.classList.remove("hidden");
+        }
+        return;
+      }
+
+      progressInFlight = true;
+      clearProgressHint();
       progressError.style.display = "none";
       progressResult.classList.add("hidden");
       progressBtn.disabled = true;
@@ -2005,7 +2246,7 @@
         const resp = await fetch("/api/progress", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ access_key: accessKey, email }),
+          body: JSON.stringify({ access_key: cleanKey, email: cleanEmail }),
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
@@ -2013,21 +2254,38 @@
           progressError.style.display = "block";
           return;
         }
-        lastProgressKey = accessKey;
-        lastProgressEmail = email;
-        saveLastCred(accessKey, email);
+        lastProgressKey = cleanKey;
+        lastProgressEmail = cleanEmail;
+        lastProgressQuerySig = querySig;
+        lastProgressQueryAt = Date.now();
+        saveLastCred(cleanKey, cleanEmail);
         renderProgressResult(data);
       } catch (_err) {
         progressError.textContent = "网络查询异常，请稍后重试";
         progressError.style.display = "block";
       } finally {
+        progressInFlight = false;
         progressBtn.disabled = false;
         progressBtn.textContent = "查询当前进度";
       }
     }
 
+    function formatShortIsoTime(isoStr) {
+      const s = String(isoStr || "").trim();
+      if (!s) return "";
+      const m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+      return m ? `${m[1]} ${m[2]}` : s.slice(0, 16);
+    }
+
+    function formatNowClock() {
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+
     function renderProgressResult(data) {
       const stage = data.stage || "pending";
+      const isWaiting = stage === "pending" || stage === "processing";
       let boxClass = "result-wait";
       if (stage === "approved") boxClass = "result-ok";
       else if (stage === "rejected" || stage === "login_exhausted") boxClass = "result-err";
@@ -2037,6 +2295,39 @@
       progressBadge.textContent = data.badge || "办理进度";
       progressEmailLabel.textContent = data.email || "";
       progressMessage.textContent = data.message || "";
+
+      if (progressMeta) {
+        const metaItems = [];
+        const regTime = formatShortIsoTime(data.registered_at);
+        if (regTime) metaItems.push({ label: "已受理时间", val: regTime });
+        if (isWaiting && Number(data.queue_count) > 0) {
+          metaItems.push({ label: "当前排队", val: `共 ${data.queue_count} 人排队中` });
+        }
+        metaItems.push({ label: "本次查询时间", val: `${formatNowClock()}（最新状态）` });
+        if (data.issue_desc) {
+          const issueStr = String(data.issue_desc);
+          metaItems.push({ label: "提交问题类型", val: issueStr, wide: issueStr.length > 16 });
+        }
+        progressMeta.innerHTML = "";
+        metaItems.forEach((it) => {
+          const itemEl = document.createElement("div");
+          itemEl.className = it.wide ? "progress-meta-item is-wide" : "progress-meta-item";
+          const lb = document.createElement("span");
+          lb.className = "progress-meta-label";
+          lb.textContent = it.label;
+          const vl = document.createElement("span");
+          vl.className = "progress-meta-val";
+          vl.textContent = it.val;
+          itemEl.appendChild(lb);
+          itemEl.appendChild(vl);
+          progressMeta.appendChild(itemEl);
+        });
+        progressMeta.classList.toggle("hidden", metaItems.length === 0);
+      }
+
+      if (progressExpectBox) {
+        progressExpectBox.classList.toggle("hidden", !isWaiting);
+      }
 
       progressActions.classList.toggle("hidden", stage !== "not_registered");
       if (progressQqBox) {

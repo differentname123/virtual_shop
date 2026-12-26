@@ -303,6 +303,7 @@ class KeyStore:
         password: str = "",
         totp_secret: str = "",
         contact_qq: str = "",
+        issue_desc: str = "",
     ) -> int:
         """
         原子校验密钥并扣减 1 次尝试次数，绑定账号并创建留痕日志（含密码与 2FA 密钥）。
@@ -461,6 +462,7 @@ class KeyStore:
         password: str = "",
         totp_secret: str = "",
         contact_qq: str = "",
+        issue_desc: str = "",
         client_ip: str = "",
         user_agent: str = "",
         accepted: bool = False,

@@ -55,6 +55,7 @@ from tools.google_qr_sms.textverified_sender import (
 )
 from tools.google_qr_sms.web_server import (
     STATIC_INDEX_PATH,
+    _IpRateLimiter,
     create_checkin_app,
     create_checkin_task_manager,
 )
@@ -685,8 +686,16 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
     totp_line = next(line for line in html.splitlines() if 'id="totp"' in line)
     assert "required" not in totp_line
     assert "有 2FA 必须填写" in html
+    assert "正常谷歌登录弹验证" in html
+    assert "反重力弹扫码验证" in html
+    assert 'id="issue-custom"' in html
+    assert 'id="progress-meta"' in html
+    assert 'id="progress-expect-box"' in html
+    assert "排队与等待说明" in html
     assert 'LAST_CRED_KEY = "gcheckin_last_cred"' in html
     assert "prefillProgressInputs()" in html
+    assert "PROGRESS_COOLDOWN_MS" in html
+    assert "progressInFlight" in html
     for forbidden in (
         "美区代理",
         "英文登录",
@@ -710,7 +719,7 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
         assert r_unused.status_code == 200
         assert r_unused.json()["stage"] == "not_registered"
 
-        # Submit WITH optional contact_qq -> queue message matches progress query & QQ never leaks
+        # Submit WITH optional contact_qq + issue_desc -> persisted across tables & surfaced safely in progress/ops
         r1 = client.post(
             "/api/tasks",
             json={
@@ -719,6 +728,7 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
                 "password": "secret-pw",
                 "totp_secret": "JBSWY3DPEHPK3PXP",
                 "contact_qq": "  987654321  ",
+                "issue_desc": "反重力弹扫码验证",
             },
         )
         assert r1.status_code == 200
@@ -731,8 +741,12 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
         info1 = store.inspect_key(k_qq)
         assert info1["contact_qq"] == "987654321"
         assert info1["entry_mode"] == "logged_in"
+        assert info1["issue_desc"] == "反重力弹扫码验证"
         assert info1["logs"][0]["contact_qq"] == "987654321"
-        assert store.list_submissions(5, access_key=k_qq)[0]["contact_qq"] == "987654321"
+        assert info1["logs"][0]["issue_desc"] == "反重力弹扫码验证"
+        sub1 = store.list_submissions(5, access_key=k_qq)[0]
+        assert sub1["contact_qq"] == "987654321"
+        assert sub1["issue_desc"] == "反重力弹扫码验证"
 
         ops = collect_checkin_ops_stats(
             db_path=db_path,
@@ -742,11 +756,14 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
         assert ops["review_queue"]["counts"]["pending"] == 1
         ops_text = format_checkin_ops_report(ops)
         assert "QQ=987654321" in ops_text
+        assert "问题=反重力弹扫码验证" in ops_text
         assert "方式=已登录(有目录)" in ops_text
 
         p1 = client.post("/api/progress", json={"access_key": k_qq, "email": "buyer@gmail.com"}).json()
         assert p1["stage"] == "pending"
         assert p1["has_contact_qq"] is True
+        assert p1["issue_desc"] == "反重力弹扫码验证"
+        assert p1["queue_count"] == QUEUE_DISPLAY_BASE + 1
         assert p1["message"] == snap1["message"]
         assert "987654321" not in json.dumps(p1, ensure_ascii=False)
         for sensitive in ("password", "totp_secret", "submitted_phones", "profile_dir", "client_ip", "note", "contact_qq"):
@@ -953,8 +970,8 @@ def test_contact_qq_bind_update_find_and_fail_closed(tmp_path: Path):
         assert store.find_by_qq("2233445566") == []
 
 
-def test_ip_rate_limit_middleware_isolates_per_ip_and_buckets(tmp_path: Path):
-    """Per-IP sliding-window middleware throttles abusive IPs cleanly without affecting healthy IPs."""
+def test_ip_rate_limit_middleware_isolates_per_ip_and_buckets(tmp_path: Path, monkeypatch):
+    """Per-IP sliding-window middleware throttles abusive IPs cleanly and deduplicates repeated warning logs."""
     store = CheckinKeyStore(db_path=tmp_path / "rl.db", audit_log=_null_logger("t_rl"))
     k1 = store.create_keys(count=1)[0]
     mgr = create_checkin_task_manager(
@@ -968,7 +985,13 @@ def test_ip_rate_limit_middleware_isolates_per_ip_and_buckets(tmp_path: Path):
         rate_limit_enabled=True,
         write_limit_per_min=3,
         general_limit_per_min=5,
+        log_cooldown_sec=30.0,
     )
+
+    logged_warnings: list[str] = []
+    import tools.google_qr_sms.web_server as qr_web
+
+    monkeypatch.setattr(qr_web.checkin_audit_logger, "warning", lambda msg, *a, **k: logged_warnings.append(str(msg)))
 
     def _with_peer(inner_app, peer_host: str):
         async def _asgi(scope, receive, send):
@@ -983,14 +1006,18 @@ def test_ip_rate_limit_middleware_isolates_per_ip_and_buckets(tmp_path: Path):
         ip_a = {"X-Real-IP": "198.51.100.10"}
         ip_b = {"X-Real-IP": "198.51.100.11"}
 
-        # Write bucket for IP A: 3 allowed, 4th blocked with 429 + Retry-After
+        # Write bucket for IP A: 3 allowed, next 5 blocked with 429 + Retry-After, but ONLY 1 warning logged
         for _ in range(3):
             r = client.post("/api/progress", json={"access_key": k1, "email": "a@gmail.com"}, headers=ip_a)
             assert r.status_code == 200
-        r_blocked = client.post("/api/progress", json={"access_key": k1, "email": "a@gmail.com"}, headers=ip_a)
-        assert r_blocked.status_code == 429
-        assert int(r_blocked.headers.get("Retry-After", "0")) >= 1
-        assert "过于频繁" in r_blocked.json()["detail"]
+        for _ in range(5):
+            r_blocked = client.post("/api/progress", json={"access_key": k1, "email": "a@gmail.com"}, headers=ip_a)
+            assert r_blocked.status_code == 429
+            assert int(r_blocked.headers.get("Retry-After", "0")) >= 1
+            assert "过于频繁" in r_blocked.json()["detail"]
+
+        ip_a_write_logs = [m for m in logged_warnings if "198.51.100.10" in m and "/api/progress" in m]
+        assert len(ip_a_write_logs) == 1, f"Expected 1 deduplicated warning, got {ip_a_write_logs}"
 
         # General bucket for IP A is separate from write bucket: 5 GET / allowed, 6th blocked
         for _ in range(5):
@@ -1016,6 +1043,25 @@ def test_ip_rate_limit_middleware_isolates_per_ip_and_buckets(tmp_path: Path):
             headers={"X-Real-IP": "10.0.0.99"},
         )
         assert r_spoof.status_code == 429
+
+    # Direct unit test of _IpRateLimiter log suppression count after cooldown elapses
+    fake_now = [1000.0]
+    monkeypatch.setattr(qr_web.time, "monotonic", lambda: fake_now[0])
+    limiter = _IpRateLimiter(window_sec=60.0, write_limit=2, general_limit=5, log_cooldown_sec=30.0)
+    assert limiter.allow("1.2.3.4", is_write=True) == (True, 0, False, 0)
+    assert limiter.allow("1.2.3.4", is_write=True) == (True, 0, False, 0)
+    # 1st reject -> logs immediately with 0 suppressed
+    ok, retry, should_log, suppressed = limiter.allow("1.2.3.4", is_write=True)
+    assert (ok, should_log, suppressed) == (False, True, 0) and retry >= 1
+    # Next 4 rejects inside 30s -> blocked silently without log spam
+    for _ in range(4):
+        fake_now[0] += 1.0
+        ok, _retry, should_log, suppressed = limiter.allow("1.2.3.4", is_write=True)
+        assert (ok, should_log, suppressed) == (False, False, 0)
+    # After 30s cooldown -> logs once summarizing 4 suppressed rejections
+    fake_now[0] += 30.0
+    ok, _retry, should_log, suppressed = limiter.allow("1.2.3.4", is_write=True)
+    assert (ok, should_log, suppressed) == (False, True, 4)
 
 
 # ---------------------------------------------------------------------------

@@ -85,8 +85,10 @@ SUPPORT_CONTACT = f"售后 QQ：{SUPPORT_QQ}"
 
 # 单 IP 滑动窗口防刷保护（去掉该限制的可验证风险：单 IP 恶意并发刷写接口耗尽 SQLite 锁、浏览器槽位或带宽）
 IP_RATE_LIMIT_WINDOW_SEC = 60.0
-IP_WRITE_LIMIT_PER_MIN = 20
+IP_WRITE_LIMIT_PER_MIN = 30
 IP_GENERAL_LIMIT_PER_MIN = 180
+# 单 IP 限流审计日志折叠窗口（去掉该限制的可验证风险：单 IP 连点或刷量导致审计日志被重复 WARNING 刷屏）
+IP_RATE_LIMIT_LOG_COOLDOWN_SEC = 30.0
 # 限流表最大追踪键数（去掉该上限的可验证风险：伪造大量不同来源 IP 导致内存无界增长）
 IP_RATE_LIMIT_MAX_KEYS = 2000
 _WRITE_RATE_LIMIT_PATHS = frozenset({"/api/tasks", "/api/progress", "/api/contact_qq"})
@@ -121,7 +123,7 @@ class ContactQqRequest(BaseModel):
 
 
 class _IpRateLimiter:
-    """线程安全、内存有界的单 IP 滑动窗口限流器（按写接口与常规请求分桶）。"""
+    """线程安全、内存有界的单 IP 滑动窗口限流器（按写接口与常规请求分桶，并自带同 IP 限流日志折叠）。"""
 
     def __init__(
         self,
@@ -130,16 +132,19 @@ class _IpRateLimiter:
         write_limit: int = IP_WRITE_LIMIT_PER_MIN,
         general_limit: int = IP_GENERAL_LIMIT_PER_MIN,
         max_keys: int = IP_RATE_LIMIT_MAX_KEYS,
+        log_cooldown_sec: float = IP_RATE_LIMIT_LOG_COOLDOWN_SEC,
     ) -> None:
         self.window_sec = max(1.0, float(window_sec))
         self.write_limit = max(1, int(write_limit))
         self.general_limit = max(1, int(general_limit))
         self.max_keys = max(64, int(max_keys))
+        self.log_cooldown_sec = max(0.0, float(log_cooldown_sec))
         self._lock = threading.Lock()
         self._hits: Dict[Tuple[str, str], Deque[float]] = {}
+        self._log_state: Dict[Tuple[str, str], Tuple[float, int]] = {}
 
-    def allow(self, client_ip: str, *, is_write: bool) -> Tuple[bool, int]:
-        """返回 `(allowed, retry_after_sec)`。"""
+    def allow(self, client_ip: str, *, is_write: bool) -> Tuple[bool, int, bool, int]:
+        """返回 `(allowed, retry_after_sec, should_log, suppressed_count)`。"""
         now = time.monotonic()
         cutoff = now - self.window_sec
         bucket = "write" if is_write else "general"
@@ -157,7 +162,8 @@ class _IpRateLimiter:
 
             if q is not None and len(q) >= limit:
                 retry_after = max(1, int(math.ceil(q[0] + self.window_sec - now)))
-                return False, retry_after
+                should_log, suppressed = self._record_reject_log_locked(key, now)
+                return False, retry_after, should_log, suppressed
 
             if q is None:
                 if len(self._hits) >= self.max_keys:
@@ -165,15 +171,32 @@ class _IpRateLimiter:
                 q = deque()
                 self._hits[key] = q
             q.append(now)
+            prev_log = self._log_state.get(key)
+            if prev_log is not None and (now - prev_log[0]) >= max(self.window_sec, self.log_cooldown_sec):
+                self._log_state.pop(key, None)
+            return True, 0, False, 0
+
+    def _record_reject_log_locked(self, key: Tuple[str, str], now: float) -> Tuple[bool, int]:
+        prev = self._log_state.get(key)
+        if prev is None:
+            self._log_state[key] = (now, 0)
             return True, 0
+        last_logged, suppressed = prev
+        if self.log_cooldown_sec <= 0.0 or (now - last_logged) >= self.log_cooldown_sec:
+            self._log_state[key] = (now, 0)
+            return True, suppressed
+        self._log_state[key] = (last_logged, suppressed + 1)
+        return False, 0
 
     def _evict_locked(self, cutoff: float) -> None:
         stale = [k for k, dq in self._hits.items() if not dq or dq[-1] <= cutoff]
         for k in stale:
             self._hits.pop(k, None)
+            self._log_state.pop(k, None)
         while len(self._hits) >= self.max_keys:
             oldest_key = min(self._hits, key=lambda k: self._hits[k][-1] if self._hits[k] else 0.0)
             self._hits.pop(oldest_key, None)
+            self._log_state.pop(oldest_key, None)
 
 
 class VerifyIntakeController(LoginInteractionController):
@@ -378,6 +401,7 @@ def create_checkin_app(
     rate_limit_enabled: bool = True,
     write_limit_per_min: int = IP_WRITE_LIMIT_PER_MIN,
     general_limit_per_min: int = IP_GENERAL_LIMIT_PER_MIN,
+    log_cooldown_sec: float = IP_RATE_LIMIT_LOG_COOLDOWN_SEC,
 ) -> FastAPI:
     holder: Dict[str, Optional[LoginTaskManager]] = {"mgr": task_manager}
     mgr_lock = threading.Lock()
@@ -386,6 +410,7 @@ def create_checkin_app(
             window_sec=IP_RATE_LIMIT_WINDOW_SEC,
             write_limit=write_limit_per_min,
             general_limit=general_limit_per_min,
+            log_cooldown_sec=log_cooldown_sec,
         )
         if rate_limit_enabled
         else None
@@ -414,11 +439,13 @@ def create_checkin_app(
             client_ip = _resolve_client_ip(request)
             path = request.url.path.rstrip("/") or "/"
             is_write = request.method.upper() == "POST" and path in _WRITE_RATE_LIMIT_PATHS
-            allowed, retry_after = rate_limiter.allow(client_ip, is_write=is_write)
+            allowed, retry_after, should_log, suppressed = rate_limiter.allow(client_ip, is_write=is_write)
             if not allowed:
-                checkin_audit_logger.warning(
-                    f"[Audit/单IP限流] ip={client_ip} | method={request.method} | path={path} | retry={retry_after}s"
-                )
+                if should_log:
+                    extra = f" | 期间另拦截 {suppressed} 次" if suppressed > 0 else ""
+                    checkin_audit_logger.warning(
+                        f"[Audit/单IP限流] ip={client_ip} | method={request.method} | path={path} | retry={retry_after}s{extra}"
+                    )
                 return JSONResponse(
                     status_code=429,
                     content={"detail": "当前请求过于频繁，请稍后再试"},

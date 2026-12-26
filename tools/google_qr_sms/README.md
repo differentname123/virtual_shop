@@ -25,7 +25,7 @@
   - **已受理入队（绿页）**：登录成功（`entry_mode=logged_in`，已有本地会话目录），或凭据有效并已抵达目标验证页（`entry_mode` 记为 `qr_verify` / `unsupported_challenge` / `phone_input_missing`，后台凭已存档账密接手过验证）。未填联系 QQ 时在结果页和查询页均高亮引导一键补填（`POST /api/contact_qq`）。
   - **未入队 / 不可办理（红页）**：账号密码错误、账号不存在、缺 2FA/辅助邮箱、人机未完、超时或取消，以及账号已停用/封禁（`account_disabled` 明确提示无法办理）。
 - **单 IP 频率限制（HTTP 中间件统一防刷）**：
-  - 写接口（`POST /api/tasks`、`POST /api/progress`、`POST /api/contact_qq`）默认每 IP 每分钟上限 `20` 次；常规静态/查询请求默认 `180` 次/分；内存表上限 `2000` 键并自动驱逐过期项，超限返回 `429` + `Retry-After`。
+  - 写接口（`POST /api/tasks`、`POST /api/progress`、`POST /api/contact_qq`）默认每 IP 每分钟上限 `30` 次；常规静态/查询请求默认 `180` 次/分；内存表上限 `2000` 键并自动驱逐过期项，超限返回 `429` + `Retry-After`，且同一 IP 限流审计日志按 30 秒窗口自动折叠汇总（防单 IP 连点或刷量把日志刷屏）。前端「查询当前进度」同步内置防并发锁与 3 秒同凭据短冷却。
   - 如需在公网反代层进一步挡住 L3/L4 大流量洪泛，可在云服务器 Nginx `server` 前加两行 `limit_req_zone $binary_remote_addr zone=gverify:10m rate=10r/m;` 与 `limit_req zone=gverify burst=10 nodelay;` 即可，应用层代码无需改动。
 
 ---

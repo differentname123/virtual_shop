@@ -54,9 +54,10 @@ def collect_checkin_ops_stats(
             }
             qq_select = "contact_qq" if "contact_qq" in ak_cols else "'' AS contact_qq"
             mode_select = "entry_mode" if "entry_mode" in ak_cols else "'' AS entry_mode"
+            issue_select = "issue_desc" if "issue_desc" in ak_cols else "'' AS issue_desc"
             rows = conn.execute(
                 f"""
-                SELECT access_key, bound_email, {qq_select}, {mode_select}, review_status, review_message, registered_at, updated_at
+                SELECT access_key, bound_email, {qq_select}, {mode_select}, {issue_select}, review_status, review_message, registered_at, updated_at
                 FROM access_keys
                 WHERE status = 'succeeded'
                 ORDER BY CASE WHEN registered_at = '' THEN updated_at ELSE registered_at END ASC
@@ -72,6 +73,7 @@ def collect_checkin_ops_stats(
                             "email": str(r["bound_email"] or ""),
                             "contact_qq": str(r["contact_qq"] or ""),
                             "entry_mode": str(r["entry_mode"] or ""),
+                            "issue_desc": str(r["issue_desc"] or ""),
                             "review_status": canon,
                             "registered_at": str(r["registered_at"] or r["updated_at"] or ""),
                         }
@@ -107,9 +109,10 @@ def format_checkin_ops_report(report: Dict[str, Any]) -> str:
         lines.append(f"  最早待办(最多显示 {len(pending_items)} 条):")
         for item in pending_items:
             qq_part = f" | QQ={item['contact_qq']}" if item.get("contact_qq") else ""
+            issue_part = f" | 问题={item['issue_desc']}" if item.get("issue_desc") else ""
             mode_label = format_entry_mode_label(item.get("entry_mode") or "")
             lines.append(
-                f"    [{item['registered_at']}] key={item['access_key']} | {item['email']}{qq_part} | 方式={mode_label} | 状态={item['review_status']}"
+                f"    [{item['registered_at']}] key={item['access_key']} | {item['email']}{qq_part}{issue_part} | 方式={mode_label} | 状态={item['review_status']}"
             )
     else:
         lines.append("  当前无等待处理的验证账号。")
