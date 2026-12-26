@@ -44,8 +44,8 @@ python -m tools.hero_sms.cli rank
 # 查询 Hero-SMS 账户余额
 python -m tools.hero_sms.cli balance
 
-# 生成 10 张 Google 一次性验证码卡密（可直接放进自动发卡平台）
-python -m tools.hero_sms.cli gen --count 10 --note "第一批"
+# 生成 10 张 Google 一次性验证码卡密（加 --out auto 可同时导出可下载 .txt 文件）
+python -m tools.hero_sms.cli gen --count 10 --note "第一批" --out auto
 
 # 查看卡密状态与成功收码总成本
 python -m tools.hero_sms.cli list
@@ -56,7 +56,9 @@ python -m tools.hero_sms.cli list
 1. 买家自助接码网站（`http://127.0.0.1:8090`，支持 `?code=HS-XXXX-XXXX-XXXX` 直达）；
 2. 后台每小时自动刷新近 12 小时国家优选分组排名。
 
-公网映射参考 [tunnel/frpc.example.toml](./tunnel/frpc.example.toml)。
+公网部署二选一：
+- **推荐（海外小云主机直跑，仅 ~17 MB 依赖）**：在独立 `venv` 仅安装 [requirements.txt](./requirements.txt)，配合 [deploy/hero-sms.service](./deploy/hero-sms.service) 与 [deploy/hero-sms.nginx.conf](./deploy/hero-sms.nginx.conf) 单进程常驻运行；
+- **备选（本机运行 + 内网穿透）**：参考 [tunnel/frpc.example.toml](./tunnel/frpc.example.toml)。
 
 ---
 

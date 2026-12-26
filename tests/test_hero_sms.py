@@ -18,7 +18,7 @@ from tools.hero_sms.config import PlanConfig, RouteConfig, load_config
 from tools.hero_sms.ranker import HourlyRouteRanker, RankedRouteEntry, build_ranked_entries
 from tools.hero_sms.service import CANCEL_COOLDOWN_SEC, HeroSmsService, ServiceError
 from tools.hero_sms.store import SmsStore
-from tools.hero_sms.web_server import create_app
+from tools.hero_sms.web_server import IpGuard, create_app
 
 
 def _make_mock_client(handler: Callable[[httpx.Request], httpx.Response], *, api_key: str = "test-key") -> HeroSmsClient:
@@ -656,20 +656,39 @@ def test_web_server_reassuring_ui_and_no_cost_leak(tmp_path: Path) -> None:
             home = tc.get("/")
             assert home.status_code == 200
             assert "等待接收短信验证码，收到后将自动显示" in home.text
+            assert "Google 账号频率风控提示" in home.text
+            assert "正在向号码资源池申请可用号码" in home.text
             assert "高成功率" not in home.text
             assert "立即刷新查码" not in home.text
             assert "已解锁" not in home.text
 
-            assert tc.get("/api/health").json()["ok"] is True
+            health = tc.get("/api/health")
+            assert health.json()["ok"] is True
+            assert health.headers.get("cache-control") == "no-store"
+            assert tc.get("/openapi.json").status_code == 404
             assert tc.post("/api/sms/acquire", json={"code": "HS-NOPE-0000-0000"}).status_code == 404
 
-            acq = tc.post("/api/sms/acquire", json={"code": code})
+            acq = tc.post(
+                "/api/sms/acquire",
+                json={"code": code},
+                headers={
+                    "CF-Connecting-IP": "203.0.113.88",
+                    "X-Forwarded-For": "172.66.1.10, 10.0.0.1",
+                    "X-Real-IP": "172.66.1.10",
+                },
+            )
             assert acq.status_code == 200
             data = acq.json()["data"]
             assert data["country_name"] == "波兰 Poland"
             assert data["dial_code"] == "+48"
             assert "cost_usd" not in data
             assert "secret-upstream-id-999" not in acq.text
+
+            # 验证 Cloudflare 透传的真实访客 IP 优先落库（而非边缘节点 IP）
+            saved_code = store.get_code(code)
+            assert saved_code is not None
+            saved_act = store.get_activation(saved_code.active_activation_id)
+            assert saved_act is not None and saved_act.client_ip == "203.0.113.88"
 
             assert tc.post("/api/sms/poll", json={"code": code}).json()["data"]["status"] == "waiting"
             done = tc.post("/api/sms/poll", json={"code": code}).json()["data"]
@@ -705,15 +724,109 @@ def test_cli_roundtrip_and_rank_formatter(tmp_path: Path, capsys: pytest.Capture
     db_file = tmp_path / "cli.db"
     cfg_file.write_text(json.dumps({"db_path": str(db_file)}), encoding="utf-8")
 
-    assert cli.main(["--config", str(cfg_file), "gen", "--count", "2", "--note", "smoke"]) == 0
-    codes = [line.strip() for line in capsys.readouterr().out.splitlines() if line.startswith("HS-")]
+    export_file = tmp_path / "batch_codes.txt"
+    assert cli.main(["--config", str(cfg_file), "gen", "--count", "2", "--note", "smoke", "--out", str(export_file)]) == 0
+    stdout_gen = capsys.readouterr().out
+    codes = [line.strip() for line in stdout_gen.splitlines() if line.startswith("HS-")]
     assert len(codes) == 2
+    assert export_file.exists()
+    assert export_file.read_text(encoding="utf-8").splitlines() == codes
+
+    url_export = tmp_path / "url_codes.txt"
+    assert (
+        cli.main(
+            [
+                "--config",
+                str(cfg_file),
+                "gen",
+                "--count",
+                "1",
+                "--out",
+                str(url_export),
+                "--with-url",
+                "https://sms.easyeverything.top/",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    url_lines = url_export.read_text(encoding="utf-8").splitlines()
+    assert len(url_lines) == 1 and " | https://sms.easyeverything.top/?code=HS-" in url_lines[0]
 
     assert cli.main(["--config", str(cfg_file), "list"]) == 0
-    assert "unused=2" in capsys.readouterr().out
+    assert "unused=3" in capsys.readouterr().out
 
     assert cli.main(["--config", str(cfg_file), "void", codes[0]]) == 0
     assert "status=voided" in capsys.readouterr().out
+
+
+def test_web_server_ip_guard_rate_limit_lockout_and_bounded_memory(tmp_path: Path) -> None:
+    now = [1000.0]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        action = req.url.params.get("action")
+        if action == "getNumberV2":
+            return httpx.Response(
+                200,
+                json={
+                    "activationId": "guard-1",
+                    "serviceCode": "go",
+                    "phoneNumber": "48799111222",
+                    "activationCost": 0.20,
+                    "countryCode": 15,
+                    "countryPhoneCode": 48,
+                },
+            )
+        return httpx.Response(200, text="STATUS_WAIT_CODE")
+
+    store = SmsStore(tmp_path / "guard.db")
+    valid_code = store.create_codes("google", count=1, now=int(now[0]))[0]
+    guard = IpGuard(
+        write_limit=2,
+        poll_limit=3,
+        rate_window_sec=60.0,
+        bad_code_limit=3,
+        bad_code_window_sec=300.0,
+        lockout_sec=120.0,
+        max_tracked_ips=16,
+        now_fn=lambda: now[0],
+    )
+
+    with _make_mock_client(handler) as client:
+        svc = HeroSmsService(client=client, store=store, plans=_sample_plans(), now_fn=lambda: int(now[0]))
+        with TestClient(create_app(service=svc, ip_guard=guard)) as tc:
+            # 1. 写接口限频：同一 IP 连续 2 次放行，第 3 次返回 429 + Retry-After；且不误伤 poll 桶
+            h_buyer = {"X-Real-IP": "198.51.100.10"}
+            assert tc.post("/api/sms/acquire", json={"code": valid_code}, headers=h_buyer).status_code == 200
+            assert tc.post("/api/sms/acquire", json={"code": valid_code}, headers=h_buyer).status_code == 200
+            limited = tc.post("/api/sms/acquire", json={"code": valid_code}, headers=h_buyer)
+            assert limited.status_code == 429
+            assert limited.json()["error"] == "RATE_LIMITED"
+            assert int(limited.headers["retry-after"]) >= 1
+            # poll 桶独立，买家仍可正常查码；正常 409 冷却也不应触发无效卡密锁定
+            assert tc.post("/api/sms/poll", json={"code": valid_code}, headers=h_buyer).status_code == 200
+            now[0] += 61.0
+            assert tc.post("/api/sms/swap", json={"code": valid_code}, headers=h_buyer).status_code == 409
+            assert tc.post("/api/sms/acquire", json={"code": valid_code}, headers=h_buyer).status_code == 200
+
+            # 2. 防猜码锁定：另一 IP 连续输错 3 次无效卡密后，立即锁定 120s，到期自动解锁
+            h_bot = {"X-Real-IP": "198.51.100.99"}
+            for i in range(3):
+                r = tc.post("/api/sms/poll", json={"code": f"HS-FAKE-0000-000{i}"}, headers=h_bot)
+                assert r.status_code == 404
+            locked = tc.post("/api/sms/poll", json={"code": valid_code}, headers=h_bot)
+            assert locked.status_code == 429
+            assert locked.json()["error"] == "IP_LOCKED"
+            assert int(locked.headers["retry-after"]) >= 1
+
+            now[0] += 121.0
+            assert tc.post("/api/sms/poll", json={"code": valid_code}, headers=h_bot).status_code == 200
+
+            # 3. 内存有界：模拟 60 个分散扫描 IP，内部桶数量严格不超过 max_tracked_ips (16)
+            for idx in range(60):
+                tc.post("/api/sms/poll", json={"code": "HS-SCAN-0000-0000"}, headers={"X-Real-IP": f"203.0.113.{idx}"})
+            assert len(guard._buckets) <= 16
+            assert len(guard._bad_codes) <= 16
 
 
 def test_service_one_hour_expiry_from_first_use_and_legacy_db_migration(tmp_path: Path) -> None:

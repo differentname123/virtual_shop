@@ -13,12 +13,14 @@
 from __future__ import annotations
 
 import argparse
-import sys
 from datetime import datetime
+import os
+from pathlib import Path
+import sys
 from typing import Sequence
 
 from .client import HeroSmsClient, HeroSmsError
-from .config import AppConfig, load_config
+from .config import REPO_ROOT, AppConfig, load_config
 from .ranker import RankedRouteEntry, build_ranked_entries
 from .store import SmsStore
 from .web_server import run_server
@@ -118,6 +120,16 @@ def _cmd_rank(cfg: AppConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_export_path(raw_out: str, *, plan_id: str, count: int) -> Path:
+    if raw_out.strip().lower() == "auto":
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return (REPO_ROOT / "logs" / "exports" / f"hero_sms_{plan_id}_{ts}_{count}pcs.txt").resolve()
+    p = Path(raw_out)
+    if p.is_absolute():
+        return p
+    return (Path.cwd() / p).resolve()
+
+
 def _cmd_gen(cfg: AppConfig, args: argparse.Namespace) -> int:
     plan = cfg.plans.get(args.plan)
     if plan is None:
@@ -132,9 +144,23 @@ def _cmd_gen(cfg: AppConfig, args: argparse.Namespace) -> int:
         max_swaps=max_swaps,
         note=args.note or "",
     )
+    base_url = (args.with_url or "").strip().rstrip("/")
+    lines = [f"{code} | {base_url}/?code={code}" if base_url else code for code in codes]
+
     print(f"# 已生成 {len(codes)} 张卡密 | 服务: {plan.plan_id} ({plan.name}) | 换号上限: {max_swaps}")
-    for code in codes:
-        print(code)
+    for line in lines:
+        print(line)
+
+    if args.out:
+        out_path = _resolve_export_path(args.out, plan_id=plan.plan_id, count=len(codes))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        if os.name != "nt":
+            try:
+                os.chmod(out_path, 0o600)
+            except OSError:
+                pass
+        print(f"# 已导出卡密文件: {out_path}")
     return 0
 
 
@@ -197,11 +223,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_rank.add_argument("--plan", default="google", help="服务 ID（默认 google）")
     p_rank.add_argument("--limit", type=int, default=25, help="显示前 N 位国家")
 
-    p_gen = sub.add_parser("gen", help="批量生成发卡卡密")
+    p_gen = sub.add_parser("gen", help="批量生成发卡卡密（支持直接导出 .txt 文件）")
     p_gen.add_argument("--plan", default="google", help="服务 ID（默认 google）")
     p_gen.add_argument("--count", type=int, default=1, help="生成张数")
     p_gen.add_argument("--max-swaps", type=int, default=None, help="覆盖默认换号次数上限（0=不限）")
     p_gen.add_argument("--note", default="", help="备注（如发货批次/渠道）")
+    p_gen.add_argument("--out", default="", help="导出文件路径；传 auto 自动写入 logs/exports/ 目录")
+    p_gen.add_argument("--with-url", default="", help="可选：在每行卡密后附带直达网址（如 https://sms.easyeverything.top）")
 
     p_list = sub.add_parser("list", help="查看卡密与成单成本汇总")
     p_list.add_argument("--status", choices=["unused", "active", "completed", "expired", "voided"], default=None)

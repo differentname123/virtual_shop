@@ -16,6 +16,8 @@
       --primary: #111827;
       --primary-hover: #27272a;
       --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
       --success: #15803d;
       --success-bg: #f0fdf4;
       --success-border: #bbf7d0;
@@ -108,11 +110,11 @@
       font-size: 14px;
       font-weight: 600;
       cursor: pointer;
-      transition: background-color 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+      transition: background-color 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s, opacity 0.15s;
       white-space: nowrap;
     }
     button:disabled {
-      opacity: 0.5;
+      opacity: 0.55;
       cursor: not-allowed;
     }
 
@@ -142,20 +144,33 @@
     }
     .btn-subtle:hover:not(:disabled) { background: #eef0f4; }
 
-    .btn-quiet {
-      height: 34px;
-      padding: 0 12px;
-      background: #fff;
-      border: 1px solid var(--border);
-      color: var(--muted);
-      font-size: 12.5px;
-      font-weight: 500;
-      border-radius: 8px;
-    }
-    .btn-quiet:hover:not(:disabled) {
-      border-color: #cbd5e1;
-      color: var(--text);
+    /* 换号按钮：2 分钟内安静灰态，满 2 分钟后切为醒目高对比实心橙色按钮，确保用户一眼看见 */
+    .btn-swap-wait {
+      height: 42px;
+      padding: 0 18px;
       background: var(--subtle);
+      border: 1px solid var(--border);
+      color: var(--light-muted);
+      font-size: 13.5px;
+      font-weight: 500;
+      border-radius: 10px;
+    }
+
+    .btn-swap-active {
+      height: 42px;
+      padding: 0 22px;
+      background: #ea580c;
+      border: 1px solid #ea580c;
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 700;
+      border-radius: 10px;
+      box-shadow: 0 4px 12px rgba(234, 88, 12, 0.28);
+    }
+    .btn-swap-active:hover:not(:disabled) {
+      background: #c2410c;
+      border-color: #c2410c;
+      box-shadow: 0 6px 14px rgba(194, 65, 12, 0.34);
     }
 
     .error-banner {
@@ -198,6 +213,75 @@
     .status-pill.waiting { background: #eff6ff; color: #1d4ed8; }
     .status-pill.received { background: var(--success-bg); color: var(--success); }
     .status-pill.unused { background: var(--subtle); color: var(--muted); }
+
+    /* 申请/换号期间的阶段式加载面板：清楚说明系统当前正在做什么 */
+    .loading-panel {
+      display: none;
+      padding: 28px 16px 22px;
+      text-align: center;
+    }
+    .loading-panel.show { display: block; }
+
+    .spinner-lg {
+      width: 30px;
+      height: 30px;
+      margin: 0 auto 14px;
+      border: 2.5px solid #e5e7eb;
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+    }
+
+    .loading-stage {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text);
+      margin-bottom: 6px;
+    }
+    .loading-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 16px;
+    }
+    .stage-list {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+      text-align: left;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-size: 12.5px;
+      color: var(--light-muted);
+    }
+    .stage-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      transition: color 0.2s;
+    }
+    .stage-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #d1d5db;
+      flex-shrink: 0;
+    }
+    .stage-row.active {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .stage-row.active .stage-dot {
+      background: var(--accent);
+    }
+    .stage-row.done {
+      color: var(--success);
+    }
+    .stage-row.done .stage-dot {
+      background: var(--success);
+    }
 
     /* 号码展示区（核心信息，一眼看清） */
     .number-panel {
@@ -250,19 +334,51 @@
       margin-bottom: 12px;
     }
 
+    /* 全页只保留唯一一种克制的高亮强调色，避免多色杂乱反而失去重点 */
+    .hl {
+      color: #c2410c;
+      font-weight: 700;
+    }
+
     .fill-hint {
       margin: 0;
       font-size: 12.5px;
-      color: var(--muted);
-      line-height: 1.55;
+      color: #4b5563;
+      line-height: 1.6;
     }
-    .fill-hint strong { color: var(--text); font-weight: 600; }
+    .fill-hint strong { color: var(--text); }
 
-    /* 安静的收码等待区：仅一个克制的细线旋转环，零乱窜条 */
+    /* 换号后的精简官方风控说明卡片（干净灰蓝底，仅高亮行动建议） */
+    .policy-notice {
+      display: none;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-left: 3px solid #64748b;
+      border-radius: 10px;
+      padding: 11px 13px;
+      margin-bottom: 14px;
+      font-size: 12.5px;
+      color: #334155;
+      line-height: 1.6;
+    }
+    .policy-notice.show { display: block; }
+    .policy-title {
+      font-weight: 700;
+      color: #0f172a;
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .policy-notice p {
+      margin: 0;
+    }
+
+    /* 安静的收码等待区 */
     .wait-box {
       border: 1px dashed #d1d5db;
       border-radius: 12px;
-      padding: 22px 16px;
+      padding: 20px 16px;
       text-align: center;
       margin-bottom: 16px;
       background: #fff;
@@ -290,7 +406,7 @@
       color: var(--muted);
     }
 
-    /* 底部低调的换号栏：克制存在，绝不诱导点击 */
+    /* 底部换号栏 */
     .footer-bar {
       display: flex;
       justify-content: space-between;
@@ -347,14 +463,18 @@
       text-align: center;
     }
 
-    /* 底部简明说明（轻灰小字，不占主角位置） */
+    /* 底部简明说明（轻灰小字，仅突出核心防错点与时效） */
     .help-notes {
       padding: 4px 6px;
       font-size: 12.5px;
       color: var(--muted);
+      line-height: 1.65;
     }
     .help-notes p {
       margin: 0 0 6px;
+    }
+    .help-notes p:last-child {
+      margin-bottom: 0;
     }
 
     .toast {
@@ -384,7 +504,7 @@
   <div class="container">
     <div class="header">
       <h1 id="siteTitle">短信验证码接收平台</h1>
-      <p>输入卡密获取一次性接码手机号，验证码到达后自动显示</p>
+      <p>输入卡密领号，验证码到达后自动显示</p>
     </div>
 
     <div class="card">
@@ -404,8 +524,16 @@
 
     <div id="sessionCard" class="card session-card">
       <div class="card-head">
-        <div id="planName" class="plan-name">-</div>
+        <div id="planName" class="plan-name">Google 一次性短信验证码</div>
         <span id="statusBadge" class="status-pill unused">-</span>
+      </div>
+
+      <!-- 领号 / 换号时的阶段式加载区 -->
+      <div id="loadingSection" class="loading-panel">
+        <div class="spinner-lg" aria-hidden="true"></div>
+        <div id="loadingTitle" class="loading-stage">正在校验卡密...</div>
+        <div class="loading-sub">通常 3～10 秒完成，请勿刷新</div>
+        <div id="stageList" class="stage-list"></div>
       </div>
 
       <!-- 等待接收短信 -->
@@ -431,7 +559,15 @@
           </div>
 
           <p class="fill-hint">
-            请先在验证页面下拉选择 <strong id="tipCountry">-</strong>（<strong id="tipDial">-</strong>），再粘贴纯手机号，避免重复填入区号。
+            请先选好国家 <strong><span id="tipCountry">-</span>（<span id="tipDial">-</span>）</strong>，输入框只粘纯手机号，<span class="hl">不要重复填区号</span>。
+          </p>
+        </div>
+
+        <!-- 换号后自动展示的精简官方风控说明 -->
+        <div id="policyNotice" class="policy-notice">
+          <div class="policy-title">ⓘ Google 账号频率风控提示</div>
+          <p>
+            同一账号连续验证易触发临时限制（此时换任何号码都会报无法验证）；若仍报错，建议<span class="hl">先用本号验证其他账号，或隔段时间再试</span>。
           </p>
         </div>
 
@@ -439,13 +575,13 @@
           <div class="spinner" aria-hidden="true"></div>
           <div class="wait-title">等待接收短信验证码，收到后将自动显示</div>
           <div class="wait-sub">
-            发送短信后通常 15～60 秒内到达 · 号码有效 <strong id="expiresText">--:--</strong><span id="codeTtlWrap" style="display:none;"> · 卡密有效 <strong id="codeTtlText">--:--</strong></span>
+            通常 15～60 秒到达 · 号码有效 <strong id="expiresText">--:--</strong><span id="codeTtlWrap" style="display:none;"> · 卡密有效 <strong id="codeTtlText">--:--</strong></span>
           </div>
         </div>
 
         <div class="footer-bar">
-          <span id="swapNote" class="footer-note">若超过 2 分钟仍未收到或提示号码无法验证，可更换新号码。</span>
-          <button id="swapBtn" class="btn-quiet" type="button">更换号码</button>
+          <span id="swapNote" class="footer-note">满 2 分钟未收到可更换号码</span>
+          <button id="swapBtn" class="btn-swap-wait" type="button">更换号码</button>
         </div>
       </div>
 
@@ -460,7 +596,7 @@
         <p class="saved-tip">验证码已保存在当前卡密下，刷新或重新打开页面输入原卡密仍可查看。</p>
       </div>
 
-      <!-- 卡密可用（尚未取号或上一号码已超时释放） -->
+      <!-- 卡密可用 -->
       <div id="unusedSection" style="display:none; text-align:center; padding:12px 0 4px;">
         <p style="margin:0 0 14px; color:var(--muted); font-size:13.5px;" id="unusedMsg">
           卡密有效，点击下方按钮获取接码手机号。
@@ -470,9 +606,9 @@
     </div>
 
     <div class="help-notes">
-      <p>1. 卡密自首次获取号码起 1 小时内有效，超时未完成收码将自动失效；收到验证码后会永久保存在卡密下，刷新或重新打开均可查看。</p>
-      <p>2. 单个号码有效期约 20 分钟；若超时未收到短信，号码会自动释放，在卡密 1 小时有效期内重新点击「获取号码」即可。</p>
-      <p>3. 如页面提示「此号码无法用于验证」，请先确认未重复粘贴国家区号；若仍不可用，满 2 分钟后可点击右下角「更换号码」。</p>
+      <p>1. 验证页选好国家后只粘纯手机号，<span class="hl">不要把区号一起粘进去</span>（如选了 +1 不要再填开头 1）。</p>
+      <p>2. 卡密自首次领号起 <span class="hl">1 小时内有效</span>；收到验证码后永久保存，刷新不丢。</p>
+      <p>3. 单号有效 20 分钟；若未收到或无法验证，满 2 分钟可点橙色按钮更换新号。</p>
     </div>
   </div>
 
@@ -482,9 +618,21 @@
     const STORAGE_KEY = "hero_sms_redeem_code";
     const POLL_INTERVAL_MS = 4000;
 
+    const ACQUIRE_STAGES = [
+      "正在校验卡密状态",
+      "正在向号码资源池申请可用号码",
+      "正在核对归属地区并完成分配"
+    ];
+    const SWAP_STAGES = [
+      "正在释放当前旧号码",
+      "正在重新申请全新可用号码",
+      "正在同步新号码的归属国家与区号"
+    ];
+
     let currentView = null;
     let pollTimer = null;
     let tickTimer = null;
+    let stageTimer = null;
     let busy = false;
 
     const $ = (id) => document.getElementById(id);
@@ -493,7 +641,7 @@
       const el = $("toast");
       el.textContent = text;
       el.classList.add("show");
-      setTimeout(() => el.classList.remove("show"), 1800);
+      setTimeout(() => el.classList.remove("show"), 2000);
     }
 
     function showError(message) {
@@ -535,6 +683,45 @@
       if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
     }
 
+    function stopLoadingPanel() {
+      if (stageTimer) { clearInterval(stageTimer); stageTimer = null; }
+      $("loadingSection").classList.remove("show");
+    }
+
+    function startLoadingPanel(isSwap) {
+      stopTimers();
+      stopLoadingPanel();
+      const stages = isSwap ? SWAP_STAGES : ACQUIRE_STAGES;
+      let idx = 0;
+
+      $("sessionCard").classList.add("show");
+      $("waitingSection").style.display = "none";
+      $("receivedSection").style.display = "none";
+      $("unusedSection").style.display = "none";
+      $("loadingSection").classList.add("show");
+
+      const badge = $("statusBadge");
+      badge.className = "status-pill waiting";
+      badge.textContent = isSwap ? "更换中" : "分配中";
+
+      function paintStage() {
+        $("loadingTitle").textContent = stages[idx] + "...";
+        $("stageList").innerHTML = stages.map((label, i) => {
+          const cls = i < idx ? "stage-row done" : (i === idx ? "stage-row active" : "stage-row");
+          const suffix = i < idx ? " ✓" : (i === idx ? " ..." : "");
+          return '<div class="' + cls + '"><span class="stage-dot"></span><span>' + label + suffix + "</span></div>";
+        }).join("");
+      }
+
+      paintStage();
+      stageTimer = setInterval(() => {
+        if (idx < stages.length - 1) {
+          idx += 1;
+          paintStage();
+        }
+      }, 2000);
+    }
+
     async function apiPost(path, code) {
       const resp = await fetch(path, {
         method: "POST",
@@ -568,24 +755,28 @@
       const swapNote = $("swapNote");
 
       if (swapLimitReached) {
+        swapBtn.className = "btn-swap-wait";
         swapBtn.disabled = true;
         swapBtn.textContent = "换号次数已用完";
-        swapNote.textContent = "已达换号次数上限，您仍可等待当前号码接收短信。";
+        swapNote.textContent = "已达换号上限，可继续等待当前号码。";
       } else if (cd > 0) {
+        swapBtn.className = "btn-swap-wait";
         swapBtn.disabled = true;
         swapBtn.textContent = "更换号码（" + formatMMSS(cd) + "）";
-        swapNote.textContent = "号码分配后需等待约 2 分钟，期间未收到或号码不可用届时可更换。";
+        swapNote.textContent = "满 2 分钟未收到或无法验证可换号";
       } else {
+        swapBtn.className = "btn-swap-active";
         swapBtn.disabled = busy;
-        swapBtn.textContent = "未收到？更换号码";
+        swapBtn.textContent = "↻ 立即更换新号码";
         const leftInfo = currentView.max_swaps > 0
-          ? "（还可更换 " + (currentView.max_swaps - currentView.swap_count) + " 次）"
+          ? "（剩 " + (currentView.max_swaps - currentView.swap_count) + " 次）"
           : "";
-        swapNote.textContent = "若仍未收到短信或号码提示不可用，可点击右侧更换" + leftInfo + "。";
+        swapNote.textContent = "未收到或无法验证？" + leftInfo;
       }
     }
 
     function renderView(view) {
+      stopLoadingPanel();
       currentView = { ...view };
       stopTimers();
       showError("");
@@ -608,6 +799,14 @@
         $("phoneLocal").textContent = view.phone_local || view.phone_full || "-";
         $("tipCountry").textContent = view.country_name || "";
         $("tipDial").textContent = view.dial_code || "";
+
+        // 换过号后自动展示官方客观的 Google 频率限制说明
+        if (view.swap_count > 0) {
+          $("policyNotice").classList.add("show");
+        } else {
+          $("policyNotice").classList.remove("show");
+        }
+
         renderTimers();
 
         tickTimer = setInterval(() => {
@@ -646,11 +845,7 @@
       busy = state;
       $("acquireBtn").disabled = state;
       $("reacquireBtn").disabled = state;
-      if (state && label) {
-        $("acquireBtn").textContent = label;
-      } else {
-        $("acquireBtn").textContent = "获取号码";
-      }
+      $("acquireBtn").textContent = (state && label) ? label : "获取号码";
       renderTimers();
     }
 
@@ -663,23 +858,37 @@
       $("codeInput").value = code;
       localStorage.setItem(STORAGE_KEY, code);
 
+      const prevView = currentView;
+      const isSwap = path.includes("swap");
+      const isAcquire = path.includes("acquire");
+
       if (!silent) {
         showError("");
-        setBusy(true, path.includes("swap") ? "更换中..." : "获取中...");
+        setBusy(true, isSwap ? "更换中..." : "获取中...");
+        if (isSwap || isAcquire) {
+          startLoadingPanel(isSwap);
+        }
       }
       try {
         const data = await apiPost(path, code);
         renderView(data);
-        if (!silent && path.includes("swap") && data.status === "waiting") {
+        if (!silent && isSwap && data.status === "waiting") {
           showToast("已更换新号码，请核对新的国家区号");
         }
       } catch (err) {
+        stopLoadingPanel();
         if (err.code === "CODE_EXPIRED" || err.code === "CODE_VOIDED") {
           stopTimers();
           currentView = null;
           $("sessionCard").classList.remove("show");
           showError(err.message);
           return;
+        }
+        // 出错时平滑恢复原会话界面，避免丢掉当前号码
+        if (!silent && prevView) {
+          renderView(prevView);
+        } else if (!silent && !prevView) {
+          $("sessionCard").classList.remove("show");
         }
         if (err.detail && typeof err.detail.cooldown_left_sec === "number" && currentView) {
           currentView.cooldown_left_sec = err.detail.cooldown_left_sec;

@@ -1,0 +1,6 @@
+# tools/hero_sms 独立最小运行依赖（连带传递依赖仅 ~17 MB）
+# 云端仅部署接码服务时请安装本文件，勿安装仓库根目录的 requirements.txt
+fastapi
+uvicorn
+pydantic
+httpx

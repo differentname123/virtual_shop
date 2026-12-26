@@ -1,0 +1,19 @@
+[Unit]
+Description=Hero-SMS Self-Service OTP Web Service (virtual_shop/tools/hero_sms)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/virtual_shop
+Environment=PYTHONUNBUFFERED=1
+# 必须保持单进程运行（run.py 内置单 worker）：service.py 依赖进程内线程锁严防单卡并发重买
+ExecStart=/root/virtual_shop/tools/hero_sms/venv/bin/python /root/virtual_shop/tools/hero_sms/run.py
+Restart=always
+RestartSec=5
+# 实测常驻内存 ~40-55MB；256M 上限留足突发余量，同时避免异常波及同机其他服务
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

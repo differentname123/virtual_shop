@@ -23,7 +23,11 @@ from tools.hero_sms.web_server import configure_logging, run_server
 def main() -> None:
     configure_logging()
     cfg = load_config()
-    print(f"Hero-SMS 接码服务已启动: http://{cfg.host}:{cfg.port} （每 {cfg.rank_refresh_sec // 60} 分钟自动更新榜单，Ctrl+C 停止）")
+    print(
+        f"Hero-SMS 接码服务已启动: http://{cfg.host}:{cfg.port} "
+        f"（每 {cfg.rank_refresh_sec // 60} 分钟自动更新榜单，Ctrl+C 停止）",
+        flush=True,
+    )
     run_server()
 
 
