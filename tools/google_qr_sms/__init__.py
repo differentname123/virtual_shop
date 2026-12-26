@@ -27,16 +27,19 @@ from .profile_sms import (
 from .textverified_sender import (
     AccountInfo,
     ActiveRental,
+    CardAttempt,
     SmsDispatchResult,
     TextVerifiedConfig,
     TextVerifiedError,
     TextVerifiedSender,
     load_textverified_config,
+    send_google_sms,
 )
 
 __all__ = [
     "AccountInfo",
     "ActiveRental",
+    "CardAttempt",
     "ExtractResult",
     "ProfileSmsResult",
     "SmsDispatchResult",
@@ -59,5 +62,6 @@ __all__ = [
     "normalize_input",
     "parse_mtflnb_response",
     "parse_sms_uri",
+    "send_google_sms",
     "validate_profile_dir",
 ]

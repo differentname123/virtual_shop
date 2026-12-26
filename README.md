@@ -67,7 +67,7 @@ virtual_shop/
 │   └── google_qr_sms/          # Google 账号登录登记、进度查询与后台短链/短信处理模块（独立运行，gemini.easyeverything.cn）
 │       ├── static/index.html   # 双 Tab 页面（账号登记[含选填联系 QQ] + 查询进度）
 │       ├── tunnel/frpc.example.toml
-│       └── web_server.py / key_store.py / ops_stats.py / parser.py / extractor.py / profile_sms.py / textverified_sender.py / run.py
+│       └── web_server.py / key_store.py / parser.py / extractor.py / profile_sms.py / textverified_sender.py / run.py
 │
 └── tests/
     ├── test_ai_foundation.py   # 通用 AI 底座与基础设施单测

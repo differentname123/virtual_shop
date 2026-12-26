@@ -29,10 +29,6 @@ from tools.google_qr_sms.key_store import (
     format_queue_message,
     normalize_review_status,
 )
-from tools.google_qr_sms.ops_stats import (
-    collect_checkin_ops_stats,
-    format_checkin_ops_report,
-)
 from tools.google_qr_sms.parser import (
     classify_sms_target,
     is_google_error_page,
@@ -256,10 +252,16 @@ def test_textverified_fail_closed_before_network():
         TextVerifiedConfig(api_key="k", api_username="u@example.com"),
         transport=httpx.MockTransport(handler),
     )
-    # Non-US Belgium number must be rejected BEFORE any HTTP request.
+    # Non-numeric / empty target fails BEFORE any HTTP request.
     with pytest.raises(TextVerifiedError) as exc_info:
-        sender.send_sms("+32460252344", "原样发送此消息。(abc)")
-    assert exc_info.value.code == "incompatible_target"
+        sender.send_sms("consent", "原样发送此消息。(abc)")
+    assert exc_info.value.code == "invalid_target"
+    assert called == []
+
+    # Empty body fails BEFORE any HTTP request.
+    with pytest.raises(TextVerifiedError) as exc_body:
+        sender.send_sms("244444", "   ")
+    assert exc_body.value.code == "invalid_body"
     assert called == []
 
     # Unconfigured sender fails closed cleanly.
@@ -330,6 +332,8 @@ def test_textverified_auto_rent_opt_in_only_and_1day_contract():
         nonlocal sale_polls
         if req.url.path == "/api/pub/v2/auth":
             return httpx.Response(200, json={"token": "tok-2", "expiresAt": "2099-01-01T00:00:00Z"})
+        if req.url.path == "/api/pub/v2/account/me":
+            return httpx.Response(200, json={"username": "u@example.com", "currentBalance": 2.5})
         if req.url.path == "/api/pub/v2/reservations/rental/nonrenewable" and req.method == "GET":
             return httpx.Response(200, json={"data": []})
         if req.url.path == "/api/pub/v2/reservations/rental" and req.method == "POST":
@@ -376,6 +380,239 @@ def test_textverified_auto_rent_opt_in_only_and_1day_contract():
             "capability": "sms",
         }
     ]
+
+
+def test_textverified_retries_transient_transport_errors_on_idempotent_calls_only():
+    """Auth & GET retry transient TLS/proxy drops; non-idempotent POST /sms/send never blind-retries."""
+    counts = {"auth": 0, "me": 0, "send": 0}
+
+    def flaky_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/pub/v2/auth":
+            counts["auth"] += 1
+            if counts["auth"] == 1:
+                raise httpx.ConnectError("simulated proxy TLS EOF")
+            return httpx.Response(200, json={"token": "tok-retry", "expiresAt": "2099-01-01T00:00:00Z"})
+        if req.url.path == "/api/pub/v2/account/me":
+            counts["me"] += 1
+            if counts["me"] == 1:
+                raise httpx.ReadError("simulated proxy drop")
+            return httpx.Response(200, json={"username": "u@example.com", "currentBalance": 2.5})
+        if req.url.path == "/api/pub/v2/sms/send":
+            counts["send"] += 1
+            raise httpx.ReadTimeout("timeout after send")
+        raise AssertionError(f"Unexpected {req.url.path}")
+
+    sender = TextVerifiedSender(
+        TextVerifiedConfig(api_key="k", api_username="u@example.com"),
+        transport=httpx.MockTransport(flaky_handler),
+        sleep_fn=lambda _: None,
+    )
+    info = sender.get_account_info()
+    assert info.balance == 2.5
+    assert counts["auth"] == 2 and counts["me"] == 2
+
+    # Non-idempotent POST /sms/send must fail closed after 1 attempt (never double-send SMS)
+    with pytest.raises(TextVerifiedError) as exc_send:
+        sender.send_sms("244444", "Send as-is", reservation_id="ren-1")
+    assert exc_send.value.code == "network_error"
+    assert counts["send"] == 1
+
+
+def test_textverified_list_rentals_and_multi_card_failover_with_auto_rent():
+    """Tests listing all/usable rentals, sequential card #1 -> #2 failover, auto-rent #3, and insufficient balance."""
+    state = {"balance": 2.5, "card2_ok": True, "rent_calls": 0, "send_order": []}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/pub/v2/auth":
+            return httpx.Response(200, json={"token": "tok-m", "expiresAt": "2099-01-01T00:00:00Z"})
+        if req.url.path == "/api/pub/v2/account/me":
+            return httpx.Response(200, json={"username": "u@example.com", "currentBalance": state["balance"]})
+        if req.url.path == "/api/pub/v2/reservations/rental/nonrenewable" and req.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "ren-exp", "serviceName": "googlesend", "state": "expired", "number": "2025550000"},
+                        {"id": "ren-other", "serviceName": "google", "state": "nonrenewableActive", "number": "2025550001"},
+                        {"id": "ren-1", "serviceName": "googlesend", "state": "nonrenewableActive", "number": "2025550101"},
+                        {"id": "ren-2", "serviceName": "googlesend", "state": "nonrenewableActive", "number": "2025550102"},
+                    ],
+                    "hasNext": False,
+                },
+            )
+        if req.url.path == "/api/pub/v2/reservations/rental" and req.method == "POST":
+            state["rent_calls"] += 1
+            return httpx.Response(201, json={"href": "/api/pub/v2/sales/sale-3"})
+        if req.url.path == "/api/pub/v2/sales/sale-3":
+            return httpx.Response(
+                200,
+                json={"id": "sale-3", "state": "succeeded", "reservations": [{"id": "ren-3", "number": "4155550103"}]},
+            )
+        if req.url.path == "/api/pub/v2/sms/send":
+            body = json.loads(req.content.decode("utf-8"))
+            rid = body["reservationId"]
+            state["send_order"].append(rid)
+            if rid == "ren-1":
+                return httpx.Response(429, json={"errorDescription": "Card 1 daily limit reached"})
+            if rid == "ren-2" and not state["card2_ok"]:
+                return httpx.Response(400, json={"errorDescription": "Reservation expired"})
+            return httpx.Response(200, json={"ok": True})
+        raise AssertionError(f"Unexpected {req.method} {req.url.path}")
+
+    sender = TextVerifiedSender(
+        TextVerifiedConfig(api_key="k", api_username="u@example.com"),
+        transport=httpx.MockTransport(handler),
+        sleep_fn=lambda _: None,
+    )
+
+    # 1) list_rentals shows ALL purchased cards and marks only active googlesend as usable
+    all_cards = sender.list_rentals()
+    assert len(all_cards) == 4
+    assert [c.reservation_id for c in all_cards if c.is_usable] == ["ren-1", "ren-2"]
+
+    # 2) Card #1 fails -> automatically falls over to Card #2 -> succeeds without buying new card
+    res_failover = sender.send_sms("244444", "Send as-is", auto_rent=True)
+    assert res_failover.reservation_id == "ren-2"
+    assert res_failover.sender_number == "2025550102"
+    assert res_failover.rented_new is False
+    assert state["rent_calls"] == 0
+    assert [(a.reservation_id, a.ok) for a in res_failover.attempts] == [("ren-1", False), ("ren-2", True)]
+
+    # 3) Card #1 & Card #2 BOTH fail + auto_rent=False -> raises all_cards_failed without buying
+    state["card2_ok"] = False
+    with pytest.raises(TextVerifiedError) as exc_all:
+        sender.send_sms("244444", "Send as-is", auto_rent=False)
+    assert exc_all.value.code == "all_cards_failed"
+    assert len(exc_all.value.attempts) == 2
+    assert state["rent_calls"] == 0
+
+    # 4) Card #1 & Card #2 BOTH fail + auto_rent=True + balance $0.50 -> raises insufficient_balance cleanly
+    state["balance"] = 0.5
+    with pytest.raises(TextVerifiedError) as exc_poor:
+        sender.send_sms("244444", "Send as-is", auto_rent=True)
+    assert exc_poor.value.code == "insufficient_balance"
+    assert len(exc_poor.value.attempts) == 2
+    assert state["rent_calls"] == 0
+
+    # 5) Card #1 & Card #2 BOTH fail deterministically + auto_rent=True + balance $2.50 -> rents Card #3 & succeeds!
+    state["balance"] = 2.5
+    res_new = sender.send_sms("244444", "Send as-is", auto_rent=True)
+    assert res_new.reservation_id == "ren-3"
+    assert res_new.sender_number == "4155550103"
+    assert res_new.rented_new is True
+    assert "确证不可用" in res_new.rent_reason
+    assert state["rent_calls"] == 1
+    assert [(a.reservation_id, a.ok, a.rented_new) for a in res_new.attempts] == [
+        ("ren-1", False, False),
+        ("ren-2", False, False),
+        ("ren-3", True, True),
+    ]
+
+
+def test_textverified_deterministic_auto_rent_pauses_on_uncertainty_and_excludes_cards():
+    """Never spends $2.00 on uncertain 5xx / unknown errors / non-US targets; allows trying unknown numbers on owned cards."""
+    cfg = {
+        "cards": [
+            {"id": "ren-1", "serviceName": "googlesend", "state": "nonrenewableActive", "number": "2025550101"},
+            {"id": "ren-2", "serviceName": "googlesend", "state": "nonrenewableActive", "number": "2025550102"},
+        ],
+        "send_mode": "ok",
+        "rent_calls": 0,
+        "sent_history": [],
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/pub/v2/auth":
+            return httpx.Response(200, json={"token": "tok-d", "expiresAt": "2099-01-01T00:00:00Z"})
+        if req.url.path == "/api/pub/v2/account/me":
+            return httpx.Response(200, json={"username": "u@example.com", "currentBalance": 10.0})
+        if req.url.path == "/api/pub/v2/reservations/rental/nonrenewable" and req.method == "GET":
+            return httpx.Response(200, json={"data": list(cfg["cards"]), "hasNext": False})
+        if req.url.path == "/api/pub/v2/reservations/rental" and req.method == "POST":
+            cfg["rent_calls"] += 1
+            return httpx.Response(201, json={"href": "/api/pub/v2/sales/sale-new"})
+        if req.url.path == "/api/pub/v2/sales/sale-new":
+            return httpx.Response(
+                200,
+                json={"id": "sale-new", "state": "succeeded", "reservations": [{"id": "ren-new", "number": "4155550199"}]},
+            )
+        if req.url.path == "/api/pub/v2/sms/send":
+            body = json.loads(req.content.decode("utf-8"))
+            cfg["sent_history"].append((body["reservationId"], body["sendTo"]))
+            mode = cfg["send_mode"]
+            if mode == "target_rejected":
+                return httpx.Response(400, json={"errorDescription": "Invalid sendTo destination country"})
+            if mode == "server_500":
+                return httpx.Response(500, json={"errorDescription": "Internal Server Error"})
+            if mode == "vague_400":
+                return httpx.Response(400, json={"errorDescription": "Bad Request"})
+            return httpx.Response(200, json={"ok": True})
+        raise AssertionError(f"Unexpected {req.method} {req.url.path}")
+
+    sender = TextVerifiedSender(
+        TextVerifiedConfig(api_key="k", api_username="u@example.com"),
+        transport=httpx.MockTransport(handler),
+        sleep_fn=lambda _: None,
+    )
+
+    # A) Unknown new shortcode (334455) is NOT blocked when active cards exist -> succeeds directly with warning
+    res_new_short = sender.send_sms("334455", "Send as-is", auto_rent=True)
+    assert res_new_short.send_to == "334455"
+    assert res_new_short.reservation_id == "ren-1"
+    assert "334455" in res_new_short.target_warning
+    assert cfg["rent_calls"] == 0
+
+    # B) Platform rejects target number -> stops immediately after card #1, NEVER tries card #2 or buys new card!
+    cfg["send_mode"] = "target_rejected"
+    cfg["sent_history"].clear()
+    with pytest.raises(TextVerifiedError) as exc_target:
+        sender.send_sms("+32460252344", "Send as-is", auto_rent=True)
+    assert exc_target.value.code == "target_rejected"
+    assert cfg["sent_history"] == [("ren-1", "32460252344")]
+    assert cfg["rent_calls"] == 0
+
+    # C1) Platform 500 error on all cards -> UNCERTAIN, pauses for human instead of blindly spending $2.00!
+    cfg["send_mode"] = "server_500"
+    with pytest.raises(TextVerifiedError) as exc_500:
+        sender.send_sms("244444", "Send as-is", auto_rent=True)
+    assert exc_500.value.code == "uncertain_auto_rent"
+    assert "暂停自动买卡" in exc_500.value.message
+    assert cfg["rent_calls"] == 0
+
+    # C2) Vague HTTP 400 "Bad Request" (doesn't prove card is dead) -> ALSO pauses for human, 0 cards bought!
+    cfg["send_mode"] = "vague_400"
+    with pytest.raises(TextVerifiedError) as exc_400:
+        sender.send_sms("244444", "Send as-is", auto_rent=True)
+    assert exc_400.value.code == "uncertain_auto_rent"
+    assert cfg["rent_calls"] == 0
+
+    # D) 0 active cards + non-US Belgium target -> pauses for human instead of spending $2.00 on US card!
+    cfg["send_mode"] = "ok"
+    saved_cards = list(cfg["cards"])
+    cfg["cards"] = []
+    with pytest.raises(TextVerifiedError) as exc_non_us_buy:
+        sender.send_sms("+32460252344", "Send as-is", auto_rent=True)
+    assert exc_non_us_buy.value.code == "uncertain_auto_rent"
+    assert "暂停自动买卡" in exc_non_us_buy.value.message
+    assert cfg["rent_calls"] == 0
+
+    # E) Exclude a Google-blocked card by phone number -> skips ren-1 and uses ren-2; excluding both deterministically buys ren-new!
+    cfg["cards"] = saved_cards
+    res_skip1 = sender.send_sms("244444", "Send as-is", exclude_reservation_ids=["2025550101"], auto_rent=True)
+    assert res_skip1.reservation_id == "ren-2"
+    assert res_skip1.rented_new is False
+    assert cfg["rent_calls"] == 0
+
+    res_skip_all = sender.send_sms(
+        "244444",
+        "Send as-is",
+        exclude_reservation_ids=["2025550101", "ren-2"],
+        auto_rent=True,
+    )
+    assert res_skip_all.reservation_id == "ren-new"
+    assert res_skip_all.rented_new is True
+    assert "被人工排除" in res_skip_all.rent_reason
+    assert cfg["rent_calls"] == 1
 
 
 def test_load_textverified_config_from_local_file(tmp_path: Path, monkeypatch):
@@ -748,17 +985,6 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
         assert sub1["contact_qq"] == "987654321"
         assert sub1["issue_desc"] == "反重力弹扫码验证"
 
-        ops = collect_checkin_ops_stats(
-            db_path=db_path,
-            audit_log_path=tmp_path / "none.log",
-            screenshot_dir=tmp_path / "shots",
-        )
-        assert ops["review_queue"]["counts"]["pending"] == 1
-        ops_text = format_checkin_ops_report(ops)
-        assert "QQ=987654321" in ops_text
-        assert "问题=反重力弹扫码验证" in ops_text
-        assert "方式=已登录(有目录)" in ops_text
-
         p1 = client.post("/api/progress", json={"access_key": k_qq, "email": "buyer@gmail.com"}).json()
         assert p1["stage"] == "pending"
         assert p1["has_contact_qq"] is True
@@ -851,13 +1077,6 @@ def test_verify_handoff_no_red_flash_and_real_failures_rejected(tmp_path: Path):
         assert info_qr["entry_mode"] == "qr_verify"
         events = json.loads(info_qr["logs"][0]["events_json"] or "[]")
         assert all(ev.get("state") != "failed" for ev in events), f"Premature failed event leaked: {events}"
-
-        ops = collect_checkin_ops_stats(
-            db_path=db_path,
-            audit_log_path=tmp_path / "none.log",
-            screenshot_dir=tmp_path / "shots",
-        )
-        assert "方式=登录即扫码(需账密)" in format_checkin_ops_report(ops)
 
         # 2) wrong_password -> remains failed, NOT queued
         r_pw = client.post(

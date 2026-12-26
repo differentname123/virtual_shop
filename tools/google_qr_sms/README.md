@@ -7,18 +7,13 @@
 
 ---
 
-## 一、模块化职责分工（每个文件只管自己的一小块）
+## 一、三模块正交分工（每个模块只管自己的输入与输出）
 
-| 模块 | 唯一职责 | 依赖关系 |
-| :--- | :--- | :--- |
-| [`web_server.py`](./web_server.py) + [`static/index.html`](./static/index.html) | 客户前台双 Tab 服务：Tab 1 **提交验证**（含选填联系 QQ + 完整 `gv` 人机缩放交互 + 受理成功页补填/更新 QQ）；Tab 2 **查询进度**（本地自动预填最近密钥/邮箱 + 随时补填/更新联系 QQ）；内置**单 IP 滑动窗口防刷中间件**与**验证入队终态归类**；不暴露任何内部代理/发信术语 | 复用 `tools.google_login` 登录与 WS 底座 + `key_store.py` |
-| [`key_store.py`](./key_store.py) | `GM-` 验证密钥、客户联系 QQ（`contact_qq`）、入队方式（`entry_mode`）、待处理队列、按 QQ 反查与进度查询台账（`CheckinKeyStore`） | 仅复用 `tools.google_login.key_store.KeyStore` |
-| [`ops_stats.py`](./ops_stats.py) | 本地运营统计与待处理验证队列概览（含客户联系 QQ 与入队方式） | 复用 `tools.google_login.ops_stats` + `key_store.py` |
-| [`parser.py`](./parser.py) | 短链白名单校验、`sms:`/`smsto:`/`intent:` 与 `MTflnb` XSSI 解析、美区目标号判定（`classify_sms_target`） | 纯标准库（零外部依赖） |
-| [`extractor.py`](./extractor.py) | 无头移动端打开 `g.co/verify/...` 并三通道提取 `(recipient, body)` | 仅依赖 `parser.py` + Playwright |
-| [`profile_sms.py`](./profile_sms.py) | 已登录目录 → 拉取验证短链 + 解析出收信号码与正文（不碰登录、不碰发信） | 复用 `tools/antigravity_verify_link.py` + `extractor.py` + `parser.py` |
-| [`textverified_sender.py`](./textverified_sender.py) | TextVerified API v2 鉴权、复用/租用 `googlesend` 1 天实卡、`POST /api/pub/v2/sms/send` | 仅依赖 `parser.py` + `httpx` |
-| [`run.py`](./run.py) | 直接改顶部 `URL` 即可单独测试已知短链解析/发信 | 调 `extractor` + `parser` (+ 可选 `textverified_sender`) |
+| 模块 | 包含文件 | 唯一职责（输入 → 输出） | 依赖边界 |
+| :--- | :--- | :--- | :--- |
+| **1. 客户接单与查询** | [`web_server.py`](./web_server.py) + [`static/index.html`](./static/index.html) + [`key_store.py`](./key_store.py) | 客户前台提交验证、查进度、补填 QQ 与台账队列管理；区分已登录有目录与登录即弹扫码两类入队 | 复用 `tools.google_login` 登录底座；**零依赖解析与发短信** |
+| **2. 短链提取与解析** | [`parser.py`](./parser.py) + [`extractor.py`](./extractor.py) + [`profile_sms.py`](./profile_sms.py) + [`run.py`](./run.py) | 已登录目录（`profile_sms.py`）或手头短链（`run.py`） → 输出 `(收信号码, 短信正文, 是否美区可发)` | **零依赖接单网站与发短信** |
+| **3. 美区发短信** | [`textverified_sender.py`](./textverified_sender.py) | 查余额与已买/可用号码清单；接收 `(目标号码, 短信正文)`，已有卡不设死白名单直接实测，支持排除被 Google 拉黑的卡；严格遵守**确定性买卡原则**（仅在确凿无卡或全卡确证失效/限额时才花 \$2.00 自动买新卡，任何不明报错或非美区目标号均暂停打印疑问等你介入） | 仅调 `parser.py` 清洗目标号格式；**零依赖浏览器与网站** |
 
 ### 验证终态入队规则与安全防刷边界
 - **终态归类（业务边界收口于 `web_server.py` + `key_store.py`，零侵入 `login.py`）**：
@@ -33,24 +28,21 @@
 ## 二、日常运维与运行命令
 
 ```powershell
-# 1) 启动前台客户提交验证与查进度服务（https://gemini.easyeverything.cn / http://127.0.0.1:8089）
+# 模块 1：启动前台网站 & 查看/处理待办队列
 python tools/google_qr_sms/web_server.py
-
-# 2) 生成 GM- 验证密钥 / 查看待处理队列（含联系 QQ 与入队方式）/ 按 QQ 反查 / 更新办理结果
-python tools/google_qr_sms/key_store.py --generate 20
 python tools/google_qr_sms/key_store.py --pending
+python tools/google_qr_sms/key_store.py --key GM-XXXX-XXXX-XXXX
 python tools/google_qr_sms/key_store.py --qq 123456789
-python tools/google_qr_sms/key_store.py --approve GM-XXXX-XXXX-XXXX --msg "已处理完成"
-python tools/google_qr_sms/key_store.py --reject GM-XXXX-XXXX-XXXX --msg "账号异常未通过"
+python tools/google_qr_sms/key_store.py --approve GM-XXXX-XXXX-XXXX
 
-# 3) 查看运营与待办队列统计
-python tools/google_qr_sms/ops_stats.py
-
-# 4) 后台从已登录目录拉取短链并解析收信号码与正文
-python tools/google_qr_sms/profile_sms.py "W:\temp\google_checkin_accounts\xxx_gmail_com"
-
-# 5) 或直接改 run.py 顶部 URL 测试已知短链解析 / TextVerified 发信（AUTO_RENT_NEW_CARD 默认 False）
+# 模块 2：解析出收信号码与短信正文（纯解析，不发短信）
+#   - 已有登录目录：改 profile_sms.py 顶部目录后运行
+python tools/google_qr_sms/profile_sms.py
+#   - 已有短链接：改 run.py 顶部 URL 后运行
 python tools/google_qr_sms/run.py
+
+# 模块 3：查询已买/可用号码或发送短信（改 textverified_sender.py 底部 MODE/号码/正文后运行）
+python tools/google_qr_sms/textverified_sender.py
 ```
 
 ### TextVerified 发信凭据配置（发短信时才需要）
