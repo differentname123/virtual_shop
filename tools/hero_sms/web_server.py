@@ -268,7 +268,7 @@ def create_app(
 
     @app.post("/api/sms/poll")
     def poll(payload: CodeRequest, request: Request) -> dict[str, Any]:
-        return _run_guarded(request, bucket="poll", fn=lambda _: svc.poll(payload.code))
+        return _run_guarded(request, bucket="poll", fn=lambda ip: svc.poll(payload.code, client_ip=ip))
 
     @app.post("/api/sms/swap")
     def swap(payload: CodeRequest, request: Request) -> dict[str, Any]:
@@ -292,15 +292,15 @@ def configure_logging(*, log_file: str | Path | None = None) -> None:
     pkg_logger.handlers.clear()
     pkg_logger.addHandler(stream_handler)
 
-    # VIRTUAL_SHOP_LOG_DIR='-' 为全仓无盘单测开关；正式运行自动持久化到有界滚动日志（上限 25MB）
+    # VIRTUAL_SHOP_LOG_DIR='-' 为全仓无盘单测开关；正式运行持久化到有界滚动日志（单文件 10MB × 10 份 = 100MB 上限，防丢不撑盘）
     if os.environ.get("VIRTUAL_SHOP_LOG_DIR", "").strip() != "-":
         target = Path(log_file) if log_file is not None else (Path(load_config().db_path).parent / "hero_sms.log")
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             file_handler = RotatingFileHandler(
                 str(target),
-                maxBytes=5 * 1024 * 1024,
-                backupCount=5,
+                maxBytes=10 * 1024 * 1024,
+                backupCount=10,
                 encoding="utf-8",
             )
             file_handler.setFormatter(fmt)

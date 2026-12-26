@@ -337,5 +337,4 @@ fi
 
 echo "🎉 部署与全项检查全部通过！访问地址：https://${DOMAIN}/"
 echo "💡 生成可下载卡密文件：bash ${SCRIPT_DIR}/gen_codes.sh 20 \"批次备注\""
-echo "💡 买家售后一键查证据：bash ${SCRIPT_DIR}/trace_code.sh <卡密或手机号>"
 exit 0

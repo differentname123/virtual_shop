@@ -541,42 +541,6 @@ class SmsStore:
             finally:
                 conn.close()
 
-    def list_activations_for_code(self, raw_code: str) -> list[ActivationRecord]:
-        """按时间正序返回某张卡密名下的全部领号/换号/收码记录（用于售后仲裁溯源）。"""
-        code = normalize_code(raw_code)
-        if not code:
-            return []
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    "SELECT * FROM activations WHERE code = ? ORDER BY created_at ASC, rowid ASC",
-                    (code,),
-                ).fetchall()
-                return [_row_to_activation(r) for r in rows]
-            finally:
-                conn.close()
-
-    def find_codes_by_phone(self, phone_query: str, *, limit: int = 10) -> list[str]:
-        """按手机号（支持纯号码或含区号）反查关联卡密（应对买家只发号码截图的场景）。"""
-        digits = "".join(ch for ch in str(phone_query or "") if ch.isdigit())
-        if len(digits) < 6:
-            return []
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT DISTINCT code FROM activations
-                    WHERE phone_full = ? OR phone_local = ? OR phone_full LIKE ?
-                    ORDER BY created_at DESC LIMIT ?
-                    """,
-                    (digits, digits, f"%{digits}", int(limit)),
-                ).fetchall()
-                return [str(r["code"]) for r in rows]
-            finally:
-                conn.close()
-
     def backup_to(self, dest_path: str | Path) -> Path:
         """使用 SQLite 原生在线热备 API 安全导出 WAL 一致性快照（不锁在线写入，零外部依赖）。"""
         target = Path(dest_path)

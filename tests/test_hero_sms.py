@@ -941,83 +941,107 @@ def test_service_one_hour_expiry_from_first_use_and_legacy_db_migration(tmp_path
     assert rec is not None and rec.first_used_at == 1010
 
 
-def test_cli_trace_by_code_or_phone_and_native_backup(
+def test_lifecycle_logs_capture_all_nodes_and_native_backup(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db_file = tmp_path / "trace.db"
-    cfg_file = tmp_path / "trace_cfg.json"
+    import logging
+    import os
+
+    db_file = tmp_path / "audit.db"
+    cfg_file = tmp_path / "audit_cfg.json"
+    log_path = tmp_path / "hero_sms.log"
     cfg_file.write_text(json.dumps({"db_path": str(db_file)}), encoding="utf-8")
 
+    # 1. 验证 VIRTUAL_SHOP_LOG_DIR='-' 禁盘模式绝不写文件
+    monkeypatch.setenv("VIRTUAL_SHOP_LOG_DIR", "-")
+    configure_logging(log_file=log_path)
+    assert not log_path.exists()
+
+    # 2. 开启持久化滚动日志，跑一遍完整生命周期并核查所有关键节点字段是否齐全且绝不泄密
+    monkeypatch.delenv("VIRTUAL_SHOP_LOG_DIR", raising=False)
+    configure_logging(log_file=log_path)
+
+    clock = [1_700_000_000]
+    buy_n = [0]
+    status_mode = ["waiting"]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        action = req.url.params.get("action")
+        if action == "getNumberV2":
+            buy_n[0] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "activationId": f"act-{buy_n[0]}",
+                    "serviceCode": "go",
+                    "phoneNumber": f"4879900000{buy_n[0]}",
+                    "activationCost": 0.24,
+                    "countryCode": 15 if buy_n[0] == 1 else 117,
+                    "countryPhoneCode": 48 if buy_n[0] == 1 else 351,
+                },
+            )
+        if action == "getStatusV2":
+            if status_mode[0] == "received":
+                return httpx.Response(
+                    200,
+                    json={
+                        "verificationType": "sms",
+                        "data": {"code": "987654", "text": "G-987654 is your Google verification code."},
+                    },
+                )
+            return httpx.Response(200, text="STATUS_WAIT_CODE")
+        if action == "setStatus":
+            return httpx.Response(200, text="ACCESS_CANCEL" if req.url.params.get("status") == "8" else "ACCESS_ACTIVATION")
+        return httpx.Response(404, text="BAD_ACTION")
+
     store = SmsStore(db_file)
-    code = store.create_codes("google", count=1, note="16688第一批", now=1_700_000_000)[0]
-    # 模拟：第 1 个号未收码被换掉，第 2 个号成功收到验证码
-    store.record_new_activation(
-        code,
-        activation_id="act-swap-1",
-        service="go",
-        country_id=15,
-        operator="play",
-        phone_full="48799000111",
-        dial_code="+48",
-        phone_local="799000111",
-        cost_usd=0.25,
-        expires_at=1_700_001_200,
-        client_ip="198.51.100.21",
-        now=1_700_000_010,
-    )
-    store.mark_released(code, "act-swap-1", activation_status="cancelled", increment_swap=True, now=1_700_000_140)
-    store.record_new_activation(
-        code,
-        activation_id="act-win-2",
-        service="go",
-        country_id=117,
-        operator="meo",
-        phone_full="351912345678",
-        dial_code="+351",
-        phone_local="912345678",
-        cost_usd=0.22,
-        expires_at=1_700_001_340,
-        client_ip="198.51.100.21",
-        now=1_700_000_145,
-    )
-    store.mark_received(
-        code,
-        "act-win-2",
-        sms_code="987654",
-        sms_text="G-987654 is your Google verification code.",
-        now=1_700_000_180,
-    )
+    code = store.create_codes("google", count=1, note="16688第一批", now=clock[0])[0]
+    secret_key = "SUPER-SECRET-HERO-KEY-DO-NOT-LOG"
 
-    # 1. 按卡密查完整中文证据单
-    assert cli.main(["--config", str(cfg_file), "trace", code]) == 0
-    txt = capsys.readouterr().out
-    assert "卡密售后溯源证据单" in txt
-    assert "已完整履约" in txt
-    assert "act-swap-1" in txt and "act-win-2" in txt
-    assert "198.51.100.21" in txt
-    assert "987654" in txt and "G-987654" in txt
-    assert "$0.2200" in txt  # 仅统计实际收码那单成本，不含退号单
+    try:
+        with _make_mock_client(handler, api_key=secret_key) as client:
+            svc = HeroSmsService(client=client, store=store, plans=_sample_plans(), now_fn=lambda: clock[0])
+            with TestClient(create_app(service=svc)) as tc:
+                buyer_hdr = {"X-Real-IP": "198.51.100.21"}
+                # 节点 A：无效卡密拒绝
+                assert tc.post("/api/sms/acquire", json={"code": "HS-NOPE-0000-0000"}, headers=buyer_hdr).status_code == 404
+                # 节点 B：首次领号
+                assert tc.post("/api/sms/acquire", json={"code": code}, headers=buyer_hdr).status_code == 200
+                # 节点 C：未满 2 分钟换号被拦截
+                assert tc.post("/api/sms/swap", json={"code": code}, headers=buyer_hdr).status_code == 409
+                # 节点 D：满 2 分钟退号并换新号
+                clock[0] += CANCEL_COOLDOWN_SEC
+                assert tc.post("/api/sms/swap", json={"code": code}, headers=buyer_hdr).status_code == 200
+                # 节点 E：收到验证码成单
+                status_mode[0] = "received"
+                assert tc.post("/api/sms/poll", json={"code": code}, headers=buyer_hdr).status_code == 200
+                # 节点 F：买家再次回显已成单卡密
+                assert tc.post("/api/sms/acquire", json={"code": code}, headers=buyer_hdr).status_code == 200
+    finally:
+        for h in list(logging.getLogger("hero_sms").handlers):
+            h.flush()
+            h.close()
+        logging.getLogger("hero_sms").handlers.clear()
 
-    # 2. 买家只发手机号截图时，按纯号码反查同样命中并支持 --json
-    assert cli.main(["--config", str(cfg_file), "trace", "912345678", "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["code"] == code
-    assert payload["sms_code"] == "987654"
-    assert len(payload["activations"]) == 2
+    content = log_path.read_text(encoding="utf-8")
+    assert secret_key not in content
+    assert len(content) >= 19 and content[4] == "-" and content[7] == "-" and content[10] == " "
+    assert "[拒绝]" in content and "HS-NOPE-0000-0000" in content
+    assert "[领号]" in content and f"code={code}" in content and "ip=198.51.100.21" in content and "phone=+48799000001" in content
+    assert "[换号拦截]" in content and "CANCEL_COOLDOWN" in content
+    assert "[退号]" in content and "act=act-1" in content
+    assert "[换号 1/5]" in content and "act=act-2" in content and "phone=+48799000002" in content
+    assert "[成单]" in content and "sms_code=987654" in content and "G-987654" in content
+    assert "[回显成单]" in content
 
-    # 3. 查不存在的卡密返回非零
-    assert cli.main(["--config", str(cfg_file), "trace", "HS-NONE-0000-0000"]) == 2
-    capsys.readouterr()
-
-    # 4. 原生 SQLite 在线热备 + 自动清理超过 14 天的旧快照
+    # 3. 原生 SQLite 在线热备 + 自动清理超过 14 天的旧快照
     backup_dir = tmp_path / "backups"
     backup_dir.mkdir()
     stale = backup_dir / "hero_sms_2020-01-01.db"
     stale.write_bytes(b"old")
     old_mtime = time.time() - 30 * 86400
-    import os
     os.utime(stale, (old_mtime, old_mtime))
 
     assert cli.main(["--config", str(cfg_file), "backup", "--dir", str(backup_dir), "--keep-days", "14"]) == 0
@@ -1027,23 +1051,4 @@ def test_cli_trace_by_code_or_phone_and_native_backup(
     snaps = list(backup_dir.glob("hero_sms_*.db"))
     assert len(snaps) == 1
     assert SmsStore(snaps[0]).get_code(code).sms_code == "987654"  # type: ignore[union-attr]
-
-    # 5. 验证滚动日志文件带完整日期且尊重 VIRTUAL_SHOP_LOG_DIR='-'
-    log_path = tmp_path / "hero_sms.log"
-    monkeypatch.setenv("VIRTUAL_SHOP_LOG_DIR", "-")
-    configure_logging(log_file=log_path)
-    assert not log_path.exists()
-
-    monkeypatch.delenv("VIRTUAL_SHOP_LOG_DIR", raising=False)
-    configure_logging(log_file=log_path)
-    import logging
-    logging.getLogger("hero_sms.test").info("audit-trace-line")
-    for h in list(logging.getLogger("hero_sms").handlers):
-        h.flush()
-        h.close()
-    logging.getLogger("hero_sms").handlers.clear()
-    content = log_path.read_text(encoding="utf-8")
-    assert "audit-trace-line" in content and "-20" not in content[:4]
-    # 日期前缀形如 YYYY-MM-DD HH:MM:SS
-    assert len(content) >= 19 and content[4] == "-" and content[7] == "-" and content[10] == " "
 
