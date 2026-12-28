@@ -3031,3 +3031,143 @@ def test_auto_worker_only_approves_verified_success_protects_manual_verdict_and_
 
     bal2_info = store.inspect_key(k_bal2)
     assert bal2_info["auto_attempts"] == 0  # spared by cycle short-circuit!
+
+
+def test_rejected_cards_1h_cooldown_applies_to_legacy_24h_entries_and_tries_all_3_before_renting(
+    tmp_path: Path,
+) -> None:
+    """Verify:
+    1. Default cooldown is 1h (3600s) and MAX_PHONE_LIMIT_RETRIES >= 5.
+    2. Legacy entries written with 24h expires_at_epoch immediately expire once rejected_at is >1h old.
+    3. When 3 cooled-down cards all fail phone_limit_exceeded, run_once tries all 3 and rents card #4 on round 4 within 1 run.
+    """
+    from datetime import datetime, timedelta, timezone
+    from tools.google_qr_sms.run import (
+        GOOGLE_REJECTED_CARD_TTL_SEC,
+        MAX_PHONE_LIMIT_RETRIES,
+        run_once,
+    )
+
+    assert GOOGLE_REJECTED_CARD_TTL_SEC == 3600
+    assert MAX_PHONE_LIMIT_RETRIES >= 5
+
+    rej_file = tmp_path / "legacy_rejected.json"
+    tz_cn = timezone(timedelta(hours=8))
+    now_dt = datetime(2026, 12, 28, 14, 10, 0, tzinfo=tz_cn)
+    now_ep = now_dt.timestamp()
+    # Card old: rejected 75 min ago, legacy 24h expiry still in future -> MUST be expired under 1h cooldown
+    old_dt = now_dt - timedelta(minutes=75)
+    # Card recent: rejected 30 min ago -> MUST still be excluded under 1h cooldown
+    recent_dt = now_dt - timedelta(minutes=30)
+    rej_file.write_text(
+        json.dumps(
+            {
+                "cards": [
+                    {
+                        "reservation_id": "ren-old",
+                        "number": "7073541663",
+                        "reason": "phone_limit_exceeded",
+                        "rejected_at": old_dt.isoformat(timespec="seconds"),
+                        "expires_at_epoch": old_dt.timestamp() + 24 * 3600,
+                    },
+                    {
+                        "reservation_id": "ren-recent",
+                        "number": "9102941330",
+                        "reason": "phone_limit_exceeded",
+                        "rejected_at": recent_dt.isoformat(timespec="seconds"),
+                        "expires_at_epoch": recent_dt.timestamp() + 24 * 3600,
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    active_excluded = load_google_rejected_cards(rej_file, now_epoch=now_ep)
+    assert [c["number"] for c in active_excluded] == ["9102941330"]
+
+    # Now simulate 3 cooled-down active cards all failing phone_limit_exceeded -> round 4 rents card #4 & succeeds!
+    run_log = tmp_path / "three_retry.jsonl"
+    rej_run_file = tmp_path / "rej_run.json"
+    cards_pool = [("ren-3", "9102941330"), ("ren-2", "8452629500"), ("ren-1", "7073541663")]
+    used_cards: list[str] = []
+
+    def fake_send(recipient, body, **kw):
+        excl = set(kw.get("exclude_reservation_ids") or [])
+        for rid, num in cards_pool:
+            if rid not in excl and num not in excl:
+                used_cards.append(num)
+                return SmsDispatchResult(
+                    reservation_id=rid,
+                    sender_number=num,
+                    send_to="244444",
+                    recipient_raw=recipient,
+                    body=body,
+                    target_kind="us_shortcode",
+                    rented_new=False,
+                    attempts=(CardAttempt(rid, num, True),),
+                )
+        # All 3 existing cards excluded -> rent card #4
+        assert kw.get("auto_rent") is True
+        used_cards.append("5550004444")
+        return SmsDispatchResult(
+            reservation_id="ren-4",
+            sender_number="5550004444",
+            send_to="244444",
+            recipient_raw=recipient,
+            body=body,
+            target_kind="us_shortcode",
+            rented_new=True,
+            rent_reason="已有 3 张活跃卡均在冷却期",
+            attempts=(CardAttempt("ren-4", "5550004444", True, rented_new=True),),
+        )
+
+    round_no = [0]
+
+    def fake_probe(pdir, **kw):
+        round_no[0] += 1
+        assert kw["on_qr_ready"]({"short_url": f"https://g.co/verify/R{round_no[0]}"}) is True
+        if round_no[0] <= 3:
+            return {
+                "ok": False,
+                "status": "phone_limit_exceeded",
+                "logged_in": True,
+                "email": "test3@gmail.com",
+                "short_url": f"https://g.co/verify/R{round_no[0]}",
+                "qr_url": "",
+                "validation_url": "",
+                "qr_image": "",
+                "screenshot": "",
+                "message": "次数过多",
+            }
+        return {
+            "ok": True,
+            "status": "already_verified",
+            "logged_in": True,
+            "email": "test3@gmail.com",
+            "short_url": "https://g.co/verify/R4",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "ok",
+        }
+
+    ok, rec = run_once(
+        profile_dir=str(tmp_path / "p3"),
+        send_sms=True,
+        show_browser=False,
+        run_log_path=run_log,
+        rejected_cards_path=rej_run_file,
+        _probe_fn=fake_probe,
+        _extract_fn=_make_fake_extract(),
+        _send_fn=fake_send,
+        _preflight_fn=lambda *a, **k: (True, "", "ok"),
+    )
+    assert ok is True
+    assert used_cards == ["9102941330", "8452629500", "7073541663", "5550004444"]
+    assert rec["retry_count"] == 3
+    assert rec["new_cards_rented"] == 1
+    assert rec["sender_number"] == "5550004444"
+    # All 3 old cards are back in the 1h cooldown file; card #4 is NOT
+    cool_nums = {c["number"] for c in load_google_rejected_cards(rej_run_file)}
+    assert cool_nums == {"9102941330", "8452629500", "7073541663"}

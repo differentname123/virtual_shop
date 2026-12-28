@@ -3,11 +3,11 @@
 支持两种输入方式（下方二选一，另一个留空 ""，防止误跑错账号）：
 1. 已有登录目录（如 carlosworthington524_gmail_com）：填 PROFILE_DIR，SHORT_URL 留空 ""
    -> 打开桌面二维码原网页并全程保活 -> 子线程解析短链并发短信 -> 等待桌面自动跳转完成 -> 接口实锤复核
-   -> 若桌面报「设备或电话号码用于验证的次数过多」（/challenge/iap/error），1 秒内立刻截证、自动记入 24h 跳过清单，
+   -> 若桌面报「设备或电话号码用于验证的次数过多」（/challenge/iap/error），1 秒内立刻截证、自动记入 1h 冷却清单，
       优先零成本切下一张已有活跃卡重试；若无剩余可用卡且满足安全门禁，最多自动新租 1 张卡重试；
       若新租卡首单依然报次数过多，立即熔断停止（疑似代理 IP/账号风控）且不拉黑新卡，严防连环烧卡。
 2. 手动拿到短链接（如 layshasyed@gmail.com）：PROFILE_DIR 留空 ""，填 SHORT_URL
-   -> 跳过目录取链 -> 直接解析出收信号码与正文 -> 在手机验证页保活期间发短信（自动跳过 24h 内已被 Google 拒收的卡）
+   -> 跳过目录取链 -> 直接解析出收信号码与正文 -> 在手机验证页保活期间发短信（自动跳过 1h 冷却期内已被 Google 拒收的卡）
 
 每次运行（无论成功或失败）均自动追加 1 条全变量结构化记录到 `logs/google_qr_sms_runs.jsonl`，
 保留桌面是否保活、目标短码、发信号码、各阶段耗时、桌面跳转轨迹、换卡重试明细与接口复核结果，供后续多变量复盘分析。
@@ -57,11 +57,11 @@ STOP_ON_FACE_OPTION = True         # True（默认省卡）=检测到「人脸�
 AUTO_RENT = True                   # True=满足确定性条件（0张可用卡或已有卡均确证失效/被Google限次）时自动花 $2.00 租 1 天卡；有疑问自动暂停
 RETRY_ON_PHONE_LIMIT = True        # True=方式 1 检测到桌面报“号码/设备次数过多”时自动排除该卡并换卡重拉二维码重试
 AUTO_CONTINUE_SECOND_VERIFY = True # True=刚过一验（桌面已跳成功页但接口复核仍需二验）时自动用当前可用卡再跑 1 轮过二验
-# 安全硬上限：防止代理 IP 或账号风控引发无限重试/连环烧卡；单次运行最多换卡重试 3 次、最多自动补二验 1 次、最多自动新租 1 张 $2.00 卡
-MAX_PHONE_LIMIT_RETRIES = 3
+# 安全硬上限：防止代理 IP 或账号风控引发无限重试/连环烧卡；单次运行最多换卡重试 5 次（可顺次试完多张冷却到期的老卡并留出 1 轮买新卡）、最多自动补二验 1 次、最多自动新租 1 张 $2.00 卡
+MAX_PHONE_LIMIT_RETRIES = 5
 MAX_FOLLOWUP_VERIFIES = 1
 MAX_NEW_CARDS_PER_RUN = 1
-EXCLUDE_CARDS: list[str] = []      # 手动额外排除的卡号或租用 ID（24h 内被 Google 限次拒收的已有卡也会自动跳过）
+EXCLUDE_CARDS: list[str] = []      # 手动额外排除的卡号或租用 ID（1h 冷却期内被 Google 限次拒收的已有卡也会自动跳过）
 KEEP_ALIVE_SECONDS = 90            # 发短信后页面保活等待秒数（确认 Google 跳转完成）
 SHOW_BROWSER = True                # True=弹出可见 Chrome 窗口（桌面页 + 手机页肉眼全程可见）；稳定跑量后可改 False 静默运行
 KEEP_SUCCESS_WINDOW_OPEN = True    # True=桌面跳到「身份验证成功」后尝试展开右上角账号并保留窗口，等你亲自核对/截图后手动关闭（仅 SHOW_BROWSER=True 生效；后续稳定可改 False 自动关）
@@ -72,24 +72,55 @@ DEBUG = True                       # True=实时打印每一步跳转、点击�
 
 DEFAULT_RUN_LOG_PATH = DEFAULT_LOG_DIR / "google_qr_sms_runs.jsonl"
 DEFAULT_REJECTED_CARDS_PATH = DEFAULT_LOG_DIR / "google_rejected_cards.json"
-# 1 天卡生命周期仅 24 小时，过期自动清理，保证本地文件有界且不长期误杀回收号段
-GOOGLE_REJECTED_CARD_TTL_SEC = 24 * 3600
+# 实证冷却窗口设为 1 小时（3600s）：Google 未公布固定冷却时长，1h 后允许再试一次老卡验证是否恢复，
+# 恢复即可省下 $2.00 买新卡成本；若依然报次数过多则 1 秒截证重进 1h 冷却并自动切下一张或新租 1 张卡
+GOOGLE_REJECTED_CARD_TTL_SEC = 3600
 # 最多保留最近 200 条未过期拒收记录，防止文件无限增长
 _MAX_REJECTED_CARD_RECORDS = 200
 _REJECTED_CARDS_LOCK = threading.Lock()
 _TZ_CN = timezone(timedelta(hours=8))
 
 
-def _now_iso_cn() -> str:
-    return datetime.now(tz=_TZ_CN).isoformat(timespec="seconds")
+def _now_iso_cn(epoch: Optional[float] = None) -> str:
+    dt = datetime.now(tz=_TZ_CN) if epoch is None else datetime.fromtimestamp(float(epoch), tz=_TZ_CN)
+    return dt.isoformat(timespec="seconds")
+
+
+def _effective_rejected_expiry(item: dict[str, Any], ttl_sec: Optional[float]) -> float:
+    """结合存储到期时间与 `rejected_at + ttl_sec` 计算生效冷却截止点（缩短 TTL 后立即对存量记录生效）。"""
+    try:
+        stored_exp = float(item.get("expires_at_epoch") or 0.0)
+    except (TypeError, ValueError):
+        stored_exp = 0.0
+    if ttl_sec is None:
+        return stored_exp
+
+    rej_epoch = 0.0
+    if item.get("rejected_at_epoch") is not None:
+        try:
+            rej_epoch = float(item.get("rejected_at_epoch") or 0.0)
+        except (TypeError, ValueError):
+            rej_epoch = 0.0
+    if rej_epoch <= 0.0:
+        rej_iso = str(item.get("rejected_at") or "").strip()
+        if rej_iso:
+            try:
+                rej_epoch = datetime.fromisoformat(rej_iso).timestamp()
+            except ValueError:
+                rej_epoch = 0.0
+    if rej_epoch > 0.0:
+        capped = rej_epoch + max(60.0, float(ttl_sec))
+        return min(stored_exp, capped) if stored_exp > 0.0 else capped
+    return stored_exp
 
 
 def load_google_rejected_cards(
     path: Optional[Path | str] = None,
     *,
     now_epoch: Optional[float] = None,
+    ttl_sec: Optional[float] = GOOGLE_REJECTED_CARD_TTL_SEC,
 ) -> list[dict[str, Any]]:
-    """读取仍在 24h 有效期内的「被 Google 桌面页报次数过多拒收」卡清单。"""
+    """读取仍在冷却期（默认 1h）内的「被 Google 桌面页报次数过多拒收」卡清单。"""
     if path is None and is_file_logging_disabled():
         return []
     target = Path(path) if path is not None else DEFAULT_REJECTED_CARDS_PATH
@@ -108,10 +139,7 @@ def load_google_rejected_cards(
     for item in rows:
         if not isinstance(item, dict):
             continue
-        try:
-            exp = float(item.get("expires_at_epoch") or 0.0)
-        except (TypeError, ValueError):
-            exp = 0.0
+        exp = _effective_rejected_expiry(item, ttl_sec)
         if exp <= now:
             continue
         rid = str(item.get("reservation_id") or "").strip()
@@ -147,7 +175,8 @@ def record_google_rejected_card(
         "number": num,
         "reason": str(reason or "phone_limit_exceeded"),
         "email": str(email or "").strip(),
-        "rejected_at": _now_iso_cn(),
+        "rejected_at": _now_iso_cn(now),
+        "rejected_at_epoch": round(now, 2),
         "expires_at_epoch": round(expires_at, 2),
     }
 
@@ -163,10 +192,7 @@ def record_google_rejected_card(
 
         kept: list[dict[str, Any]] = []
         for item in existing:
-            try:
-                exp = float(item.get("expires_at_epoch") or 0.0)
-            except (TypeError, ValueError):
-                exp = 0.0
+            exp = _effective_rejected_expiry(item, ttl_sec)
             if exp <= now:
                 continue
             item_rid = str(item.get("reservation_id") or "").strip()
@@ -338,7 +364,7 @@ def run_once(
     if persisted_rejected and send_sms:
         nums = ", ".join(str(x.get("number") or x.get("reservation_id") or "") for x in persisted_rejected[:5])
         suffix = "..." if len(persisted_rejected) > 5 else ""
-        print(f"[自动跳过] 已载入 {len(persisted_rejected)} 张 24h 内被 Google 限次拒收的卡（{nums}{suffix}）。", flush=True)
+        print(f"[自动跳过] 已载入 {len(persisted_rejected)} 张 1h 冷却期内被 Google 限次拒收的卡（{nums}{suffix}）。", flush=True)
 
     record: dict[str, Any] = {
         "run_id": run_id,
@@ -859,12 +885,12 @@ def run_once(
                     record["error_message"] = (
                         f"【安全熔断】刚新租的卡 {used_label} 首单即被 Google 桌面页报「设备或电话号码验证次数过多」，"
                         "高度怀疑是手机端代理 IP/设备环境或该账号本身风控（或号码刚被前任用过）。"
-                        "已强制停止（不再自动买卡，且未将新卡写入 24h 拉黑清单），请先核查/更换干净美区代理节点后复测！"
+                        "已强制停止（不再自动买卡，且未将新卡写入冷却清单），请先核查/更换干净美区代理节点后复测！"
                     )
                     print(record["error_message"], flush=True)
                     return False, record
 
-                # 已有旧卡确证被 Google 限次拒收 -> 写入 24h 自动跳过清单，并加入本次排除列表
+                # 已有旧卡确证被 Google 限次拒收 -> 写入 1h 冷却跳过清单，并加入本次排除列表
                 record_google_rejected_card(
                     reservation_id=used_rid,
                     number=used_num,
@@ -880,7 +906,7 @@ def run_once(
                     {"reservation_id": used_rid, "number": used_num}
                 )
                 print(
-                    f"[已标记限次卡] 已有卡 {used_label} 被 Google 桌面页报次数过多拒收，已加入 24h 自动跳过清单。",
+                    f"[已标记冷却卡] 已有卡 {used_label} 被 Google 桌面页报次数过多拒收，已加入 1h 冷却跳过清单。",
                     flush=True,
                 )
 
