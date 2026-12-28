@@ -129,6 +129,7 @@ PUBLIC_CHECKIN_URL = "https://gemini.easyeverything.cn"
 
 STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
 STATIC_ADMIN_PATH = Path(__file__).resolve().parent / "static" / "admin.html"
+STATIC_REVOKE_PATH = Path(__file__).resolve().parent / "static" / "revoke.html"
 SUCCESS_CHECKIN_MESSAGE = format_queue_message(QUEUE_DISPLAY_BASE)
 
 
@@ -151,6 +152,11 @@ class AdminOrderUpdateRequest(BaseModel):
     admin_note: Optional[str] = None
     image_base64: str = ""
     clear_image: bool = False
+
+
+class AdminRevokeKeyRequest(BaseModel):
+    access_key: str
+    reason: str = "售后退款作废"
 
 
 class _IpRateLimiter:
@@ -608,6 +614,58 @@ def create_local_admin_app(
         if not STATIC_ADMIN_PATH.is_file():
             raise HTTPException(status_code=500, detail="本机管理页面文件缺失")
         return HTMLResponse(content=STATIC_ADMIN_PATH.read_text(encoding="utf-8"))
+
+    @admin_app.get("/revoke", response_class=HTMLResponse)
+    def admin_revoke_page() -> HTMLResponse:
+        if not STATIC_REVOKE_PATH.is_file():
+            raise HTTPException(status_code=500, detail="卡密作废页面文件缺失")
+        return HTMLResponse(content=STATIC_REVOKE_PATH.read_text(encoding="utf-8"))
+
+    def _summarize_key_info(info: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "access_key": info.get("access_key", ""),
+            "status": info.get("status", ""),
+            "bound_email": info.get("bound_email", ""),
+            "contact_qq": info.get("contact_qq", ""),
+            "used_attempts": int(info.get("used_attempts") or 0),
+            "max_attempts": int(info.get("max_attempts") or 0),
+            "review_status": info.get("review_status", ""),
+            "note": info.get("note", ""),
+            "last_error": info.get("last_error", ""),
+            "updated_at": info.get("updated_at", ""),
+        }
+
+    @admin_app.get("/api/admin/keys/inspect")
+    def admin_inspect_key(access_key: str = "") -> JSONResponse:
+        clean_key = str(access_key or "").strip()
+        if not clean_key:
+            raise HTTPException(status_code=400, detail="请输入要查询的卡密")
+        info = store.inspect_key(clean_key)
+        if info is None:
+            raise HTTPException(status_code=404, detail=f"未找到卡密：{clean_key}")
+        return JSONResponse(
+            content={"ok": True, "key": _summarize_key_info(info)},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @admin_app.post("/api/admin/keys/revoke")
+    def admin_revoke_key(req: AdminRevokeKeyRequest) -> Dict[str, Any]:
+        clean_key = str(req.access_key or "").strip()
+        if not clean_key:
+            raise HTTPException(status_code=400, detail="请输入要作废的卡密")
+        before = store.inspect_key(clean_key)
+        if before is None:
+            raise HTTPException(status_code=404, detail=f"未找到卡密：{clean_key}")
+        already_revoked = str(before.get("status") or "") == "revoked"
+        clean_reason = str(req.reason or "").strip()[:120] or "售后退款作废"
+        if not already_revoked:
+            store.revoke_key(clean_key, reason=clean_reason)
+        after = store.inspect_key(clean_key) or before
+        return {
+            "ok": True,
+            "already_revoked": already_revoked,
+            "key": _summarize_key_info(after),
+        }
 
     @admin_app.get("/api/admin/orders")
     def admin_list_orders(limit: int = 60, status: str = "") -> JSONResponse:

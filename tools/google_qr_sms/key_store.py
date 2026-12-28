@@ -1310,18 +1310,38 @@ class CheckinKeyStore(KeyStore):
                     keys = [str(item["access_key"]) for item in out]
                     ph = ",".join("?" for _ in keys)
                     dir_map: Dict[str, str] = {}
+                    totp_map: Dict[str, str] = {}
                     for lr in conn.execute(
                         f"""
-                        SELECT access_key, profile_dir
+                        SELECT access_key, profile_dir, totp_secret
                         FROM verify_logs
-                        WHERE access_key IN ({ph}) AND profile_dir != ''
+                        WHERE access_key IN ({ph})
                         ORDER BY created_at DESC
                         """,
                         keys,
                     ).fetchall():
                         k = str(lr["access_key"] or "")
-                        if k and k not in dir_map:
-                            dir_map[k] = str(lr["profile_dir"] or "").strip()
+                        if not k:
+                            continue
+                        if k not in dir_map and str(lr["profile_dir"] or "").strip():
+                            dir_map[k] = str(lr["profile_dir"]).strip()
+                        if k not in totp_map and str(lr["totp_secret"] or "").strip():
+                            totp_map[k] = str(lr["totp_secret"]).strip()
+                    missing_totp = [k for k in keys if k not in totp_map]
+                    if missing_totp:
+                        sub_ph = ",".join("?" for _ in missing_totp)
+                        for sr in conn.execute(
+                            f"""
+                            SELECT access_key, totp_secret
+                            FROM verify_submissions
+                            WHERE access_key IN ({sub_ph}) AND totp_secret != ''
+                            ORDER BY id DESC
+                            """,
+                            missing_totp,
+                        ).fetchall():
+                            k = str(sr["access_key"] or "")
+                            if k and k not in totp_map and str(sr["totp_secret"] or "").strip():
+                                totp_map[k] = str(sr["totp_secret"]).strip()
                     for item in out:
                         k = str(item["access_key"])
                         email_val = str(item.get("bound_email") or "").strip()
@@ -1331,6 +1351,7 @@ class CheckinKeyStore(KeyStore):
                             else ""
                         )
                         item["profile_dir"] = prof
+                        item["totp_secret"] = totp_map.get(k, "")
                 return out
 
     def record_auto_verify_outcome(
@@ -1341,8 +1362,9 @@ class CheckinKeyStore(KeyStore):
         note_line: str = "",
         new_cards_rented: int = 0,
         mark_approved: bool = False,
+        review_image_bytes: Optional[bytes] = None,
     ) -> Optional[Dict[str, Any]]:
-        """原子回写单次自动验证结果：累计尝试/购卡次数、追加后台内部备注，且仅在明确通过且仍为 processing 时更新前台状态为 approved。"""
+        """原子回写单次自动验证结果：累计尝试/购卡次数、追加后台内部备注，且仅在明确通过且仍为 processing 时更新前台状态为 approved（可选附带验证通过截图）。"""
         clean_key = str(access_key or "").strip()
         if not clean_key:
             return None
@@ -1351,82 +1373,113 @@ class CheckinKeyStore(KeyStore):
         added_cards = max(0, int(new_cards_rented or 0))
         now = _now_iso()
 
-        with self._lock:
-            with self._connect() as conn:
-                conn.execute("BEGIN IMMEDIATE")
+        validated_img: Optional[Tuple[bytes, str]] = None
+        if mark_approved and review_image_bytes and len(review_image_bytes) <= MAX_REVIEW_IMAGE_BYTES:
+            ext, _mime = detect_image_format(review_image_bytes)
+            if ext:
+                validated_img = (review_image_bytes, ext)
+
+        written_path: Optional[Path] = None
+        attached_image = False
+        try:
+            with self._lock:
+                with self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        row = conn.execute(
+                            "SELECT * FROM access_keys WHERE access_key = ?",
+                            (clean_key,),
+                        ).fetchone()
+                        if row is None:
+                            conn.execute("ROLLBACK")
+                            return None
+
+                        cur_review = normalize_review_status(str(row["review_status"] or ""))
+                        still_processing = cur_review == REVIEW_STATUS_PROCESSING
+
+                        existing_note = str(row["admin_note"] or "").strip()
+                        if clean_line:
+                            combined = f"{existing_note}\n{clean_line}" if existing_note else clean_line
+                            # 备注有界（1000 字），超长时保留最新尾部记录避免丢失最新诊断信息
+                            if len(combined) > 1000:
+                                combined = combined[-1000:].lstrip()
+                            next_note = sanitize_admin_note(combined)
+                        else:
+                            next_note = existing_note
+
+                        next_attempts = int(row["auto_attempts"] or 0) + 1
+                        next_cards = int(row["auto_new_cards"] or 0) + added_cards
+
+                        if mark_approved and still_processing:
+                            next_image = str(row["review_image"] or "").strip()
+                            # 仅在尚无人工上传截图时附带自动成功截图，绝不覆盖人工凭证
+                            if not next_image and validated_img is not None:
+                                img_bytes, ext = validated_img
+                                safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", clean_key)[:48] or "order"
+                                new_filename = f"{safe_prefix}_{int(time.time() * 1000)}_{secrets.token_hex(4)}.{ext}"
+                                self.evidence_dir.mkdir(parents=True, exist_ok=True)
+                                written_path = self.evidence_dir / new_filename
+                                tmp_path = self.evidence_dir / f".{new_filename}.tmp"
+                                tmp_path.write_bytes(img_bytes)
+                                os.replace(str(tmp_path), str(written_path))
+                                next_image = new_filename
+                                attached_image = True
+
+                            conn.execute(
+                                """
+                                UPDATE access_keys
+                                SET review_status = ?, review_image = ?, admin_note = ?,
+                                    auto_attempts = ?, auto_new_cards = ?, auto_status = ?,
+                                    reviewed_at = ?, updated_at = ?
+                                WHERE access_key = ?
+                                """,
+                                (
+                                    REVIEW_STATUS_APPROVED,
+                                    next_image,
+                                    next_note,
+                                    next_attempts,
+                                    next_cards,
+                                    clean_auto_status or "done",
+                                    now,
+                                    now,
+                                    clean_key,
+                                ),
+                            )
+                        else:
+                            conn.execute(
+                                """
+                                UPDATE access_keys
+                                SET admin_note = ?,
+                                    auto_attempts = ?, auto_new_cards = ?, auto_status = ?,
+                                    updated_at = ?
+                                WHERE access_key = ?
+                                """,
+                                (
+                                    next_note,
+                                    next_attempts,
+                                    next_cards,
+                                    clean_auto_status,
+                                    now,
+                                    clean_key,
+                                ),
+                            )
+                        conn.execute("COMMIT")
+                    except Exception:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                        raise
+        except Exception:
+            if written_path is not None:
                 try:
-                    row = conn.execute(
-                        "SELECT * FROM access_keys WHERE access_key = ?",
-                        (clean_key,),
-                    ).fetchone()
-                    if row is None:
-                        conn.execute("ROLLBACK")
-                        return None
-
-                    cur_review = normalize_review_status(str(row["review_status"] or ""))
-                    still_processing = cur_review == REVIEW_STATUS_PROCESSING
-
-                    existing_note = str(row["admin_note"] or "").strip()
-                    if clean_line:
-                        combined = f"{existing_note}\n{clean_line}" if existing_note else clean_line
-                        # 备注有界（1000 字），超长时保留最新尾部记录避免丢失最新诊断信息
-                        if len(combined) > 1000:
-                            combined = combined[-1000:].lstrip()
-                        next_note = sanitize_admin_note(combined)
-                    else:
-                        next_note = existing_note
-
-                    next_attempts = int(row["auto_attempts"] or 0) + 1
-                    next_cards = int(row["auto_new_cards"] or 0) + added_cards
-
-                    if mark_approved and still_processing:
-                        conn.execute(
-                            """
-                            UPDATE access_keys
-                            SET review_status = ?, admin_note = ?,
-                                auto_attempts = ?, auto_new_cards = ?, auto_status = ?,
-                                reviewed_at = ?, updated_at = ?
-                            WHERE access_key = ?
-                            """,
-                            (
-                                REVIEW_STATUS_APPROVED,
-                                next_note,
-                                next_attempts,
-                                next_cards,
-                                clean_auto_status or "done",
-                                now,
-                                now,
-                                clean_key,
-                            ),
-                        )
-                    else:
-                        conn.execute(
-                            """
-                            UPDATE access_keys
-                            SET admin_note = ?,
-                                auto_attempts = ?, auto_new_cards = ?, auto_status = ?,
-                                updated_at = ?
-                            WHERE access_key = ?
-                            """,
-                            (
-                                next_note,
-                                next_attempts,
-                                next_cards,
-                                clean_auto_status,
-                                now,
-                                clean_key,
-                            ),
-                        )
-                    conn.execute("COMMIT")
-                except Exception:
-                    if conn.in_transaction:
-                        conn.execute("ROLLBACK")
-                    raise
+                    written_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
 
         self._audit_logger.info(
             f"[Audit/自动过验] key={clean_key} | auto_status={clean_auto_status or '-'} "
-            f"| approved={bool(mark_approved and still_processing)} | attempts={next_attempts} "
-            f"| new_cards={next_cards}"
+            f"| approved={bool(mark_approved and still_processing)} | attached_img={attached_image} "
+            f"| attempts={next_attempts} | new_cards={next_cards}"
         )
         return self.inspect_key(clean_key)
 

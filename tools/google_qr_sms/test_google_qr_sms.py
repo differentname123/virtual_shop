@@ -3354,3 +3354,224 @@ def test_need_contact_status_end_to_end_admin_and_customer_progress(tmp_path: Pa
     assert 'stage === "need_contact"' in index_html
 
 
+def test_auto_worker_attaches_email_verified_screenshot_and_skips_unverified_shot(tmp_path: Path) -> None:
+    """Fail-Closed proof attachment:
+    1. When run_once succeeds with success_screenshot_has_email=True and a valid PNG, AutoVerifyWorker attaches it to review_image.
+    2. When success_screenshot_has_email=False, AutoVerifyWorker marks approved WITHOUT attaching the unverified screenshot.
+    """
+    from tools.google_qr_sms.auto_worker import AutoVerifyWorker
+
+    valid_png = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+        b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    shot_ok = tmp_path / "ok_with_email.png"
+    shot_no_email = tmp_path / "no_email.png"
+    shot_ok.write_bytes(valid_png)
+    shot_no_email.write_bytes(valid_png)
+
+    store = CheckinKeyStore(
+        db_path=tmp_path / "auto_img.db",
+        evidence_dir=tmp_path / "ev",
+        profile_base_dir=str(tmp_path / "profiles"),
+    )
+    k_ok, _ = _seed_order_for_auto_worker(store, tmp_path, email="okshot@gmail.com", issue_desc="反重力弹扫码验证")
+    k_no, _ = _seed_order_for_auto_worker(store, tmp_path, email="noemail@gmail.com", issue_desc="反重力弹扫码验证")
+
+    seen_kw: list[dict[str, Any]] = []
+
+    def fake_run(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        seen_kw.append(dict(kw))
+        name = Path(kw["profile_dir"]).name
+        if name == "okshot_gmail_com":
+            return True, {
+                "final_status": "already_verified",
+                "sender_number": "5803173710",
+                "new_cards_rented": 0,
+                "screenshot": str(shot_ok),
+                "success_screenshot_has_email": True,
+            }
+        return True, {
+            "final_status": "already_verified",
+            "sender_number": "5803173710",
+            "new_cards_rented": 0,
+            "screenshot": str(shot_no_email),
+            "success_screenshot_has_email": False,
+        }
+
+    worker = AutoVerifyWorker(store, run_once_fn=fake_run)
+    assert worker.process_one_cycle() == 2
+    assert all(kw.get("capture_success_screenshot") is True for kw in seen_kw)
+
+    # k_ok: approved + attached review_image + customer query sees image
+    info_ok = store.inspect_key(k_ok)
+    assert info_ok["review_status"] == "approved"
+    assert info_ok["review_image"]
+    assert "已附带邮箱成功截图" in info_ok["admin_note"]
+    prog_ok = store.query_progress(k_ok, "okshot@gmail.com")
+    assert prog_ok["stage"] == "approved"
+    assert prog_ok["has_review_image"] is True
+    img_pair = store.get_review_image_bytes(k_ok, "okshot@gmail.com")
+    assert img_pair is not None and img_pair[0] == valid_png and img_pair[1] == "image/png"
+
+    # k_no: approved, but Fail-Closed did NOT attach screenshot lacking email
+    info_no = store.inspect_key(k_no)
+    assert info_no["review_status"] == "approved"
+    assert info_no["review_image"] == ""
+    assert "已附带邮箱成功截图" not in info_no["admin_note"]
+    prog_no = store.query_progress(k_no, "noemail@gmail.com")
+    assert prog_no["has_review_image"] is False
+
+
+def test_auto_worker_propagates_totp_secret_from_db_without_logging_secret(tmp_path: Path) -> None:
+    """Verify CheckinKeyStore -> AutoVerifyWorker -> run_once -> probe_fn forwards totp_secret
+    and NEVER leaks raw totp_secret into google_qr_sms_runs.jsonl."""
+    from tools.google_qr_sms.auto_worker import AutoVerifyWorker
+    from tools.google_qr_sms.run import run_once
+
+    secret_val = "JBSWY3DPEHPK3PXP"
+    store = CheckinKeyStore(
+        db_path=tmp_path / "totp_prop.db",
+        evidence_dir=tmp_path / "ev",
+        profile_base_dir=str(tmp_path / "profiles"),
+    )
+    k1 = store.create_keys(count=1, max_attempts=3)[0]
+    pdir = tmp_path / "profiles" / "totpuser_gmail_com"
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / "Default").mkdir(exist_ok=True)
+    store.acquire_for_task(
+        k1,
+        "totpuser@gmail.com",
+        "t-totp-1",
+        password="pw",
+        totp_secret=secret_val,
+        issue_desc="反重力弹扫码验证",
+    )
+    store.finish_task(
+        k1,
+        "t-totp-1",
+        success=True,
+        message="queued",
+        profile_dir=str(pdir),
+    )
+
+    cands = store.list_auto_verify_candidates(antigravity_only=True)
+    assert len(cands) == 1
+    assert cands[0]["totp_secret"] == secret_val
+
+    seen_probe_totp: list[str] = []
+    run_log = tmp_path / "totp_runs.jsonl"
+
+    def fake_probe(prof: str, **kw: Any) -> dict[str, Any]:
+        seen_probe_totp.append(str(kw.get("totp_secret") or ""))
+        return {
+            "ok": True,
+            "status": "no_verification_needed",
+            "logged_in": True,
+            "email": "totpuser@gmail.com",
+            "short_url": "",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "ok",
+        }
+
+    worker = AutoVerifyWorker(
+        store,
+        run_once_fn=lambda **kw: run_once(
+            run_log_path=run_log,
+            rejected_cards_path=tmp_path / "rej.json",
+            _probe_fn=fake_probe,
+            **kw,
+        ),
+    )
+    assert worker.process_one_cycle() == 1
+    assert seen_probe_totp == [secret_val]
+    assert store.inspect_key(k1)["review_status"] == "approved"
+    # Security hygiene: raw 2FA secret MUST NOT be written into JSONL run logs
+    assert secret_val not in run_log.read_text(encoding="utf-8")
+
+
+def test_local_admin_standalone_revoke_page_and_api_flow(tmp_path: Path) -> None:
+    """Verify standalone /revoke page, inspect/revoke APIs, localhost isolation, and immediate public blocking."""
+    from tools.google_qr_sms.web_server import (
+        create_checkin_app,
+        create_checkin_task_manager,
+        create_local_admin_app,
+    )
+
+    store = CheckinKeyStore(
+        db_path=tmp_path / "revoke_ui.db",
+        evidence_dir=tmp_path / "ev",
+        audit_log=_null_logger("t_revoke_ui"),
+    )
+    k1 = store.create_keys(count=1, max_attempts=5, note="正常批次1")[0]
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        heartbeat_timeout_sec=0.0,
+    )
+    pub_app = create_checkin_app(mgr, rate_limit_enabled=False)
+    adm_app = create_local_admin_app(store, allow_testclient=True)
+
+    with TestClient(pub_app) as pub_client, TestClient(adm_app) as adm_client:
+        # 1) admin page links to /revoke; /revoke renders standalone page with link back to /
+        r_admin = adm_client.get("/")
+        assert r_admin.status_code == 200 and 'href="/revoke"' in r_admin.text
+        r_rev_page = adm_client.get("/revoke")
+        assert r_rev_page.status_code == 200 and "卡密作废管理" in r_rev_page.text and 'href="/"' in r_rev_page.text
+
+        # 2) Proxy-forwarded requests are strictly blocked (403) on /revoke and revoke APIs
+        assert adm_client.get("/revoke", headers={"X-Forwarded-For": "1.2.3.4"}).status_code == 403
+        assert (
+            adm_client.post(
+                "/api/admin/keys/revoke",
+                json={"access_key": k1},
+                headers={"X-Real-IP": "1.2.3.4"},
+            ).status_code
+            == 403
+        )
+
+        # 3) Inspect nonexistent key -> 404; inspect existing key -> 200 unused
+        assert adm_client.get("/api/admin/keys/inspect?access_key=GM-NOPE-0000-0000").status_code == 404
+        r_ins = adm_client.get(f"/api/admin/keys/inspect?access_key={k1}")
+        assert r_ins.status_code == 200
+        assert r_ins.json()["key"]["status"] == "unused"
+        assert r_ins.json()["key"]["note"] == "正常批次1"
+
+        # 4) Revoke unknown key -> 404 (Fail-Closed); revoke k1 -> 200 revoked; repeat -> already_revoked=True
+        assert adm_client.post("/api/admin/keys/revoke", json={"access_key": "GM-NOPE-0000-0000"}).status_code == 404
+        r_rev1 = adm_client.post(
+            "/api/admin/keys/revoke",
+            json={"access_key": k1, "reason": "售后退款作废"},
+        )
+        assert r_rev1.status_code == 200
+        d1 = r_rev1.json()
+        assert d1["ok"] is True and d1["already_revoked"] is False
+        assert d1["key"]["status"] == "revoked"
+        assert d1["key"]["last_error"] == "售后退款作废"
+
+        r_rev2 = adm_client.post("/api/admin/keys/revoke", json={"access_key": k1})
+        assert r_rev2.status_code == 200 and r_rev2.json()["already_revoked"] is True
+
+        # 5) Public submit & progress immediately reject the revoked key with 403
+        r_pub_task = pub_client.post(
+            "/api/tasks",
+            json={"access_key": k1, "email": "refund@gmail.com", "password": "pw"},
+        )
+        assert r_pub_task.status_code == 403
+        assert "失效" in r_pub_task.json()["detail"] or "停用" in r_pub_task.json()["detail"]
+
+        r_pub_prog = pub_client.post(
+            "/api/progress",
+            json={"access_key": k1, "email": "refund@gmail.com"},
+        )
+        assert r_pub_prog.status_code == 403
+
+
+
+
+

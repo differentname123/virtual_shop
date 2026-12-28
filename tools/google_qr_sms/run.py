@@ -325,6 +325,7 @@ def run_once(
     *,
     profile_dir: str = "",
     short_url: str = "",
+    totp_secret: str = "",
     proxy: Optional[str] = PROXY,
     send_sms: bool = SEND_SMS,
     stop_on_face_option: bool = STOP_ON_FACE_OPTION,
@@ -333,6 +334,7 @@ def run_once(
     probe_timeout_sec: float = PROBE_TIMEOUT_SEC,
     keep_alive_seconds: int = KEEP_ALIVE_SECONDS,
     show_browser: bool = SHOW_BROWSER,
+    capture_success_screenshot: bool = True,
     keep_success_window_open: bool = KEEP_SUCCESS_WINDOW_OPEN,
     keep_desktop_open: bool = KEEP_DESKTOP_OPEN,
     finish_hold_seconds: float = FINISH_HOLD_SECONDS,
@@ -426,6 +428,7 @@ def run_once(
         "error_code": "",
         "error_message": "",
         "screenshot": "",
+        "success_screenshot_has_email": False,
     }
 
     extract_fn = _extract_fn or extract_sms_sync
@@ -614,6 +617,7 @@ def run_once(
                 stop_on_face_option=stop_on_face_option,
                 trace_out=desktop_trace,
                 on_event=_live_event,
+                **({"totp_secret": str(totp_secret).strip()} if str(totp_secret or "").strip() else {}),
             )
             record["email"] = str(probe1.get("email") or "")
             record["screenshot"] = str(probe1.get("screenshot") or "")
@@ -690,6 +694,7 @@ def run_once(
                 fetch_qr_link=False,
                 timeout_sec=probe_timeout_sec,
                 on_event=_live_event,
+                **({"totp_secret": str(totp_secret).strip()} if str(totp_secret or "").strip() else {}),
             )
             st2 = str(probe2.get("status") or "")
             record["post_checks"].append(
@@ -812,6 +817,10 @@ def run_once(
                 "trace_out": desktop_trace,
                 "on_event": _live_event,
             }
+            if send_sms and capture_success_screenshot:
+                probe_kwargs["capture_success_screenshot"] = True
+            if str(totp_secret or "").strip():
+                probe_kwargs["totp_secret"] = str(totp_secret).strip()
             if show_browser and finish_hold_seconds > 0:
                 probe_kwargs["finish_hold_sec"] = finish_hold_seconds
             if show_browser and keep_success_window_open:
@@ -821,6 +830,7 @@ def run_once(
             status = str(probe.get("status") or "")
             record["email"] = str(probe.get("email") or record["email"] or "")
             record["screenshot"] = str(probe.get("screenshot") or "")
+            record["success_screenshot_has_email"] = bool(desktop_trace.get("success_screenshot_has_email"))
             record["desktop_url_trace"] = list(desktop_trace.get("desktop_url_trace") or [])
             record["desktop_verified"] = desktop_trace.get("desktop_verified")
             record["desktop_disabled"] = bool(desktop_trace.get("desktop_disabled"))

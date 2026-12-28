@@ -50,6 +50,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 from core.config_loader import get_proxy_url, load_config_dict
 from core.paths import DEFAULT_LOG_DIR, PROJECT_ROOT
 from tools._browser_lock import UserDataDirLockTimeoutError, _user_data_dir_lock
+from tools.google_login.totp import extract_direct_totp_code, get_totp_code
 
 __all__ = [
     "DEFAULT_QR_DIR",
@@ -637,6 +638,94 @@ def _load_oauth_client_credentials() -> Tuple[str, str]:
     )
 
 
+def _has_reusable_totp_secret(raw_secret: str) -> bool:
+    """判定入参是否为可重复算码的 Base32 2FA 密钥（明确排除空白与一次性 6 位数字码）。"""
+    clean = str(raw_secret or "").strip()
+    if not clean or extract_direct_totp_code(clean):
+        return False
+    return True
+
+
+def _try_click_totp_on_selection_page(page: Any) -> bool:
+    """在 /challenge/selection 选择页寻找 Google 固定标识 data-challengetype="6"（身份验证器）并点击。"""
+    try:
+        tiles = page.locator('[data-challengetype="6"]')
+        cnt = min(int(tiles.count()), 4)
+        for idx in range(cnt):
+            cand = tiles.nth(idx) if hasattr(tiles, "nth") else tiles.first
+            if not cand.is_visible():
+                continue
+            cand.click(timeout=3000)
+            page.wait_for_timeout(1200)
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _try_submit_totp_on_page(page: Any, totp_secret: str) -> Tuple[bool, str]:
+    """在 Google `/challenge/totp` 页自动用 Base32 密钥算码并提交；返回 `(submitted, reason)`。"""
+    if not _has_reusable_totp_secret(totp_secret):
+        return False, "no_reusable_secret"
+    try:
+        code = get_totp_code(totp_secret)
+    except ValueError as exc:
+        return False, f"invalid_secret:{exc}"
+
+    input_loc = None
+    wait_end = time.monotonic() + 3.0
+    while time.monotonic() < wait_end:
+        for sel in ("input#totpPin", 'input[name="totpPin"]'):
+            try:
+                loc = page.locator(sel)
+                if loc.count() > 0 and loc.first.is_visible():
+                    input_loc = loc.first
+                    break
+            except Exception:
+                continue
+        if input_loc is not None:
+            break
+        page.wait_for_timeout(200)
+
+    if input_loc is None:
+        return False, "totp_input_not_found"
+
+    try:
+        input_loc.fill(code)
+    except Exception:
+        try:
+            input_loc.click(timeout=2000)
+            input_loc.type(code)
+        except Exception as exc:
+            return False, f"fill_failed:{type(exc).__name__}"
+
+    page.wait_for_timeout(200)
+    submitted = False
+    for btn_sel in ("#totpNext button", "#totpNext", 'button:has-text("下一步")', 'button:has-text("Next")'):
+        try:
+            btn = page.locator(btn_sel)
+            if btn.count() > 0 and btn.first.is_visible():
+                btn.first.click(timeout=3000)
+                submitted = True
+                break
+        except Exception:
+            continue
+    if not submitted:
+        try:
+            input_loc.press("Enter")
+            submitted = True
+        except Exception as exc:
+            return False, f"submit_failed:{type(exc).__name__}"
+
+    # 等待页面离开 /challenge/totp（最多 5s，避免重复提交同一码）
+    leave_deadline = time.monotonic() + 5.0
+    while time.monotonic() < leave_deadline:
+        if "/challenge/totp" not in _url_path(str(page.url or "")):
+            return True, "left_totp"
+        page.wait_for_timeout(300)
+    return True, "stayed_on_totp"
+
+
 def _obtain_oauth_code(
     context: Any,
     *,
@@ -646,6 +735,9 @@ def _obtain_oauth_code(
     interactive_wait: bool,
     save_error_screenshot: bool,
     screenshot_dir: Path,
+    totp_secret: str = "",
+    on_event: Optional[Callable[[str], None]] = None,
+    start_mono: Optional[float] = None,
 ) -> Tuple[str, str]:
     client_id, _ = _load_oauth_client_credentials()
     state = secrets.token_urlsafe(16)
@@ -699,6 +791,9 @@ def _obtain_oauth_code(
             deadline = time.time() + timeout_sec
             last_step = ""
             last_click_ts = 0.0
+            totp_attempts = 0
+            selection_totp_clicked = False
+            ev_mono = start_mono if start_mono is not None else time.monotonic()
 
             while not cb.event.is_set() and time.time() < deadline:
                 cur_url = str(page.url or "")
@@ -716,10 +811,35 @@ def _obtain_oauth_code(
 
                 gate = _classify_auth_gate_url(cur_url)
                 if gate is not None:
+                    gate_kind, gate_hint = gate
+                    # 若调用方提供了可重复算码的 2FA Base32 密钥，遇到 TOTP 页（或选择页里的验证器项）自动填码通过，无需人工介入
+                    if (
+                        gate_kind == "2fa_other"
+                        and "/challenge/selection" in _url_path(cur_url)
+                        and _has_reusable_totp_secret(totp_secret)
+                        and not selection_totp_clicked
+                    ):
+                        selection_totp_clicked = True
+                        if _try_click_totp_on_selection_page(page):
+                            _emit_event(on_event, ev_mono, "[桌面] OAuth 选择页检测到身份验证器入口，已自动点击进入 2FA 填码...")
+                            continue
+                    if (
+                        gate_kind == "totp"
+                        and _has_reusable_totp_secret(totp_secret)
+                        and totp_attempts < 2
+                    ):
+                        totp_attempts += 1
+                        _emit_event(on_event, ev_mono, f"[桌面] OAuth 阶段触发 2FA，正在使用 2FA 密钥自动填码（第 {totp_attempts}/2 次）...")
+                        submitted, sub_reason = _try_submit_totp_on_page(page, totp_secret)
+                        if submitted and sub_reason == "left_totp":
+                            _emit_event(on_event, ev_mono, "[桌面] OAuth 阶段 2FA 自动填码已通过，继续授权...")
+                            continue
+                        if submitted and totp_attempts < 2:
+                            page.wait_for_timeout(1000)
+                            continue
                     if interactive_wait:
                         page.wait_for_timeout(500)
                         continue
-                    gate_kind, gate_hint = gate
                     page.wait_for_timeout(600)
                     shot = _save_screenshot(
                         page,
@@ -1071,15 +1191,50 @@ _SUCCESS_AVATAR_SELECTORS = (
     'button[aria-label*="Google Account"]',
     'button[aria-label*="Google 账号"]',
     'button[aria-label*="Google 账户"]',
+    'button[aria-label*="Google 帳戶"]',
     '[aria-label*="Google Account"]',
     '[aria-label*="Google 账号"]',
     '[aria-label*="Google 账户"]',
-    "devsite-user button",
+    'devsite-user a[href*="SignOutOptions"]',
     "devsite-user a",
+    "devsite-user button",
     'devsite-user [role="button"]',
+    "a.gb_C",
     "a.gb_B",
     "a.gb_A",
 )
+
+
+def _is_account_popup_email_visible(page: Any, expected_email: str = "") -> bool:
+    """检查点开右上角头像后，账号浮窗（Google OneBar iframe 或页面弹窗）是否已真实渲染出目标邮箱。"""
+    target = str(expected_email or "").strip().lower()
+    frames = getattr(page, "frames", None) or ()
+    main_frame = getattr(page, "main_frame", None)
+    for fr in frames:
+        try:
+            fr_url = str(getattr(fr, "url", "") or "").lower()
+            if fr is main_frame:
+                if target:
+                    txt = str(fr.inner_text("body") or "").lower()
+                    if target in txt:
+                        return True
+                continue
+            # 确认浮窗 iframe 实际可见（非 display:none 隐藏占位）
+            frame_el_fn = getattr(fr, "frame_element", None)
+            if callable(frame_el_fn):
+                box = frame_el_fn().bounding_box()
+                if not box or box.get("width", 0) < 100 or box.get("height", 0) < 100:
+                    continue
+            if "ogs.google.com" in fr_url or "account" in fr_url or target:
+                txt = str(fr.inner_text("body") or "").lower()
+                if target:
+                    if target in txt:
+                        return True
+                elif "@" in txt and "." in txt:
+                    return True
+        except Exception:
+            continue
+    return False
 
 
 def _try_open_success_account_popup_and_capture(
@@ -1088,27 +1243,56 @@ def _try_open_success_account_popup_and_capture(
     label: str,
     screenshot_dir: Path,
     start_mono: float,
+    expected_email: str = "",
     on_event: Optional[Callable[[str], None]] = None,
-    avatar_wait_sec: float = 6.0,
-) -> str:
-    """在身份验证成功页等待右上角头像渲染后尽力点开账号弹窗并保存参考截图（纯只读尽力而为，绝不阻断主流程）。"""
+    avatar_wait_sec: float = 25.0,
+    popup_wait_sec: float = 15.0,
+) -> Tuple[str, bool]:
+    """在身份验证成功页等待右上角头像异步渲染完成 -> 点开账号浮窗 -> 确认邮箱已显示后再截图。
+
+    2026-12-28 真机实测：`developers.google.com` 的右上角 `devsite-user` 头像在 `domcontentloaded` 后约 9~10s 才渲染，
+    点开后 `ogs.google.com/u/0/widget/account` 浮窗再需 5~6s 才显示邮箱；因此将两阶段等待上限分别设为 25s / 15s。
+    返回 `(screenshot_path, email_visible)`（纯只读尽力而为，绝不阻断验证主流程）。
+    """
     clicked_avatar = False
+    email_visible = False
+    target_email = str(expected_email or "").strip() or (label if "@" in str(label or "") else "")
     try:
         wait_deadline = time.monotonic() + max(0.0, float(avatar_wait_sec))
         while True:
             for sel in _SUCCESS_AVATAR_SELECTORS:
                 loc = page.locator(sel)
                 if loc.count() > 0 and loc.first.is_visible():
-                    loc.first.click(timeout=2000)
+                    loc.first.click(timeout=4000)
                     clicked_avatar = True
                     break
             if clicked_avatar or time.monotonic() >= wait_deadline:
                 break
-            page.wait_for_timeout(300)
+            page.wait_for_timeout(400)
         if clicked_avatar:
-            page.wait_for_timeout(1200)
+            frames = getattr(page, "frames", None) or ()
+            if frames:
+                popup_deadline = time.monotonic() + max(0.0, float(popup_wait_sec))
+                while True:
+                    if _is_account_popup_email_visible(page, target_email):
+                        email_visible = True
+                        break
+                    if time.monotonic() >= popup_deadline:
+                        break
+                    page.wait_for_timeout(400)
+                # 邮箱出现后再给头像圆图与过渡动画 1.2s 落定，保证截图清晰完整
+                page.wait_for_timeout(1200)
+            else:
+                # 兼容无 .frames 的轻量单测 Mock 页面
+                page.wait_for_timeout(1200)
+                if target_email:
+                    try:
+                        email_visible = target_email.lower() in str(page.inner_text("body") or "").lower()
+                    except Exception:
+                        email_visible = False
     except Exception:
         clicked_avatar = False
+        email_visible = False
 
     shot = _save_screenshot(
         page,
@@ -1117,15 +1301,17 @@ def _try_open_success_account_popup_and_capture(
         enabled=True,
         screenshot_dir=screenshot_dir,
     )
-    if clicked_avatar and shot:
-        _emit_event(on_event, start_mono, f"[桌面] 已自动展开右上角账号弹窗并保存参考截图: {shot}")
+    if clicked_avatar and email_visible and shot:
+        _emit_event(on_event, start_mono, f"[桌面] 已展开右上角账号浮窗并确认露出邮箱，已保存铁证截图: {shot}")
+    elif clicked_avatar and shot:
+        _emit_event(on_event, start_mono, f"[桌面] 已点开右上角头像并保存成功页截图（未能确认浮窗内邮箱文案）: {shot}")
     elif shot:
         _emit_event(
             on_event,
             start_mono,
-            f"[桌面] 已保存成功页截图（未自动点开右上角弹窗，你可直接在窗口点开头像手动截图）: {shot}",
+            f"[桌面] 已保存成功页截图（超时未等到右上角头像渲染）: {shot}",
         )
-    return shot
+    return shot, email_visible
 
 
 def _wait_for_manual_page_close(
@@ -1174,6 +1360,7 @@ def _extract_qr_link_on_page(
     *,
     validation_url: str,
     label: str,
+    expected_email: str = "",
     save_qr_image: bool,
     qr_dir: Path,
     save_error_screenshot: bool,
@@ -1185,9 +1372,11 @@ def _extract_qr_link_on_page(
     trace_start_mono: Optional[float] = None,
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
+    capture_success_screenshot: bool = False,
     hold_on_success_until_closed: bool = False,
     on_before_success_hold: Optional[Callable[[], bool]] = None,
     stop_on_face_option: bool = False,
+    totp_secret: str = "",
 ) -> Dict[str, Any]:
     start_mono = trace_start_mono if trace_start_mono is not None else time.monotonic()
     out: Dict[str, Any] = {
@@ -1201,6 +1390,7 @@ def _extract_qr_link_on_page(
         "desktop_waited": False,
         "desktop_final_url": "",
         "screenshot": "",
+        "success_screenshot_has_email": False,
         "error_status": "",
         "message": "",
     }
@@ -1226,6 +1416,8 @@ def _extract_qr_link_on_page(
         selection_qr_only_checks = 0
         selection_face_logged = False
         short_only_seen_at: Optional[float] = None
+        verify_totp_attempts = 0
+        verify_selection_totp_clicked = False
 
         while time.time() < deadline:
             cur_url = str(page.url or "")
@@ -1239,25 +1431,30 @@ def _extract_qr_link_on_page(
                     trace_out["desktop_verified_t_sec"] = round(max(0.0, time.monotonic() - start_mono), 2)
                 _emit_event(on_event, start_mono, "[桌面] 验证页直接落地 auth_success_gemini")
                 out["message"] = "账号已登录，打开验证页后直接通过验证。"
-                if hold_on_success_until_closed:
+                if capture_success_screenshot or hold_on_success_until_closed:
                     page.wait_for_timeout(1200)
-                    should_hold = True
+                    should_proceed = True
                     if on_before_success_hold is not None:
                         try:
-                            should_hold = bool(on_before_success_hold())
+                            should_proceed = bool(on_before_success_hold())
                         except Exception:
-                            should_hold = True
-                    if should_hold:
-                        shot = _try_open_success_account_popup_and_capture(
+                            should_proceed = True
+                    if should_proceed:
+                        shot, has_email = _try_open_success_account_popup_and_capture(
                             page,
                             label=label,
+                            expected_email=expected_email,
                             screenshot_dir=screenshot_dir,
                             start_mono=start_mono,
                             on_event=on_event,
                         )
                         if shot:
                             out["screenshot"] = shot
-                        _wait_for_manual_page_close(page, start_mono=start_mono, on_event=on_event)
+                        out["success_screenshot_has_email"] = bool(has_email)
+                        if trace_out is not None:
+                            trace_out["success_screenshot_has_email"] = bool(has_email)
+                        if hold_on_success_until_closed:
+                            _wait_for_manual_page_close(page, start_mono=start_mono, on_event=on_event)
                 return out
 
             # 注意：/challenge/iap/qrcode 是正常二维码页，不视为登录阻断；
@@ -1266,6 +1463,30 @@ def _extract_qr_link_on_page(
                 gate = _classify_auth_gate_url(cur_url)
                 if gate is not None:
                     gate_kind, gate_hint = gate
+                    if (
+                        gate_kind == "2fa_other"
+                        and "/challenge/selection" in cur_path
+                        and _has_reusable_totp_secret(totp_secret)
+                        and not verify_selection_totp_clicked
+                    ):
+                        verify_selection_totp_clicked = True
+                        if _try_click_totp_on_selection_page(page):
+                            _emit_event(on_event, start_mono, "[桌面] 验证入口选择页检测到身份验证器，已自动点击进入 2FA 填码...")
+                            continue
+                    if (
+                        gate_kind == "totp"
+                        and _has_reusable_totp_secret(totp_secret)
+                        and verify_totp_attempts < 2
+                    ):
+                        verify_totp_attempts += 1
+                        _emit_event(on_event, start_mono, f"[桌面] 验证页触发 2FA，正在使用 2FA 密钥自动填码（第 {verify_totp_attempts}/2 次）...")
+                        submitted, sub_reason = _try_submit_totp_on_page(page, totp_secret)
+                        if submitted and sub_reason == "left_totp":
+                            _emit_event(on_event, start_mono, "[桌面] 验证页 2FA 自动填码已通过，继续加载验证页...")
+                            continue
+                        if submitted and verify_totp_attempts < 2:
+                            page.wait_for_timeout(1000)
+                            continue
                     page.wait_for_timeout(600)
                     out["screenshot"] = _save_screenshot(
                         page,
@@ -1561,27 +1782,32 @@ def _extract_qr_link_on_page(
             page.wait_for_timeout(1500)
             out["desktop_final_url"] = str(page.url or "")
 
-        if out["verified"] and hold_on_success_until_closed:
+        if out["verified"] and (capture_success_screenshot or hold_on_success_until_closed):
             # 先执行 Cloud Code 复核（顺带给 developers.google.com 顶部导航栏与头像自然渲染时间）：
-            # 只有确认彻底放行（api_state == ok）才展开右上角截图并保留窗口；若仍为 validation_required（刚过一验立刻弹二验），
-            # 立刻结束本轮，避免误保留“假完成”窗口卡住后续二验！
-            should_hold = True
+            # 只有确认彻底放行（api_state == ok）才展开右上角截图（并在可见模式下保留窗口）；
+            # 若仍为 validation_required（刚过一验立刻弹二验），立刻结束本轮，避免产出假完成截图或卡住后续二验！
+            should_proceed = True
             if on_before_success_hold is not None:
                 try:
-                    should_hold = bool(on_before_success_hold())
+                    should_proceed = bool(on_before_success_hold())
                 except Exception:
-                    should_hold = True
-            if should_hold:
-                shot = _try_open_success_account_popup_and_capture(
+                    should_proceed = True
+            if should_proceed:
+                shot, has_email = _try_open_success_account_popup_and_capture(
                     page,
                     label=label,
+                    expected_email=expected_email,
                     screenshot_dir=screenshot_dir,
                     start_mono=start_mono,
                     on_event=on_event,
                 )
                 if shot:
                     out["screenshot"] = shot
-                _wait_for_manual_page_close(page, start_mono=start_mono, on_event=on_event)
+                out["success_screenshot_has_email"] = bool(has_email)
+                if trace_out is not None:
+                    trace_out["success_screenshot_has_email"] = bool(has_email)
+                if hold_on_success_until_closed:
+                    _wait_for_manual_page_close(page, start_mono=start_mono, on_event=on_event)
         elif finish_hold_sec > 0:
             _emit_event(on_event, start_mono, f"[桌面] 窗口停留 {finish_hold_sec:.0f}s 供肉眼查看后关闭...")
             page.wait_for_timeout(int(finish_hold_sec * 1000))
@@ -1627,8 +1853,10 @@ def _run_pipeline_with_context(
     trace_out: Optional[Dict[str, Any]] = None,
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
+    capture_success_screenshot: bool = False,
     hold_on_success_until_closed: bool = False,
     stop_on_face_option: bool = False,
+    totp_secret: str = "",
 ) -> Dict[str, Any]:
     start_mono = time.monotonic()
     _emit_event(on_event, start_mono, f"[桌面] 开始检查账号 ({result['email'] or label})，正在执行 OAuth 授权...")
@@ -1641,6 +1869,9 @@ def _run_pipeline_with_context(
         interactive_wait=not headless,
         save_error_screenshot=save_error_screenshot,
         screenshot_dir=screenshot_dir,
+        totp_secret=totp_secret,
+        on_event=on_event,
+        start_mono=start_mono,
     )
     result["logged_in"] = True
 
@@ -1724,6 +1955,8 @@ def _run_pipeline_with_context(
         return post_state, post_val_url, post_detail
 
     effective_hold_until_closed = bool(hold_on_success_until_closed and not headless)
+    effective_capture_success = bool(capture_success_screenshot)
+    need_success_gate = bool(effective_capture_success or effective_hold_until_closed)
 
     def _before_success_hold() -> bool:
         if on_qr_ready is not None:
@@ -1735,7 +1968,7 @@ def _run_pipeline_with_context(
                 _emit_event(
                     on_event,
                     start_mono,
-                    "[复核] ⚠️ 桌面虽跳「身份验证成功」，但 Cloud Code 仍返回 validation_required（刚过一验紧接着触发二验），不保留假完成窗口，将收尾进入下一轮！",
+                    "[复核] ⚠️ 桌面虽跳「身份验证成功」，但 Cloud Code 仍返回 validation_required（刚过一验紧接着触发二验），跳过假完成截图并进入下一轮！",
                 )
                 return False
             _emit_event(on_event, start_mono, f"[复核] ⚠️ Cloud Code 复核状态={ps}，结束本轮保留等待。")
@@ -1747,6 +1980,7 @@ def _run_pipeline_with_context(
         context=context,
         validation_url=validation_url,
         label=result["email"] or label,
+        expected_email=result["email"],
         save_qr_image=save_qr_image,
         qr_dir=qr_dir,
         save_error_screenshot=save_error_screenshot,
@@ -1758,9 +1992,11 @@ def _run_pipeline_with_context(
         trace_start_mono=start_mono,
         on_event=on_event,
         finish_hold_sec=finish_hold_sec if not headless else 0.0,
+        capture_success_screenshot=effective_capture_success,
         hold_on_success_until_closed=effective_hold_until_closed,
-        on_before_success_hold=_before_success_hold if effective_hold_until_closed else None,
+        on_before_success_hold=_before_success_hold if need_success_gate else None,
         stop_on_face_option=stop_on_face_option,
+        totp_secret=totp_secret,
     )
     result["short_url"] = qr_info["short_url"]
     result["qr_url"] = qr_info["qr_url"]
@@ -1864,8 +2100,10 @@ def get_antigravity_verify_link(
     trace_out: Optional[Dict[str, Any]] = None,
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
+    capture_success_screenshot: bool = False,
     hold_on_success_until_closed: bool = False,
     stop_on_face_option: bool = False,
+    totp_secret: str = "",
 ) -> Dict[str, Any]:
     """
     给定 Chrome 登录目录路径，区分登录态与反重力验证状态，并返回精简 10 字段字典。
@@ -1941,8 +2179,10 @@ def get_antigravity_verify_link(
                         trace_out=trace_out,
                         on_event=on_event,
                         finish_hold_sec=finish_hold_sec,
+                        capture_success_screenshot=capture_success_screenshot,
                         hold_on_success_until_closed=hold_on_success_until_closed,
                         stop_on_face_option=stop_on_face_option,
+                        totp_secret=totp_secret,
                     )
                 finally:
                     try:
@@ -1984,8 +2224,10 @@ def get_antigravity_verify_link_from_context(
     trace_out: Optional[Dict[str, Any]] = None,
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
+    capture_success_screenshot: bool = False,
     hold_on_success_until_closed: bool = False,
     stop_on_face_option: bool = False,
+    totp_secret: str = "",
 ) -> Dict[str, Any]:
     """复用外部已打开的 Playwright 同步 BrowserContext（不关闭外部 context），返回同样的 10 字段字典。"""
     result = _new_result(email=str(email or "").strip())
@@ -2011,8 +2253,10 @@ def get_antigravity_verify_link_from_context(
             trace_out=trace_out,
             on_event=on_event,
             finish_hold_sec=finish_hold_sec,
+            capture_success_screenshot=capture_success_screenshot,
             hold_on_success_until_closed=hold_on_success_until_closed,
             stop_on_face_option=stop_on_face_option,
+            totp_secret=totp_secret,
         )
     except _StageError as exc:
         result["status"] = exc.status
