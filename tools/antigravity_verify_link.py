@@ -847,15 +847,30 @@ def _exchange_code(code: str, redirect_uri: str, proxy: Optional[str]) -> Dict[s
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         method="POST",
     )
-    try:
-        with opener.open(req, timeout=20) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except Exception as exc:
-        raise _StageError(
-            status="error",
-            logged_in=True,
-            message=f"OAuth 换取 access_token 失败（请检查代理/网络）：{type(exc).__name__}",
-        ) from exc
+    # 仅在瞬态代理/网络故障（URLError/TimeoutError/OSError，排除 HTTPError 业务报错）时轻量重试 1 次，
+    # 避免晚高峰代理偶发断流白白耗掉自动过验尝试次数
+    last_exc: Optional[BaseException] = None
+    for attempt in range(2):
+        try:
+            with opener.open(req, timeout=20) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            break
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(2.0)
+                continue
+            break
+        except Exception as exc:
+            last_exc = exc
+            break
+    raise _StageError(
+        status="error",
+        logged_in=True,
+        message=f"OAuth 换取 access_token 失败（请检查代理/网络）：{type(last_exc).__name__}",
+    ) from last_exc
 
 
 def _fetch_email(access_token: str, proxy: Optional[str]) -> str:

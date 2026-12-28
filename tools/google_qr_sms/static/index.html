@@ -2372,7 +2372,7 @@
       const isWaiting = stage === "pending" || stage === "processing";
       let boxClass = "result-wait";
       if (stage === "approved") boxClass = "result-ok";
-      else if (stage === "verified_disabled" || stage === "not_registered") boxClass = "result-warn";
+      else if (stage === "verified_disabled" || stage === "need_contact" || stage === "not_registered") boxClass = "result-warn";
       else if (stage === "rejected" || stage === "login_exhausted") boxClass = "result-err";
 
       progressResult.className = `progress-result-card ${boxClass}`;
@@ -2421,7 +2421,7 @@
 
       progressActions.classList.toggle("hidden", stage !== "not_registered");
       if (progressQqBox) {
-        const showQqBox = isWaiting || stage === "rejected";
+        const showQqBox = isWaiting || stage === "need_contact" || stage === "rejected";
         progressQqBox.classList.toggle("hidden", !showQqBox);
         if (showQqBox) {
           progressQqStatus.classList.add("hidden");

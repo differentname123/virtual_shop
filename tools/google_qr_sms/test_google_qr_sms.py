@@ -3033,12 +3033,13 @@ def test_auto_worker_only_approves_verified_success_protects_manual_verdict_and_
     assert bal2_info["auto_attempts"] == 0  # spared by cycle short-circuit!
 
 
-def test_rejected_cards_1h_cooldown_applies_to_legacy_24h_entries_and_tries_all_3_before_renting(
+def test_rejected_cards_6h_cooldown_applies_to_legacy_entries_and_tries_all_3_before_renting(
     tmp_path: Path,
 ) -> None:
     """Verify:
-    1. Default cooldown is 1h (3600s) and MAX_PHONE_LIMIT_RETRIES >= 5.
-    2. Legacy entries written with 24h expires_at_epoch immediately expire once rejected_at is >1h old.
+    1. Default cooldown is 6h (21600s) and MAX_PHONE_LIMIT_RETRIES >= 5.
+    2. Both legacy 24h entries (>6h old -> expired) and legacy 1h entries (2h old -> still excluded)
+       immediately follow the 6h cooldown policy based on rejected_at.
     3. When 3 cooled-down cards all fail phone_limit_exceeded, run_once tries all 3 and rents card #4 on round 4 within 1 run.
     """
     from datetime import datetime, timedelta, timezone
@@ -3048,17 +3049,17 @@ def test_rejected_cards_1h_cooldown_applies_to_legacy_24h_entries_and_tries_all_
         run_once,
     )
 
-    assert GOOGLE_REJECTED_CARD_TTL_SEC == 3600
+    assert GOOGLE_REJECTED_CARD_TTL_SEC == 6 * 3600
     assert MAX_PHONE_LIMIT_RETRIES >= 5
 
     rej_file = tmp_path / "legacy_rejected.json"
     tz_cn = timezone(timedelta(hours=8))
-    now_dt = datetime(2026, 12, 28, 14, 10, 0, tzinfo=tz_cn)
+    now_dt = datetime(2026, 12, 28, 22, 10, 0, tzinfo=tz_cn)
     now_ep = now_dt.timestamp()
-    # Card old: rejected 75 min ago, legacy 24h expiry still in future -> MUST be expired under 1h cooldown
-    old_dt = now_dt - timedelta(minutes=75)
-    # Card recent: rejected 30 min ago -> MUST still be excluded under 1h cooldown
-    recent_dt = now_dt - timedelta(minutes=30)
+    # Card old: rejected 7h ago, legacy 24h expiry still in future -> MUST be expired under 6h cooldown
+    old_dt = now_dt - timedelta(hours=7)
+    # Card recent: rejected 2h ago, legacy 1h expiry already passed -> MUST still be excluded under 6h cooldown
+    recent_dt = now_dt - timedelta(hours=2)
     rej_file.write_text(
         json.dumps(
             {
@@ -3075,7 +3076,7 @@ def test_rejected_cards_1h_cooldown_applies_to_legacy_24h_entries_and_tries_all_
                         "number": "9102941330",
                         "reason": "phone_limit_exceeded",
                         "rejected_at": recent_dt.isoformat(timespec="seconds"),
-                        "expires_at_epoch": recent_dt.timestamp() + 24 * 3600,
+                        "expires_at_epoch": recent_dt.timestamp() + 3600,
                     },
                 ]
             }
@@ -3171,3 +3172,185 @@ def test_rejected_cards_1h_cooldown_applies_to_legacy_24h_entries_and_tries_all_
     # All 3 old cards are back in the 1h cooldown file; card #4 is NOT
     cool_nums = {c["number"] for c in load_google_rejected_cards(rej_run_file)}
     assert cool_nums == {"9102941330", "8452629500", "7073541663"}
+
+
+def test_timestamped_uvicorn_log_config_and_run_once_timeout_and_logs(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify:
+    1. web_server._build_timestamped_uvicorn_log_config produces valid timestamped default/access formatters.
+    2. run_once defaults to PROBE_TIMEOUT_SEC (60s) and stamps every console line with YYYY-MM-DD HH:MM:SS [AutoRun].
+    """
+    import logging
+    import re
+    import uvicorn.logging as uv_logging
+    from tools.google_qr_sms.run import PROBE_TIMEOUT_SEC, run_once
+    from tools.google_qr_sms.web_server import _build_timestamped_uvicorn_log_config
+
+    cfg = _build_timestamped_uvicorn_log_config()
+    def_fmt = cfg["formatters"]["default"]
+    acc_fmt = cfg["formatters"]["access"]
+    assert "%(asctime)s" in def_fmt["fmt"]
+    assert "%(asctime)s" in acc_fmt["fmt"]
+    assert def_fmt["datefmt"] == "%Y-%m-%d %H:%M:%S"
+    assert acc_fmt["datefmt"] == "%Y-%m-%d %H:%M:%S"
+    assert cfg["handlers"]["default"]["stream"] == "ext://sys.stdout"
+
+    # Real instantiation check against uvicorn's actual DefaultFormatter / AccessFormatter
+    f_def = uv_logging.DefaultFormatter(
+        fmt=def_fmt["fmt"], datefmt=def_fmt["datefmt"], use_colors=def_fmt["use_colors"]
+    )
+    f_acc = uv_logging.AccessFormatter(
+        fmt=acc_fmt["fmt"], datefmt=acc_fmt["datefmt"], use_colors=acc_fmt["use_colors"]
+    )
+    rec_def = logging.LogRecord("uvicorn.error", logging.INFO, "", 0, "Application startup complete.", (), None)
+    rec_acc = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        "",
+        0,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:50000", "POST", "/api/progress", "1.1", 200),
+        None,
+    )
+    ts_re = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} ")
+    assert ts_re.match(f_def.format(rec_def))
+    formatted_acc = f_acc.format(rec_acc)
+    assert ts_re.match(formatted_acc) and "[ACCESS]" in formatted_acc and 'POST /api/progress HTTP/1.1' in formatted_acc
+
+    # run_once: passes timeout_sec=60.0 and stamps every console line with timestamp + [AutoRun]
+    assert PROBE_TIMEOUT_SEC == 60.0
+    seen_timeouts: list[float] = []
+
+    def fake_probe(pdir, **kw):
+        seen_timeouts.append(float(kw.get("timeout_sec") or 0.0))
+        return {
+            "ok": True,
+            "status": "no_verification_needed",
+            "logged_in": True,
+            "email": "ts@gmail.com",
+            "short_url": "",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "ok",
+        }
+
+    capsys.readouterr()
+    ok, _rec = run_once(
+        profile_dir=str(tmp_path / "p_ts"),
+        send_sms=True,
+        show_browser=False,
+        run_log_path=tmp_path / "ts.jsonl",
+        rejected_cards_path=tmp_path / "rej.json",
+        _probe_fn=fake_probe,
+    )
+    assert ok is True
+    assert seen_timeouts == [60.0]
+    out_lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    assert len(out_lines) >= 3
+    line_re = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[AutoRun\] ")
+    for ln in out_lines:
+        assert line_re.match(ln), f"Missing timestamp prefix: {ln!r}"
+
+
+def test_need_contact_status_end_to_end_admin_and_customer_progress(tmp_path: Path) -> None:
+    """Verify need_contact status:
+    1. Normalizes English/Chinese aliases and provides concise default QQ contact copy.
+    2. Customer /api/progress shows stage=need_contact, badge=需联系客服, without misleading queue_count.
+    3. Admin '仅未处理' (status=processing) keeps need_contact visible, while auto_verify_candidates excludes it.
+    4. Both admin.html and index.html wire up need_contact and the 1-click QQ template.
+    """
+    from tools.google_qr_sms.key_store import (
+        REVIEW_STATUS_NEED_CONTACT,
+        SUPPORT_QQ,
+        normalize_review_status,
+    )
+    from tools.google_qr_sms.web_server import (
+        STATIC_ADMIN_PATH,
+        STATIC_INDEX_PATH,
+        create_checkin_app,
+        create_checkin_task_manager,
+        create_local_admin_app,
+    )
+
+    assert normalize_review_status("need_contact") == REVIEW_STATUS_NEED_CONTACT
+    assert normalize_review_status("需联系客服") == REVIEW_STATUS_NEED_CONTACT
+
+    store = CheckinKeyStore(
+        db_path=tmp_path / "contact.db",
+        evidence_dir=tmp_path / "ev",
+        audit_log=_null_logger("t_contact"),
+    )
+    k1 = store.create_keys(count=1, max_attempts=3)[0]
+
+    def fake_login(**kw):
+        return GoogleLoginResult(True, "ok", kw["profile_base_dir"])
+
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_login,
+        heartbeat_timeout_sec=0.0,
+    )
+    pub_app = create_checkin_app(mgr, rate_limit_enabled=False)
+    adm_app = create_local_admin_app(store, allow_testclient=True)
+
+    with TestClient(pub_app) as pub_client, TestClient(adm_app) as adm_client:
+        r_task = pub_client.post(
+            "/api/tasks",
+            json={
+                "access_key": k1,
+                "email": "needqq@gmail.com",
+                "password": "pw",
+                "issue_desc": "反重力弹扫码验证",
+            },
+        )
+        assert r_task.status_code == 200
+        _wait_task_done(pub_client, r_task.json()["task_id"], store=store, access_key=k1)
+
+        # Update to need_contact with EMPTY review_message -> SSOT default concise QQ contact message
+        r_upd = adm_client.post(
+            "/api/admin/orders/update",
+            json={
+                "access_key": k1,
+                "email": "needqq@gmail.com",
+                "review_status": "need_contact",
+                "review_message": "",
+            },
+        )
+        assert r_upd.status_code == 200
+        upd = r_upd.json()["order"]
+        assert upd["review_status"] == "need_contact"
+        assert upd["badge"] == "需联系客服"
+        assert "好友申请" in upd["effective_message"] and SUPPORT_QQ in upd["effective_message"]
+
+        # Customer progress sees need_contact (no queue_count)
+        r_prog = pub_client.post("/api/progress", json={"access_key": k1, "email": "needqq@gmail.com"})
+        assert r_prog.status_code == 200
+        p = r_prog.json()
+        assert p["stage"] == "need_contact"
+        assert p["badge"] == "需联系客服"
+        assert "queue_count" not in p
+        assert "好友申请" in p["message"] and SUPPORT_QQ in p["message"]
+
+        # Admin "仅未处理" (status=processing) STILL shows need_contact, AND status=need_contact filters specifically to it
+        r_unfin = adm_client.get("/api/admin/orders?status=processing")
+        assert [o["access_key"] for o in r_unfin.json()["orders"]] == [k1]
+        r_only = adm_client.get("/api/admin/orders?status=need_contact")
+        assert [o["access_key"] for o in r_only.json()["orders"]] == [k1]
+
+        # AutoVerifyWorker MUST NOT pick up orders manually set to need_contact
+        assert store.list_auto_verify_candidates(antigravity_only=True) == []
+
+    admin_html = STATIC_ADMIN_PATH.read_text(encoding="utf-8")
+    index_html = STATIC_INDEX_PATH.read_text(encoding="utf-8")
+    assert 'value="need_contact"' in admin_html
+    assert "模板：需联系客服·加QQ" in admin_html
+    assert SUPPORT_QQ in admin_html
+    assert 'stage === "need_contact"' in index_html
+
+

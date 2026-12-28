@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
@@ -313,7 +314,8 @@ async def extract_sms(
     """
     def debug_log(msg: str) -> None:
         if debug:
-            print(f"[google_qr_sms] {msg}", flush=True)
+            ts = datetime.now(tz=timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+            print(f"{ts} [google_qr_sms] {msg}", flush=True)
 
     try:
         kind, normalized = normalize_input(raw_input)

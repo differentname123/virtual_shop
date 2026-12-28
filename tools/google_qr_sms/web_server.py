@@ -16,6 +16,8 @@ import atexit
 import base64
 import binascii
 from collections import deque
+import copy
+from datetime import datetime
 import inspect
 import math
 import os
@@ -39,7 +41,7 @@ from pydantic import BaseModel
 import uvicorn
 
 from core.config_loader import get_proxy_url
-from tools.google_login.key_store import KeyRejectedError
+from tools.google_login.key_store import KeyRejectedError, TZ_CN
 from tools.google_login.login import (
     DEFAULT_MAX_TASK_DURATION_SEC,
     GoogleLoginResult,
@@ -669,26 +671,55 @@ def create_local_admin_app(
 app = create_checkin_app()
 
 
+def _console_log(msg: str) -> None:
+    """统一输出带东八区时间戳的控制台日志，与审计日志及 uvicorn 访问日志格式对齐。"""
+    ts = datetime.now(tz=TZ_CN).strftime("%Y-%m-%d %H:%M:%S")
+    for line in str(msg).splitlines() or [""]:
+        if line.strip():
+            print(f"{ts} [WebServer] {line}", flush=True)
+
+
+def _build_timestamped_uvicorn_log_config() -> Dict[str, Any]:
+    """为 uvicorn 默认日志与 HTTP 访问日志补全 `YYYY-MM-DD HH:MM:SS` 时间戳，并统一输出到 stdout 避免乱序。"""
+    cfg: Dict[str, Any] = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    formatters = cfg.setdefault("formatters", {})
+    default_fmt = formatters.get("default")
+    if isinstance(default_fmt, dict):
+        default_fmt["fmt"] = "%(asctime)s [%(levelname)s] %(message)s"
+        default_fmt["datefmt"] = "%Y-%m-%d %H:%M:%S"
+        default_fmt["use_colors"] = False
+    access_fmt = formatters.get("access")
+    if isinstance(access_fmt, dict):
+        access_fmt["fmt"] = '%(asctime)s [ACCESS] %(client_addr)s - "%(request_line)s" %(status_code)s'
+        access_fmt["datefmt"] = "%Y-%m-%d %H:%M:%S"
+        access_fmt["use_colors"] = False
+    handlers = cfg.setdefault("handlers", {})
+    default_handler = handlers.get("default")
+    if isinstance(default_handler, dict):
+        default_handler["stream"] = "ext://sys.stdout"
+    return cfg
+
+
 if __name__ == "__main__":
     usable_cnt = CheckinKeyStore().count_usable_keys()
-    print(f"当前可用验证密钥数: {usable_cnt}")
-    print(f"浏览器运行模式: {'后台零窗口静默（不抢占主机焦点）' if BACKGROUND_HEADLESS else '可见窗口模式'}")
+    _console_log(f"当前可用验证密钥数: {usable_cnt}")
+    _console_log(f"浏览器运行模式: {'后台零窗口静默（不抢占主机焦点）' if BACKGROUND_HEADLESS else '可见窗口模式'}")
     if usable_cnt == 0:
-        print("[提示] 当前暂无可用验证密钥，请运行 python tools/google_qr_sms/key_store.py --generate 20 生成密钥")
-    print(f"本机访问地址: http://127.0.0.1:{PORT}")
+        _console_log("[提示] 当前暂无可用验证密钥，请运行 python tools/google_qr_sms/key_store.py --generate 20 生成密钥")
+    _console_log(f"本机访问地址: http://127.0.0.1:{PORT}")
     for lan_ip in get_lan_ipv4_addresses():
-        print(f"手机/局域网访问地址: http://{lan_ip}:{PORT}")
+        _console_log(f"手机/局域网访问地址: http://{lan_ip}:{PORT}")
 
     if PROXY is not None:
-        print(f"[Proxy] 使用指定代理: {PROXY or '直连'}")
+        _console_log(f"[Proxy] 使用指定代理: {PROXY or '直连'}")
         conflict_tip = get_windows_system_proxy_conflict(PROXY)
         if conflict_tip:
-            print(f"[Proxy/省流警告] {conflict_tip}")
+            _console_log(f"[Proxy/省流警告] {conflict_tip}")
         ok, ms, probe_err = probe_proxy_connectivity(PROXY, timeout_sec=6.0)
         if ok:
-            print(f"[Proxy] 代理连通性自检通过 (Google 响应 {ms}ms)")
+            _console_log(f"[Proxy] 代理连通性自检通过 (Google 响应 {ms}ms)")
         else:
-            print(f"[Proxy/警告] 代理暂未连通 ({probe_err})，客户提交时将提示联系售后")
+            _console_log(f"[Proxy/警告] 代理暂未连通 ({probe_err})，客户提交时将提示联系售后")
         task_manager = create_checkin_task_manager(
             proxy=PROXY,
             proxy_health_checker=make_cached_proxy_checker(PROXY),
@@ -704,7 +735,13 @@ if __name__ == "__main__":
     admin_store = task_manager.key_store if isinstance(task_manager.key_store, CheckinKeyStore) else CheckinKeyStore()
     admin_app = create_local_admin_app(admin_store)
     admin_server = uvicorn.Server(
-        uvicorn.Config(admin_app, host=ADMIN_HOST, port=ADMIN_PORT, log_level="warning")
+        uvicorn.Config(
+            admin_app,
+            host=ADMIN_HOST,
+            port=ADMIN_PORT,
+            log_level="warning",
+            log_config=_build_timestamped_uvicorn_log_config(),
+        )
     )
     # 子线程启动 uvicorn 时跳过主线程信号注册，避免 Windows/POSIX 报 signal only works in main thread
     admin_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
@@ -723,7 +760,7 @@ if __name__ == "__main__":
             show_browser=False,
         )
         auto_worker.start()
-        print(
+        _console_log(
             f"[google_qr_sms] 反重力自动过验定时任务已启动："
             f"每 {AUTO_VERIFY_INTERVAL_SEC:.0f}s 扫描一次 | 单账号最多 {AUTO_VERIFY_MAX_ATTEMPTS} 次尝试 "
             f"| 单账号累计最多新租 {AUTO_VERIFY_MAX_NEW_CARDS} 张卡 | 人脸双选项自动跳过写备注"
@@ -735,16 +772,22 @@ if __name__ == "__main__":
         public_url=PUBLIC_CHECKIN_URL,
     )
     if AUTO_START_TUNNEL and tunnel.start():
-        print(f"已随服务自动拉起内网穿透 -> 公网地址: {PUBLIC_CHECKIN_URL}")
+        _console_log(f"已随服务自动拉起内网穿透 -> 公网地址: {PUBLIC_CHECKIN_URL}")
         atexit.register(tunnel.stop)
     elif AUTO_START_TUNNEL:
-        print(f"[提示] 未检测到内网穿透文件 ({FRPC_EXE_PATH} / {FRPC_CONFIG_PATH})，当前仅本机/局域网可访问")
+        _console_log(f"[提示] 未检测到内网穿透文件 ({FRPC_EXE_PATH} / {FRPC_CONFIG_PATH})，当前仅本机/局域网可访问")
 
     display_host = "127.0.0.1" if HOST in ("0.0.0.0", "::", "") else HOST
-    print(f"[google_qr_sms] 本机前台页面（点击访问）: http://{display_host}:{PORT}")
-    print(f"[google_qr_sms] 本机专用审核与传图后台（仅本机可访问，未做公网穿透）: http://{ADMIN_HOST}:{ADMIN_PORT}")
+    _console_log(f"[google_qr_sms] 本机前台页面（点击访问）: http://{display_host}:{PORT}")
+    _console_log(f"[google_qr_sms] 本机专用审核与传图后台（仅本机可访问，未做公网穿透）: http://{ADMIN_HOST}:{ADMIN_PORT}")
     try:
-        uvicorn.run(run_app, host=HOST, port=PORT, workers=1)
+        uvicorn.run(
+            run_app,
+            host=HOST,
+            port=PORT,
+            workers=1,
+            log_config=_build_timestamped_uvicorn_log_config(),
+        )
     finally:
         if auto_worker is not None:
             auto_worker.stop(timeout=3.0)

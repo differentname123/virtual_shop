@@ -983,3 +983,63 @@ def test_stop_on_face_option_pauses_before_clicking_qr_and_preserves_legacy_defa
     assert res_legacy["short_url"] == "https://g.co/verify/FaceTest1"
     assert page_legacy.qr_clicked is True
     assert trace_legacy["has_face_option"] is True
+
+
+def test_exchange_code_retries_once_on_transient_urlerror_and_skips_http_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_exchange_code retries once on transient proxy URLError and fails immediately on HTTPError."""
+    import urllib.error
+
+    monkeypatch.setattr(mod, "_load_oauth_client_credentials", lambda: ("cid", "csec"))
+    sleeps: list[float] = []
+    monkeypatch.setattr(mod.time, "sleep", lambda sec: sleeps.append(float(sec)))
+
+    class _FakeResp:
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b'{"access_token": "tok-after-retry"}'
+
+    # Case A: 1 transient URLError -> sleep 2s -> attempt 2 succeeds
+    calls_a = [0]
+
+    class _OpenerTransient:
+        def open(self, req: Any, timeout: float = 20) -> Any:
+            calls_a[0] += 1
+            if calls_a[0] == 1:
+                raise urllib.error.URLError("proxy eof")
+            return _FakeResp()
+
+    monkeypatch.setattr(mod, "_build_opener", lambda _proxy: _OpenerTransient())
+    tok = mod._exchange_code("code-1", "http://127.0.0.1:9/oauth-callback", "http://127.0.0.1:7891")
+    assert tok == {"access_token": "tok-after-retry"}
+    assert calls_a[0] == 2
+    assert sleeps == [2.0]
+
+    # Case B: HTTP 400 (business error) -> MUST NOT retry or sleep
+    sleeps.clear()
+    calls_b = [0]
+
+    class _OpenerHttp400:
+        def open(self, req: Any, timeout: float = 20) -> Any:
+            calls_b[0] += 1
+            raise urllib.error.HTTPError(
+                url=mod._OAUTH_TOKEN_URL,
+                code=400,
+                msg="Bad Request",
+                hdrs=None,  # type: ignore[arg-type]
+                fp=io.BytesIO(b'{"error":"invalid_grant"}'),
+            )
+
+    monkeypatch.setattr(mod, "_build_opener", lambda _proxy: _OpenerHttp400())
+    with pytest.raises(mod._StageError) as exc_info:
+        mod._exchange_code("code-bad", "http://127.0.0.1:9/oauth-callback", "http://127.0.0.1:7891")
+    assert exc_info.value.status == "error"
+    assert calls_b[0] == 1
+    assert sleeps == []
+

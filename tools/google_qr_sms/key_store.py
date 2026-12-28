@@ -110,11 +110,13 @@ def format_entry_mode_label(entry_mode: str) -> str:
 
 # 唯一权威订单处理状态枚举（前台展示、本机管理台、CLI 与未来全自动化脚本共用同一契约）
 REVIEW_STATUS_PROCESSING = "processing"
+REVIEW_STATUS_NEED_CONTACT = "need_contact"
 REVIEW_STATUS_APPROVED = "approved"
 REVIEW_STATUS_VERIFIED_DISABLED = "verified_disabled"
 REVIEW_STATUS_REJECTED = "rejected"
 VALID_REVIEW_STATUSES: Tuple[str, ...] = (
     REVIEW_STATUS_PROCESSING,
+    REVIEW_STATUS_NEED_CONTACT,
     REVIEW_STATUS_APPROVED,
     REVIEW_STATUS_VERIFIED_DISABLED,
     REVIEW_STATUS_REJECTED,
@@ -140,6 +142,19 @@ _PROCESSING_ALIASES = frozenset(
         "人工处理中",
         "审核中",
         "办理中",
+    }
+)
+_NEED_CONTACT_ALIASES = frozenset(
+    {
+        "need_contact",
+        "contact",
+        "contact_support",
+        "need_help",
+        "需联系客服",
+        "联系客服",
+        "需要联系客服",
+        "待联系",
+        "需配合",
     }
 )
 _APPROVED_ALIASES = frozenset(
@@ -182,10 +197,12 @@ _REJECTED_ALIASES = frozenset(
 
 
 def normalize_review_status(raw: str) -> str:
-    """将数据库、手工输入或自动化传入的处理状态归一为 4 个标准枚举；未知文本走保守处理（永不误判为通过）。"""
+    """将数据库、手工输入或自动化传入的处理状态归一为 5 个标准枚举；未知文本走保守处理（永不误判为通过）。"""
     clean = str(raw or "").strip().lower()
     if clean in _PROCESSING_ALIASES:
         return REVIEW_STATUS_PROCESSING
+    if clean in _NEED_CONTACT_ALIASES:
+        return REVIEW_STATUS_NEED_CONTACT
     if clean in _APPROVED_ALIASES:
         return REVIEW_STATUS_APPROVED
     if clean in _VERIFIED_DISABLED_ALIASES:
@@ -200,6 +217,8 @@ def format_review_badge(review_status: str, raw_fallback: str = "") -> str:
     canon = normalize_review_status(review_status)
     if canon == REVIEW_STATUS_PROCESSING:
         return "处理中"
+    if canon == REVIEW_STATUS_NEED_CONTACT:
+        return "需联系客服"
     if canon == REVIEW_STATUS_APPROVED:
         return "验证已通过"
     if canon == REVIEW_STATUS_VERIFIED_DISABLED:
@@ -219,6 +238,11 @@ def format_default_review_message(
     canon = normalize_review_status(review_status)
     if canon == REVIEW_STATUS_PROCESSING:
         return format_queue_message(queue_count)
+    if canon == REVIEW_STATUS_NEED_CONTACT:
+        return (
+            f"本单需您配合处理：我们已发送 QQ 好友申请，请尽快同意；"
+            f"如未收到，请直接添加售后 QQ {SUPPORT_QQ} 联系处理。"
+        )
     if canon == REVIEW_STATUS_APPROVED:
         return "您的账号验证已处理通过，可直接使用；如有疑问请联系下方售后。"
     if canon == REVIEW_STATUS_VERIFIED_DISABLED:
@@ -715,6 +739,7 @@ class CheckinKeyStore(KeyStore):
                 "message": "当前账号正在提交验证中，请回到「提交验证」完成后续提示操作。",
             }
         terminal_verdicts = (
+            REVIEW_STATUS_NEED_CONTACT,
             REVIEW_STATUS_APPROVED,
             REVIEW_STATUS_VERIFIED_DISABLED,
             REVIEW_STATUS_REJECTED,
@@ -779,7 +804,7 @@ class CheckinKeyStore(KeyStore):
         review_status: str,
         review_message: str = "",
     ) -> Optional[Dict[str, Any]]:
-        """更新后台验证处理进度（processing / approved / verified_disabled / rejected 及其中文别名）。"""
+        """更新后台验证处理进度（processing / need_contact / approved / verified_disabled / rejected 及其中文别名）。"""
         clean_key = str(access_key or "").strip()
         canon = normalize_review_status(review_status)
         if canon == "custom":
@@ -831,7 +856,7 @@ class CheckinKeyStore(KeyStore):
     ) -> Dict[str, Any]:
         """订单处理状态、话术、内部备注与凭证截图的单一真源写入入口（供本机管理台、CLI 与未来全自动化脚本统一调用）。
 
-        - ``review_status`` 归一为 4 个标准值：``processing`` / ``approved`` / ``verified_disabled`` / ``rejected``。
+        - ``review_status`` 归一为 5 个标准值：``processing`` / ``need_contact`` / ``approved`` / ``verified_disabled`` / ``rejected``。
         - ``review_message`` 为 ``None`` 时保持原话术；传空串 ``""`` 时清空自定义话术并自动展示该状态的规范默认话术。
         - ``admin_note`` 为仅后台可见的内部备注（绝不暴露给客户查询页）；为 ``None`` 时保持原备注。
         - ``image_bytes``（如 Playwright ``page.screenshot()``）与 ``image_path`` 二选一，均按真实文件头魔数校验并原子落盘。
@@ -1052,6 +1077,7 @@ class CheckinKeyStore(KeyStore):
         with self._lock:
             with self._connect() as conn:
                 if filter_canon == REVIEW_STATUS_PROCESSING:
+                    # “仅未处理”涵盖处理中与需联系客服待配合订单，避免等客户回复 QQ 的未完结单从待办视图消失
                     rows = conn.execute(
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
@@ -1062,7 +1088,7 @@ class CheckinKeyStore(KeyStore):
                         FROM access_keys
                         WHERE bound_email != ''
                           AND status = 'succeeded'
-                          AND review_status IN ('', 'pending', 'processing')
+                          AND review_status IN ('', 'pending', 'processing', 'need_contact')
                         ORDER BY CASE WHEN registered_at != '' THEN registered_at ELSE updated_at END DESC, updated_at DESC
                         LIMIT ?
                         """,
@@ -1104,6 +1130,7 @@ class CheckinKeyStore(KeyStore):
                     if d.get("status") == "succeeded":
                         canon = normalize_review_status(raw_rev)
                     elif raw_rev and normalize_review_status(raw_rev) in (
+                        REVIEW_STATUS_NEED_CONTACT,
                         REVIEW_STATUS_APPROVED,
                         REVIEW_STATUS_VERIFIED_DISABLED,
                         REVIEW_STATUS_REJECTED,
@@ -1111,7 +1138,10 @@ class CheckinKeyStore(KeyStore):
                         canon = normalize_review_status(raw_rev)
                     else:
                         canon = str(d.get("status") or "")
-                    if filter_canon and canon != filter_canon:
+                    if filter_canon and not (
+                        canon == filter_canon
+                        or (filter_canon == REVIEW_STATUS_PROCESSING and canon == REVIEW_STATUS_NEED_CONTACT)
+                    ):
                         continue
                     d["review_status_canon"] = canon
                     d["badge"] = (
@@ -1207,7 +1237,7 @@ class CheckinKeyStore(KeyStore):
         count = 0
         for row in rows:
             canon = normalize_review_status(str(row["review_status"] or ""))
-            if canon == REVIEW_STATUS_PROCESSING:
+            if canon in (REVIEW_STATUS_PROCESSING, REVIEW_STATUS_NEED_CONTACT):
                 count += 1
                 em = str(row["bound_email"] or "").strip().lower()
                 if em:
@@ -1228,7 +1258,7 @@ class CheckinKeyStore(KeyStore):
                 rows = conn.execute(
                     """
                     SELECT * FROM access_keys
-                    WHERE status = 'succeeded' AND review_status IN ('', 'pending', 'processing')
+                    WHERE status = 'succeeded' AND review_status IN ('', 'pending', 'processing', 'need_contact')
                     ORDER BY CASE WHEN registered_at = '' THEN updated_at ELSE registered_at END ASC
                     LIMIT ?
                     """,
@@ -1432,7 +1462,7 @@ if __name__ == "__main__":
         "--set-progress",
         nargs=2,
         metavar=("KEY", "STATUS"),
-        help="更新处理状态（processing / approved / verified_disabled / rejected）",
+        help="更新处理状态（processing / need_contact / approved / verified_disabled / rejected）",
     )
     parser.add_argument("--msg", type=str, default="", help="附加给客户展示的自定义说明（留空则用该状态默认话术）")
     parser.add_argument("--admin-note", type=str, default=None, help="可选：仅后台可见的内部处理备注")

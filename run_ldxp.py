@@ -16,7 +16,7 @@ from __future__ import annotations
 from supply.ldxp_square import run_ldxp_task
 
 # 1. 运行模式："login"（登录）或 "pull"（自动收集对接码并增量拉取商品）
-MODE = "pull"
+MODE = "login"
 
 # 2. 增量冷却分钟数：最近 N 分钟内已成功拉取商品的对接码自动跳过；设为 0 则强制重拉商品
 SKIP_RECENT_MINUTES = 30

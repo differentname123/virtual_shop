@@ -3,11 +3,11 @@
 支持两种输入方式（下方二选一，另一个留空 ""，防止误跑错账号）：
 1. 已有登录目录（如 carlosworthington524_gmail_com）：填 PROFILE_DIR，SHORT_URL 留空 ""
    -> 打开桌面二维码原网页并全程保活 -> 子线程解析短链并发短信 -> 等待桌面自动跳转完成 -> 接口实锤复核
-   -> 若桌面报「设备或电话号码用于验证的次数过多」（/challenge/iap/error），1 秒内立刻截证、自动记入 1h 冷却清单，
+   -> 若桌面报「设备或电话号码用于验证的次数过多」（/challenge/iap/error），1 秒内立刻截证、自动记入 6h 冷却清单，
       优先零成本切下一张已有活跃卡重试；若无剩余可用卡且满足安全门禁，最多自动新租 1 张卡重试；
       若新租卡首单依然报次数过多，立即熔断停止（疑似代理 IP/账号风控）且不拉黑新卡，严防连环烧卡。
 2. 手动拿到短链接（如 layshasyed@gmail.com）：PROFILE_DIR 留空 ""，填 SHORT_URL
-   -> 跳过目录取链 -> 直接解析出收信号码与正文 -> 在手机验证页保活期间发短信（自动跳过 1h 冷却期内已被 Google 拒收的卡）
+   -> 跳过目录取链 -> 直接解析出收信号码与正文 -> 在手机验证页保活期间发短信（自动跳过 6h 冷却期内已被 Google 拒收的卡）
 
 每次运行（无论成功或失败）均自动追加 1 条全变量结构化记录到 `logs/google_qr_sms_runs.jsonl`，
 保留桌面是否保活、目标短码、发信号码、各阶段耗时、桌面跳转轨迹、换卡重试明细与接口复核结果，供后续多变量复盘分析。
@@ -61,7 +61,8 @@ AUTO_CONTINUE_SECOND_VERIFY = True # True=刚过一验（桌面已跳成功页�
 MAX_PHONE_LIMIT_RETRIES = 5
 MAX_FOLLOWUP_VERIFIES = 1
 MAX_NEW_CARDS_PER_RUN = 1
-EXCLUDE_CARDS: list[str] = []      # 手动额外排除的卡号或租用 ID（1h 冷却期内被 Google 限次拒收的已有卡也会自动跳过）
+EXCLUDE_CARDS: list[str] = []      # 手动额外排除的卡号或租用 ID（6h 冷却期内被 Google 限次拒收的已有卡也会自动跳过）
+PROBE_TIMEOUT_SEC = 60.0           # OAuth 授权与桌面验证页加载单阶段超时秒数（晚高峰代理慢时 30s 易在加载转圈中误超时，放宽至 60s）
 KEEP_ALIVE_SECONDS = 90            # 发短信后页面保活等待秒数（确认 Google 跳转完成）
 SHOW_BROWSER = True                # True=弹出可见 Chrome 窗口（桌面页 + 手机页肉眼全程可见）；稳定跑量后可改 False 静默运行
 KEEP_SUCCESS_WINDOW_OPEN = True    # True=桌面跳到「身份验证成功」后尝试展开右上角账号并保留窗口，等你亲自核对/截图后手动关闭（仅 SHOW_BROWSER=True 生效；后续稳定可改 False 自动关）
@@ -72,9 +73,9 @@ DEBUG = True                       # True=实时打印每一步跳转、点击�
 
 DEFAULT_RUN_LOG_PATH = DEFAULT_LOG_DIR / "google_qr_sms_runs.jsonl"
 DEFAULT_REJECTED_CARDS_PATH = DEFAULT_LOG_DIR / "google_rejected_cards.json"
-# 实证冷却窗口设为 1 小时（3600s）：Google 未公布固定冷却时长，1h 后允许再试一次老卡验证是否恢复，
-# 恢复即可省下 $2.00 买新卡成本；若依然报次数过多则 1 秒截证重进 1h 冷却并自动切下一张或新租 1 张卡
-GOOGLE_REJECTED_CARD_TTL_SEC = 3600
+# 实证冷却窗口设为 6 小时（21600s）：2026-12-28 实盘实证 1h 内必拒且白耗 4~5 分钟轮询，
+# 6h 冷却兼顾不频繁白跑死卡与长间隔后偶发恢复机会（恢复可省 $2.00，未恢复则 1 秒截证重进 6h 冷却并切换/新租）
+GOOGLE_REJECTED_CARD_TTL_SEC = 6 * 3600
 # 最多保留最近 200 条未过期拒收记录，防止文件无限增长
 _MAX_REJECTED_CARD_RECORDS = 200
 _REJECTED_CARDS_LOCK = threading.Lock()
@@ -86,8 +87,16 @@ def _now_iso_cn(epoch: Optional[float] = None) -> str:
     return dt.isoformat(timespec="seconds")
 
 
+def _log(msg: str) -> None:
+    """统一输出带东八区时间戳的控制台日志，与 web_server / 审计日志对齐。"""
+    ts = datetime.now(tz=_TZ_CN).strftime("%Y-%m-%d %H:%M:%S")
+    for line in str(msg).splitlines() or [""]:
+        if line.strip():
+            print(f"{ts} [AutoRun] {line}", flush=True)
+
+
 def _effective_rejected_expiry(item: dict[str, Any], ttl_sec: Optional[float]) -> float:
-    """结合存储到期时间与 `rejected_at + ttl_sec` 计算生效冷却截止点（缩短 TTL 后立即对存量记录生效）。"""
+    """以 `rejected_at + ttl_sec` 作为单一真源计算冷却截止点（缩短或延长 TTL 均立即对存量记录生效）。"""
     try:
         stored_exp = float(item.get("expires_at_epoch") or 0.0)
     except (TypeError, ValueError):
@@ -109,8 +118,7 @@ def _effective_rejected_expiry(item: dict[str, Any], ttl_sec: Optional[float]) -
             except ValueError:
                 rej_epoch = 0.0
     if rej_epoch > 0.0:
-        capped = rej_epoch + max(60.0, float(ttl_sec))
-        return min(stored_exp, capped) if stored_exp > 0.0 else capped
+        return rej_epoch + max(60.0, float(ttl_sec))
     return stored_exp
 
 
@@ -120,7 +128,7 @@ def load_google_rejected_cards(
     now_epoch: Optional[float] = None,
     ttl_sec: Optional[float] = GOOGLE_REJECTED_CARD_TTL_SEC,
 ) -> list[dict[str, Any]]:
-    """读取仍在冷却期（默认 1h）内的「被 Google 桌面页报次数过多拒收」卡清单。"""
+    """读取仍在冷却期（默认 6h）内的「被 Google 桌面页报次数过多拒收」卡清单。"""
     if path is None and is_file_logging_disabled():
         return []
     target = Path(path) if path is not None else DEFAULT_REJECTED_CARDS_PATH
@@ -300,18 +308,17 @@ def _print_face_option_notice(record: dict[str, Any]) -> None:
     opt_line = " | ".join(str(x) for x in opts[:4]) if opts else "（见现场截图）"
     reason = str(record.get("face_option_reason") or "face_keyword")
     shot = str(record.get("screenshot") or "（无）")
-    print("=" * 64, flush=True)
-    print("⏸ [识别到人脸验证选项 · 已自动暂停，未发短信（省下 1 次美卡额度）]", flush=True)
-    print(f"  账号: {record.get('email') or '-'}", flush=True)
-    print(f"  识别依据: {reason}", flush=True)
-    print(f"  页面选项: {opt_line}", flush=True)
-    print(f"  现场截图: {shot}", flush=True)
-    print(
+    _log("=" * 64)
+    _log("⏸ [识别到人脸验证选项 · 已自动暂停，未发短信（省下 1 次美卡额度）]")
+    _log(f"  账号: {record.get('email') or '-'}")
+    _log(f"  识别依据: {reason}")
+    _log(f"  页面选项: {opt_line}")
+    _log(f"  现场截图: {shot}")
+    _log(
         "  处理建议: 先联系客户用手机自拍过一验，完成后再重跑本脚本过二验扫码；\n"
-        "            如确认要直接烧短信强过一验，把 run.py 顶部 STOP_ON_FACE_OPTION 改为 False 后重跑即可。",
-        flush=True,
+        "            如确认要直接烧短信强过一验，把 run.py 顶部 STOP_ON_FACE_OPTION 改为 False 后重跑即可。"
     )
-    print("=" * 64, flush=True)
+    _log("=" * 64)
 
 
 def run_once(
@@ -323,6 +330,7 @@ def run_once(
     stop_on_face_option: bool = STOP_ON_FACE_OPTION,
     auto_rent: bool = AUTO_RENT,
     exclude_cards: Sequence[str] = (),
+    probe_timeout_sec: float = PROBE_TIMEOUT_SEC,
     keep_alive_seconds: int = KEEP_ALIVE_SECONDS,
     show_browser: bool = SHOW_BROWSER,
     keep_success_window_open: bool = KEEP_SUCCESS_WINDOW_OPEN,
@@ -347,10 +355,10 @@ def run_once(
 
     # Fail-Closed：两项同时填时不猜测意图，防止误给错账号发短信
     if prof and url:
-        print("[已中止] PROFILE_DIR 和 SHORT_URL 不能同时填写，请将不需要的那一项留空 \"\" 后重试。")
+        _log("[已中止] PROFILE_DIR 和 SHORT_URL 不能同时填写，请将不需要的那一项留空 \"\" 后重试。")
         return False, {"error_code": "ambiguous_input"}
     if not prof and not url:
-        print("[已中止] 请至少填写 PROFILE_DIR（已登录目录）或 SHORT_URL（验证短链）其中一项。")
+        _log("[已中止] 请至少填写 PROFILE_DIR（已登录目录）或 SHORT_URL（验证短链）其中一项。")
         return False, {"error_code": "missing_input"}
 
     mode = "short_url" if url else "profile_dir"
@@ -364,7 +372,7 @@ def run_once(
     if persisted_rejected and send_sms:
         nums = ", ".join(str(x.get("number") or x.get("reservation_id") or "") for x in persisted_rejected[:5])
         suffix = "..." if len(persisted_rejected) > 5 else ""
-        print(f"[自动跳过] 已载入 {len(persisted_rejected)} 张 1h 冷却期内被 Google 限次拒收的卡（{nums}{suffix}）。", flush=True)
+        _log(f"[自动跳过] 已载入 {len(persisted_rejected)} 张 6h 冷却期内被 Google 限次拒收的卡（{nums}{suffix}）。")
 
     record: dict[str, Any] = {
         "run_id": run_id,
@@ -451,9 +459,9 @@ def run_once(
                 round_meta["recipient_raw"] = res.recipient
                 round_meta["send_to"] = record["send_to"]
 
-            print("收信号码:", res.recipient, flush=True)
-            print("短信正文:", res.body, flush=True)
-            print("号码判定:", ("✅ " if target.textverified_compatible else "⚠️ ") + target.hint, flush=True)
+            _log(f"收信号码: {res.recipient}")
+            _log(f"短信正文: {res.body}")
+            _log("号码判定: " + ("✅ " if target.textverified_compatible else "⚠️ ") + target.hint)
             if not send_sms:
                 return
             sent = send_fn(
@@ -495,17 +503,16 @@ def run_once(
                 round_meta["rent_reason"] = sent.rent_reason
                 round_meta["card_attempts"] = attempt_rows
             if sent.target_warning:
-                print(f"[提示] {sent.target_warning}", flush=True)
+                _log(f"[提示] {sent.target_warning}")
             rent_part = f" | 租卡依据={sent.rent_reason}" if sent.rent_reason else ""
-            print(
+            _log(
                 f"[发信成功] 使用号码={sent.sender_number or sent.reservation_id} "
-                f"| 目标={sent.send_to} | 是否新租卡={sent.rented_new}{rent_part}",
-                flush=True,
+                f"| 目标={sent.send_to} | 是否新租卡={sent.rented_new}{rent_part}"
             )
             for idx, a in enumerate(sent.attempts, 1):
                 tag = "新租" if a.rented_new else "已有"
                 st = "成功" if a.ok else f"跳过[{a.error_code}]({a.detail})"
-                print(f"  尝试 {idx} ({tag} {a.number or a.reservation_id}): {st}", flush=True)
+                _log(f"  尝试 {idx} ({tag} {a.number or a.reservation_id}): {st}")
 
         extract_kwargs: dict[str, Any] = {
             "proxy": proxy,
@@ -525,14 +532,14 @@ def run_once(
         if res.keep_alive_state == "verified":
             timings["mobile_verified"] = round(time.monotonic() - t0, 2)
         if res.keep_alive_state:
-            print(f"[手机页保活结果] {res.keep_alive_state} | final_url={res.final_url}", flush=True)
+            _log(f"[手机页保活结果] {res.keep_alive_state} | final_url={res.final_url}")
         return sms_sent
 
     ok = False
     try:
         # 方式 2：手动拿到短链接（你本机桌面浏览器保持二维码页打开，脚本只负责手机侧解析与发短信）
         if url:
-            print(f"[方式 2 · 直接短链] {url}", flush=True)
+            _log(f"[方式 2 · 直接短链] {url}")
             try:
                 sent_ok = _extract_and_send(
                     url,
@@ -545,10 +552,9 @@ def run_once(
                 elif sent_ok and record["mobile_keep_alive_state"] in ("verified", ""):
                     ok = True
                     record["final_status"] = "mobile_verified" if record["mobile_keep_alive_state"] == "verified" else "sms_sent"
-                    print(
+                    _log(
                         "[提示] 方式 2 仅能观测手机端回执，请肉眼确认本机桌面二维码页是否成功跳转"
-                        "（若桌面报「请尝试换部设备或换个电话号码」，建议改用方式 1 传 PROFILE_DIR 以自动识别并换卡）。",
-                        flush=True,
+                        "（若桌面报「请尝试换部设备或换个电话号码」，建议改用方式 1 传 PROFILE_DIR 以自动识别并换卡）。"
                     )
                 else:
                     ok = False
@@ -558,7 +564,7 @@ def run_once(
                 record["error_code"] = exc.code
                 record["error_message"] = exc.message
                 record["mobile_final_url"] = str(exc.final_url or "")
-                print(f"[解析失败:{exc.code}] {exc.message}")
+                _log(f"[解析失败:{exc.code}] {exc.message}")
             except TextVerifiedError as exc:
                 record["final_status"] = "sms_error"
                 record["error_code"] = exc.code
@@ -574,10 +580,10 @@ def run_once(
                     }
                     for a in exc.attempts
                 ]
-                print(f"[发信未完成:{exc.code}] {exc.message}")
+                _log(f"[发信未完成:{exc.code}] {exc.message}")
                 for idx, a in enumerate(exc.attempts, 1):
                     tag = "新租" if a.rented_new else "已有"
-                    print(f"  尝试 {idx} ({tag} {a.number or a.reservation_id}): 失败[{a.error_code}] - {a.detail}")
+                    _log(f"  尝试 {idx} ({tag} {a.number or a.reservation_id}): 失败[{a.error_code}] - {a.detail}")
             return ok, record
 
         # 方式 1：已登录目录全链路
@@ -590,14 +596,13 @@ def run_once(
 
         def _live_event(msg: str) -> None:
             if debug or show_browser:
-                print(msg, flush=True)
+                _log(msg)
 
         # 实验对照模式：KEEP_DESKTOP_OPEN=False 时先关掉桌面页再解析发短信，随后单独复核接口
         if not keep_desktop_open:
             desktop_trace: dict[str, Any] = {}
-            print(
-                f"[方式 1 · 目录取链（对照模式：关闭桌面页后再发短信 | 窗口={'可见' if show_browser else '静默'}）] {prof}",
-                flush=True,
+            _log(
+                f"[方式 1 · 目录取链（对照模式：关闭桌面页后再发短信 | 窗口={'可见' if show_browser else '静默'}）] {prof}"
             )
             probe1 = probe_fn(
                 prof,
@@ -605,6 +610,7 @@ def run_once(
                 headless=not show_browser,
                 fetch_qr_link=True,
                 wait_for_verify_sec=0,
+                timeout_sec=probe_timeout_sec,
                 stop_on_face_option=stop_on_face_option,
                 trace_out=desktop_trace,
                 on_event=_live_event,
@@ -631,15 +637,15 @@ def run_once(
                 record["final_status"] = st1
                 record["error_message"] = str(probe1.get("message") or "")
                 ok = True
-                print(f"✅ 无需发短信：{record['error_message']}", flush=True)
+                _log(f"✅ 无需发短信：{record['error_message']}")
                 return ok, record
             extracted_url = str(probe1.get("short_url") or probe1.get("qr_url") or "").strip()
             if st1 != "qr_ready" or not extracted_url:
                 record["final_status"] = st1 or "qr_missing"
                 record["error_message"] = str(probe1.get("message") or "")
-                print(f"[取链未就绪] status={st1} | {record['error_message']}", flush=True)
+                _log(f"[取链未就绪] status={st1} | {record['error_message']}")
                 return False, record
-            print(f"获取短链（桌面窗口已关闭）: {extracted_url}", flush=True)
+            _log(f"获取短链（桌面窗口已关闭）: {extracted_url}")
             try:
                 sent_ok = _extract_and_send(
                     extracted_url,
@@ -651,7 +657,7 @@ def run_once(
                 record["error_code"] = exc.code
                 record["error_message"] = exc.message
                 record["mobile_final_url"] = str(exc.final_url or "")
-                print(f"[解析失败:{exc.code}] {exc.message}", flush=True)
+                _log(f"[解析失败:{exc.code}] {exc.message}")
                 return False, record
             except TextVerifiedError as exc:
                 record["final_status"] = "sms_error"
@@ -668,7 +674,7 @@ def run_once(
                     }
                     for a in exc.attempts
                 ]
-                print(f"[发信未完成:{exc.code}] {exc.message}", flush=True)
+                _log(f"[发信未完成:{exc.code}] {exc.message}")
                 return False, record
             if not send_sms:
                 record["final_status"] = "parsed_only"
@@ -682,6 +688,7 @@ def run_once(
                 proxy=proxy,
                 headless=True,
                 fetch_qr_link=False,
+                timeout_sec=probe_timeout_sec,
                 on_event=_live_event,
             )
             st2 = str(probe2.get("status") or "")
@@ -697,13 +704,12 @@ def run_once(
             record["final_status"] = "already_verified" if st2 == "no_verification_needed" else st2
             record["error_message"] = str(probe2.get("message") or "")
             ok = st2 in ("no_verification_needed", "already_verified")
-            print(f"[对照复核结果] ok={ok} | status={record['final_status']} | {record['error_message']}", flush=True)
+            _log(f"[对照复核结果] ok={ok} | status={record['final_status']} | {record['error_message']}")
             return ok, record
 
         # 标准方式 1：桌面二维码页全程保活 + 遇到 phone_limit_exceeded 时受控自动换卡重试
-        print(
-            f"[方式 1 · 目录取链（桌面二维码页全程保活 | 窗口={'可见' if show_browser else '静默'}）] {prof}",
-            flush=True,
+        _log(
+            f"[方式 1 · 目录取链（桌面二维码页全程保活 | 窗口={'可见' if show_browser else '静默'}）] {prof}"
         )
         phone_limit_retries = 0
         followup_verifies = 0
@@ -738,10 +744,9 @@ def run_once(
             }
             if round_idx > 1:
                 record["retry_count"] = round_idx - 1
-                print(
-                    f"\n[自动换卡重试 · 第 {round_idx}/{max_rounds} 轮] "
-                    f"排除项={len(effective_exclude)} | 已新租卡={new_cards_rented}/{hard_new_card_cap}",
-                    flush=True,
+                _log(
+                    f"[自动换卡重试 · 第 {round_idx}/{max_rounds} 轮] "
+                    f"排除项={len(effective_exclude)} | 已新租卡={new_cards_rented}/{hard_new_card_cap}"
                 )
 
             round_auto_rent = bool(auto_rent and new_cards_rented < hard_new_card_cap)
@@ -750,7 +755,7 @@ def run_once(
             def _on_desktop_qr_ready(qr_info: dict) -> bool:
                 timings["qr_ready"] = round(time.monotonic() - t0, 2)
                 extracted_url = str(qr_info.get("short_url") or qr_info.get("qr_url") or "").strip()
-                print(f"获取短链: {extracted_url}", flush=True)
+                _log(f"获取短链: {extracted_url}")
                 if not extracted_url:
                     cb_failed[0] = True
                     record["final_status"] = "qr_missing"
@@ -763,14 +768,14 @@ def run_once(
                         round_meta=round_meta,
                     )
                     if sent_ok:
-                        print("[桌面页保活] 手机短信已发，正在保持桌面二维码页等待 Google 自动跳转完成并复核...", flush=True)
+                        _log("[桌面页保活] 手机短信已发，正在保持桌面二维码页等待 Google 自动跳转完成并复核...")
                     return sent_ok
                 except SmsExtractionError as exc:
                     record["final_status"] = "extract_error"
                     record["error_code"] = exc.code
                     record["error_message"] = exc.message
                     record["mobile_final_url"] = str(exc.final_url or "")
-                    print(f"[解析失败:{exc.code}] {exc.message}", flush=True)
+                    _log(f"[解析失败:{exc.code}] {exc.message}")
                     cb_failed[0] = True
                     return False
                 except TextVerifiedError as exc:
@@ -789,10 +794,10 @@ def run_once(
                         for a in exc.attempts
                     ]
                     round_meta["card_attempts"] = list(record["card_attempts"])
-                    print(f"[发信未完成:{exc.code}] {exc.message}", flush=True)
+                    _log(f"[发信未完成:{exc.code}] {exc.message}")
                     for idx, a in enumerate(exc.attempts, 1):
                         tag = "新租" if a.rented_new else "已有"
-                        print(f"  尝试 {idx} ({tag} {a.number or a.reservation_id}): 失败[{a.error_code}] - {a.detail}", flush=True)
+                        _log(f"  尝试 {idx} ({tag} {a.number or a.reservation_id}): 失败[{a.error_code}] - {a.detail}")
                     cb_failed[0] = True
                     return False
 
@@ -801,6 +806,7 @@ def run_once(
                 "headless": not show_browser,
                 "fetch_qr_link": True,
                 "wait_for_verify_sec": max(30, int(keep_alive_seconds)) if send_sms else 0,
+                "timeout_sec": probe_timeout_sec,
                 "stop_on_face_option": stop_on_face_option,
                 "on_qr_ready": _on_desktop_qr_ready,
                 "trace_out": desktop_trace,
@@ -850,13 +856,12 @@ def run_once(
 
             record["final_status"] = status
             record["error_message"] = str(probe.get("message") or "")
-            print(
+            _log(
                 f"[第 {round_idx} 轮桌面复核] ok={probe.get('ok')} | status={status} "
-                f"| email={record['email'] or '-'} | {record['error_message']}",
-                flush=True,
+                f"| email={record['email'] or '-'} | {record['error_message']}"
             )
             if record["screenshot"]:
-                print(f"[现场截图] {record['screenshot']}", flush=True)
+                _log(f"[现场截图] {record['screenshot']}")
 
             if status == "face_verify_available":
                 record["error_code"] = "face_verify_available"
@@ -866,7 +871,7 @@ def run_once(
 
             if status in ("no_verification_needed", "already_verified"):
                 ok = True
-                print("✅ 确认通过：该账号当前已无需再验证（可去后台标 approved）。", flush=True)
+                _log("✅ 确认通过：该账号当前已无需再验证（可去后台标 approved）。")
                 return ok, record
             if not send_sms and status == "qr_ready":
                 ok = True
@@ -887,10 +892,10 @@ def run_once(
                         "高度怀疑是手机端代理 IP/设备环境或该账号本身风控（或号码刚被前任用过）。"
                         "已强制停止（不再自动买卡，且未将新卡写入冷却清单），请先核查/更换干净美区代理节点后复测！"
                     )
-                    print(record["error_message"], flush=True)
+                    _log(record["error_message"])
                     return False, record
 
-                # 已有旧卡确证被 Google 限次拒收 -> 写入 1h 冷却跳过清单，并加入本次排除列表
+                # 已有旧卡确证被 Google 限次拒收 -> 写入 6h 冷却跳过清单，并加入本次排除列表
                 record_google_rejected_card(
                     reservation_id=used_rid,
                     number=used_num,
@@ -905,9 +910,8 @@ def run_once(
                 record["google_rejected_cards_added"].append(
                     {"reservation_id": used_rid, "number": used_num}
                 )
-                print(
-                    f"[已标记冷却卡] 已有卡 {used_label} 被 Google 桌面页报次数过多拒收，已加入 1h 冷却跳过清单。",
-                    flush=True,
+                _log(
+                    f"[已标记冷却卡] 已有卡 {used_label} 被 Google 桌面页报次数过多拒收，已加入 6h 冷却跳过清单。"
                 )
 
                 if not retry_on_phone_limit:
@@ -919,7 +923,7 @@ def run_once(
                     record["error_message"] = (
                         f"已连续 {phone_limit_retries + 1} 轮命中 Google 号码/设备次数过多（达单次运行重试上限 {max_phone_limit_retries} 次），已熔断停止。"
                     )
-                    print(f"[安全停止] {record['error_message']}", flush=True)
+                    _log(f"[安全停止] {record['error_message']}")
                     return False, record
                 phone_limit_retries += 1
 
@@ -938,9 +942,9 @@ def run_once(
                     if not can_retry:
                         record["error_code"] = pf_code or "retry_blocked"
                         record["error_message"] = pf_reason
-                        print(f"[停止自动换卡:{record['error_code']}] {pf_reason}", flush=True)
+                        _log(f"[停止自动换卡:{record['error_code']}] {pf_reason}")
                         return False, record
-                    print(f"[换卡预检通过] {pf_reason}", flush=True)
+                    _log(f"[换卡预检通过] {pf_reason}")
                 continue
 
             # 连续验证闭环：桌面已明确跳到 auth_success_gemini（说明刚过了一验），但 Cloud Code 复核仍为 validation_required
@@ -954,11 +958,10 @@ def run_once(
             ):
                 followup_verifies += 1
                 record["followup_verify_count"] = followup_verifies
-                print(
+                _log(
                     f"[自动续跑二验 · 第 {followup_verifies}/{max_followups} 次] "
                     "本轮桌面已跳「身份验证成功」，但 Cloud Code 复核仍提示需要验证（刚过一验紧接着触发二验），"
-                    "将保留当前可用卡自动进入下一轮完成二验...",
-                    flush=True,
+                    "将保留当前可用卡自动进入下一轮完成二验..."
                 )
                 continue
 
@@ -983,7 +986,7 @@ def run_once(
             respect_disable_env=(run_log_path is None),
         )
         if written:
-            print(f"[运行日志已落盘] {target_log} | run_id={run_id}", flush=True)
+            _log(f"[运行日志已落盘] {target_log} | run_id={run_id}")
 
 
 def main() -> None:
@@ -995,6 +998,7 @@ def main() -> None:
         stop_on_face_option=STOP_ON_FACE_OPTION,
         auto_rent=AUTO_RENT,
         exclude_cards=EXCLUDE_CARDS,
+        probe_timeout_sec=PROBE_TIMEOUT_SEC,
         keep_alive_seconds=KEEP_ALIVE_SECONDS,
         show_browser=SHOW_BROWSER,
         keep_success_window_open=KEEP_SUCCESS_WINDOW_OPEN,
