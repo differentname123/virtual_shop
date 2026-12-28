@@ -33,7 +33,7 @@ from tools.google_qr_sms.textverified_sender import (
 
 # ==================== 直接改下面参数后点击运行 ====================
 # 【二选一，未使用的那一项请留空 ""】
-PROFILE_DIR = r"W:\temp\google_checkin_accounts\emerdunlopuli_gmail_com"
+PROFILE_DIR = r"W:\temp\google_checkin_accounts\xiaohuolong123456_gmail_com"
 SHORT_URL = ""
 PROXY = "http://127.0.0.1:7891"    # 美区代理；直连改为 None
 SEND_SMS = True                    # True=解析完立刻发短信；只想测试解析不发信改为 False
