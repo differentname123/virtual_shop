@@ -111,7 +111,7 @@ IP_GENERAL_LIMIT_PER_MIN = 180
 IP_RATE_LIMIT_LOG_COOLDOWN_SEC = 30.0
 # 限流表最大追踪键数（去掉该上限的可验证风险：伪造大量不同来源 IP 导致内存无界增长）
 IP_RATE_LIMIT_MAX_KEYS = 2000
-_WRITE_RATE_LIMIT_PATHS = frozenset({"/api/tasks", "/api/progress", "/api/progress/image", "/api/contact_qq"})
+_WRITE_RATE_LIMIT_PATHS = frozenset({"/api/tasks", "/api/progress", "/api/progress/image", "/api/contact_qq", "/api/supplement"})
 
 AUTO_START_TUNNEL = True
 TUNNEL_DIR = Path(__file__).resolve().parent / "tunnel"
@@ -142,6 +142,13 @@ class ContactQqRequest(BaseModel):
     access_key: str
     email: str
     contact_qq: str
+
+
+class SupplementSubmitRequest(BaseModel):
+    access_key: str
+    email: str
+    supplement_type: str = "other"
+    supplement_value: str
 
 
 class AdminOrderUpdateRequest(BaseModel):
@@ -533,6 +540,32 @@ def create_checkin_app(
                 req.access_key,
                 req.email,
                 req.contact_qq,
+                client_ip=client_ip,
+            )
+        except KeyRejectedError as exc:
+            if exc.status_code == 403 and "不存在" in exc.detail:
+                manager._record_bad_key_hit(client_ip)
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+        manager._clear_bad_key_hits(client_ip)
+        return res
+
+    @fastapi_app.post("/api/supplement")
+    def submit_supplement(req: SupplementSubmitRequest, request: Request) -> Dict[str, Any]:
+        manager = _get_or_create_manager()
+        client_ip = _resolve_client_ip(request)
+        manager._check_bad_key_rate(client_ip)
+
+        store = manager.key_store
+        if not isinstance(store, CheckinKeyStore):
+            raise HTTPException(status_code=500, detail="当前台账不支持补充验证资料")
+
+        try:
+            res = store.submit_supplement_info(
+                req.access_key,
+                req.email,
+                supplement_type=req.supplement_type,
+                supplement_value=req.supplement_value,
                 client_ip=client_ip,
             )
         except KeyRejectedError as exc:

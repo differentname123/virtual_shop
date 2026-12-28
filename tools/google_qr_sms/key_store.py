@@ -36,6 +36,7 @@ from tools.google_login.key_store import (
     _now_iso,
 )
 from tools.google_login.login import get_account_profile_dir, open_saved_profile_browser
+from tools.google_login.totp import extract_direct_totp_code, normalize_totp_secret
 
 checkin_audit_logger = setup_logger(app_name="google_checkin_audit")
 
@@ -74,6 +75,24 @@ def sanitize_admin_note(raw: str) -> str:
     text = str(raw or "").replace("\r\n", "\n").replace("\r", "\n")
     cleaned = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", "", text).strip()
     return cleaned[:1000]
+
+
+# 客户在查询页可自助补充的常见 Google 验证资料类型（单一真源）
+SUPPLEMENT_TYPE_LABELS: Dict[str, str] = {
+    "totp_secret": "2FA 验证器密钥",
+    "backup_code": "8 位备用验证码",
+    "recovery_email": "辅助邮箱",
+    "recovery_phone": "辅助手机号",
+    "other": "其他补充验证信息",
+}
+
+
+def sanitize_supplement_value(raw: str) -> str:
+    """清洗客户在进度页补充的验证资料（去控制字符、合并多余空白，限长 300）。"""
+    text = str(raw or "").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    cleaned = _CTRL_CHARS_RE.sub(" ", text)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:300]
 
 
 def detect_image_format(data: bytes) -> Tuple[str, str]:
@@ -292,6 +311,7 @@ class CheckinKeyStore(KeyStore):
                     ("contact_qq", "TEXT NOT NULL DEFAULT ''"),
                     ("entry_mode", "TEXT NOT NULL DEFAULT ''"),
                     ("issue_desc", "TEXT NOT NULL DEFAULT ''"),
+                    ("supplement_info", "TEXT NOT NULL DEFAULT ''"),
                     ("auto_attempts", "INTEGER NOT NULL DEFAULT 0"),
                     ("auto_new_cards", "INTEGER NOT NULL DEFAULT 0"),
                     ("auto_status", "TEXT NOT NULL DEFAULT ''"),
@@ -601,6 +621,154 @@ class CheckinKeyStore(KeyStore):
             "message": "联系 QQ 已保存，出结果或需要您配合时我们会第一时间联系您。",
         }
 
+    def submit_supplement_info(
+        self,
+        access_key: str,
+        email: str,
+        *,
+        supplement_type: str,
+        supplement_value: str,
+        client_ip: str = "",
+    ) -> Dict[str, Any]:
+        """客户在查询进度页自助补充 Google 验证资料（如 2FA 密钥、8 位备用码、辅助邮箱/手机号等）。
+
+        安全与闭环策略：
+        - 严格校验密钥 + 绑定邮箱一致，仅允许 `need_contact` / `processing` 订单提交；
+        - 若选择 `totp_secret` 却误填 6 位一次性动态码，直接给出白话拦截提示，防止无效提交；
+        - 原子落盘 `supplement_info` 并追加进 `admin_note`，原为 `need_contact` 时自动切回 `processing` 重新排队；
+        - 若提交了合法的 Base32 2FA 密钥，同步回写最新一条 `verify_logs.totp_secret`，后台一键复制与自动填码立即可用。
+        """
+        clean_key = str(access_key or "").strip()
+        clean_email = str(email or "").strip().lower()
+        clean_type = str(supplement_type or "other").strip().lower()
+        if clean_type not in SUPPLEMENT_TYPE_LABELS:
+            clean_type = "other"
+        clean_val = sanitize_supplement_value(supplement_value)
+
+        if not clean_key:
+            raise KeyRejectedError(400, "请输入访问密钥")
+        if not clean_email or "@" not in clean_email:
+            raise KeyRejectedError(400, "请输入有效的 Google 账号邮箱")
+        if len(clean_val) < 3:
+            raise KeyRejectedError(400, "请填写完整的验证信息后再提交")
+
+        sync_totp_secret = ""
+        if clean_type == "totp_secret":
+            if extract_direct_totp_code(clean_val):
+                raise KeyRejectedError(
+                    400,
+                    "6 位动态验证码 30 秒就会过期，后台来不及使用；请填写验证器里的原始字母数字密钥，或改选「8 位备用验证码」/ 添加售后 QQ 实时配合。",
+                )
+            try:
+                normalize_totp_secret(clean_val)
+                sync_totp_secret = clean_val
+            except ValueError:
+                # 兼容非标准格式文字说明，仍允许保存进 supplement_info 供人工核对，只是不覆盖 totp_secret
+                sync_totp_secret = ""
+
+        label = SUPPLEMENT_TYPE_LABELS[clean_type]
+        now_dt = datetime.now(tz=TZ_CN)
+        now = now_dt.isoformat(timespec="seconds")
+        ts_short = now_dt.strftime("%m-%d %H:%M")
+        supp_line = f"[{ts_short}] {label}：{clean_val}"
+        note_line = f"[客户补料 {ts_short}] {label}：{clean_val}"
+
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(
+                        """
+                        SELECT status, bound_email, review_status, supplement_info, admin_note
+                        FROM access_keys
+                        WHERE access_key = ?
+                        """,
+                        (clean_key,),
+                    ).fetchone()
+                    if row is None:
+                        conn.execute("ROLLBACK")
+                        raise KeyRejectedError(403, "访问密钥不存在或输入错误")
+                    st = str(row["status"] or "")
+                    if st == "revoked":
+                        conn.execute("ROLLBACK")
+                        raise KeyRejectedError(403, "该授权密钥已失效或停用")
+                    bound = str(row["bound_email"] or "").strip().lower()
+                    if not bound or st != "succeeded":
+                        conn.execute("ROLLBACK")
+                        raise KeyRejectedError(400, "该密钥尚未完成提交入队，请先切换到「提交验证」")
+                    if bound != clean_email:
+                        conn.execute("ROLLBACK")
+                        self._audit_logger.warning(
+                            f"[Audit/补料拒绝] 密钥与账号不匹配 | key={clean_key} | ip={client_ip or '-'}"
+                        )
+                        raise KeyRejectedError(403, "该密钥与所填账号不匹配，请核对后重试")
+
+                    cur_review = normalize_review_status(str(row["review_status"] or ""))
+                    if cur_review not in (REVIEW_STATUS_NEED_CONTACT, REVIEW_STATUS_PROCESSING):
+                        conn.execute("ROLLBACK")
+                        raise KeyRejectedError(400, "当前订单已出结果，无需再补充验证资料")
+
+                    old_supp = str(row["supplement_info"] or "").strip()
+                    next_supp = f"{old_supp}\n{supp_line}" if old_supp else supp_line
+                    if len(next_supp) > 1000:
+                        next_supp = next_supp[-1000:].lstrip()
+
+                    old_note = str(row["admin_note"] or "").strip()
+                    next_note = f"{old_note}\n{note_line}" if old_note else note_line
+                    if len(next_note) > 1000:
+                        next_note = next_note[-1000:].lstrip()
+                    next_note = sanitize_admin_note(next_note)
+
+                    if cur_review == REVIEW_STATUS_NEED_CONTACT:
+                        conn.execute(
+                            """
+                            UPDATE access_keys
+                            SET supplement_info = ?, admin_note = ?,
+                                review_status = ?, review_message = '',
+                                updated_at = ?
+                            WHERE access_key = ?
+                            """,
+                            (next_supp, next_note, REVIEW_STATUS_PROCESSING, now, clean_key),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE access_keys
+                            SET supplement_info = ?, admin_note = ?, updated_at = ?
+                            WHERE access_key = ?
+                            """,
+                            (next_supp, next_note, now, clean_key),
+                        )
+
+                    if sync_totp_secret:
+                        latest_log = conn.execute(
+                            "SELECT task_id FROM verify_logs WHERE access_key = ? ORDER BY created_at DESC LIMIT 1",
+                            (clean_key,),
+                        ).fetchone()
+                        if latest_log is not None:
+                            conn.execute(
+                                "UPDATE verify_logs SET totp_secret = ? WHERE task_id = ?",
+                                (sync_totp_secret, latest_log["task_id"]),
+                            )
+
+                    conn.execute("COMMIT")
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+
+        # 安全审计：绝不在明文日志中打印客户提交的 2FA 密钥或备用码内容
+        self._audit_logger.info(
+            f"[Audit/客户补料] key={clean_key} | email={clean_email} | type={clean_type} "
+            f"| synced_totp={bool(sync_totp_secret)} | ip={client_ip or '-'}"
+        )
+        return {
+            "ok": True,
+            "stage": REVIEW_STATUS_PROCESSING,
+            "has_supplement_info": True,
+            "message": f"已收到您补充的「{label}」！订单已重新进入处理队列，我们将尽快继续为您办理，请放心等待。",
+        }
+
     def find_by_qq(self, contact_qq: str, limit: int = 30) -> List[Dict[str, Any]]:
         """按客户联系 QQ 反查其关联的密钥、账号与处理状态（供本机售后查询）。"""
         clean_qq = sanitize_contact_qq(contact_qq)
@@ -645,7 +813,7 @@ class CheckinKeyStore(KeyStore):
                             UPDATE access_keys
                             SET review_status = '', review_message = '', review_image = '', admin_note = '',
                                 registered_at = '', reviewed_at = '', contact_qq = '', entry_mode = '',
-                                issue_desc = '', auto_attempts = 0, auto_new_cards = 0, auto_status = '',
+                                issue_desc = '', supplement_info = '', auto_attempts = 0, auto_new_cards = 0, auto_status = '',
                                 updated_at = ?
                             WHERE access_key = ?
                             """,
@@ -701,6 +869,7 @@ class CheckinKeyStore(KeyStore):
         raw_review = str(row["review_status"] or "").strip()
         custom_msg = str(row["review_message"] or "").strip()
         has_contact_qq = bool(str(row["contact_qq"] or "").strip())
+        has_supplement_info = bool(str(row["supplement_info"] or "").strip())
         issue_desc = str(row["issue_desc"] or "").strip()
         has_review_image = self._resolve_evidence_file(str(row["review_image"] or "")) is not None
 
@@ -718,6 +887,7 @@ class CheckinKeyStore(KeyStore):
             "updated_at": updated_at,
             "remaining_attempts": remaining_attempts,
             "has_contact_qq": has_contact_qq,
+            "has_supplement_info": has_supplement_info,
             "has_review_image": has_review_image,
             "issue_desc": issue_desc,
         }
@@ -1081,7 +1251,8 @@ class CheckinKeyStore(KeyStore):
                     rows = conn.execute(
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, admin_note, contact_qq, entry_mode, issue_desc, note,
+                               review_image, admin_note, contact_qq, entry_mode, issue_desc,
+                               supplement_info, note,
                                auto_attempts, auto_new_cards, auto_status,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path
@@ -1098,7 +1269,8 @@ class CheckinKeyStore(KeyStore):
                     rows = conn.execute(
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, admin_note, contact_qq, entry_mode, issue_desc, note,
+                               review_image, admin_note, contact_qq, entry_mode, issue_desc,
+                               supplement_info, note,
                                auto_attempts, auto_new_cards, auto_status,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path
@@ -1111,7 +1283,8 @@ class CheckinKeyStore(KeyStore):
                     rows = conn.execute(
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, admin_note, contact_qq, entry_mode, issue_desc, note,
+                               review_image, admin_note, contact_qq, entry_mode, issue_desc,
+                               supplement_info, note,
                                auto_attempts, auto_new_cards, auto_status,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path

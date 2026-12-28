@@ -685,6 +685,114 @@
       font-size: 12.5px;
       font-weight: 600;
     }
+    .supplement-box {
+      margin-top: 14px;
+      padding: 15px 16px;
+      border-radius: 13px;
+      background: #ffffff;
+      border: 2px solid #ea580c;
+      box-shadow: 0 6px 20px rgba(234, 88, 12, 0.14);
+      color: #0f172a;
+    }
+    .supplement-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 14px;
+      font-weight: 800;
+      color: #c2410c;
+      margin-bottom: 6px;
+    }
+    .supplement-desc {
+      font-size: 12.8px;
+      color: #334155;
+      line-height: 1.55;
+      margin-bottom: 10px;
+    }
+    .supplement-chips {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .supp-chip {
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1.5px solid #fdba74;
+      background: #fff7ed;
+      color: #9a3412;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+      transition: all 0.14s ease;
+    }
+    .supp-chip:hover {
+      border-color: #ea580c;
+      background: #ffedd5;
+    }
+    .supp-chip.is-active {
+      background: #ea580c;
+      border-color: #ea580c;
+      color: #ffffff;
+    }
+    .supplement-guide {
+      font-size: 12.5px;
+      color: #7c2d12;
+      background: #fff7ed;
+      border: 1px solid #fed7aa;
+      border-radius: 9px;
+      padding: 8px 11px;
+      margin-bottom: 10px;
+      line-height: 1.55;
+    }
+    .supplement-input {
+      display: block;
+      width: 100%;
+      padding: 12px 14px;
+      border: 1.5px solid #fdba74;
+      border-radius: 10px;
+      font-size: 15px;
+      font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace;
+      color: #0f172a;
+      background: #ffffff;
+      outline: none;
+      transition: border-color 0.16s, box-shadow 0.16s;
+    }
+    .supplement-input:focus {
+      border-color: #ea580c;
+      box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.16);
+    }
+    .supplement-submit-btn {
+      width: 100%;
+      margin-top: 10px;
+      padding: 12px 16px;
+      font-size: 14.5px;
+      background: linear-gradient(135deg, #ea580c, #d97706);
+      color: #ffffff;
+      border: none;
+    }
+    .supplement-submit-btn:hover:not(:disabled) {
+      filter: brightness(0.95);
+    }
+    .supplement-status {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 12.8px;
+      font-weight: 700;
+      line-height: 1.5;
+    }
+    .supplement-status.is-ok {
+      background: #ecfdf5;
+      border: 1px solid #6ee7b7;
+      color: #047857;
+    }
+    .supplement-status.is-err {
+      background: #fef2f2;
+      border: 1px solid #fca5a5;
+      color: #b91c1c;
+    }
     .progress-meta {
       margin: 10px 0 12px;
       padding: 10px 12px;
@@ -1244,6 +1352,21 @@
               <li><strong>现在即可安心关闭页面</strong>，保存好密钥隔一段时间再查；已留联系 QQ 的订单出结果后也会主动联系您。</li>
             </ul>
           </div>
+          <!-- 需配合时醒目展示：客户可直接自助补充 2FA 密钥或 8 位备用码，免等加好友 -->
+          <div id="progress-supplement-box" class="supplement-box hidden">
+            <div class="supplement-head"><span class="pulse-dot"></span><span>需要您配合 · 补充验证资料（填完即继续处理）</span></div>
+            <div class="supplement-desc">系统登录您的账号时触发了额外的两步验证。请在下面二选一填入您的 <strong>2FA 密钥</strong> 或 <strong>8 位备用验证码</strong>，提交后无需等加好友我们也会立刻继续处理（如不清楚怎么填，也可以直接添加底部售后 QQ）：</div>
+            <div id="supplement-chips" class="supplement-chips">
+              <button type="button" class="supp-chip is-active" data-type="totp_secret">2FA 验证器密钥（推荐）</button>
+              <button type="button" class="supp-chip" data-type="backup_code">8 位备用验证码</button>
+            </div>
+            <div id="supplement-guide" class="supplement-guide"></div>
+            <form id="progress-supplement-form">
+              <input id="progress-supplement-input" class="supplement-input" type="text" autocomplete="off" spellcheck="false" maxlength="300" placeholder="请粘贴 2FA 验证器原始密钥" />
+              <button id="progress-supplement-btn" type="submit" class="btn supplement-submit-btn">提交补充资料，继续处理</button>
+            </form>
+            <div id="progress-supplement-status" class="supplement-status hidden"></div>
+          </div>
           <div id="progress-qq-box" class="qq-followup-box hidden">
             <div id="progress-qq-title" class="qq-followup-title">补充联系 QQ（方便出结果通知与售后配合）</div>
             <form id="progress-qq-form" class="inline-form" style="margin-top:8px;">
@@ -1379,6 +1502,13 @@
     const progressQqInput = document.getElementById("progress-qq-input");
     const progressQqBtn = document.getElementById("progress-qq-btn");
     const progressQqStatus = document.getElementById("progress-qq-status");
+    const progressSupplementBox = document.getElementById("progress-supplement-box");
+    const progressSupplementForm = document.getElementById("progress-supplement-form");
+    const progressSupplementInput = document.getElementById("progress-supplement-input");
+    const progressSupplementBtn = document.getElementById("progress-supplement-btn");
+    const progressSupplementStatus = document.getElementById("progress-supplement-status");
+    const supplementGuide = document.getElementById("supplement-guide");
+    const supplementChips = Array.from(document.querySelectorAll("#supplement-chips .supp-chip"));
     const defaultTitle = "Google 账号验证";
     const DEFAULT_CAPTCHA_TIP = "提示：点击上方对应位置即可，如出现新图片请继续点击。";
     const DEFAULT_SELECTION_TIP = "提示：请在上方画面中直接点击您想使用的验证方式（如邮箱验证码、备用码等）。";
@@ -2242,6 +2372,96 @@
       });
     }
 
+    const SUPPLEMENT_GUIDES = {
+      totp_secret: {
+        guide: "请填写一串字母+数字组成的 2FA 原始密钥（例如 mlwm et7c wqju ...）。注意：不要填 30 秒会过期的 6 位动态数字。",
+        placeholder: "请粘贴 2FA 验证器原始密钥（字母+数字）",
+      },
+      backup_code: {
+        guide: "请填写 Google 账号安全设置里的「8 位一次性备用验证码」（建议填 1～2 个未使用的，用空格隔开）。",
+        placeholder: "例如：1234 5678（可填 1～2 个备用码）",
+      },
+    };
+    let selectedSupplementType = "totp_secret";
+
+    function syncSupplementTypeUi(nextType) {
+      selectedSupplementType = SUPPLEMENT_GUIDES[nextType] ? nextType : "totp_secret";
+      const cfg = SUPPLEMENT_GUIDES[selectedSupplementType];
+      supplementChips.forEach((btn) => {
+        btn.classList.toggle("is-active", btn.dataset.type === selectedSupplementType);
+      });
+      if (supplementGuide) supplementGuide.textContent = cfg.guide;
+      if (progressSupplementInput) progressSupplementInput.placeholder = cfg.placeholder;
+    }
+    syncSupplementTypeUi("totp_secret");
+
+    supplementChips.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncSupplementTypeUi(btn.dataset.type || "totp_secret");
+        if (progressSupplementStatus) progressSupplementStatus.classList.add("hidden");
+        if (progressSupplementInput) progressSupplementInput.focus();
+      });
+    });
+
+    if (progressSupplementForm) {
+      progressSupplementForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const k = lastProgressKey || progressKeyInput.value.trim();
+        const em = lastProgressEmail || progressEmailInput.value.trim();
+        const val = (progressSupplementInput.value || "").trim();
+        if (!k || !em) return;
+        if (val.length < 3) {
+          progressSupplementStatus.textContent = "请先填写完整的验证资料后再提交";
+          progressSupplementStatus.className = "supplement-status is-err";
+          progressSupplementStatus.classList.remove("hidden");
+          return;
+        }
+        if (selectedSupplementType === "totp_secret" && /^\d{6}$/.test(val.replace(/[\s-]+/g, ""))) {
+          progressSupplementStatus.textContent = "6 位动态数字 30 秒就过期了，后台来不及用；请填验证器原始字母数字密钥，或改选「8 位备用验证码」/ 加售后 QQ 实时配合。";
+          progressSupplementStatus.className = "supplement-status is-err";
+          progressSupplementStatus.classList.remove("hidden");
+          return;
+        }
+        progressSupplementBtn.disabled = true;
+        progressSupplementBtn.textContent = "提交中...";
+        progressSupplementStatus.classList.add("hidden");
+        try {
+          const resp = await fetch("/api/supplement", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              access_key: k,
+              email: em,
+              supplement_type: selectedSupplementType,
+              supplement_value: val,
+            }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            progressSupplementStatus.textContent = data.detail || "提交失败，请检查后重试";
+            progressSupplementStatus.className = "supplement-status is-err";
+            progressSupplementStatus.classList.remove("hidden");
+            return;
+          }
+          progressSupplementInput.value = "";
+          progressSupplementStatus.textContent = data.message || "已收到您补充的资料，订单已重新进入处理队列！";
+          progressSupplementStatus.className = "supplement-status is-ok";
+          progressSupplementStatus.classList.remove("hidden");
+          lastProgressQuerySig = "";
+          setTimeout(() => {
+            runProgressLookup(k, em);
+          }, 900);
+        } catch (_err) {
+          progressSupplementStatus.textContent = "网络提交异常，请稍后重试或联系售后 QQ";
+          progressSupplementStatus.className = "supplement-status is-err";
+          progressSupplementStatus.classList.remove("hidden");
+        } finally {
+          progressSupplementBtn.disabled = false;
+          progressSupplementBtn.textContent = "提交补充资料，继续处理";
+        }
+      });
+    }
+
     const PROGRESS_COOLDOWN_MS = 3000;
     let progressInFlight = false;
     let lastProgressQueryAt = 0;
@@ -2417,6 +2637,18 @@
 
       if (progressExpectBox) {
         progressExpectBox.classList.toggle("hidden", !isWaiting);
+      }
+
+      if (progressSupplementBox) {
+        const showSupp = stage === "need_contact";
+        progressSupplementBox.classList.toggle("hidden", !showSupp);
+        if (showSupp) {
+          if (progressSupplementStatus) {
+            progressSupplementStatus.classList.add("hidden");
+            progressSupplementStatus.textContent = "";
+          }
+          syncSupplementTypeUi(selectedSupplementType);
+        }
       }
 
       progressActions.classList.toggle("hidden", stage !== "not_registered");

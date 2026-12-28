@@ -3582,6 +3582,150 @@ def test_local_admin_standalone_revoke_page_and_api_flow(tmp_path: Path) -> None
         assert r_pub_prog.status_code == 403
 
 
+def test_customer_supplement_info_flow_privacy_and_totp_sync(tmp_path: Path) -> None:
+    """Verify end-to-end customer supplement submission on need_contact orders:
+    1. Rejects wrong email (403), 6-digit one-time code under totp_secret (400), and completed orders (400).
+    2. Accepts valid Base32 totp_secret -> saves supplement_info, appends admin_note, syncs verify_logs.totp_secret,
+       and flips need_contact back to processing.
+    3. Public /api/progress exposes has_supplement_info=True and NEVER leaks raw secret/backup code.
+    4. Local admin /api/admin/orders exposes both supplement_info and synced totp_secret.
+    """
+    from tools.google_qr_sms.web_server import (
+        STATIC_ADMIN_PATH,
+        STATIC_INDEX_PATH,
+        create_checkin_app,
+        create_checkin_task_manager,
+        create_local_admin_app,
+    )
+
+    store = CheckinKeyStore(
+        db_path=tmp_path / "supp.db",
+        evidence_dir=tmp_path / "ev",
+        audit_log=_null_logger("t_supp"),
+    )
+    k1 = store.create_keys(count=1, max_attempts=3)[0]
+
+    def fake_login(**kw):
+        return GoogleLoginResult(False, "触发扫码", kw["profile_base_dir"], error_tag="qr_verify")
+
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_login,
+        heartbeat_timeout_sec=0.0,
+    )
+    pub_app = create_checkin_app(mgr, rate_limit_enabled=False)
+    adm_app = create_local_admin_app(store, allow_testclient=True)
+
+    with TestClient(pub_app) as pub_client, TestClient(adm_app) as adm_client:
+        r_task = pub_client.post(
+            "/api/tasks",
+            json={"access_key": k1, "email": "need2fa@gmail.com", "password": "pw"},
+        )
+        assert r_task.status_code == 200
+        _wait_task_done(pub_client, r_task.json()["task_id"], store=store, access_key=k1)
+
+        # Operator marks need_contact
+        assert (
+            adm_client.post(
+                "/api/admin/orders/update",
+                json={"access_key": k1, "review_status": "need_contact", "review_message": "请补充 2FA"},
+            ).status_code
+            == 200
+        )
+
+        # Wrong email -> 403 without leaking bound email
+        r_bad_email = pub_client.post(
+            "/api/supplement",
+            json={
+                "access_key": k1,
+                "email": "intruder@gmail.com",
+                "supplement_type": "totp_secret",
+                "supplement_value": "JBSWY3DPEHPK3PXP",
+            },
+        )
+        assert r_bad_email.status_code == 403
+        assert "need2fa@gmail.com" not in r_bad_email.json()["detail"]
+
+        # One-time 6-digit code under totp_secret -> 400 with beginner-friendly hint
+        r_6digit = pub_client.post(
+            "/api/supplement",
+            json={
+                "access_key": k1,
+                "email": "need2fa@gmail.com",
+                "supplement_type": "totp_secret",
+                "supplement_value": "123 456",
+            },
+        )
+        assert r_6digit.status_code == 400
+        assert "30 秒" in r_6digit.json()["detail"]
+
+        # Valid Base32 totp_secret -> 200, flips need_contact -> processing, syncs verify_logs.totp_secret
+        r_ok1 = pub_client.post(
+            "/api/supplement",
+            json={
+                "access_key": k1,
+                "email": "need2fa@gmail.com",
+                "supplement_type": "totp_secret",
+                "supplement_value": "JBSW Y3DP EHPK 3PXP",
+            },
+        )
+        assert r_ok1.status_code == 200
+        assert r_ok1.json()["ok"] is True
+        assert r_ok1.json()["stage"] == "processing"
+
+        # Can also append a backup code while in processing
+        r_ok2 = pub_client.post(
+            "/api/supplement",
+            json={
+                "access_key": k1,
+                "email": "need2fa@gmail.com",
+                "supplement_type": "backup_code",
+                "supplement_value": "88991122 33445566",
+            },
+        )
+        assert r_ok2.status_code == 200
+
+        # Public progress: stage back to processing, has_supplement_info=True, ZERO raw secret leakage!
+        p_after = pub_client.post("/api/progress", json={"access_key": k1, "email": "need2fa@gmail.com"}).json()
+        assert p_after["stage"] == "processing"
+        assert p_after["has_supplement_info"] is True
+        p_dump = json.dumps(p_after, ensure_ascii=False)
+        assert "JBSW" not in p_dump and "88991122" not in p_dump
+
+        # Local admin sees supplement_info, synced totp_secret, and admin_note
+        adm_orders = adm_client.get("/api/admin/orders?status=processing").json()["orders"]
+        assert len(adm_orders) == 1
+        o = adm_orders[0]
+        assert o["totp_secret"] == "JBSW Y3DP EHPK 3PXP"
+        assert "2FA 验证器密钥：JBSW Y3DP EHPK 3PXP" in o["supplement_info"]
+        assert "8 位备用验证码：88991122 33445566" in o["supplement_info"]
+        assert "客户补料" in o["admin_note"]
+
+        # Once approved, further supplements are rejected 400
+        adm_client.post("/api/admin/orders/update", json={"access_key": k1, "review_status": "approved"})
+        assert (
+            pub_client.post(
+                "/api/supplement",
+                json={
+                    "access_key": k1,
+                    "email": "need2fa@gmail.com",
+                    "supplement_type": "other",
+                    "supplement_value": "extra info",
+                },
+            ).status_code
+            == 400
+        )
+
+    idx_html = STATIC_INDEX_PATH.read_text(encoding="utf-8")
+    adm_html = STATIC_ADMIN_PATH.read_text(encoding="utf-8")
+    assert "progress-supplement-box" in idx_html and "/api/supplement" in idx_html
+    assert "2FA 验证器密钥（推荐）" in idx_html and "8 位备用验证码" in idx_html
+    assert "模板：需补验证资料（自助提交）" in adm_html and "已补资料" in adm_html
+
+
+
 
 
 
