@@ -259,7 +259,11 @@ def create_app(
         except ServiceError as exc:
             guard.record_bad_code(client_ip, error_code=exc.code)
             raise
-        return {"ok": True, "data": view.to_dict()}
+        data = view.to_dict()
+        # 仅在真实卡密校验通过后返回售后 QQ，避免未验证访客或爬虫抓取骚扰
+        if cfg.support_qq:
+            data["support_qq"] = cfg.support_qq
+        return {"ok": True, "data": data}
 
     # 3 个业务路由使用同步 def（交由 Starlette 线程池执行），避免同步 httpx 请求与线程锁阻塞主事件循环
     @app.post("/api/sms/acquire")

@@ -477,6 +477,41 @@
       margin-bottom: 0;
     }
 
+    .support-bar {
+      display: none;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .support-bar.show { display: flex; }
+    .support-info {
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.55;
+      flex: 1;
+      min-width: 180px;
+    }
+    .support-info strong {
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13.5px;
+    }
+    .btn-support-copy {
+      height: 34px;
+      padding: 0 12px;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      border-radius: 8px;
+    }
+    .btn-support-copy:hover { background: #eef0f4; }
+
     .toast {
       position: fixed;
       left: 50%;
@@ -602,6 +637,14 @@
           卡密有效，点击下方按钮获取接码手机号。
         </p>
         <button id="reacquireBtn" class="btn-primary" type="button">获取号码</button>
+      </div>
+
+      <!-- 仅卡密验证成功后展示售后 QQ -->
+      <div id="supportBar" class="support-bar">
+        <div class="support-info">
+          售后 QQ：<strong id="supportQqText"></strong>（遇问题请附卡密及报错截图联系）
+        </div>
+        <button id="copySupportBtn" class="btn-support-copy" type="button">复制 QQ</button>
       </div>
     </div>
 
@@ -784,6 +827,15 @@
       $("sessionCard").classList.add("show");
       $("planName").textContent = view.plan_name || view.plan_id;
 
+      const qq = (view.support_qq || "").trim();
+      if (qq) {
+        $("supportQqText").textContent = qq;
+        $("supportBar").classList.add("show");
+      } else {
+        $("supportQqText").textContent = "";
+        $("supportBar").classList.remove("show");
+      }
+
       $("waitingSection").style.display = "none";
       $("receivedSection").style.display = "none";
       $("unusedSection").style.display = "none";
@@ -915,6 +967,10 @@
     });
     $("copyOtpBtn").addEventListener("click", () => {
       if (currentView) copyText(currentView.sms_code || currentView.sms_text, "验证码");
+    });
+    $("copySupportBtn").addEventListener("click", () => {
+      const qq = $("supportQqText").textContent.trim();
+      if (qq) copyText(qq, "售后 QQ");
     });
 
     $("codeInput").addEventListener("keydown", (e) => {

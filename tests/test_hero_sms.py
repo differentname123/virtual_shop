@@ -658,15 +658,21 @@ def test_web_server_reassuring_ui_and_no_cost_leak(tmp_path: Path) -> None:
             assert "等待接收短信验证码，收到后将自动显示" in home.text
             assert "Google 账号频率风控提示" in home.text
             assert "正在向号码资源池申请可用号码" in home.text
+            # 未验证卡密前，页面与公开健康接口绝不暴露售后 QQ
+            assert "2290583208" not in home.text
             assert "高成功率" not in home.text
             assert "立即刷新查码" not in home.text
             assert "已解锁" not in home.text
 
             health = tc.get("/api/health")
             assert health.json()["ok"] is True
+            assert "support_qq" not in health.json()
+            assert "2290583208" not in health.text
             assert health.headers.get("cache-control") == "no-store"
             assert tc.get("/openapi.json").status_code == 404
-            assert tc.post("/api/sms/acquire", json={"code": "HS-NOPE-0000-0000"}).status_code == 404
+            bad = tc.post("/api/sms/acquire", json={"code": "HS-NOPE-0000-0000"})
+            assert bad.status_code == 404
+            assert "2290583208" not in bad.text
 
             acq = tc.post(
                 "/api/sms/acquire",
@@ -679,6 +685,7 @@ def test_web_server_reassuring_ui_and_no_cost_leak(tmp_path: Path) -> None:
             )
             assert acq.status_code == 200
             data = acq.json()["data"]
+            assert data["support_qq"] == "2290583208"
             assert data["country_name"] == "波兰 Poland"
             assert data["dial_code"] == "+48"
             assert "cost_usd" not in data

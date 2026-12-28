@@ -70,6 +70,7 @@ class AppConfig:
     port: int = 8090
     key_prefix: str = "HS"
     site_title: str = "短信验证码自助接码平台"
+    support_qq: str = "2290583208"
     # 每小时自动刷新一次实时国家优选排名（单位：秒）
     rank_refresh_sec: int = 3600
     plans: dict[str, PlanConfig] = field(default_factory=dict)
@@ -179,6 +180,11 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         os.environ.get("HERO_SMS_DB_PATH")
         or str(data.get("db_path") or DEFAULT_DB_PATH)
     ).strip()
+    support_qq = (
+        os.environ["HERO_SMS_SUPPORT_QQ"]
+        if "HERO_SMS_SUPPORT_QQ" in os.environ
+        else str(data.get("support_qq", "2290583208") or "")
+    ).strip()
 
     return AppConfig(
         api_key=api_key,
@@ -190,6 +196,7 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         port=int(data.get("port") or 8090),
         key_prefix=str(data.get("key_prefix") or "HS").strip().upper() or "HS",
         site_title=str(data.get("site_title") or "短信验证码自助接码平台").strip(),
+        support_qq=support_qq,
         rank_refresh_sec=max(60, int(data.get("rank_refresh_sec") or 3600)),
         plans=plans,
     )

@@ -8,6 +8,7 @@
   "port": 8090,
   "key_prefix": "HS",
   "site_title": "短信验证码自助接码平台",
+  "support_qq": "2290583208",
   "rank_refresh_sec": 3600,
   "plans": {
     "google": {
