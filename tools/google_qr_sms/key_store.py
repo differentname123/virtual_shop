@@ -69,6 +69,13 @@ def sanitize_issue_desc(raw: str) -> str:
     return cleaned[:120]
 
 
+def sanitize_admin_note(raw: str) -> str:
+    """清洗仅后台可见的内部操作备注（保留换行便于分条记录，去除其他控制字符，限长 1000）。"""
+    text = str(raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", "", text).strip()
+    return cleaned[:1000]
+
+
 def detect_image_format(data: bytes) -> Tuple[str, str]:
     """按真实文件头魔数校验图片格式，仅允许 PNG / JPEG / WebP（防伪造后缀或 SVG/HTML 注入）。"""
     if not data:
@@ -255,6 +262,7 @@ class CheckinKeyStore(KeyStore):
                     ("review_status", "TEXT NOT NULL DEFAULT ''"),
                     ("review_message", "TEXT NOT NULL DEFAULT ''"),
                     ("review_image", "TEXT NOT NULL DEFAULT ''"),
+                    ("admin_note", "TEXT NOT NULL DEFAULT ''"),
                     ("registered_at", "TEXT NOT NULL DEFAULT ''"),
                     ("reviewed_at", "TEXT NOT NULL DEFAULT ''"),
                     ("contact_qq", "TEXT NOT NULL DEFAULT ''"),
@@ -608,8 +616,9 @@ class CheckinKeyStore(KeyStore):
                         conn.execute(
                             """
                             UPDATE access_keys
-                            SET review_status = '', review_message = '', review_image = '', registered_at = '',
-                                reviewed_at = '', contact_qq = '', entry_mode = '', issue_desc = '', updated_at = ?
+                            SET review_status = '', review_message = '', review_image = '', admin_note = '',
+                                registered_at = '', reviewed_at = '', contact_qq = '', entry_mode = '',
+                                issue_desc = '', updated_at = ?
                             WHERE access_key = ?
                             """,
                             (now, clean_key),
@@ -811,14 +820,16 @@ class CheckinKeyStore(KeyStore):
         email: str = "",
         review_status: Optional[str] = None,
         review_message: Optional[str] = None,
+        admin_note: Optional[str] = None,
         image_bytes: Optional[bytes] = None,
         image_path: Optional[Union[str, Path]] = None,
         clear_image: bool = False,
     ) -> Dict[str, Any]:
-        """订单处理状态、话术与凭证截图的单一真源写入入口（供本机管理台、CLI 与未来全自动化脚本统一调用）。
+        """订单处理状态、话术、内部备注与凭证截图的单一真源写入入口（供本机管理台、CLI 与未来全自动化脚本统一调用）。
 
         - ``review_status`` 归一为 4 个标准值：``processing`` / ``approved`` / ``verified_disabled`` / ``rejected``。
         - ``review_message`` 为 ``None`` 时保持原话术；传空串 ``""`` 时清空自定义话术并自动展示该状态的规范默认话术。
+        - ``admin_note`` 为仅后台可见的内部备注（绝不暴露给客户查询页）；为 ``None`` 时保持原备注。
         - ``image_bytes``（如 Playwright ``page.screenshot()``）与 ``image_path`` 二选一，均按真实文件头魔数校验并原子落盘。
         """
         clean_key = str(access_key or "").strip()
@@ -898,6 +909,11 @@ class CheckinKeyStore(KeyStore):
                             if review_message is not None
                             else str(row["review_message"] or "")
                         )
+                        next_admin_note = (
+                            sanitize_admin_note(admin_note)
+                            if admin_note is not None
+                            else str(row["admin_note"] or "")
+                        )
                         if clear_image:
                             next_image = ""
                         elif new_filename is not None:
@@ -908,11 +924,11 @@ class CheckinKeyStore(KeyStore):
                         conn.execute(
                             """
                             UPDATE access_keys
-                            SET review_status = ?, review_message = ?, review_image = ?,
+                            SET review_status = ?, review_message = ?, review_image = ?, admin_note = ?,
                                 reviewed_at = ?, updated_at = ?
                             WHERE access_key = ?
                             """,
-                            (next_status, next_msg, next_image, now, now, clean_key),
+                            (next_status, next_msg, next_image, next_admin_note, now, now, clean_key),
                         )
                         conn.execute("COMMIT")
                     except Exception:
@@ -938,7 +954,7 @@ class CheckinKeyStore(KeyStore):
 
         self._audit_logger.info(
             f"[Audit/后台更新] key={clean_key} | status={next_status or '-'} "
-            f"| has_msg={bool(next_msg)} | image={next_image or '-'}"
+            f"| has_msg={bool(next_msg)} | has_admin_note={bool(next_admin_note)} | image={next_image or '-'}"
         )
         info = self.inspect_key(clean_key) or {}
         eff_status = normalize_review_status(str(info.get("review_status") or ""))
@@ -1035,7 +1051,7 @@ class CheckinKeyStore(KeyStore):
                     rows = conn.execute(
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, contact_qq, entry_mode, issue_desc, note,
+                               review_image, admin_note, contact_qq, entry_mode, issue_desc, note,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path
                         FROM access_keys
@@ -1051,7 +1067,7 @@ class CheckinKeyStore(KeyStore):
                     rows = conn.execute(
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, contact_qq, entry_mode, issue_desc, note,
+                               review_image, admin_note, contact_qq, entry_mode, issue_desc, note,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path
                         FROM access_keys
@@ -1063,7 +1079,7 @@ class CheckinKeyStore(KeyStore):
                     rows = conn.execute(
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, contact_qq, entry_mode, issue_desc, note,
+                               review_image, admin_note, contact_qq, entry_mode, issue_desc, note,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path
                         FROM access_keys
@@ -1248,6 +1264,7 @@ if __name__ == "__main__":
         help="更新处理状态（processing / approved / verified_disabled / rejected）",
     )
     parser.add_argument("--msg", type=str, default="", help="附加给客户展示的自定义说明（留空则用该状态默认话术）")
+    parser.add_argument("--admin-note", type=str, default=None, help="可选：仅后台可见的内部处理备注")
     parser.add_argument("--image", type=str, default="", help="可选：附带上传本机凭证截图文件路径")
     parser.add_argument("--key", type=str, default="", help="按访问密钥查询详细留痕")
     parser.add_argument("--email", type=str, default="", help="按 Google 账号邮箱反查提交凭据与历史记录")
@@ -1296,6 +1313,7 @@ if __name__ == "__main__":
             cli_args.approve,
             review_status=REVIEW_STATUS_APPROVED,
             review_message=cli_args.msg,
+            admin_note=cli_args.admin_note,
             image_path=cli_args.image or None,
         )
         print(json.dumps(info, ensure_ascii=False, indent=2))
@@ -1304,6 +1322,7 @@ if __name__ == "__main__":
             cli_args.verified_disabled,
             review_status=REVIEW_STATUS_VERIFIED_DISABLED,
             review_message=cli_args.msg,
+            admin_note=cli_args.admin_note,
             image_path=cli_args.image or None,
         )
         print(json.dumps(info, ensure_ascii=False, indent=2))
@@ -1312,6 +1331,7 @@ if __name__ == "__main__":
             cli_args.reject,
             review_status=REVIEW_STATUS_REJECTED,
             review_message=cli_args.msg,
+            admin_note=cli_args.admin_note,
             image_path=cli_args.image or None,
         )
         print(json.dumps(info, ensure_ascii=False, indent=2))
@@ -1321,6 +1341,7 @@ if __name__ == "__main__":
             k_arg,
             review_status=s_arg,
             review_message=cli_args.msg,
+            admin_note=cli_args.admin_note,
             image_path=cli_args.image or None,
         )
         print(json.dumps(info, ensure_ascii=False, indent=2))

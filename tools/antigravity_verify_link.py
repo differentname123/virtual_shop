@@ -6,6 +6,7 @@ Google Antigravity 账号验证状态检查与手机短链提取模块 (`tools/a
     {
         "ok": bool,                 # True=拿到短链，或确认账号正常无需验证/已通过；False=被拦截或出错
         "status": str,              # qr_ready | no_verification_needed | already_verified |
+                                    # phone_limit_exceeded | desktop_iap_error |
                                     # not_logged_in | oauth_2fa_required | oauth_reauth_required |
                                     # forbidden | qr_failed | error
         "logged_in": bool | None,   # 真实 Google 登录态：True=在线未掉线 / False=未登录或已掉线 / None=未检测
@@ -311,6 +312,8 @@ def _classify_auth_gate_url(url: str) -> Optional[Tuple[str, str]]:
         return "dp", "手机 Google 弹窗确认"
     if "/challenge/pwd" in path:
         return "pwd", "重新输入密码确认身份"
+    if "/challenge/iap/error" in path:
+        return "iap_error", "验证报错页（设备或电话号码受限）"
     if any(
         m in path
         for m in (
@@ -819,6 +822,116 @@ def _record_desktop_trace(
         _emit_event(on_event, start_mono, f"[桌面] 当前路径 -> {path}")
 
 
+_PHONE_LIMIT_ERROR_MARKERS = (
+    "请尝试换部设备或换个电话号码",
+    "换个电话号码进行验证",
+    "用于验证的次数过多",
+    "此电话号码的验证次数过多",
+    "請嘗試換部裝置或換個電話號碼",
+    "用於驗證的次數過多",
+    "try using another device or phone number",
+    "used too many times for verification",
+    "phone number has been used too many times",
+)
+
+
+def _classify_desktop_iap_error(url: str, body_text: str = "") -> Optional[Tuple[str, str]]:
+    """识别发短信后桌面端是否跳转至 Google IAP 验证拒绝/报错页。
+
+    返回 `(error_kind, body_snippet)` 或 `None`：
+    - `phone_limit_exceeded`: 明确命中「设备或电话号码用于验证的次数过多」（中/繁/英双语实证文案）；
+    - `desktop_iap_error`: 落到 `/challenge/iap/error` 但文案属于其他未分类错误（Fail-Closed，立即暴露现场文案而非盲等）。
+    """
+    path = _url_path(url)
+    snippet = re.sub(r"\s+", " ", str(body_text or "")).strip()[:240]
+    low = snippet.lower()
+    is_phone_limit = any(marker in low for marker in _PHONE_LIMIT_ERROR_MARKERS)
+
+    if "/challenge/iap/error" in path:
+        return ("phone_limit_exceeded" if is_phone_limit else "desktop_iap_error"), snippet
+    if is_phone_limit and "/qrcode" not in path:
+        return "phone_limit_exceeded", snippet
+    return None
+
+
+_SUCCESS_AVATAR_SELECTORS = (
+    'a[aria-label*="Google Account"]',
+    'a[aria-label*="Google 账号"]',
+    'a[aria-label*="Google 账户"]',
+    'a[aria-label*="Google 帳戶"]',
+    'button[aria-label*="Google Account"]',
+    'button[aria-label*="Google 账号"]',
+    'button[aria-label*="Google 账户"]',
+    "a.gb_B",
+    "a.gb_A",
+    "devsite-user button",
+    "devsite-user a",
+)
+
+
+def _try_open_success_account_popup_and_capture(
+    page: Any,
+    *,
+    label: str,
+    screenshot_dir: Path,
+    start_mono: float,
+    on_event: Optional[Callable[[str], None]] = None,
+) -> str:
+    """在身份验证成功页尽力点开右上角 Google 账号弹窗并保存参考截图（纯只读尽力而为，绝不阻断主流程）。"""
+    clicked_avatar = False
+    try:
+        for sel in _SUCCESS_AVATAR_SELECTORS:
+            loc = page.locator(sel)
+            if loc.count() > 0 and loc.first.is_visible():
+                loc.first.click(timeout=2000)
+                clicked_avatar = True
+                break
+        if clicked_avatar:
+            page.wait_for_timeout(1200)
+    except Exception:
+        clicked_avatar = False
+
+    shot = _save_screenshot(
+        page,
+        label=label,
+        tag="auth_success",
+        enabled=True,
+        screenshot_dir=screenshot_dir,
+    )
+    if clicked_avatar and shot:
+        _emit_event(on_event, start_mono, f"[桌面] 已自动展开右上角账号弹窗并保存参考截图: {shot}")
+    elif shot:
+        _emit_event(
+            on_event,
+            start_mono,
+            f"[桌面] 已保存成功页截图（未自动点开右上角弹窗，你可直接在窗口点开头像手动截图）: {shot}",
+        )
+    return shot
+
+
+def _wait_for_manual_page_close(
+    page: Any,
+    *,
+    start_mono: float,
+    on_event: Optional[Callable[[str], None]] = None,
+) -> None:
+    """保留可见「身份验证成功」窗口，等待操作者亲自检查/截图后手动关闭页面或 Chrome 窗口。"""
+    _emit_event(
+        on_event,
+        start_mono,
+        "[桌面] ⏸ 「身份验证成功」窗口已保留（不会自动关闭），请确认右上角账号/截图后直接关闭浏览器窗口即可结束...",
+    )
+    while True:
+        try:
+            if page.is_closed():
+                break
+            page.wait_for_timeout(500)
+        except Exception:
+            # 用户直接点击 Chrome 窗口右上角关闭整个浏览器时会触发 TargetClosedError
+            break
+    _emit_event(on_event, start_mono, "[桌面] 检测到浏览器窗口已关闭，正在收尾释放会话...")
+
+
 def _is_account_disabled_page(url: str, body_text: str = "") -> bool:
     """识别桌面验证页在过完短信后是否直接跳到了 Google 账号停用/封禁页（便于立即截证并结束等待）。"""
     path = _url_path(url)
@@ -853,6 +966,8 @@ def _extract_qr_link_on_page(
     trace_start_mono: Optional[float] = None,
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
+    hold_on_success_until_closed: bool = False,
+    on_before_success_hold: Optional[Callable[[], None]] = None,
 ) -> Dict[str, Any]:
     start_mono = trace_start_mono if trace_start_mono is not None else time.monotonic()
     out: Dict[str, Any] = {
@@ -861,6 +976,8 @@ def _extract_qr_link_on_page(
         "qr_image": "",
         "verified": False,
         "disabled": False,
+        "desktop_error_kind": "",
+        "desktop_error_text": "",
         "desktop_waited": False,
         "desktop_final_url": "",
         "screenshot": "",
@@ -900,6 +1017,23 @@ def _extract_qr_link_on_page(
                     trace_out["desktop_verified_t_sec"] = round(max(0.0, time.monotonic() - start_mono), 2)
                 _emit_event(on_event, start_mono, "[桌面] 验证页直接落地 auth_success_gemini")
                 out["message"] = "账号已登录，打开验证页后直接通过验证。"
+                if hold_on_success_until_closed:
+                    page.wait_for_timeout(1200)
+                    shot = _try_open_success_account_popup_and_capture(
+                        page,
+                        label=label,
+                        screenshot_dir=screenshot_dir,
+                        start_mono=start_mono,
+                        on_event=on_event,
+                    )
+                    if shot:
+                        out["screenshot"] = shot
+                    if on_before_success_hold is not None:
+                        try:
+                            on_before_success_hold()
+                        except Exception:
+                            pass
+                    _wait_for_manual_page_close(page, start_mono=start_mono, on_event=on_event)
                 return out
 
             # 注意：/challenge/iap/qrcode 是正常二维码页，不视为登录阻断；
@@ -1052,7 +1186,8 @@ def _extract_qr_link_on_page(
                         trace_out["desktop_verified_t_sec"] = round(max(0.0, time.monotonic() - start_mono), 2)
                     _emit_event(on_event, start_mono, "[桌面] 已自动跳转至 auth_success_gemini！")
                     break
-                if "/qrcode" not in _url_path(cur_url):
+                cur_path = _url_path(cur_url)
+                if "/qrcode" not in cur_path and "/uplevelingstep/spinner" not in cur_path:
                     try:
                         body_txt = page.inner_text("body")
                     except Exception:
@@ -1071,9 +1206,56 @@ def _extract_qr_link_on_page(
                         _emit_event(on_event, start_mono, f"[桌面] 检测到账号停用/封禁页，已截证: {out['screenshot']}")
                         out["message"] = "手机短信验证已触发，但桌面端跳转显示该账号/服务已被官方停用或封禁（详见截图）。"
                         break
+
+                    # 若刚切到 /challenge/iap/error 且正文尚未渲染完成，短暂等待一次再判定中英文文案
+                    iap_err = _classify_desktop_iap_error(cur_url, body_txt)
+                    if iap_err is not None and iap_err[0] == "desktop_iap_error" and "/challenge/iap/error" in cur_path:
+                        page.wait_for_timeout(800)
+                        try:
+                            body_txt = page.inner_text("body")
+                        except Exception:
+                            pass
+                        iap_err = _classify_desktop_iap_error(cur_url, body_txt) or iap_err
+
+                    if iap_err is not None:
+                        err_kind, err_snippet = iap_err
+                        out["desktop_error_kind"] = err_kind
+                        out["desktop_error_text"] = err_snippet
+                        if trace_out is not None:
+                            trace_out["desktop_error_kind"] = err_kind
+                            trace_out["desktop_error_text"] = err_snippet
+                            trace_out["desktop_error_t_sec"] = round(max(0.0, time.monotonic() - start_mono), 2)
+                        shot_tag = "post_sms_phone_limit" if err_kind == "phone_limit_exceeded" else "post_sms_iap_error"
+                        out["screenshot"] = _save_screenshot(
+                            page,
+                            label=label,
+                            tag=shot_tag,
+                            enabled=save_error_screenshot,
+                            screenshot_dir=screenshot_dir,
+                        )
+                        if err_kind == "phone_limit_exceeded":
+                            _emit_event(
+                                on_event,
+                                start_mono,
+                                f"[桌面] Google 拒收：设备或电话号码用于验证的次数过多（/challenge/iap/error），已截证: {out['screenshot']}",
+                            )
+                            out["message"] = (
+                                "手机短信已发出，但桌面端跳转报错「请尝试换部设备或换个电话号码进行验证」（"
+                                "当前发信号码或设备验证次数过多，详见截图）。"
+                            )
+                        else:
+                            _emit_event(
+                                on_event,
+                                start_mono,
+                                f"[桌面] 检测到桌面验证错误页（/challenge/iap/error），已截证: {out['screenshot']} | 摘要={err_snippet[:80]}",
+                            )
+                            out["message"] = (
+                                f"手机短信已发出，但桌面端跳转至验证报错页（详见截图）：{err_snippet[:120] or cur_path}"
+                            )
+                        break
                 page.wait_for_timeout(600)
 
-            if not out["verified"] and not out["disabled"] and on_qr_ready is not None:
+            if not out["verified"] and not out["disabled"] and not out["desktop_error_kind"] and on_qr_ready is not None:
                 out["desktop_final_url"] = str(page.url or "")
                 out["screenshot"] = _save_screenshot(
                     page,
@@ -1087,13 +1269,31 @@ def _extract_qr_link_on_page(
             page.wait_for_timeout(1500)
             out["desktop_final_url"] = str(page.url or "")
 
-        if finish_hold_sec > 0:
+        if out["verified"] and hold_on_success_until_closed:
+            shot = _try_open_success_account_popup_and_capture(
+                page,
+                label=label,
+                screenshot_dir=screenshot_dir,
+                start_mono=start_mono,
+                on_event=on_event,
+            )
+            if shot:
+                out["screenshot"] = shot
+            if on_before_success_hold is not None:
+                try:
+                    on_before_success_hold()
+                except Exception:
+                    pass
+            _wait_for_manual_page_close(page, start_mono=start_mono, on_event=on_event)
+        elif finish_hold_sec > 0:
             _emit_event(on_event, start_mono, f"[桌面] 窗口停留 {finish_hold_sec:.0f}s 供肉眼查看后关闭...")
             page.wait_for_timeout(int(finish_hold_sec * 1000))
 
         if trace_out is not None:
             trace_out.setdefault("desktop_verified", bool(out["verified"]))
             trace_out.setdefault("desktop_disabled", bool(out["disabled"]))
+            trace_out.setdefault("desktop_error_kind", str(out["desktop_error_kind"] or ""))
+            trace_out.setdefault("desktop_error_text", str(out["desktop_error_text"] or ""))
         return out
     except Exception as exc:
         out["error_status"] = "qr_failed"
@@ -1130,6 +1330,7 @@ def _run_pipeline_with_context(
     trace_out: Optional[Dict[str, Any]] = None,
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
+    hold_on_success_until_closed: bool = False,
 ) -> Dict[str, Any]:
     start_mono = time.monotonic()
     _emit_event(on_event, start_mono, f"[桌面] 开始检查账号 ({result['email'] or label})，正在执行 OAuth 授权...")
@@ -1188,6 +1389,50 @@ def _run_pipeline_with_context(
         return result
 
     # 4. 打开验证页提取手机短链与二维码链接（传入 on_qr_ready 时全程保活桌面二维码页直到完成跳转）
+    post_check_cache: Dict[str, Any] = {}
+
+    def _run_cloudcode_post_check(desktop_verified: bool) -> Tuple[str, str, str]:
+        if "result" in post_check_cache:
+            return post_check_cache["result"]
+        post_checks = trace_out.setdefault("post_checks", []) if trace_out is not None else None
+        post_state, post_val_url, post_detail = _check_cloudcode_status(access_token, proxy)
+        _emit_event(on_event, start_mono, f"[复核] Cloud Code 第 1 次复核: api_state={post_state}")
+        if post_checks is not None:
+            post_checks.append(
+                {
+                    "attempt": 1,
+                    "ts": _now_iso_cn(),
+                    "t_sec": round(max(0.0, time.monotonic() - start_mono), 2),
+                    "api_state": post_state,
+                    "detail": post_detail,
+                }
+            )
+        if post_state == "validation_required" and desktop_verified:
+            # Google auth_success_gemini 落态到 Cloud Code 偶有 1~3 秒传播延迟，短暂重试一次确认最终真值
+            time.sleep(3.0)
+            post_state, post_val_url, post_detail = _check_cloudcode_status(access_token, proxy)
+            _emit_event(on_event, start_mono, f"[复核] Cloud Code 第 2 次复核: api_state={post_state}")
+            if post_checks is not None:
+                post_checks.append(
+                    {
+                        "attempt": 2,
+                        "ts": _now_iso_cn(),
+                        "t_sec": round(max(0.0, time.monotonic() - start_mono), 2),
+                        "api_state": post_state,
+                        "detail": post_detail,
+                    }
+                )
+        post_check_cache["result"] = (post_state, post_val_url, post_detail)
+        return post_state, post_val_url, post_detail
+
+    effective_hold_until_closed = bool(hold_on_success_until_closed and not headless)
+
+    def _before_success_hold() -> None:
+        if on_qr_ready is not None:
+            ps, _pv, _pd = _run_cloudcode_post_check(True)
+            if ps == "ok":
+                _emit_event(on_event, start_mono, "[复核] ✅ Antigravity 接口已确认放行通过！")
+
     _emit_event(on_event, start_mono, "[桌面] 正在打开验证页提取二维码/短链...")
     qr_info = _extract_qr_link_on_page(
         context=context,
@@ -1204,6 +1449,8 @@ def _run_pipeline_with_context(
         trace_start_mono=start_mono,
         on_event=on_event,
         finish_hold_sec=finish_hold_sec if not headless else 0.0,
+        hold_on_success_until_closed=effective_hold_until_closed,
+        on_before_success_hold=_before_success_hold if effective_hold_until_closed else None,
     )
     result["short_url"] = qr_info["short_url"]
     result["qr_url"] = qr_info["qr_url"]
@@ -1222,37 +1469,21 @@ def _run_pipeline_with_context(
         result["message"] = qr_info["message"] or "过验后页面显示账号或服务已被官方停用/封禁（详见截图）。"
         return result
 
+    if qr_info.get("desktop_error_kind"):
+        err_kind = str(qr_info["desktop_error_kind"])
+        result["ok"] = False
+        result["status"] = err_kind
+        result["message"] = qr_info["message"] or (
+            "桌面验证页返回「请尝试换部设备或换个电话号码进行验证」（当前发信号码/设备验证次数过多，详见截图）。"
+            if err_kind == "phone_limit_exceeded"
+            else "桌面验证页跳转至报错页（/challenge/iap/error，详见截图）。"
+        )
+        return result
+
     if result["short_url"] or result["qr_url"]:
         # 若调用方在桌面页保活期间执行了发短信/等待，做一次 0 成本 Cloud Code 接口实锤复核，避免“假通过”
         if on_qr_ready is not None and qr_info.get("desktop_waited"):
-            post_checks = trace_out.setdefault("post_checks", []) if trace_out is not None else None
-            post_state, post_val_url, post_detail = _check_cloudcode_status(access_token, proxy)
-            _emit_event(on_event, start_mono, f"[复核] Cloud Code 第 1 次复核: api_state={post_state}")
-            if post_checks is not None:
-                post_checks.append(
-                    {
-                        "attempt": 1,
-                        "ts": _now_iso_cn(),
-                        "t_sec": round(max(0.0, time.monotonic() - start_mono), 2),
-                        "api_state": post_state,
-                        "detail": post_detail,
-                    }
-                )
-            if post_state == "validation_required" and qr_info["verified"]:
-                # Google auth_success_gemini 落态到 Cloud Code 偶有 1~3 秒传播延迟，短暂重试一次确认最终真值
-                time.sleep(3.0)
-                post_state, post_val_url, post_detail = _check_cloudcode_status(access_token, proxy)
-                _emit_event(on_event, start_mono, f"[复核] Cloud Code 第 2 次复核: api_state={post_state}")
-                if post_checks is not None:
-                    post_checks.append(
-                        {
-                            "attempt": 2,
-                            "ts": _now_iso_cn(),
-                            "t_sec": round(max(0.0, time.monotonic() - start_mono), 2),
-                            "api_state": post_state,
-                            "detail": post_detail,
-                        }
-                    )
+            post_state, post_val_url, post_detail = _run_cloudcode_post_check(bool(qr_info["verified"]))
             if post_val_url:
                 result["validation_url"] = post_val_url
             if post_state == "ok":
@@ -1312,6 +1543,7 @@ def get_antigravity_verify_link(
     trace_out: Optional[Dict[str, Any]] = None,
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
+    hold_on_success_until_closed: bool = False,
 ) -> Dict[str, Any]:
     """
     给定 Chrome 登录目录路径，区分登录态与反重力验证状态，并返回精简 10 字段字典。
@@ -1386,9 +1618,13 @@ def get_antigravity_verify_link(
                         trace_out=trace_out,
                         on_event=on_event,
                         finish_hold_sec=finish_hold_sec,
+                        hold_on_success_until_closed=hold_on_success_until_closed,
                     )
                 finally:
-                    ctx.close()
+                    try:
+                        ctx.close()
+                    except Exception:
+                        pass
     except UserDataDirLockTimeoutError:
         result["status"] = "error"
         result["message"] = "该 Chrome 登录目录正被其他任务占用，等待锁超时。"
@@ -1424,6 +1660,7 @@ def get_antigravity_verify_link_from_context(
     trace_out: Optional[Dict[str, Any]] = None,
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
+    hold_on_success_until_closed: bool = False,
 ) -> Dict[str, Any]:
     """复用外部已打开的 Playwright 同步 BrowserContext（不关闭外部 context），返回同样的 10 字段字典。"""
     result = _new_result(email=str(email or "").strip())
@@ -1449,6 +1686,7 @@ def get_antigravity_verify_link_from_context(
             trace_out=trace_out,
             on_event=on_event,
             finish_hold_sec=finish_hold_sec,
+            hold_on_success_until_closed=hold_on_success_until_closed,
         )
     except _StageError as exc:
         result["status"] = exc.status

@@ -450,3 +450,285 @@ def test_on_qr_ready_detects_post_sms_disabled_page_and_captures_screenshot(
     assert res["status"] == "forbidden"
     assert res["screenshot"] and Path(res["screenshot"]).is_file()
     assert "停用或封禁" in res["message"]
+
+
+def test_classify_desktop_iap_error_chinese_english_and_unknown() -> None:
+    zh_url = "https://accounts.google.com/v3/signin/challenge/iap/error?TL=ABC"
+    zh_body = "请尝试换部设备或换个电话号码进行验证\n您在扫描二维码时使用的设备或电话号码用于验证的次数过多"
+    assert mod._classify_desktop_iap_error(zh_url, zh_body)[0] == "phone_limit_exceeded"
+
+    en_body = (
+        "Try using another device or phone number to verify\n"
+        "The device or phone number you used when you scanned the QR code has been used too many times for verification"
+    )
+    assert mod._classify_desktop_iap_error(zh_url, en_body)[0] == "phone_limit_exceeded"
+
+    other_err = mod._classify_desktop_iap_error(zh_url, "Something went wrong. Please try again later.")
+    assert other_err is not None and other_err[0] == "desktop_iap_error"
+
+    assert (
+        mod._classify_desktop_iap_error(
+            "https://accounts.google.com/v3/signin/challenge/iap/qrcode?TL=ABC",
+            "Use your phone to scan the QR code",
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "error_body",
+    [
+        "请尝试换部设备或换个电话号码进行验证\n您在扫描二维码时使用的设备或电话号码用于验证的次数过多",
+        "Try using another device or phone number to verify\nThe device or phone number you used when you scanned the QR code has been used too many times for verification",
+    ],
+)
+def test_on_qr_ready_detects_phone_limit_error_immediately_and_skips_cloudcode_postcheck(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error_body: str
+) -> None:
+    """Reproduces live /v3/signin/challenge/iap/error after SMS: breaks immediately (<2 ticks), saves screenshot, skips post-check."""
+    import base64
+
+    qrcode = pytest.importorskip("qrcode")
+    buf = io.BytesIO()
+    qrcode.make("https://g.co/verify/Limit01").convert("1").save(buf, format="PNG")
+    data_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    class _PhoneLimitAfterSmsPage(_FakePage):
+        def __init__(self) -> None:
+            super().__init__("https://accounts.google.com/v3/signin/challenge/iap/qrcode?TL=LIM1")
+            self.sms_sent_flag = False
+            self.ticks_after_sms = 0
+
+        def evaluate(self, script: str) -> Any:
+            return data_uri
+
+        def inner_text(self, selector: str) -> str:
+            if "/iap/error" in self.url:
+                return error_body
+            return "g.co/verify/Limit01"
+
+        def wait_for_timeout(self, ms: int) -> None:
+            if self.sms_sent_flag:
+                self.ticks_after_sms += 1
+                if self.ticks_after_sms == 1:
+                    self.url = "https://accounts.google.com/uplevelingstep/spinner?TL=LIM1"
+                elif self.ticks_after_sms >= 2:
+                    self.url = "https://accounts.google.com/v3/signin/challenge/iap/error?TL=LIM1"
+
+    page = _PhoneLimitAfterSmsPage()
+    fake_ctx = _FakeContext(page)
+    cc_calls = [0]
+
+    def fake_cc(*_a: Any, **_kw: Any):
+        cc_calls[0] += 1
+        return "validation_required", "https://accounts.google.com/v3/signin/continue?plt=LIM", ""
+
+    monkeypatch.setattr(mod, "_obtain_oauth_code", lambda *a, **kw: ("code", "http://127.0.0.1:9/oauth-callback"))
+    monkeypatch.setattr(mod, "_exchange_code", lambda *a, **kw: {"access_token": "tok"})
+    monkeypatch.setattr(mod, "_check_cloudcode_status", fake_cc)
+
+    def _cb(_qr_info: dict[str, Any]) -> bool:
+        page.sms_sent_flag = True
+        return True
+
+    trace: dict[str, Any] = {}
+    res = mod.get_antigravity_verify_link_from_context(
+        fake_ctx,
+        email="carlos@gmail.com",
+        wait_for_verify_sec=90,
+        on_qr_ready=_cb,
+        trace_out=trace,
+        screenshot_dir=tmp_path / "shots",
+        qr_dir=tmp_path / "qr",
+    )
+    assert set(res.keys()) == EXPECTED_KEYS
+    assert res["ok"] is False
+    assert res["status"] == "phone_limit_exceeded"
+    assert res["screenshot"] and Path(res["screenshot"]).is_file()
+    assert "post_sms_phone_limit" in Path(res["screenshot"]).name
+    assert trace.get("desktop_error_kind") == "phone_limit_exceeded"
+    assert trace.get("desktop_error_text")
+    assert "desktop_error_t_sec" in trace
+    assert page.ticks_after_sms <= 4  # broke immediately instead of waiting 90s
+    assert cc_calls[0] == 1  # no wasted post-check when desktop already rejected phone
+
+
+def test_on_qr_ready_detects_unknown_desktop_iap_error_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Unknown /challenge/iap/error must return desktop_iap_error (never misclassified as phone_limit_exceeded)."""
+    import base64
+
+    qrcode = pytest.importorskip("qrcode")
+    buf = io.BytesIO()
+    qrcode.make("https://g.co/verify/Err02").convert("1").save(buf, format="PNG")
+    data_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    class _UnknownIapErrorPage(_FakePage):
+        def __init__(self) -> None:
+            super().__init__("https://accounts.google.com/v3/signin/challenge/iap/qrcode?TL=ERR2")
+            self.sms_sent_flag = False
+
+        def evaluate(self, script: str) -> Any:
+            return data_uri
+
+        def inner_text(self, selector: str) -> str:
+            if "/iap/error" in self.url:
+                return "Unexpected verification session error"
+            return "g.co/verify/Err02"
+
+        def wait_for_timeout(self, ms: int) -> None:
+            if self.sms_sent_flag:
+                self.url = "https://accounts.google.com/v3/signin/challenge/iap/error?TL=ERR2"
+
+    page = _UnknownIapErrorPage()
+    fake_ctx = _FakeContext(page)
+    monkeypatch.setattr(mod, "_obtain_oauth_code", lambda *a, **kw: ("code", "http://127.0.0.1:9/oauth-callback"))
+    monkeypatch.setattr(mod, "_exchange_code", lambda *a, **kw: {"access_token": "tok"})
+    monkeypatch.setattr(
+        mod,
+        "_check_cloudcode_status",
+        lambda *a, **kw: ("validation_required", "https://accounts.google.com/v3/signin/continue?plt=ERR2", ""),
+    )
+
+    def _cb(_qr_info: dict[str, Any]) -> bool:
+        page.sms_sent_flag = True
+        return True
+
+    trace: dict[str, Any] = {}
+    res = mod.get_antigravity_verify_link_from_context(
+        fake_ctx,
+        email="err@gmail.com",
+        wait_for_verify_sec=30,
+        on_qr_ready=_cb,
+        trace_out=trace,
+        screenshot_dir=tmp_path / "shots",
+        qr_dir=tmp_path / "qr",
+    )
+    assert set(res.keys()) == EXPECTED_KEYS
+    assert res["ok"] is False
+    assert res["status"] == "desktop_iap_error"
+    assert res["screenshot"] and "post_sms_iap_error" in Path(res["screenshot"]).name
+    assert trace.get("desktop_error_kind") == "desktop_iap_error"
+    assert "Unexpected verification session error" in trace.get("desktop_error_text", "")
+
+
+def test_hold_on_success_until_closed_opens_avatar_runs_postcheck_once_and_waits_for_manual_close(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When headless=False & hold_on_success_until_closed=True: clicks avatar best-effort, captures auth_success screenshot,
+    runs Cloud Code post-check BEFORE waiting (only once), and waits cleanly until user closes Chrome window."""
+    import base64
+
+    qrcode = pytest.importorskip("qrcode")
+    buf = io.BytesIO()
+    qrcode.make("https://g.co/verify/HoldOk1").convert("1").save(buf, format="PNG")
+    data_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    events_order: list[str] = []
+
+    class _AvatarLoc:
+        def __init__(self, visible: bool) -> None:
+            self._visible = visible
+
+        def count(self) -> int:
+            return 1 if self._visible else 0
+
+        @property
+        def first(self) -> "_AvatarLoc":
+            return self
+
+        def is_visible(self) -> bool:
+            return self._visible
+
+        def click(self, timeout: int = 2000) -> None:
+            events_order.append("avatar_clicked")
+
+    class _ManualCloseSuccessPage(_FakePage):
+        def __init__(self) -> None:
+            super().__init__("https://accounts.google.com/v3/signin/challenge/iap/qrcode?TL=HOLD1")
+            self.sms_sent_flag = False
+            self.hold_polls = 0
+
+        def evaluate(self, script: str) -> Any:
+            return data_uri
+
+        def inner_text(self, selector: str) -> str:
+            return "g.co/verify/HoldOk1"
+
+        def locator(self, selector: str) -> _AvatarLoc:
+            return _AvatarLoc(visible=("Google Account" in selector))
+
+        def wait_for_timeout(self, ms: int) -> None:
+            if self.sms_sent_flag and "auth_success_gemini" not in self.url:
+                self.url = "https://developers.google.com/gemini-code-assist/auth/auth_success_gemini"
+                return
+            if "auth_success_gemini" in self.url and ms == 500:
+                self.hold_polls += 1
+                events_order.append(f"hold_poll_{self.hold_polls}")
+                if self.hold_polls >= 2:
+                    # Simulate user clicking Chrome's X button to close the entire browser window
+                    self._closed = True
+                    raise RuntimeError("Target page, context or browser has been closed")
+
+    page = _ManualCloseSuccessPage()
+    fake_ctx = _FakeContext(page)
+    cc_calls = [0]
+
+    def fake_cc(*_a: Any, **_kw: Any):
+        cc_calls[0] += 1
+        if cc_calls[0] == 1:
+            return "validation_required", "https://accounts.google.com/v3/signin/continue?plt=HOLD1", ""
+        events_order.append("cloudcode_postcheck")
+        return "ok", "", ""
+
+    monkeypatch.setattr(mod, "_obtain_oauth_code", lambda *a, **kw: ("code", "http://127.0.0.1:9/oauth-callback"))
+    monkeypatch.setattr(mod, "_exchange_code", lambda *a, **kw: {"access_token": "tok"})
+    monkeypatch.setattr(mod, "_check_cloudcode_status", fake_cc)
+
+    def _cb(_qr_info: dict[str, Any]) -> bool:
+        page.sms_sent_flag = True
+        return True
+
+    trace: dict[str, Any] = {}
+    res = mod.get_antigravity_verify_link_from_context(
+        fake_ctx,
+        email="ana@gmail.com",
+        headless=False,
+        wait_for_verify_sec=10,
+        on_qr_ready=_cb,
+        trace_out=trace,
+        hold_on_success_until_closed=True,
+        screenshot_dir=tmp_path / "shots",
+        qr_dir=tmp_path / "qr",
+    )
+    assert set(res.keys()) == EXPECTED_KEYS
+    assert res["ok"] is True
+    assert res["status"] == "already_verified"
+    assert res["screenshot"] and "auth_success" in Path(res["screenshot"]).name
+    assert Path(res["screenshot"]).is_file()
+    assert cc_calls[0] == 2  # 1 initial check + 1 post-check (cached, never called twice)
+    assert events_order == ["avatar_clicked", "cloudcode_postcheck", "hold_poll_1", "hold_poll_2"]
+
+    # Headless mode MUST ignore hold_on_success_until_closed so headless runs never hang
+    events_order.clear()
+    page2 = _ManualCloseSuccessPage()
+    cc_calls[0] = 0
+
+    def _cb2(_qr_info: dict[str, Any]) -> bool:
+        page2.sms_sent_flag = True
+        return True
+
+    res2 = mod.get_antigravity_verify_link_from_context(
+        _FakeContext(page2),
+        email="ana2@gmail.com",
+        headless=True,
+        wait_for_verify_sec=10,
+        on_qr_ready=_cb2,
+        hold_on_success_until_closed=True,
+        screenshot_dir=tmp_path / "shots",
+        qr_dir=tmp_path / "qr",
+    )
+    assert res2["ok"] is True and res2["status"] == "already_verified"
+    assert page2.hold_polls == 0
+    assert "avatar_clicked" not in events_order

@@ -134,6 +134,7 @@ class AdminOrderUpdateRequest(BaseModel):
     email: str = ""
     review_status: Optional[str] = None
     review_message: Optional[str] = None
+    admin_note: Optional[str] = None
     image_base64: str = ""
     clear_image: bool = False
 
@@ -628,6 +629,7 @@ def create_local_admin_app(
                 email=req.email,
                 review_status=req.review_status,
                 review_message=req.review_message,
+                admin_note=req.admin_note,
                 image_bytes=img_bytes,
                 clear_image=bool(req.clear_image),
             )
@@ -641,6 +643,7 @@ def create_local_admin_app(
                 "review_status": updated.get("review_status_canon") or updated.get("review_status", ""),
                 "badge": updated.get("badge", ""),
                 "review_message": updated.get("review_message", ""),
+                "admin_note": updated.get("admin_note", ""),
                 "effective_message": updated.get("effective_message", ""),
                 "has_review_image": bool(updated.get("has_review_image")),
                 "reviewed_at": updated.get("reviewed_at", ""),

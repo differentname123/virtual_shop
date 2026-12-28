@@ -37,7 +37,7 @@ python tools/google_qr_sms/key_store.py --qq 123456789
 python tools/google_qr_sms/key_store.py --approve GM-XXXX-XXXX-XXXX
 
 # 串联运行（改 run.py 顶部二选一：填 PROFILE_DIR 走目录取链，或填 SHORT_URL 跳过目录直接发）
-# 测试期默认 SHOW_BROWSER=True（弹出桌面与手机真实 Chrome 窗口，关闭前停留 5 秒）+ DEBUG=True（实时时间轴），并保留 KEEP_DESKTOP_OPEN 对照开关
+# 测试期默认 SHOW_BROWSER=True + KEEP_SUCCESS_WINDOW_OPEN=True（桌面跳到「身份验证成功」后尝试展开右上角并保留窗口，由你亲自检查/截图后手动关闭）+ DEBUG=True
 # 每次运行无论成败均自动追加全变量结构化记录到 logs/google_qr_sms_runs.jsonl（发信/租卡流水另记 logs/textverified_sms.jsonl）
 python tools/google_qr_sms/run.py
 
@@ -69,7 +69,10 @@ python tools/google_qr_sms/textverified_sender.py
 - **核心决定因素是干净的美国节点 IP（US IP）**，与登录页是中文还是英文**无关**。
   - **2026-12-26 实测纠偏（已证伪旧假设）**：此前 12-25 首次对比测试曾误以为必须用英文登录页（`?hl=en-US`）才能避免下发比利时 `+32460252xxx`；后续换用干净稳定的美区 IP 后实测证实，**中文登录与英文登录均可正常下发美区短码**，之前的比利时号系早期节点 IP 质量问题所致。已撤销对 `tools/google_login/login.py` 的英文 URL 改动，保持底层登录引擎零侵入。
 - **操作防踩坑**：
-  - **桌面二维码原网页全程保活铁律（2026-12-28 实盘对比实证）**：手机短链侧发完短信看到 `devicephoneverification/success` **仅代表手机侧收到了短信**，并不会直接把账号标为已过验；必须让**生成该二维码的桌面原网页保持打开**，实测观察到手机过验瞬间桌面端会自动先跳 `/uplevelingstep/spinner`（约 11 秒）再落到 `developers.google.com/gemini-code-assist/auth/auth_success_gemini`，至此 Cloud Code 接口才会真正变为 `no_verification_needed`！`run.py` 方式 1 已通过 `on_qr_ready` 回调修复为“桌面二维码页全程保活 + 过验后自动复核 Cloud Code 接口”；方式 2（手动传 `SHORT_URL`）运行期间切勿关闭或刷新本机桌面二维码窗口。
+  - **桌面二维码原网页全程保活铁律（2026-12-28 实盘对比实证）**：手机短链侧发完短信看到 `devicephoneverification/success` **仅代表手机侧收到了短信**，并不会直接把账号标为已过验（哪怕号码已被 Google 限次拒收，手机侧依然会跳 `success`！）；真正的裁决只推送给**生成该二维码的桌面原网页**：
+    - 通过：自动先跳 `/uplevelingstep/spinner`（约 11 秒）再落到 `developers.google.com/gemini-code-assist/auth/auth_success_gemini`，随后 Cloud Code 接口变为 `no_verification_needed`；
+    - 账号已封：跳至 `/disabled` 或「访问权限已被锁定」；
+    - **号码/设备验证次数过多（2026-12-28 实盘实证）**：跳至 `/v3/signin/challenge/iap/error`（中文「请尝试换部设备或换个电话号码进行验证 / 您在扫描二维码时使用的设备或电话号码用于验证的次数过多」；英文 `Try using another device or phone number to verify / has been used too many times for verification`）。[`tools/antigravity_verify_link.py`](../antigravity_verify_link.py) 现已 1 秒内即时捕获并返回 `phone_limit_exceeded` + 截证；[`run.py`](./run.py) 方式 1 会自动把被拒的已有卡写入 24h 自动跳过清单（`logs/google_rejected_cards.json`），零花费预检后优先切下一张已有活跃卡（\$0）或最多自动新租 **1 张**新卡重试；若刚新租的新卡首单依然报次数过多则立即触发 `suspected_ip_or_env_limit` 硬熔断停止且不拉黑新卡，严防代理 IP/账号风控引发连环烧卡。
   - 同一条短链只解析一次；出现「人脸视频 + 扫码」双选项时直接免费人脸过一验，只剩扫码单选项时再发短信。
   - **短链提取路由实证（2026-12-26）**：Google 打开 `validation_url` 后会先落到 `path='/signin/continue'` 且查询参数带 `continue=https://accounts.google.com/uplevelingstep/selection`，并在该路径上提前 3～4 秒把二维码和 `g.co/verify/...` 渲染出来，之后才 `replaceState` 为 `/v3/signin/challenge/iap/qrcode`。[`tools/antigravity_verify_link.py`](../antigravity_verify_link.py) 已修复为严格按 `urlparse(url).path` 判定路由、并在 `/signin/continue` 渲染出短链/二维码时直接提取，避免被 `continue=` 误判成 `no_qr_option`。
 

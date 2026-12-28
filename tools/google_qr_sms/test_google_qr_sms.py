@@ -53,7 +53,12 @@ from tools.google_qr_sms.textverified_sender import (
     append_jsonl_record,
     load_textverified_config,
 )
-from tools.google_qr_sms.run import run_once
+from tools.google_qr_sms.run import (
+    _preflight_card_retry,
+    load_google_rejected_cards,
+    record_google_rejected_card,
+    run_once,
+)
 from tools.google_qr_sms.web_server import (
     STATIC_ADMIN_PATH,
     STATIC_INDEX_PATH,
@@ -1971,3 +1976,555 @@ def test_e2e_expired_google_error_page_fails_closed():
     with pytest.raises(SmsExtractionError) as exc_info:
         asyncio.run(extract_sms(short_url, timeout=15.0, _route_interceptor=route_handler))
     assert exc_info.value.code == "expired"
+
+
+# ---------------------------------------------------------------------------
+# 10. Desktop phone_limit_exceeded safe card-switch, 24h blocklist & circuit breaker
+# ---------------------------------------------------------------------------
+
+def _make_fake_extract(recipient: str = "244444", body: str = "原样发送此消息。(RETRY123)"):
+    def _fn(url: str, **kw):
+        res = ExtractResult(
+            recipient=recipient,
+            body=body,
+            source="sms_uri",
+            input_url=url,
+            final_url="https://accounts.google.com/devicephoneverification/success",
+            keep_alive_state="verified",
+        )
+        if kw.get("on_extracted"):
+            kw["on_extracted"](res)
+        return res
+
+    return _fn
+
+
+def test_run_once_phone_limit_auto_switches_existing_card_and_persists_24h_blocklist(tmp_path: Path):
+    """Round 1 existing card gets phone_limit_exceeded -> saved to 24h blocklist -> Round 2 skips it & succeeds on card 2 -> next run preloads blocklist."""
+    run_log = tmp_path / "runs.jsonl"
+    rej_file = tmp_path / "rejected_cards.json"
+    send_calls: list[dict] = []
+    probe_round = [0]
+
+    def fake_probe(pdir, **kw):
+        probe_round[0] += 1
+        r = probe_round[0]
+        trace = kw.get("trace_out")
+        cb = kw.get("on_qr_ready")
+        assert cb is not None
+        assert cb({"short_url": f"https://g.co/verify/Round{r}"}) is True
+        if r == 1:
+            if trace is not None:
+                trace["desktop_error_kind"] = "phone_limit_exceeded"
+                trace["desktop_error_text"] = "请尝试换部设备或换个电话号码进行验证"
+                trace["desktop_error_t_sec"] = 18.5
+            return {
+                "ok": False,
+                "status": "phone_limit_exceeded",
+                "logged_in": True,
+                "email": "carlos@gmail.com",
+                "short_url": "https://g.co/verify/Round1",
+                "qr_url": "",
+                "validation_url": "",
+                "qr_image": "",
+                "screenshot": str(tmp_path / "limit1.png"),
+                "message": "号码验证次数过多",
+            }
+        if trace is not None:
+            trace["desktop_verified"] = True
+            trace["desktop_error_kind"] = ""
+            trace["desktop_error_text"] = ""
+            trace["post_checks"] = [{"attempt": 1, "api_state": "ok", "detail": ""}]
+        return {
+            "ok": True,
+            "status": "already_verified",
+            "logged_in": True,
+            "email": "carlos@gmail.com",
+            "short_url": f"https://g.co/verify/Round{r}",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "ok",
+        }
+
+    def fake_send(recipient, body, **kw):
+        excluded = list(kw.get("exclude_reservation_ids") or [])
+        send_calls.append({"excluded": excluded, "auto_rent": kw.get("auto_rent")})
+        if "7073541663" not in excluded and "ren-old-1" not in excluded:
+            return SmsDispatchResult(
+                reservation_id="ren-old-1",
+                sender_number="7073541663",
+                send_to="244444",
+                recipient_raw=recipient,
+                body=body,
+                target_kind="us_shortcode",
+                rented_new=False,
+                attempts=(CardAttempt("ren-old-1", "7073541663", True),),
+            )
+        return SmsDispatchResult(
+            reservation_id="ren-old-2",
+            sender_number="4155550222",
+            send_to="244444",
+            recipient_raw=recipient,
+            body=body,
+            target_kind="us_shortcode",
+            rented_new=False,
+            attempts=(CardAttempt("ren-old-2", "4155550222", True),),
+        )
+
+    ok, rec = run_once(
+        profile_dir=str(tmp_path / "carlos_prof"),
+        proxy="http://127.0.0.1:7891",
+        send_sms=True,
+        auto_rent=True,
+        show_browser=False,
+        run_log_path=run_log,
+        rejected_cards_path=rej_file,
+        _probe_fn=fake_probe,
+        _extract_fn=_make_fake_extract(),
+        _send_fn=fake_send,
+    )
+    assert ok is True
+    assert rec["final_status"] == "already_verified"
+    assert rec["retry_count"] == 1
+    assert rec["new_cards_rented"] == 0
+    assert rec["sender_number"] == "4155550222"
+    assert rec["desktop_error_kind"] == ""  # reset on winning round
+    assert len(rec["attempts_history"]) == 2
+    assert rec["attempts_history"][0]["desktop_status"] == "phone_limit_exceeded"
+    assert rec["attempts_history"][0]["sender_number"] == "7073541663"
+    assert rec["attempts_history"][1]["desktop_status"] == "already_verified"
+    assert rec["attempts_history"][1]["sender_number"] == "4155550222"
+    assert "7073541663" in send_calls[1]["excluded"]
+    assert "ren-old-1" in send_calls[1]["excluded"]
+
+    # 24h blocklist persisted and auto-loaded on the very next run
+    stored = load_google_rejected_cards(rej_file)
+    assert len(stored) == 1 and stored[0]["number"] == "7073541663" and stored[0]["reservation_id"] == "ren-old-1"
+
+    # Next run skips 7073541663 immediately on Round 1
+    send_calls.clear()
+    ok_next, rec_next = run_once(
+        profile_dir=str(tmp_path / "next_prof"),
+        proxy="http://127.0.0.1:7891",
+        send_sms=True,
+        show_browser=False,
+        run_log_path=run_log,
+        rejected_cards_path=rej_file,
+        _probe_fn=fake_probe,  # probe_round is now 3 -> already_verified on first shot
+        _extract_fn=_make_fake_extract(),
+        _send_fn=fake_send,
+    )
+    assert ok_next is True
+    assert rec_next["retry_count"] == 0
+    assert "7073541663" in send_calls[0]["excluded"]
+    assert rec_next["sender_number"] == "4155550222"
+
+    # Expired TTL entries (>24h) are pruned automatically
+    future_epoch = time.time() + 25 * 3600
+    assert load_google_rejected_cards(rej_file, now_epoch=future_epoch) == []
+    assert record_google_rejected_card(
+        reservation_id="ren-fresh",
+        number="4155550333",
+        path=rej_file,
+        now_epoch=future_epoch,
+    ) is True
+    after_prune = load_google_rejected_cards(rej_file, now_epoch=future_epoch + 10)
+    assert [x["reservation_id"] for x in after_prune] == ["ren-fresh"]
+
+
+def test_run_once_phone_limit_auto_rents_one_new_card_and_succeeds(tmp_path: Path):
+    """When existing card hits phone_limit_exceeded and preflight confirms balance + 0 other cards, auto-rents 1 new card and passes."""
+    run_log = tmp_path / "runs.jsonl"
+    rej_file = tmp_path / "rejected.json"
+    probe_calls = [0]
+    preflight_calls: list[dict] = []
+
+    def fake_probe(pdir, **kw):
+        probe_calls[0] += 1
+        cb = kw["on_qr_ready"]
+        assert cb({"short_url": f"https://g.co/verify/Rent{probe_calls[0]}"}) is True
+        if probe_calls[0] == 1:
+            return {
+                "ok": False,
+                "status": "phone_limit_exceeded",
+                "logged_in": True,
+                "email": "ana@gmail.com",
+                "short_url": "https://g.co/verify/Rent1",
+                "qr_url": "",
+                "validation_url": "",
+                "qr_image": "",
+                "screenshot": "",
+                "message": "次数过多",
+            }
+        return {
+            "ok": True,
+            "status": "already_verified",
+            "logged_in": True,
+            "email": "ana@gmail.com",
+            "short_url": "https://g.co/verify/Rent2",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "ok",
+        }
+
+    def fake_send(recipient, body, **kw):
+        excluded = list(kw.get("exclude_reservation_ids") or [])
+        if "ren-old" not in excluded:
+            return SmsDispatchResult(
+                reservation_id="ren-old",
+                sender_number="7073541663",
+                send_to="244444",
+                recipient_raw=recipient,
+                body=body,
+                target_kind="us_shortcode",
+                rented_new=False,
+                attempts=(CardAttempt("ren-old", "7073541663", True),),
+            )
+        assert kw.get("auto_rent") is True
+        return SmsDispatchResult(
+            reservation_id="ren-new-1",
+            sender_number="4155550999",
+            send_to="244444",
+            recipient_raw=recipient,
+            body=body,
+            target_kind="us_shortcode",
+            rented_new=True,
+            rent_reason="已有活跃卡均已排除",
+            attempts=(CardAttempt("ren-new-1", "4155550999", True, rented_new=True),),
+        )
+
+    def fake_preflight(excl, **kw):
+        preflight_calls.append({"excl": list(excl), **kw})
+        return True, "", "余额充足，确定新租 1 张卡重试"
+
+    ok, rec = run_once(
+        profile_dir=str(tmp_path / "ana_prof"),
+        send_sms=True,
+        auto_rent=True,
+        show_browser=False,
+        run_log_path=run_log,
+        rejected_cards_path=rej_file,
+        _probe_fn=fake_probe,
+        _extract_fn=_make_fake_extract(),
+        _send_fn=fake_send,
+        _preflight_fn=fake_preflight,
+    )
+    assert ok is True
+    assert probe_calls[0] == 2
+    assert len(preflight_calls) == 1
+    assert rec["new_cards_rented"] == 1
+    assert rec["rented_new"] is True
+    assert rec["sender_number"] == "4155550999"
+
+
+def test_run_once_new_card_phone_limit_trips_circuit_breaker_without_blacklisting_new_card(tmp_path: Path):
+    """Hard safety circuit breaker: if a brand-new rented card ALSO gets phone_limit_exceeded, MUST stop immediately (max 1 new card) and NOT blacklist the new card."""
+    run_log = tmp_path / "runs.jsonl"
+    rej_file = tmp_path / "rejected.json"
+    probe_calls = [0]
+
+    def fake_probe(pdir, **kw):
+        probe_calls[0] += 1
+        cb = kw["on_qr_ready"]
+        assert cb({"short_url": f"https://g.co/verify/Trip{probe_calls[0]}"}) is True
+        return {
+            "ok": False,
+            "status": "phone_limit_exceeded",
+            "logged_in": True,
+            "email": "iprisk@gmail.com",
+            "short_url": f"https://g.co/verify/Trip{probe_calls[0]}",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "次数过多",
+        }
+
+    def fake_send(recipient, body, **kw):
+        excluded = list(kw.get("exclude_reservation_ids") or [])
+        if "ren-old" not in excluded:
+            return SmsDispatchResult(
+                reservation_id="ren-old",
+                sender_number="7073541663",
+                send_to="244444",
+                recipient_raw=recipient,
+                body=body,
+                target_kind="us_shortcode",
+                rented_new=False,
+                attempts=(CardAttempt("ren-old", "7073541663", True),),
+            )
+        return SmsDispatchResult(
+            reservation_id="ren-brand-new",
+            sender_number="4155550888",
+            send_to="244444",
+            recipient_raw=recipient,
+            body=body,
+            target_kind="us_shortcode",
+            rented_new=True,
+            attempts=(CardAttempt("ren-brand-new", "4155550888", True, rented_new=True),),
+        )
+
+    ok, rec = run_once(
+        profile_dir=str(tmp_path / "iprisk_prof"),
+        send_sms=True,
+        auto_rent=True,
+        show_browser=False,
+        run_log_path=run_log,
+        rejected_cards_path=rej_file,
+        _probe_fn=fake_probe,
+        _extract_fn=_make_fake_extract(),
+        _send_fn=fake_send,
+    )
+    assert ok is False
+    assert probe_calls[0] == 2  # NEVER enters Round 3!
+    assert rec["new_cards_rented"] == 1
+    assert rec["error_code"] == "suspected_ip_or_env_limit"
+    assert "安全熔断" in rec["error_message"]
+
+    # Old card IS blacklisted; brand-new card is NOT blacklisted (may be proxy IP issue, not dead card)
+    stored = load_google_rejected_cards(rej_file)
+    assert [x["reservation_id"] for x in stored] == ["ren-old"]
+
+
+def test_run_once_preflight_stops_on_insufficient_balance_and_unknown_iap_error_fails_closed(tmp_path: Path):
+    """(A) Preflight stops before launching Round 2 when balance < $2.00; (B) Unknown desktop_iap_error never retries or blacklists."""
+    run_log = tmp_path / "runs.jsonl"
+    rej_file = tmp_path / "rejected_a.json"
+    probe_calls = [0]
+
+    def fake_probe_limit(pdir, **kw):
+        probe_calls[0] += 1
+        assert kw["on_qr_ready"]({"short_url": "https://g.co/verify/LowBal"}) is True
+        return {
+            "ok": False,
+            "status": "phone_limit_exceeded",
+            "logged_in": True,
+            "email": "bal@gmail.com",
+            "short_url": "https://g.co/verify/LowBal",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "次数过多",
+        }
+
+    def fake_send_old(recipient, body, **kw):
+        return SmsDispatchResult(
+            reservation_id="ren-old",
+            sender_number="7073541663",
+            send_to="244444",
+            recipient_raw=recipient,
+            body=body,
+            target_kind="us_shortcode",
+            rented_new=False,
+            attempts=(CardAttempt("ren-old", "7073541663", True),),
+        )
+
+    ok_a, rec_a = run_once(
+        profile_dir=str(tmp_path / "bal_prof"),
+        send_sms=True,
+        auto_rent=True,
+        show_browser=False,
+        run_log_path=run_log,
+        rejected_cards_path=rej_file,
+        _probe_fn=fake_probe_limit,
+        _extract_fn=_make_fake_extract(),
+        _send_fn=fake_send_old,
+        _preflight_fn=lambda *a, **kw: (False, "insufficient_balance", "余额不足 ($0.50 < $2.00)"),
+    )
+    assert ok_a is False
+    assert probe_calls[0] == 1  # saved wasted 2nd browser round!
+    assert rec_a["error_code"] == "insufficient_balance"
+    assert len(load_google_rejected_cards(rej_file)) == 1
+
+    # (B) Unknown desktop_iap_error: Fail-Closed -> no retry, no card blacklisting
+    rej_file_b = tmp_path / "rejected_b.json"
+    probe_calls_b = [0]
+
+    def fake_probe_unknown(pdir, **kw):
+        probe_calls_b[0] += 1
+        assert kw["on_qr_ready"]({"short_url": "https://g.co/verify/UnkErr"}) is True
+        return {
+            "ok": False,
+            "status": "desktop_iap_error",
+            "logged_in": True,
+            "email": "unk@gmail.com",
+            "short_url": "https://g.co/verify/UnkErr",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "其他未知报错",
+        }
+
+    ok_b, rec_b = run_once(
+        profile_dir=str(tmp_path / "unk_prof"),
+        send_sms=True,
+        auto_rent=True,
+        show_browser=False,
+        run_log_path=run_log,
+        rejected_cards_path=rej_file_b,
+        _probe_fn=fake_probe_unknown,
+        _extract_fn=_make_fake_extract(),
+        _send_fn=fake_send_old,
+    )
+    assert ok_b is False
+    assert probe_calls_b[0] == 1
+    assert rec_b["final_status"] == "desktop_iap_error"
+    assert load_google_rejected_cards(rej_file_b) == []
+
+
+def test_preflight_card_retry_all_safety_gates():
+    """Directly exercises real _preflight_card_retry against mocked TextVerified HTTP API across all 5 gate outcomes."""
+    state = {
+        "cards": [
+            {"id": "ren-1", "serviceName": "googlesend", "state": "nonrenewableActive", "number": "7073541663"},
+            {"id": "ren-2", "serviceName": "googlesend", "state": "nonrenewableActive", "number": "4155550222"},
+        ],
+        "balance": 0.5,
+        "me_calls": 0,
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/pub/v2/auth":
+            return httpx.Response(200, json={"token": "tok-pf", "expiresAt": "2099-01-01T00:00:00Z"})
+        if req.url.path == "/api/pub/v2/reservations/rental/nonrenewable":
+            return httpx.Response(200, json={"data": list(state["cards"]), "hasNext": False})
+        if req.url.path == "/api/pub/v2/account/me":
+            state["me_calls"] += 1
+            return httpx.Response(200, json={"username": "u@example.com", "currentBalance": state["balance"]})
+        raise AssertionError(f"Unexpected {req.url.path}")
+
+    sender = TextVerifiedSender(
+        TextVerifiedConfig(api_key="k", api_username="u@example.com"),
+        transport=httpx.MockTransport(handler),
+    )
+
+    # 1) Another unexcluded active card exists -> zero-cost switch, does not even check balance
+    can1, code1, msg1 = _preflight_card_retry(
+        ["7073541663"], auto_rent=False, new_cards_rented=0, max_new_cards_per_run=1, proxy=None, _sender=sender
+    )
+    assert can1 is True and code1 == "" and "4155550222" in msg1 and state["me_calls"] == 0
+
+    # 2) All active cards excluded + auto_rent=False -> stop cleanly
+    can2, code2, _ = _preflight_card_retry(
+        ["7073541663", "ren-2"], auto_rent=False, new_cards_rented=0, max_new_cards_per_run=1, proxy=None, _sender=sender
+    )
+    assert can2 is False and code2 == "no_active_rental"
+
+    # 3) All active cards excluded + new_cards_rented already hit cap -> stop cleanly
+    can3, code3, _ = _preflight_card_retry(
+        ["7073541663", "ren-2"], auto_rent=True, new_cards_rented=1, max_new_cards_per_run=1, proxy=None, _sender=sender
+    )
+    assert can3 is False and code3 == "new_card_limit_reached"
+
+    # 4) All active cards excluded + auto_rent=True + balance $0.50 -> insufficient_balance
+    can4, code4, msg4 = _preflight_card_retry(
+        ["7073541663", "ren-2"], auto_rent=True, new_cards_rented=0, max_new_cards_per_run=1, proxy=None, _sender=sender
+    )
+    assert can4 is False and code4 == "insufficient_balance" and "$0.50" in msg4
+
+    # 5) All active cards excluded + auto_rent=True + balance $5.00 -> deterministic approval to rent 1 new card
+    state["balance"] = 5.0
+    can5, code5, msg5 = _preflight_card_retry(
+        ["7073541663", "ren-2"], auto_rent=True, new_cards_rented=0, max_new_cards_per_run=1, proxy=None, _sender=sender
+    )
+    assert can5 is True and code5 == "" and "$5.00" in msg5
+
+
+def test_admin_internal_note_persistence_and_public_isolation(tmp_path: Path):
+    """Internal admin_note can be saved independently, appears in admin list, resets cleanly, and NEVER leaks to customer /api/progress."""
+    db_path = tmp_path / "note_test.db"
+    ev_dir = tmp_path / "ev"
+    store = CheckinKeyStore(db_path=db_path, audit_log=_null_logger("note_test"), evidence_dir=ev_dir)
+    key = store.create_keys(count=1, note="测试")[0]
+    store.acquire_for_task(key, "noteuser@gmail.com", "task-note-1", contact_qq="123456789")
+    store.finish_task(key, "task-note-1", success=True, message="queued", error_tag="qr_verify")
+
+    mgr = create_checkin_task_manager(key_store=store, task_runner=lambda **_kw: GoogleLoginResult(True, "ok"))
+    pub_client = TestClient(create_checkin_app(mgr, rate_limit_enabled=False))
+    adm_client = TestClient(create_local_admin_app(store, allow_testclient=True))
+
+    # 1) Save admin_note ONLY (without changing review_status or review_message)
+    r1 = adm_client.post(
+        "/api/admin/orders/update",
+        json={
+            "access_key": key,
+            "email": "noteuser@gmail.com",
+            "admin_note": "已联系 QQ 等客户回复\n下一步：拿到新 2FA 后重跑",
+        },
+    )
+    assert r1.status_code == 200
+    assert r1.json()["order"]["review_status"] == "processing"
+    assert "下一步" in r1.json()["order"]["admin_note"]
+
+    # 2) Admin pending list includes admin_note
+    listed = adm_client.get("/api/admin/orders?status=processing").json()["orders"]
+    assert len(listed) == 1
+    assert listed[0]["access_key"] == key
+    assert "已联系 QQ" in listed[0]["admin_note"]
+
+    # 3) Public customer /api/progress MUST NOT contain admin_note anywhere
+    pub = pub_client.post("/api/progress", json={"access_key": key, "email": "noteuser@gmail.com"})
+    assert pub.status_code == 200
+    pub_json = pub.json()
+    assert "admin_note" not in pub_json
+    assert "已联系 QQ" not in json.dumps(pub_json, ensure_ascii=False)
+
+    # 4) Updating review_status without passing admin_note preserves existing admin_note
+    r2 = adm_client.post(
+        "/api/admin/orders/update",
+        json={"access_key": key, "review_status": "approved"},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["order"]["review_status"] == "approved"
+    assert "已联系 QQ" in r2.json()["order"]["admin_note"]
+
+    # 5) Explicitly passing empty string clears admin_note
+    r3 = adm_client.post(
+        "/api/admin/orders/update",
+        json={"access_key": key, "admin_note": ""},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["order"]["admin_note"] == ""
+
+    # 6) run_once propagates hold_on_success_until_closed ONLY when show_browser=True and keep_success_window_open=True
+    seen_probe_kw: list[dict] = []
+
+    def fake_probe(pdir, **kw):
+        seen_probe_kw.append(dict(kw))
+        return {
+            "ok": True,
+            "status": "no_verification_needed",
+            "logged_in": True,
+            "email": "hold@gmail.com",
+            "short_url": "",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "ok",
+        }
+
+    run_once(
+        profile_dir=str(tmp_path / "p1"),
+        show_browser=True,
+        keep_success_window_open=True,
+        run_log_path=tmp_path / "runs.jsonl",
+        rejected_cards_path=tmp_path / "rej.json",
+        _probe_fn=fake_probe,
+    )
+    run_once(
+        profile_dir=str(tmp_path / "p2"),
+        show_browser=False,
+        keep_success_window_open=True,
+        run_log_path=tmp_path / "runs.jsonl",
+        rejected_cards_path=tmp_path / "rej.json",
+        _probe_fn=fake_probe,
+    )
+    assert seen_probe_kw[0].get("hold_on_success_until_closed") is True
+    assert "hold_on_success_until_closed" not in seen_probe_kw[1]

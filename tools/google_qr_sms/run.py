@@ -1,57 +1,268 @@
-"""一键串联运行入口 (`tools/google_qr_sms/run.py`) —— 薄串联 + 全变量结构化日志留痕。
+"""一键串联运行入口 (`tools/google_qr_sms/run.py`) —— 薄串联 + 桌面报错自动换卡 + 全变量结构化日志留痕。
 
 支持两种输入方式（下方二选一，另一个留空 ""，防止误跑错账号）：
-1. 已有登录目录（如 emerdunlopuli_gmail_com）：填 PROFILE_DIR，SHORT_URL 留空 ""
+1. 已有登录目录（如 carlosworthington524_gmail_com）：填 PROFILE_DIR，SHORT_URL 留空 ""
    -> 打开桌面二维码原网页并全程保活 -> 子线程解析短链并发短信 -> 等待桌面自动跳转完成 -> 接口实锤复核
+   -> 若桌面报「设备或电话号码用于验证的次数过多」（/challenge/iap/error），1 秒内立刻截证、自动记入 24h 跳过清单，
+      优先零成本切下一张已有活跃卡重试；若无剩余可用卡且满足安全门禁，最多自动新租 1 张卡重试；
+      若新租卡首单依然报次数过多，立即熔断停止（疑似代理 IP/账号风控）且不拉黑新卡，严防连环烧卡。
 2. 手动拿到短链接（如 layshasyed@gmail.com）：PROFILE_DIR 留空 ""，填 SHORT_URL
-   -> 跳过目录取链 -> 直接解析出收信号码与正文 -> 在手机验证页保活期间发短信
+   -> 跳过目录取链 -> 直接解析出收信号码与正文 -> 在手机验证页保活期间发短信（自动跳过 24h 内已被 Google 拒收的卡）
 
 每次运行（无论成功或失败）均自动追加 1 条全变量结构化记录到 `logs/google_qr_sms_runs.jsonl`，
-保留桌面是否保活、目标短码、发信号码、各阶段耗时、桌面跳转轨迹与接口复核结果，供后续多变量复盘分析。
+保留桌面是否保活、目标短码、发信号码、各阶段耗时、桌面跳转轨迹、换卡重试明细与接口复核结果，供后续多变量复盘分析。
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
+import os
 from pathlib import Path
 import secrets
 import sys
+import threading
 import time
 from typing import Any, Optional, Sequence
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from core.logging_utils import is_file_logging_disabled
 from core.paths import DEFAULT_LOG_DIR
 from tools.google_qr_sms.extractor import ExtractResult, SmsExtractionError, extract_sms_sync
 from tools.google_qr_sms.parser import classify_sms_target
 from tools.google_qr_sms.textverified_sender import (
+    DEFAULT_ONE_DAY_RENTAL_PRICE,
     TextVerifiedError,
+    TextVerifiedSender,
+    _card_is_excluded,
+    _normalize_exclude_tokens,
     append_jsonl_record,
+    load_textverified_config,
     send_google_sms,
 )
 
 # ==================== 直接改下面参数后点击运行 ====================
 # 【二选一，未使用的那一项请留空 ""】
 PROFILE_DIR = r"W:\temp\google_checkin_accounts\xiaohuolong123456_gmail_com"
-SHORT_URL = ""
+PROFILE_DIR = ""
+
+SHORT_URL = "g.co/verify/m4ekQ9yd"
+# SHORT_URL = ""
+
 PROXY = "http://127.0.0.1:7891"    # 美区代理；直连改为 None
 SEND_SMS = True                    # True=解析完立刻发短信；只想测试解析不发信改为 False
-AUTO_RENT = True                   # True=满足确定性条件（0张可用卡或已有卡均确证失效）时自动花 $2.00 租 1 天卡；有疑问会自动暂停
-EXCLUDE_CARDS: list[str] = []      # 若某张卡短信发得出但 Google 不认，填卡号或租用 ID 自动跳过
+AUTO_RENT = True                   # True=满足确定性条件（0张可用卡或已有卡均确证失效/被Google限次）时自动花 $2.00 租 1 天卡；有疑问自动暂停
+RETRY_ON_PHONE_LIMIT = True        # True=方式 1 检测到桌面报“号码/设备次数过多”时自动排除该卡并换卡重拉二维码重试
+# 安全硬上限：防止代理 IP 或账号风控引发无限重试/连环烧卡；单次运行最多换卡重试 3 次，最多自动新租 1 张 $2.00 卡
+MAX_PHONE_LIMIT_RETRIES = 3
+MAX_NEW_CARDS_PER_RUN = 1
+EXCLUDE_CARDS: list[str] = []      # 手动额外排除的卡号或租用 ID（24h 内被 Google 限次拒收的已有卡也会自动跳过）
 KEEP_ALIVE_SECONDS = 90            # 发短信后页面保活等待秒数（确认 Google 跳转完成）
 SHOW_BROWSER = True                # True=弹出可见 Chrome 窗口（桌面页 + 手机页肉眼全程可见）；稳定跑量后可改 False 静默运行
+KEEP_SUCCESS_WINDOW_OPEN = True    # True=桌面跳到「身份验证成功」后尝试展开右上角账号并保留窗口，等你亲自核对/截图后手动关闭（仅 SHOW_BROWSER=True 生效；后续稳定可改 False 自动关）
 KEEP_DESKTOP_OPEN = True           # 方式 1 专用实验开关：True=发短信期间保持桌面二维码页打开；改 False 可做“关桌面页对照实验”
-FINISH_HOLD_SECONDS = 5            # SHOW_BROWSER=True 时，窗口关闭前多停留几秒方便你看清最终页面（0=不额外停留）
+FINISH_HOLD_SECONDS = 5            # SHOW_BROWSER=True 时，非成功页/手机窗口关闭前多停留几秒方便你看清最终页面（0=不额外停留）
 DEBUG = True                       # True=实时打印每一步跳转、点击、RPC 与复核日志
 # =================================================================
 
 DEFAULT_RUN_LOG_PATH = DEFAULT_LOG_DIR / "google_qr_sms_runs.jsonl"
+DEFAULT_REJECTED_CARDS_PATH = DEFAULT_LOG_DIR / "google_rejected_cards.json"
+# 1 天卡生命周期仅 24 小时，过期自动清理，保证本地文件有界且不长期误杀回收号段
+GOOGLE_REJECTED_CARD_TTL_SEC = 24 * 3600
+# 最多保留最近 200 条未过期拒收记录，防止文件无限增长
+_MAX_REJECTED_CARD_RECORDS = 200
+_REJECTED_CARDS_LOCK = threading.Lock()
 _TZ_CN = timezone(timedelta(hours=8))
 
 
 def _now_iso_cn() -> str:
     return datetime.now(tz=_TZ_CN).isoformat(timespec="seconds")
+
+
+def load_google_rejected_cards(
+    path: Optional[Path | str] = None,
+    *,
+    now_epoch: Optional[float] = None,
+) -> list[dict[str, Any]]:
+    """读取仍在 24h 有效期内的「被 Google 桌面页报次数过多拒收」卡清单。"""
+    if path is None and is_file_logging_disabled():
+        return []
+    target = Path(path) if path is not None else DEFAULT_REJECTED_CARDS_PATH
+    now = time.time() if now_epoch is None else float(now_epoch)
+    with _REJECTED_CARDS_LOCK:
+        if not target.is_file():
+            return []
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+    rows = raw.get("cards") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        return []
+    valid: list[dict[str, Any]] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        try:
+            exp = float(item.get("expires_at_epoch") or 0.0)
+        except (TypeError, ValueError):
+            exp = 0.0
+        if exp <= now:
+            continue
+        rid = str(item.get("reservation_id") or "").strip()
+        num = str(item.get("number") or "").strip()
+        if not rid and not num:
+            continue
+        valid.append(item)
+    return valid
+
+
+def record_google_rejected_card(
+    *,
+    reservation_id: str,
+    number: str,
+    email: str = "",
+    reason: str = "phone_limit_exceeded",
+    path: Optional[Path | str] = None,
+    ttl_sec: float = GOOGLE_REJECTED_CARD_TTL_SEC,
+    now_epoch: Optional[float] = None,
+) -> bool:
+    """原子记录一张被 Google 桌面页实锤限次拒收的已有卡（自动淘汰过期项，有界存储）。"""
+    rid = str(reservation_id or "").strip()
+    num = str(number or "").strip()
+    if not rid and not num:
+        return False
+    if path is None and is_file_logging_disabled():
+        return False
+    target = Path(path) if path is not None else DEFAULT_REJECTED_CARDS_PATH
+    now = time.time() if now_epoch is None else float(now_epoch)
+    expires_at = now + max(60.0, float(ttl_sec))
+    new_entry = {
+        "reservation_id": rid,
+        "number": num,
+        "reason": str(reason or "phone_limit_exceeded"),
+        "email": str(email or "").strip(),
+        "rejected_at": _now_iso_cn(),
+        "expires_at_epoch": round(expires_at, 2),
+    }
+
+    with _REJECTED_CARDS_LOCK:
+        existing: list[dict[str, Any]] = []
+        if target.is_file():
+            try:
+                loaded = json.loads(target.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and isinstance(loaded.get("cards"), list):
+                    existing = [c for c in loaded["cards"] if isinstance(c, dict)]
+            except (OSError, ValueError):
+                existing = []
+
+        kept: list[dict[str, Any]] = []
+        for item in existing:
+            try:
+                exp = float(item.get("expires_at_epoch") or 0.0)
+            except (TypeError, ValueError):
+                exp = 0.0
+            if exp <= now:
+                continue
+            item_rid = str(item.get("reservation_id") or "").strip()
+            item_num = str(item.get("number") or "").strip()
+            if (rid and item_rid == rid) or (num and item_num == num):
+                continue
+            kept.append(item)
+        kept.append(new_entry)
+        kept = kept[-_MAX_REJECTED_CARD_RECORDS:]
+
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = target.with_name(f"{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+            tmp_path.write_text(
+                json.dumps({"cards": kept}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            os.replace(str(tmp_path), str(target))
+            return True
+        except OSError:
+            return False
+
+
+def _merge_exclude_cards(
+    explicit_exclude: Sequence[str],
+    rejected_entries: Sequence[dict[str, Any]],
+) -> list[str]:
+    merged: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: str) -> None:
+        clean = str(val or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            merged.append(clean)
+
+    for item in explicit_exclude:
+        _add(item)
+    for entry in rejected_entries:
+        _add(str(entry.get("reservation_id") or ""))
+        _add(str(entry.get("number") or ""))
+    return merged
+
+
+def _preflight_card_retry(
+    exclude_cards: Sequence[str],
+    *,
+    auto_rent: bool,
+    new_cards_rented: int,
+    max_new_cards_per_run: int,
+    proxy: Optional[str],
+    _sender: Optional[TextVerifiedSender] = None,
+) -> tuple[bool, str, str]:
+    """换卡重试前零花费只读预检：避免在无剩余卡且余额不足/禁买时白开一轮桌面+手机浏览器。
+
+    返回 `(can_retry, error_code, reason)`。
+    """
+    try:
+        sender = _sender or TextVerifiedSender(load_textverified_config(proxy=proxy))
+        active_cards = sender.list_active_googlesend_rentals()
+        exclude_tokens = _normalize_exclude_tokens(exclude_cards)
+        remaining = [c for c in active_cards if not _card_is_excluded(c, exclude_tokens)]
+        if remaining:
+            nxt = remaining[0]
+            return (
+                True,
+                "",
+                f"检测到还有 {len(remaining)} 张未排除活跃卡，将零成本切换至下一张卡重试（{nxt.number or nxt.reservation_id}）。",
+            )
+        if not auto_rent:
+            return (
+                False,
+                "no_active_rental",
+                "当前所有活跃卡均已被排除或被 Google 限次拒收，且未开启自动买卡（AUTO_RENT=False），已停止重试。",
+            )
+        if new_cards_rented >= max_new_cards_per_run:
+            return (
+                False,
+                "new_card_limit_reached",
+                f"本轮已达单次新租卡安全上限（{max_new_cards_per_run} 张），已熔断停止。",
+            )
+        acct = sender.get_account_info()
+        if acct.balance < DEFAULT_ONE_DAY_RENTAL_PRICE:
+            return (
+                False,
+                "insufficient_balance",
+                f"当前所有已有活跃卡均已被 Google 限次拒收，且账户余额不足（${acct.balance:.2f} < ${DEFAULT_ONE_DAY_RENTAL_PRICE:.2f}），请先充值后再试。",
+            )
+        return (
+            True,
+            "",
+            f"已有活跃卡均已确证被 Google 限次拒收，且余额充足（${acct.balance:.2f}），确定需要新租 1 张卡重试。",
+        )
+    except TextVerifiedError as exc:
+        return (
+            False,
+            exc.code,
+            f"换卡预检失败（{exc.code}），为防不确定购卡已暂停：{exc.message}",
+        )
 
 
 def run_once(
@@ -64,13 +275,19 @@ def run_once(
     exclude_cards: Sequence[str] = (),
     keep_alive_seconds: int = KEEP_ALIVE_SECONDS,
     show_browser: bool = SHOW_BROWSER,
+    keep_success_window_open: bool = KEEP_SUCCESS_WINDOW_OPEN,
     keep_desktop_open: bool = KEEP_DESKTOP_OPEN,
     finish_hold_seconds: float = FINISH_HOLD_SECONDS,
     debug: bool = DEBUG,
+    retry_on_phone_limit: bool = RETRY_ON_PHONE_LIMIT,
+    max_phone_limit_retries: int = MAX_PHONE_LIMIT_RETRIES,
+    max_new_cards_per_run: int = MAX_NEW_CARDS_PER_RUN,
     run_log_path: Optional[Path | str] = None,
+    rejected_cards_path: Optional[Path | str] = None,
     _probe_fn: Any = None,
     _extract_fn: Any = None,
     _send_fn: Any = None,
+    _preflight_fn: Any = None,
 ) -> tuple[bool, dict[str, Any]]:
     """执行单次过验流程并保证落盘 1 条完整因果分析记录；返回 `(ok, record)`。"""
     prof = str(profile_dir or "").strip().strip("\"'").strip()
@@ -89,7 +306,13 @@ def run_once(
     t0 = time.monotonic()
     run_id = f"{datetime.now(tz=_TZ_CN).strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     timings: dict[str, float] = {}
-    desktop_trace: dict[str, Any] = {}
+
+    persisted_rejected = load_google_rejected_cards(rejected_cards_path)
+    effective_exclude = _merge_exclude_cards(exclude_cards, persisted_rejected)
+    if persisted_rejected and send_sms:
+        nums = ", ".join(str(x.get("number") or x.get("reservation_id") or "") for x in persisted_rejected[:5])
+        suffix = "..." if len(persisted_rejected) > 5 else ""
+        print(f"[自动跳过] 已载入 {len(persisted_rejected)} 张 24h 内被 Google 限次拒收的卡（{nums}{suffix}）。", flush=True)
 
     record: dict[str, Any] = {
         "run_id": run_id,
@@ -102,7 +325,8 @@ def run_once(
         "proxy": str(proxy or ""),
         "send_sms_enabled": bool(send_sms),
         "auto_rent_enabled": bool(auto_rent),
-        "exclude_cards": [str(x) for x in exclude_cards if str(x or "").strip()],
+        "retry_on_phone_limit": bool(retry_on_phone_limit),
+        "exclude_cards": list(effective_exclude),
         "desktop_kept_alive": bool(mode == "profile_dir" and send_sms and keep_desktop_open),
         "show_browser": bool(show_browser),
         "keep_alive_seconds": int(keep_alive_seconds),
@@ -118,11 +342,17 @@ def run_once(
         "reservation_id": "",
         "rented_new": False,
         "rent_reason": "",
+        "new_cards_rented": 0,
+        "retry_count": 0,
+        "google_rejected_cards_added": [],
         "card_attempts": [],
+        "attempts_history": [],
         "mobile_keep_alive_state": "",
         "mobile_final_url": "",
         "desktop_verified": None,
         "desktop_disabled": False,
+        "desktop_error_kind": "",
+        "desktop_error_text": "",
         "desktop_url_trace": [],
         "post_checks": [],
         "timings_sec": timings,
@@ -135,13 +365,23 @@ def run_once(
 
     extract_fn = _extract_fn or extract_sms_sync
     send_fn = _send_fn or send_google_sms
+    new_cards_rented = 0
 
-    def _extract_and_send(target_short_url: str) -> bool:
+    def _extract_and_send(
+        target_short_url: str,
+        *,
+        round_exclude: Sequence[str],
+        round_auto_rent: bool,
+        round_meta: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        nonlocal new_cards_rented
         record["short_url"] = target_short_url
+        if round_meta is not None:
+            round_meta["short_url"] = target_short_url
         sms_sent = False
 
         def _on_extracted(res: ExtractResult) -> None:
-            nonlocal sms_sent
+            nonlocal sms_sent, new_cards_rented
             timings["sms_extracted"] = round(time.monotonic() - t0, 2)
             target = classify_sms_target(res.recipient)
             record["recipient_raw"] = res.recipient
@@ -150,6 +390,9 @@ def run_once(
             record["target_compatible"] = bool(target.textverified_compatible)
             record["extract_source"] = res.source
             record["sms_body"] = res.body
+            if round_meta is not None:
+                round_meta["recipient_raw"] = res.recipient
+                round_meta["send_to"] = record["send_to"]
 
             print("收信号码:", res.recipient, flush=True)
             print("短信正文:", res.body, flush=True)
@@ -159,19 +402,22 @@ def run_once(
             sent = send_fn(
                 res.recipient,
                 res.body,
-                auto_rent=auto_rent,
-                exclude_reservation_ids=exclude_cards,
+                auto_rent=round_auto_rent,
+                exclude_reservation_ids=list(round_exclude),
                 proxy=proxy,
             )
             sms_sent = True
             timings["sms_sent"] = round(time.monotonic() - t0, 2)
+            if sent.rented_new:
+                new_cards_rented += 1
+                record["new_cards_rented"] = new_cards_rented
             record["sms_sent"] = True
             record["sender_number"] = sent.sender_number
             record["reservation_id"] = sent.reservation_id
             record["send_to"] = sent.send_to
             record["rented_new"] = bool(sent.rented_new)
             record["rent_reason"] = sent.rent_reason
-            record["card_attempts"] = [
+            attempt_rows = [
                 {
                     "reservation_id": a.reservation_id,
                     "number": a.number,
@@ -182,6 +428,15 @@ def run_once(
                 }
                 for a in sent.attempts
             ]
+            record["card_attempts"] = attempt_rows
+            if round_meta is not None:
+                round_meta["sms_sent"] = True
+                round_meta["sender_number"] = sent.sender_number
+                round_meta["reservation_id"] = sent.reservation_id
+                round_meta["send_to"] = sent.send_to
+                round_meta["rented_new"] = bool(sent.rented_new)
+                round_meta["rent_reason"] = sent.rent_reason
+                round_meta["card_attempts"] = attempt_rows
             if sent.target_warning:
                 print(f"[提示] {sent.target_warning}", flush=True)
             rent_part = f" | 租卡依据={sent.rent_reason}" if sent.rent_reason else ""
@@ -207,6 +462,9 @@ def run_once(
         res = extract_fn(target_short_url, **extract_kwargs)
         record["mobile_keep_alive_state"] = str(res.keep_alive_state or "")
         record["mobile_final_url"] = str(res.final_url or "")
+        if round_meta is not None:
+            round_meta["mobile_keep_alive_state"] = record["mobile_keep_alive_state"]
+            round_meta["mobile_final_url"] = record["mobile_final_url"]
         if res.keep_alive_state == "verified":
             timings["mobile_verified"] = round(time.monotonic() - t0, 2)
         if res.keep_alive_state:
@@ -219,13 +477,22 @@ def run_once(
         if url:
             print(f"[方式 2 · 直接短链] {url}", flush=True)
             try:
-                sent_ok = _extract_and_send(url)
+                sent_ok = _extract_and_send(
+                    url,
+                    round_exclude=effective_exclude,
+                    round_auto_rent=bool(auto_rent and new_cards_rented < max_new_cards_per_run),
+                )
                 if not send_sms:
                     ok = True
                     record["final_status"] = "parsed_only"
                 elif sent_ok and record["mobile_keep_alive_state"] in ("verified", ""):
                     ok = True
                     record["final_status"] = "mobile_verified" if record["mobile_keep_alive_state"] == "verified" else "sms_sent"
+                    print(
+                        "[提示] 方式 2 仅能观测手机端回执，请肉眼确认本机桌面二维码页是否成功跳转"
+                        "（若桌面报「请尝试换部设备或换个电话号码」，建议改用方式 1 传 PROFILE_DIR 以自动识别并换卡）。",
+                        flush=True,
+                    )
                 else:
                     ok = False
                     record["final_status"] = f"mobile_{record['mobile_keep_alive_state'] or 'unknown'}"
@@ -270,6 +537,7 @@ def run_once(
 
         # 实验对照模式：KEEP_DESKTOP_OPEN=False 时先关掉桌面页再解析发短信，随后单独复核接口
         if not keep_desktop_open:
+            desktop_trace: dict[str, Any] = {}
             print(
                 f"[方式 1 · 目录取链（对照模式：关闭桌面页后再发短信 | 窗口={'可见' if show_browser else '静默'}）] {prof}",
                 flush=True,
@@ -302,7 +570,11 @@ def run_once(
                 return False, record
             print(f"获取短链（桌面窗口已关闭）: {extracted_url}", flush=True)
             try:
-                sent_ok = _extract_and_send(extracted_url)
+                sent_ok = _extract_and_send(
+                    extracted_url,
+                    round_exclude=effective_exclude,
+                    round_auto_rent=bool(auto_rent and new_cards_rented < max_new_cards_per_run),
+                )
             except SmsExtractionError as exc:
                 record["final_status"] = "extract_error"
                 record["error_code"] = exc.code
@@ -357,100 +629,235 @@ def run_once(
             print(f"[对照复核结果] ok={ok} | status={record['final_status']} | {record['error_message']}", flush=True)
             return ok, record
 
+        # 标准方式 1：桌面二维码页全程保活 + 遇到 phone_limit_exceeded 时受控自动换卡重试
         print(
             f"[方式 1 · 目录取链（桌面二维码页全程保活 | 窗口={'可见' if show_browser else '静默'}）] {prof}",
             flush=True,
         )
-        cb_failed = [False]
+        max_rounds = 1 + (max(0, int(max_phone_limit_retries)) if (send_sms and retry_on_phone_limit) else 0)
+        hard_new_card_cap = max(0, int(max_new_cards_per_run))
 
-        def _on_desktop_qr_ready(qr_info: dict) -> bool:
-            timings["qr_ready"] = round(time.monotonic() - t0, 2)
-            extracted_url = str(qr_info.get("short_url") or qr_info.get("qr_url") or "").strip()
-            print(f"获取短链: {extracted_url}", flush=True)
-            if not extracted_url:
-                cb_failed[0] = True
-                record["final_status"] = "qr_missing"
-                return False
-            try:
-                sent_ok = _extract_and_send(extracted_url)
-                if sent_ok:
-                    print("[桌面页保活] 手机短信已发，正在保持桌面二维码页等待 Google 自动跳转完成并复核...", flush=True)
-                return sent_ok
-            except SmsExtractionError as exc:
-                record["final_status"] = "extract_error"
-                record["error_code"] = exc.code
-                record["error_message"] = exc.message
-                record["mobile_final_url"] = str(exc.final_url or "")
-                print(f"[解析失败:{exc.code}] {exc.message}", flush=True)
-                cb_failed[0] = True
-                return False
-            except TextVerifiedError as exc:
-                record["final_status"] = "sms_error"
-                record["error_code"] = exc.code
-                record["error_message"] = exc.message
-                record["card_attempts"] = [
-                    {
-                        "reservation_id": a.reservation_id,
-                        "number": a.number,
-                        "ok": a.ok,
-                        "rented_new": a.rented_new,
-                        "error_code": a.error_code,
-                        "detail": a.detail,
-                    }
-                    for a in exc.attempts
-                ]
-                print(f"[发信未完成:{exc.code}] {exc.message}", flush=True)
-                for idx, a in enumerate(exc.attempts, 1):
-                    tag = "新租" if a.rented_new else "已有"
-                    print(f"  尝试 {idx} ({tag} {a.number or a.reservation_id}): 失败[{a.error_code}] - {a.detail}", flush=True)
-                cb_failed[0] = True
-                return False
+        for round_idx in range(1, max_rounds + 1):
+            round_t0 = time.monotonic()
+            desktop_trace = {}
+            cb_failed = [False]
+            round_meta: dict[str, Any] = {
+                "round": round_idx,
+                "short_url": "",
+                "recipient_raw": "",
+                "send_to": "",
+                "sms_sent": False,
+                "sender_number": "",
+                "reservation_id": "",
+                "rented_new": False,
+                "rent_reason": "",
+                "card_attempts": [],
+                "mobile_keep_alive_state": "",
+                "mobile_final_url": "",
+                "desktop_status": "",
+                "desktop_error_kind": "",
+                "desktop_error_text": "",
+                "desktop_url_trace": [],
+                "screenshot": "",
+                "duration_sec": 0.0,
+            }
+            if round_idx > 1:
+                record["retry_count"] = round_idx - 1
+                print(
+                    f"\n[自动换卡重试 · 第 {round_idx}/{max_rounds} 轮] "
+                    f"排除项={len(effective_exclude)} | 已新租卡={new_cards_rented}/{hard_new_card_cap}",
+                    flush=True,
+                )
 
-        probe_kwargs: dict[str, Any] = {
-            "proxy": proxy,
-            "headless": not show_browser,
-            "fetch_qr_link": True,
-            "wait_for_verify_sec": max(30, int(keep_alive_seconds)) if send_sms else 0,
-            "on_qr_ready": _on_desktop_qr_ready,
-            "trace_out": desktop_trace,
-            "on_event": _live_event,
-        }
-        if show_browser and finish_hold_seconds > 0:
-            probe_kwargs["finish_hold_sec"] = finish_hold_seconds
-        probe = probe_fn(prof, **probe_kwargs)
-        record["email"] = str(probe.get("email") or "")
-        record["screenshot"] = str(probe.get("screenshot") or "")
-        if desktop_trace:
+            round_auto_rent = bool(auto_rent and new_cards_rented < hard_new_card_cap)
+            round_exclude_snapshot = list(effective_exclude)
+
+            def _on_desktop_qr_ready(qr_info: dict) -> bool:
+                timings["qr_ready"] = round(time.monotonic() - t0, 2)
+                extracted_url = str(qr_info.get("short_url") or qr_info.get("qr_url") or "").strip()
+                print(f"获取短链: {extracted_url}", flush=True)
+                if not extracted_url:
+                    cb_failed[0] = True
+                    record["final_status"] = "qr_missing"
+                    return False
+                try:
+                    sent_ok = _extract_and_send(
+                        extracted_url,
+                        round_exclude=round_exclude_snapshot,
+                        round_auto_rent=round_auto_rent,
+                        round_meta=round_meta,
+                    )
+                    if sent_ok:
+                        print("[桌面页保活] 手机短信已发，正在保持桌面二维码页等待 Google 自动跳转完成并复核...", flush=True)
+                    return sent_ok
+                except SmsExtractionError as exc:
+                    record["final_status"] = "extract_error"
+                    record["error_code"] = exc.code
+                    record["error_message"] = exc.message
+                    record["mobile_final_url"] = str(exc.final_url or "")
+                    print(f"[解析失败:{exc.code}] {exc.message}", flush=True)
+                    cb_failed[0] = True
+                    return False
+                except TextVerifiedError as exc:
+                    record["final_status"] = "sms_error"
+                    record["error_code"] = exc.code
+                    record["error_message"] = exc.message
+                    record["card_attempts"] = [
+                        {
+                            "reservation_id": a.reservation_id,
+                            "number": a.number,
+                            "ok": a.ok,
+                            "rented_new": a.rented_new,
+                            "error_code": a.error_code,
+                            "detail": a.detail,
+                        }
+                        for a in exc.attempts
+                    ]
+                    round_meta["card_attempts"] = list(record["card_attempts"])
+                    print(f"[发信未完成:{exc.code}] {exc.message}", flush=True)
+                    for idx, a in enumerate(exc.attempts, 1):
+                        tag = "新租" if a.rented_new else "已有"
+                        print(f"  尝试 {idx} ({tag} {a.number or a.reservation_id}): 失败[{a.error_code}] - {a.detail}", flush=True)
+                    cb_failed[0] = True
+                    return False
+
+            probe_kwargs: dict[str, Any] = {
+                "proxy": proxy,
+                "headless": not show_browser,
+                "fetch_qr_link": True,
+                "wait_for_verify_sec": max(30, int(keep_alive_seconds)) if send_sms else 0,
+                "on_qr_ready": _on_desktop_qr_ready,
+                "trace_out": desktop_trace,
+                "on_event": _live_event,
+            }
+            if show_browser and finish_hold_seconds > 0:
+                probe_kwargs["finish_hold_sec"] = finish_hold_seconds
+            if show_browser and keep_success_window_open:
+                probe_kwargs["hold_on_success_until_closed"] = True
+            probe = probe_fn(prof, **probe_kwargs)
+
+            status = str(probe.get("status") or "")
+            record["email"] = str(probe.get("email") or record["email"] or "")
+            record["screenshot"] = str(probe.get("screenshot") or "")
             record["desktop_url_trace"] = list(desktop_trace.get("desktop_url_trace") or [])
             record["desktop_verified"] = desktop_trace.get("desktop_verified")
             record["desktop_disabled"] = bool(desktop_trace.get("desktop_disabled"))
+            record["desktop_error_kind"] = str(desktop_trace.get("desktop_error_kind") or "")
+            record["desktop_error_text"] = str(desktop_trace.get("desktop_error_text") or "")
             record["post_checks"] = list(desktop_trace.get("post_checks") or [])
             for k_src, k_dst in (
                 ("qr_ready_t_sec", "desktop_qr_ready"),
                 ("desktop_spinner_t_sec", "desktop_spinner"),
                 ("desktop_verified_t_sec", "desktop_verified"),
+                ("desktop_error_t_sec", "desktop_error"),
             ):
                 if k_src in desktop_trace:
                     timings[k_dst] = desktop_trace[k_src]
 
-        if cb_failed[0]:
+            round_meta["desktop_status"] = status
+            round_meta["desktop_error_kind"] = record["desktop_error_kind"]
+            round_meta["desktop_error_text"] = record["desktop_error_text"]
+            round_meta["desktop_url_trace"] = list(record["desktop_url_trace"])
+            round_meta["screenshot"] = record["screenshot"]
+            round_meta["duration_sec"] = round(max(0.0, time.monotonic() - round_t0), 2)
+            record["attempts_history"].append(round_meta)
+
+            if cb_failed[0]:
+                ok = False
+                return ok, record
+
+            record["final_status"] = status
+            record["error_message"] = str(probe.get("message") or "")
+            print(
+                f"[第 {round_idx} 轮桌面复核] ok={probe.get('ok')} | status={status} "
+                f"| email={record['email'] or '-'} | {record['error_message']}",
+                flush=True,
+            )
+            if record["screenshot"]:
+                print(f"[现场截图] {record['screenshot']}", flush=True)
+
+            if status in ("no_verification_needed", "already_verified"):
+                ok = True
+                print("✅ 确认通过：该账号当前已无需再验证（可去后台标 approved）。", flush=True)
+                return ok, record
+            if not send_sms and status == "qr_ready":
+                ok = True
+                return ok, record
+
+            # 核心闭环：桌面明确报「设备或电话号码用于验证的次数过多」
+            if status == "phone_limit_exceeded" and round_meta["sms_sent"]:
+                used_rid = str(round_meta.get("reservation_id") or "").strip()
+                used_num = str(round_meta.get("sender_number") or "").strip()
+                used_label = used_num or used_rid or "未知卡"
+
+                # 硬安全熔断：若刚新租的卡首单就报“设备或电话号码次数过多”，高度怀疑是代理 IP/环境或账号风控，
+                # 绝不继续花钱买卡，也不把这张刚花 $2 租的新卡永久拉黑！
+                if round_meta.get("rented_new"):
+                    record["error_code"] = "suspected_ip_or_env_limit"
+                    record["error_message"] = (
+                        f"【安全熔断】刚新租的卡 {used_label} 首单即被 Google 桌面页报「设备或电话号码验证次数过多」，"
+                        "高度怀疑是手机端代理 IP/设备环境或该账号本身风控（或号码刚被前任用过）。"
+                        "已强制停止（不再自动买卡，且未将新卡写入 24h 拉黑清单），请先核查/更换干净美区代理节点后复测！"
+                    )
+                    print(record["error_message"], flush=True)
+                    return False, record
+
+                # 已有旧卡确证被 Google 限次拒收 -> 写入 24h 自动跳过清单，并加入本次排除列表
+                record_google_rejected_card(
+                    reservation_id=used_rid,
+                    number=used_num,
+                    email=record["email"],
+                    reason="phone_limit_exceeded",
+                    path=rejected_cards_path,
+                )
+                for tok in (used_rid, used_num):
+                    if tok and tok not in effective_exclude:
+                        effective_exclude.append(tok)
+                record["exclude_cards"] = list(effective_exclude)
+                record["google_rejected_cards_added"].append(
+                    {"reservation_id": used_rid, "number": used_num}
+                )
+                print(
+                    f"[已标记限次卡] 已有卡 {used_label} 被 Google 桌面页报次数过多拒收，已加入 24h 自动跳过清单。",
+                    flush=True,
+                )
+
+                if not retry_on_phone_limit:
+                    record["error_code"] = "phone_limit_exceeded"
+                    return False, record
+
+                if round_idx >= max_rounds:
+                    record["error_code"] = "phone_limit_retry_exhausted"
+                    record["error_message"] = (
+                        f"已连续 {round_idx} 轮命中 Google 号码/设备次数过多（达单次运行重试上限 {max_phone_limit_retries} 次），已熔断停止。"
+                    )
+                    print(f"[安全停止] {record['error_message']}", flush=True)
+                    return False, record
+
+                # 换卡重拉浏览器前做零花费只读预检（真实 TextVerified 模式或注入了 _preflight_fn 时执行）
+                preflight = _preflight_fn
+                if preflight is None and _send_fn is None:
+                    preflight = _preflight_card_retry
+                if preflight is not None:
+                    can_retry, pf_code, pf_reason = preflight(
+                        effective_exclude,
+                        auto_rent=auto_rent,
+                        new_cards_rented=new_cards_rented,
+                        max_new_cards_per_run=hard_new_card_cap,
+                        proxy=proxy,
+                    )
+                    if not can_retry:
+                        record["error_code"] = pf_code or "retry_blocked"
+                        record["error_message"] = pf_reason
+                        print(f"[停止自动换卡:{record['error_code']}] {pf_reason}", flush=True)
+                        return False, record
+                    print(f"[换卡预检通过] {pf_reason}", flush=True)
+                continue
+
+            # 其他一切非成功状态（账号封禁 forbidden / 未知 desktop_iap_error / 超时 / 未登录等）：Fail-Closed 直接停止
             ok = False
             return ok, record
 
-        status = str(probe.get("status") or "")
-        record["final_status"] = status
-        record["error_message"] = str(probe.get("message") or "")
-        print(f"[最终实测复核] ok={probe.get('ok')} | status={status} | email={record['email'] or '-'} | {record['error_message']}")
-        if record["screenshot"]:
-            print(f"[现场截图] {record['screenshot']}")
-
-        if status in ("no_verification_needed", "already_verified"):
-            ok = True
-            print("✅ 确认通过：该账号当前已无需再验证（可去后台标 approved）。")
-        elif not send_sms and status == "qr_ready":
-            ok = True
-        else:
-            ok = False
         return ok, record
     except Exception as exc:
         record["final_status"] = record["final_status"] or "exception"
@@ -481,9 +888,13 @@ def main() -> None:
         exclude_cards=EXCLUDE_CARDS,
         keep_alive_seconds=KEEP_ALIVE_SECONDS,
         show_browser=SHOW_BROWSER,
+        keep_success_window_open=KEEP_SUCCESS_WINDOW_OPEN,
         keep_desktop_open=KEEP_DESKTOP_OPEN,
         finish_hold_seconds=FINISH_HOLD_SECONDS,
         debug=DEBUG,
+        retry_on_phone_limit=RETRY_ON_PHONE_LIMIT,
+        max_phone_limit_retries=MAX_PHONE_LIMIT_RETRIES,
+        max_new_cards_per_run=MAX_NEW_CARDS_PER_RUN,
     )
     if not ok:
         raise SystemExit(1)
