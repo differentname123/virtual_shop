@@ -3725,6 +3725,86 @@ def test_customer_supplement_info_flow_privacy_and_totp_sync(tmp_path: Path) -> 
     assert "模板：需补验证资料（自助提交）" in adm_html and "已补资料" in adm_html
 
 
+def test_force_rent_new_skips_active_cards_while_keeping_safety_gates(tmp_path: Path) -> None:
+    """Verify force_rent_new=True:
+    1. Skips existing active rentals and directly rents 1 new $2.00 card (with explicit rent_reason).
+    2. Still enforces Gate 1 (non-US target rejected before renting) and Gate 3 (insufficient balance).
+    3. Propagates cleanly from run_once(short_url=..., force_rent_new=True).
+    """
+    from tools.google_qr_sms.run import run_once
+    from tools.google_qr_sms.textverified_sender import (
+        AccountInfo,
+        ActiveRental,
+        TextVerifiedConfig,
+        TextVerifiedError,
+        TextVerifiedSender,
+    )
+
+    cfg = TextVerifiedConfig(api_key="k", api_username="u@example.com")
+    sender = TextVerifiedSender(cfg, audit_log_path=tmp_path / "sms.jsonl")
+
+    listed_called = [0]
+    rented_called = [0]
+    sent_via: list[str] = []
+    sender.list_active_googlesend_rentals = lambda: listed_called.__setitem__(0, listed_called[0] + 1) or [  # type: ignore[method-assign]
+        ActiveRental(reservation_id="ren-existing", number="5803173710", service_name="googlesend", state="nonrenewableActive")
+    ]
+    sender.get_account_info = lambda: AccountInfo(username="u@example.com", balance=10.0)  # type: ignore[method-assign]
+    sender.create_googlesend_1day_rental = lambda **_kw: (  # type: ignore[method-assign]
+        rented_called.__setitem__(0, rented_called[0] + 1)
+        or ActiveRental(reservation_id="ren-brand-new", number="6505559999", service_name="googlesend", state="nonrenewableActive")
+    )
+    sender._send_via_reservation = lambda rid, to, body: sent_via.append(f"{rid}->{to}")  # type: ignore[method-assign]
+
+    # 1) US shortcode + force_rent_new=True -> skips existing card completely, rents brand-new card!
+    res = sender.send_sms("96831", "Send this message without editing. (ABC123)", force_rent_new=True)
+    assert res.rented_new is True
+    assert res.sender_number == "6505559999"
+    assert "force_rent_new=True" in res.rent_reason
+    assert listed_called[0] == 0
+    assert rented_called[0] == 1
+    assert sent_via == ["ren-brand-new->96831"]
+
+    # 2) Non-US target (+32 Belgium) + force_rent_new=True -> STILL blocked by Gate 1 before renting!
+    with pytest.raises(TextVerifiedError) as exc_non_us:
+        sender.send_sms("+32460252223", "Send this. (XYZ)", force_rent_new=True)
+    assert exc_non_us.value.code == "uncertain_auto_rent"
+    assert rented_called[0] == 1  # did NOT rent!
+
+    # 3) run_once(short_url=..., force_rent_new=True) forwards force_rent_new=True to send_fn
+    seen_send_kw: list[dict[str, Any]] = []
+
+    def fake_send(recipient, body, **kw):
+        seen_send_kw.append(dict(kw))
+        return SmsDispatchResult(
+            reservation_id="ren-new2",
+            sender_number="6505558888",
+            send_to="96831",
+            recipient_raw=recipient,
+            body=body,
+            target_kind="us_shortcode",
+            rented_new=True,
+            rent_reason="force_rent_new=True",
+            attempts=(CardAttempt("ren-new2", "6505558888", True, rented_new=True),),
+        )
+
+    ok, rec = run_once(
+        short_url="g.co/verify/ForceNew1",
+        send_sms=True,
+        force_rent_new=True,
+        show_browser=False,
+        run_log_path=tmp_path / "force.jsonl",
+        rejected_cards_path=tmp_path / "rej.json",
+        _extract_fn=_make_fake_extract(recipient="96831"),
+        _send_fn=fake_send,
+    )
+    assert ok is True
+    assert rec["force_rent_new"] is True
+    assert rec["rented_new"] is True
+    assert seen_send_kw and seen_send_kw[0].get("force_rent_new") is True
+
+
+
 
 
 

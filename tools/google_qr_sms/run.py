@@ -45,16 +45,17 @@ from tools.google_qr_sms.textverified_sender import (
 
 # ==================== 直接改下面参数后点击运行 ====================
 # 【二选一，未使用的那一项请留空 ""】
-PROFILE_DIR = r"W:\temp\google_checkin_accounts\anafernizaimoj_gmail_com"
-# PROFILE_DIR = ""
+# PROFILE_DIR = r"W:\temp\google_checkin_accounts\anafernizaimoj_gmail_com"
+PROFILE_DIR = ""
 
-SHORT_URL = "g.co/verify/m4ekQ9yd"
-SHORT_URL = ""
+SHORT_URL = "g.co/verify/PTub5F89"
+# SHORT_URL = ""
 
 PROXY = "http://127.0.0.1:7891"    # 美区代理；直连改为 None
 SEND_SMS = True                    # True=解析完立刻发短信；只想测试解析不发信改为 False
 STOP_ON_FACE_OPTION = True         # True（默认省卡）=检测到「人脸自拍 + 扫码」双选项一验页时立刻暂停并保存截图，不烧短信，方便先通知客户自己过人脸一验；如确认要直接走短信强过改 False
 AUTO_RENT = True                   # True=满足确定性条件（0张可用卡或已有卡均确证失效/被Google限次）时自动花 $2.00 租 1 天卡；有疑问自动暂停
+FORCE_RENT_NEW = False             # True=跳过所有已有活跃卡，直接花 $2.00 新租 1 张新卡发信（方式 2 短链已知老卡被拒时改 True 即可直接买新卡；跑完记得改回 False！）
 RETRY_ON_PHONE_LIMIT = True        # True=方式 1 检测到桌面报“号码/设备次数过多”时自动排除该卡并换卡重拉二维码重试
 AUTO_CONTINUE_SECOND_VERIFY = True # True=刚过一验（桌面已跳成功页但接口复核仍需二验）时自动用当前可用卡再跑 1 轮过二验
 # 安全硬上限：防止代理 IP 或账号风控引发无限重试/连环烧卡；单次运行最多换卡重试 5 次（可顺次试完多张冷却到期的老卡并留出 1 轮买新卡）、最多自动补二验 1 次、最多自动新租 1 张 $2.00 卡
@@ -330,6 +331,7 @@ def run_once(
     send_sms: bool = SEND_SMS,
     stop_on_face_option: bool = STOP_ON_FACE_OPTION,
     auto_rent: bool = AUTO_RENT,
+    force_rent_new: bool = FORCE_RENT_NEW,
     exclude_cards: Sequence[str] = (),
     probe_timeout_sec: float = PROBE_TIMEOUT_SEC,
     keep_alive_seconds: int = KEEP_ALIVE_SECONDS,
@@ -388,6 +390,7 @@ def run_once(
         "send_sms_enabled": bool(send_sms),
         "stop_on_face_option": bool(stop_on_face_option),
         "auto_rent_enabled": bool(auto_rent),
+        "force_rent_new": bool(force_rent_new),
         "retry_on_phone_limit": bool(retry_on_phone_limit),
         "exclude_cards": list(effective_exclude),
         "desktop_kept_alive": bool(mode == "profile_dir" and send_sms and keep_desktop_open),
@@ -440,6 +443,7 @@ def run_once(
         *,
         round_exclude: Sequence[str],
         round_auto_rent: bool,
+        round_force_rent_new: bool = False,
         round_meta: Optional[dict[str, Any]] = None,
     ) -> bool:
         nonlocal new_cards_rented
@@ -467,12 +471,17 @@ def run_once(
             _log("号码判定: " + ("✅ " if target.textverified_compatible else "⚠️ ") + target.hint)
             if not send_sms:
                 return
+            send_kwargs: dict[str, Any] = {
+                "auto_rent": round_auto_rent,
+                "exclude_reservation_ids": list(round_exclude),
+                "proxy": proxy,
+            }
+            if round_force_rent_new:
+                send_kwargs["force_rent_new"] = True
             sent = send_fn(
                 res.recipient,
                 res.body,
-                auto_rent=round_auto_rent,
-                exclude_reservation_ids=list(round_exclude),
-                proxy=proxy,
+                **send_kwargs,
             )
             sms_sent = True
             timings["sms_sent"] = round(time.monotonic() - t0, 2)
@@ -548,6 +557,7 @@ def run_once(
                     url,
                     round_exclude=effective_exclude,
                     round_auto_rent=bool(auto_rent and new_cards_rented < max_new_cards_per_run),
+                    round_force_rent_new=bool(force_rent_new and new_cards_rented < max_new_cards_per_run),
                 )
                 if not send_sms:
                     ok = True
@@ -655,6 +665,7 @@ def run_once(
                     extracted_url,
                     round_exclude=effective_exclude,
                     round_auto_rent=bool(auto_rent and new_cards_rented < max_new_cards_per_run),
+                    round_force_rent_new=bool(force_rent_new and new_cards_rented < max_new_cards_per_run),
                 )
             except SmsExtractionError as exc:
                 record["final_status"] = "extract_error"
@@ -755,6 +766,7 @@ def run_once(
                 )
 
             round_auto_rent = bool(auto_rent and new_cards_rented < hard_new_card_cap)
+            round_force_rent = bool(force_rent_new and round_idx == 1 and new_cards_rented < hard_new_card_cap)
             round_exclude_snapshot = list(effective_exclude)
 
             def _on_desktop_qr_ready(qr_info: dict) -> bool:
@@ -770,6 +782,7 @@ def run_once(
                         extracted_url,
                         round_exclude=round_exclude_snapshot,
                         round_auto_rent=round_auto_rent,
+                        round_force_rent_new=round_force_rent,
                         round_meta=round_meta,
                     )
                     if sent_ok:
@@ -1007,6 +1020,7 @@ def main() -> None:
         send_sms=SEND_SMS,
         stop_on_face_option=STOP_ON_FACE_OPTION,
         auto_rent=AUTO_RENT,
+        force_rent_new=FORCE_RENT_NEW,
         exclude_cards=EXCLUDE_CARDS,
         probe_timeout_sec=PROBE_TIMEOUT_SEC,
         keep_alive_seconds=KEEP_ALIVE_SECONDS,

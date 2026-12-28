@@ -667,6 +667,7 @@ class TextVerifiedSender:
         reservation_id: Optional[str] = None,
         exclude_reservation_ids: Optional[Sequence[str]] = None,
         auto_rent: bool = False,
+        force_rent_new: bool = False,
         idempotency_key: Optional[str] = None,
     ) -> SmsDispatchResult:
         """拿着 `(目标号码, 短信正文)` 发送验证短信（严格遵守确定性买卡原则，并自动落盘发信/租卡流水）。"""
@@ -681,6 +682,7 @@ class TextVerifiedSender:
                 reservation_id=reservation_id,
                 exclude_reservation_ids=exclude_reservation_ids,
                 auto_rent=auto_rent,
+                force_rent_new=force_rent_new,
                 idempotency_key=idempotency_key,
             )
             return res
@@ -692,7 +694,7 @@ class TextVerifiedSender:
                 started_at=started_at,
                 duration_sec=time.monotonic() - t0,
                 recipient=recipient,
-                auto_rent=auto_rent,
+                auto_rent=bool(auto_rent or force_rent_new),
                 exclude_reservation_ids=exclude_reservation_ids,
                 result=res,
                 error=err,
@@ -706,6 +708,7 @@ class TextVerifiedSender:
         reservation_id: Optional[str] = None,
         exclude_reservation_ids: Optional[Sequence[str]] = None,
         auto_rent: bool = False,
+        force_rent_new: bool = False,
         idempotency_key: Optional[str] = None,
     ) -> SmsDispatchResult:
         send_to, target, target_warning = _prepare_send_to(recipient)
@@ -742,56 +745,59 @@ class TextVerifiedSender:
                 attempts=(CardAttempt(reservation_id=explicit_id, number="", ok=True),),
             )
 
-        # 逐张尝试当前未排除的活跃卡
-        exclude_tokens = _normalize_exclude_tokens(exclude_reservation_ids)
-        all_active = self.list_active_googlesend_rentals()
-        candidate_cards = [c for c in all_active if not _card_is_excluded(c, exclude_tokens)]
-        excluded_count = len(all_active) - len(candidate_cards)
-
+        # 逐张尝试当前未排除的活跃卡；若调用方显式要求 force_rent_new=True，则跳过已有卡直接进入新租卡安全闸门
         attempts: list[CardAttempt] = []
-        for card in candidate_cards:
-            try:
-                self._send_via_reservation(card.reservation_id, send_to, clean_body)
-                attempts.append(CardAttempt(reservation_id=card.reservation_id, number=card.number, ok=True))
-                return SmsDispatchResult(
-                    reservation_id=card.reservation_id,
-                    sender_number=card.number,
-                    send_to=send_to,
-                    recipient_raw=recipient,
-                    body=clean_body,
-                    target_kind=target.kind,
-                    rented_new=False,
-                    target_warning=target_warning,
-                    attempts=tuple(attempts),
-                )
-            except TextVerifiedError as exc:
-                # 全局故障立即止损，不继续尝试也不买卡
-                if exc.code in ("auth_failed", "insufficient_balance", "network_error", "not_configured"):
-                    attempts.append(
-                        CardAttempt(card.reservation_id, card.number, False, error_code=exc.code, detail=exc.message)
+        candidate_cards: list[ActiveRental] = []
+        excluded_count = 0
+        if not force_rent_new:
+            exclude_tokens = _normalize_exclude_tokens(exclude_reservation_ids)
+            all_active = self.list_active_googlesend_rentals()
+            candidate_cards = [c for c in all_active if not _card_is_excluded(c, exclude_tokens)]
+            excluded_count = len(all_active) - len(candidate_cards)
+
+            for card in candidate_cards:
+                try:
+                    self._send_via_reservation(card.reservation_id, send_to, clean_body)
+                    attempts.append(CardAttempt(reservation_id=card.reservation_id, number=card.number, ok=True))
+                    return SmsDispatchResult(
+                        reservation_id=card.reservation_id,
+                        sender_number=card.number,
+                        send_to=send_to,
+                        recipient_raw=recipient,
+                        body=clean_body,
+                        target_kind=target.kind,
+                        rented_new=False,
+                        target_warning=target_warning,
+                        attempts=tuple(attempts),
                     )
-                    raise TextVerifiedError(
-                        exc.code,
-                        exc.message,
-                        status_code=exc.status_code,
-                        attempts=tuple(attempts),
-                    ) from exc
+                except TextVerifiedError as exc:
+                    # 全局故障立即止损，不继续尝试也不买卡
+                    if exc.code in ("auth_failed", "insufficient_balance", "network_error", "not_configured"):
+                        attempts.append(
+                            CardAttempt(card.reservation_id, card.number, False, error_code=exc.code, detail=exc.message)
+                        )
+                        raise TextVerifiedError(
+                            exc.code,
+                            exc.message,
+                            status_code=exc.status_code,
+                            attempts=tuple(attempts),
+                        ) from exc
 
-                err_kind = _classify_send_http_error(exc.status_code, exc.message)
-                attempts.append(
-                    CardAttempt(card.reservation_id, card.number, False, error_code=err_kind, detail=exc.message)
-                )
-                # 目标号码本身被平台拒收 -> 换再多卡/买新卡都没用，立即止损
-                if err_kind == "target_rejected":
-                    raise TextVerifiedError(
-                        "target_rejected",
-                        f"平台明确拒收目标号码 {recipient}（并非卡片问题，已停止换卡和买卡）：{exc.message}",
-                        status_code=exc.status_code,
-                        attempts=tuple(attempts),
-                    ) from exc
+                    err_kind = _classify_send_http_error(exc.status_code, exc.message)
+                    attempts.append(
+                        CardAttempt(card.reservation_id, card.number, False, error_code=err_kind, detail=exc.message)
+                    )
+                    # 目标号码本身被平台拒收 -> 换再多卡/买新卡都没用，立即止损
+                    if err_kind == "target_rejected":
+                        raise TextVerifiedError(
+                            "target_rejected",
+                            f"平台明确拒收目标号码 {recipient}（并非卡片问题，已停止换卡和买卡）：{exc.message}",
+                            status_code=exc.status_code,
+                            attempts=tuple(attempts),
+                        ) from exc
 
-        # 走到这里：所有候选活跃卡都发不出（或当前没有可用活跃卡）
-        if not auto_rent:
+        # 走到这里：所有候选活跃卡都发不出（或调用方显式指定直接买新卡）
+        if not auto_rent and not force_rent_new:
             if not candidate_cards:
                 extra = f"（另有 {excluded_count} 张活跃卡被主动排除）" if excluded_count > 0 else ""
                 raise TextVerifiedError(
@@ -841,7 +847,9 @@ class TextVerifiedSender:
                 attempts=tuple(attempts),
             )
 
-        if not candidate_cards:
+        if force_rent_new:
+            rent_reason = "调用方显式指定直接新租卡（force_rent_new=True）"
+        elif not candidate_cards:
             rent_reason = (
                 f"已有 {excluded_count} 张活跃卡均被人工排除，当前无可用活跃卡"
                 if excluded_count > 0
@@ -903,6 +911,7 @@ def send_google_sms(
     body: str,
     *,
     auto_rent: bool = True,
+    force_rent_new: bool = False,
     exclude_reservation_ids: Optional[Sequence[str]] = None,
     proxy: Optional[str] = None,
 ) -> SmsDispatchResult:
@@ -912,6 +921,7 @@ def send_google_sms(
         recipient,
         body,
         auto_rent=auto_rent,
+        force_rent_new=force_rent_new,
         exclude_reservation_ids=exclude_reservation_ids,
     )
 
@@ -921,6 +931,7 @@ MODE = "status"         # "status"=零花费查余额与已买/可用号码；"s
 TARGET_NUMBER = ""      # 例如 "244444" 或 "+16505550199"
 SMS_BODY = ""           # 例如 "原样发送此消息。(XXXXXXXXXXXX)"
 AUTO_RENT = True        # True=仅在确凿无可用卡或全部已有卡确证失效时自动花 $2.00 租新卡；有疑问会自动暂停
+FORCE_RENT_NEW = False  # True=跳过所有已有活跃卡，直接新租 1 张 $2.00 新卡发信（用完记得改回 False）
 EXCLUDE_CARDS: list[str] = []  # 若某张卡短信发得出但被 Google 悄悄拉黑，把卡号或 ID 放这里即可自动跳过
 # ===============================================================
 
@@ -958,6 +969,7 @@ def _main() -> int:
                 TARGET_NUMBER,
                 SMS_BODY,
                 auto_rent=AUTO_RENT,
+                force_rent_new=FORCE_RENT_NEW,
                 exclude_reservation_ids=EXCLUDE_CARDS,
             )
         except TextVerifiedError as exc:
