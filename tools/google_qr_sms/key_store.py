@@ -268,6 +268,9 @@ class CheckinKeyStore(KeyStore):
                     ("contact_qq", "TEXT NOT NULL DEFAULT ''"),
                     ("entry_mode", "TEXT NOT NULL DEFAULT ''"),
                     ("issue_desc", "TEXT NOT NULL DEFAULT ''"),
+                    ("auto_attempts", "INTEGER NOT NULL DEFAULT 0"),
+                    ("auto_new_cards", "INTEGER NOT NULL DEFAULT 0"),
+                    ("auto_status", "TEXT NOT NULL DEFAULT ''"),
                 ):
                     if col_name not in existing_cols:
                         conn.execute(
@@ -618,7 +621,8 @@ class CheckinKeyStore(KeyStore):
                             UPDATE access_keys
                             SET review_status = '', review_message = '', review_image = '', admin_note = '',
                                 registered_at = '', reviewed_at = '', contact_qq = '', entry_mode = '',
-                                issue_desc = '', updated_at = ?
+                                issue_desc = '', auto_attempts = 0, auto_new_cards = 0, auto_status = '',
+                                updated_at = ?
                             WHERE access_key = ?
                             """,
                             (now, clean_key),
@@ -1052,6 +1056,7 @@ class CheckinKeyStore(KeyStore):
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
                                review_image, admin_note, contact_qq, entry_mode, issue_desc, note,
+                               auto_attempts, auto_new_cards, auto_status,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path
                         FROM access_keys
@@ -1068,6 +1073,7 @@ class CheckinKeyStore(KeyStore):
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
                                review_image, admin_note, contact_qq, entry_mode, issue_desc, note,
+                               auto_attempts, auto_new_cards, auto_status,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path
                         FROM access_keys
@@ -1080,6 +1086,7 @@ class CheckinKeyStore(KeyStore):
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
                                review_image, admin_note, contact_qq, entry_mode, issue_desc, note,
+                               auto_attempts, auto_new_cards, auto_status,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path
                         FROM access_keys
@@ -1228,6 +1235,170 @@ class CheckinKeyStore(KeyStore):
                     (max(1, int(limit)),),
                 ).fetchall()
                 return [dict(r) for r in rows]
+
+    def list_auto_verify_candidates(
+        self,
+        *,
+        max_attempts: int = 2,
+        limit: int = 20,
+        antigravity_only: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """列出可供后台定时任务自动处理的待办单（FIFO 先入先出）。
+
+        仅返回：已入队且仍为 processing、已登录有会话（entry_mode 为空或 logged_in）、
+        未达到自动尝试上限、且未被标记为 done/skipped_face/paused 的订单；
+        设置 ``antigravity_only=True`` 时在 SQL 层一并筛出反重力单，避免被大量非反重力单挤占分页配额。
+        """
+        cap = max(1, int(max_attempts))
+        max_rows = max(1, int(limit))
+        ag_clause = (
+            " AND (issue_desc LIKE '%反重力%' OR LOWER(issue_desc) LIKE '%antigravity%')"
+            if antigravity_only
+            else ""
+        )
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    f"""
+                    SELECT access_key, bound_email, entry_mode, issue_desc, admin_note,
+                           auto_attempts, auto_new_cards, auto_status, registered_at, updated_at
+                    FROM access_keys
+                    WHERE bound_email != ''
+                      AND status = 'succeeded'
+                      AND review_status IN ('', 'pending', 'processing')
+                      AND entry_mode IN ('', 'logged_in')
+                      AND auto_attempts < ?
+                      AND auto_status NOT IN ('done', 'skipped_face', 'paused')
+                      {ag_clause}
+                    ORDER BY CASE WHEN registered_at = '' THEN updated_at ELSE registered_at END ASC
+                    LIMIT ?
+                    """,
+                    (cap, max_rows),
+                ).fetchall()
+                out = [dict(r) for r in rows]
+                if out:
+                    keys = [str(item["access_key"]) for item in out]
+                    ph = ",".join("?" for _ in keys)
+                    dir_map: Dict[str, str] = {}
+                    for lr in conn.execute(
+                        f"""
+                        SELECT access_key, profile_dir
+                        FROM verify_logs
+                        WHERE access_key IN ({ph}) AND profile_dir != ''
+                        ORDER BY created_at DESC
+                        """,
+                        keys,
+                    ).fetchall():
+                        k = str(lr["access_key"] or "")
+                        if k and k not in dir_map:
+                            dir_map[k] = str(lr["profile_dir"] or "").strip()
+                    for item in out:
+                        k = str(item["access_key"])
+                        email_val = str(item.get("bound_email") or "").strip()
+                        prof = dir_map.get(k) or (
+                            get_account_profile_dir(email_val, profile_base_dir=self.profile_base_dir)
+                            if email_val
+                            else ""
+                        )
+                        item["profile_dir"] = prof
+                return out
+
+    def record_auto_verify_outcome(
+        self,
+        access_key: str,
+        *,
+        auto_status: str,
+        note_line: str = "",
+        new_cards_rented: int = 0,
+        mark_approved: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """原子回写单次自动验证结果：累计尝试/购卡次数、追加后台内部备注，且仅在明确通过且仍为 processing 时更新前台状态为 approved。"""
+        clean_key = str(access_key or "").strip()
+        if not clean_key:
+            return None
+        clean_auto_status = str(auto_status or "").strip()[:32]
+        clean_line = sanitize_admin_note(note_line)
+        added_cards = max(0, int(new_cards_rented or 0))
+        now = _now_iso()
+
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(
+                        "SELECT * FROM access_keys WHERE access_key = ?",
+                        (clean_key,),
+                    ).fetchone()
+                    if row is None:
+                        conn.execute("ROLLBACK")
+                        return None
+
+                    cur_review = normalize_review_status(str(row["review_status"] or ""))
+                    still_processing = cur_review == REVIEW_STATUS_PROCESSING
+
+                    existing_note = str(row["admin_note"] or "").strip()
+                    if clean_line:
+                        combined = f"{existing_note}\n{clean_line}" if existing_note else clean_line
+                        # 备注有界（1000 字），超长时保留最新尾部记录避免丢失最新诊断信息
+                        if len(combined) > 1000:
+                            combined = combined[-1000:].lstrip()
+                        next_note = sanitize_admin_note(combined)
+                    else:
+                        next_note = existing_note
+
+                    next_attempts = int(row["auto_attempts"] or 0) + 1
+                    next_cards = int(row["auto_new_cards"] or 0) + added_cards
+
+                    if mark_approved and still_processing:
+                        conn.execute(
+                            """
+                            UPDATE access_keys
+                            SET review_status = ?, admin_note = ?,
+                                auto_attempts = ?, auto_new_cards = ?, auto_status = ?,
+                                reviewed_at = ?, updated_at = ?
+                            WHERE access_key = ?
+                            """,
+                            (
+                                REVIEW_STATUS_APPROVED,
+                                next_note,
+                                next_attempts,
+                                next_cards,
+                                clean_auto_status or "done",
+                                now,
+                                now,
+                                clean_key,
+                            ),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE access_keys
+                            SET admin_note = ?,
+                                auto_attempts = ?, auto_new_cards = ?, auto_status = ?,
+                                updated_at = ?
+                            WHERE access_key = ?
+                            """,
+                            (
+                                next_note,
+                                next_attempts,
+                                next_cards,
+                                clean_auto_status,
+                                now,
+                                clean_key,
+                            ),
+                        )
+                    conn.execute("COMMIT")
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+
+        self._audit_logger.info(
+            f"[Audit/自动过验] key={clean_key} | auto_status={clean_auto_status or '-'} "
+            f"| approved={bool(mark_approved and still_processing)} | attempts={next_attempts} "
+            f"| new_cards={next_cards}"
+        )
+        return self.inspect_key(clean_key)
 
 
 if __name__ == "__main__":

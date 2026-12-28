@@ -46,9 +46,9 @@ class ProfileSmsResult:
 
     ok: bool
     status: str
-    # sms_ready | no_verification_needed | already_verified | not_logged_in |
-    # oauth_2fa_required | oauth_reauth_required | forbidden | qr_failed |
-    # parse_failed | invalid_profile | error
+    # sms_ready | face_verify_available | no_verification_needed | already_verified |
+    # not_logged_in | oauth_2fa_required | oauth_reauth_required | forbidden |
+    # qr_failed | parse_failed | invalid_profile | error
     profile_dir: str
     email: str = ""
     logged_in: Optional[bool] = None
@@ -97,6 +97,7 @@ def _default_probe_profile(
     save_qr_image: bool,
     save_error_screenshot: bool,
     timeout_sec: float,
+    stop_on_face_option: bool = False,
 ) -> Dict[str, Any]:
     """Delegate directly to the proven ``tools.antigravity_verify_link`` baseline."""
     from tools.antigravity_verify_link import get_antigravity_verify_link
@@ -110,6 +111,7 @@ def _default_probe_profile(
         save_error_screenshot=save_error_screenshot,
         wait_for_verify_sec=0,
         timeout_sec=timeout_sec,
+        stop_on_face_option=stop_on_face_option,
     )
 
 
@@ -243,6 +245,7 @@ def fetch_and_parse_from_profile(
     extract_timeout_sec: float = 60.0,
     save_qr_image: bool = False,
     save_error_screenshot: bool = True,
+    stop_on_face_option: bool = False,
     debug: bool = False,
     probe_fn: Optional[Callable[..., Dict[str, Any]]] = None,
     extract_fn: Optional[Callable[..., ExtractResult]] = None,
@@ -259,14 +262,16 @@ def fetch_and_parse_from_profile(
 
     active_probe = probe_fn or _default_probe_profile
     try:
-        probe = active_probe(
-            profile_path,
-            proxy=proxy,
-            headless=headless,
-            save_qr_image=save_qr_image,
-            save_error_screenshot=save_error_screenshot,
-            timeout_sec=probe_timeout_sec,
-        )
+        probe_kwargs: Dict[str, Any] = {
+            "proxy": proxy,
+            "headless": headless,
+            "save_qr_image": save_qr_image,
+            "save_error_screenshot": save_error_screenshot,
+            "timeout_sec": probe_timeout_sec,
+        }
+        if stop_on_face_option:
+            probe_kwargs["stop_on_face_option"] = True
+        probe = active_probe(profile_path, **probe_kwargs)
     except Exception as exc:
         return ProfileSmsResult(
             ok=False,
@@ -305,6 +310,7 @@ async def fetch_and_parse_from_profile_async(
     extract_timeout_sec: float = 60.0,
     save_qr_image: bool = False,
     save_error_screenshot: bool = True,
+    stop_on_face_option: bool = False,
     debug: bool = False,
     probe_fn: Optional[Callable[..., Dict[str, Any]]] = None,
     extract_fn: Optional[Callable[..., Awaitable[ExtractResult]]] = None,
@@ -321,14 +327,19 @@ async def fetch_and_parse_from_profile_async(
 
     active_probe = probe_fn or _default_probe_profile
     try:
+        probe_kwargs: Dict[str, Any] = {
+            "proxy": proxy,
+            "headless": headless,
+            "save_qr_image": save_qr_image,
+            "save_error_screenshot": save_error_screenshot,
+            "timeout_sec": probe_timeout_sec,
+        }
+        if stop_on_face_option:
+            probe_kwargs["stop_on_face_option"] = True
         probe = await asyncio.to_thread(
             active_probe,
             profile_path,
-            proxy=proxy,
-            headless=headless,
-            save_qr_image=save_qr_image,
-            save_error_screenshot=save_error_screenshot,
-            timeout_sec=probe_timeout_sec,
+            **probe_kwargs,
         )
     except Exception as exc:
         return ProfileSmsResult(

@@ -708,12 +708,51 @@ def test_hold_on_success_until_closed_opens_avatar_runs_postcheck_once_and_waits
     assert res["screenshot"] and "auth_success" in Path(res["screenshot"]).name
     assert Path(res["screenshot"]).is_file()
     assert cc_calls[0] == 2  # 1 initial check + 1 post-check (cached, never called twice)
-    assert events_order == ["avatar_clicked", "cloudcode_postcheck", "hold_poll_1", "hold_poll_2"]
+    # Post-check runs BEFORE avatar click & hold so we never hold a misleading window on 1st-of-2 verifications
+    assert events_order == ["cloudcode_postcheck", "avatar_clicked", "hold_poll_1", "hold_poll_2"]
+
+    # Case 2: Reproduces xiaohuolong123456 (1st verify passes -> auth_success_gemini, but Cloud Code immediately asks 2nd verify)
+    # Must NOT hold the window or take a misleading auth_success screenshot!
+    events_order.clear()
+    page_v2 = _ManualCloseSuccessPage()
+    monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+    cc_v2_calls = [0]
+
+    def fake_cc_still_val(*_a: Any, **_kw: Any):
+        cc_v2_calls[0] += 1
+        if cc_v2_calls[0] > 1:
+            events_order.append(f"post_{cc_v2_calls[0]}")
+        return "validation_required", "https://accounts.google.com/v3/signin/continue?plt=V2", ""
+
+    monkeypatch.setattr(mod, "_check_cloudcode_status", fake_cc_still_val)
+    trace_v2: dict[str, Any] = {
+        "desktop_url_trace": [
+            {"ts": "2026-12-28T12:34:37+08:00", "t_sec": 20.0, "path": "/uplevelingstep/selection"},
+        ]
+    }
+    res_v2 = mod.get_antigravity_verify_link_from_context(
+        _FakeContext(page_v2),
+        email="xiaohuolong@gmail.com",
+        headless=False,
+        wait_for_verify_sec=10,
+        on_qr_ready=lambda _q: setattr(page_v2, "sms_sent_flag", True) or True,
+        trace_out=trace_v2,
+        hold_on_success_until_closed=True,
+        screenshot_dir=tmp_path / "shots",
+        qr_dir=tmp_path / "qr",
+    )
+    assert res_v2["ok"] is False
+    assert res_v2["status"] == "validation_required"
+    assert "/uplevelingstep/selection" in res_v2["message"]
+    assert page_v2.hold_polls == 0
+    assert "avatar_clicked" not in events_order
+    assert res_v2["screenshot"] == ""
 
     # Headless mode MUST ignore hold_on_success_until_closed so headless runs never hang
     events_order.clear()
     page2 = _ManualCloseSuccessPage()
     cc_calls[0] = 0
+    monkeypatch.setattr(mod, "_check_cloudcode_status", fake_cc)
 
     def _cb2(_qr_info: dict[str, Any]) -> bool:
         page2.sms_sent_flag = True
@@ -732,3 +771,215 @@ def test_hold_on_success_until_closed_opens_avatar_runs_postcheck_once_and_waits
     assert res2["ok"] is True and res2["status"] == "already_verified"
     assert page2.hold_polls == 0
     assert "avatar_clicked" not in events_order
+
+
+def test_classify_selection_page_multilingual_and_fail_closed() -> None:
+    """Verify real ZH/EN/ID Google dual-option copy, unknown-language >=2 DOM option Fail-Closed, and QR-only non-false-positive."""
+    # 1. Real Simplified Chinese dual-option copy
+    zh = mod._classify_selection_page(
+        "验证您的信息后才能继续\n选择一种方法进行验证\n扫描二维码\n使用您的手机自拍\n请使用手机从多个不同角度给自己拍摄一个面部短视频",
+        ["扫描二维码 使用您的手机扫描二维码", "使用您的手机自拍 请使用手机从多个不同角度给自己拍摄一个面部短视频"],
+    )
+    assert zh["has_face_option"] is True
+    assert zh["has_qr_option"] is True
+    assert zh["reason"] == "face_keyword"
+    assert zh["option_count"] == 2
+
+    # 2. Real English dual-option copy
+    en = mod._classify_selection_page(
+        "Verify your info to continue\nChoose 1 way to verify\nTake a selfie with your phone\nScan a QR code with your phone",
+        [],
+    )
+    assert en["has_face_option"] is True
+    assert en["has_qr_option"] is True
+    assert en["reason"] == "face_keyword"
+
+    # 3. Real Indonesian dual-option copy
+    id_res = mod._classify_selection_page(
+        "Pilih 1 cara untuk memverifikasi\nPindai kode QR\nAmbil selfie dengan ponsel Anda",
+        ["Pindai kode QR", "Ambil selfie dengan ponsel Anda"],
+    )
+    assert id_res["has_face_option"] is True
+    assert id_res["has_qr_option"] is True
+    assert id_res["reason"] == "face_keyword"
+
+    # 4. Unknown language with 2 distinct DOM options -> Fail-Closed (never silently burn SMS)
+    unk = mod._classify_selection_page(
+        "เลือกวิธีหนึ่งเพื่อยืนยัน",
+        ["ตัวเลือก QR บนโทรศัพท์ของคุณ", "ตัวเลือกการยืนยันทางเลือกอื่น"],
+    )
+    assert unk["has_face_option"] is True
+    assert unk["reason"] == "multi_option_selection"
+    assert unk["option_count"] == 2
+
+    # 5. Single-option QR-only page (footer links & email chip must be filtered out -> NO false positive)
+    qr_only = mod._classify_selection_page(
+        "验证您的信息后才能继续\n扫描二维码\n使用您的手机扫描二维码\n帮助 隐私权 条款",
+        ["扫描二维码 使用您的手机扫描二维码", "扫描二维码", "帮助", "隐私权", "条款", "user@gmail.com"],
+    )
+    assert qr_only["has_face_option"] is False
+    assert qr_only["has_qr_option"] is True
+    assert qr_only["reason"] == "qr_only"
+    assert qr_only["option_count"] == 1
+
+    # 6. Blank loading page -> empty (keeps polling)
+    empty = mod._classify_selection_page("", [])
+    assert empty["has_face_option"] is False
+    assert empty["reason"] == "empty"
+
+
+def test_stop_on_face_option_pauses_before_clicking_qr_and_preserves_legacy_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When stop_on_face_option=True:
+    - Dual-option /uplevelingstep/selection stops immediately with status='face_verify_available', screenshot saved,
+      QR NOT clicked, and on_qr_ready NOT called (0 SMS spent).
+    - Single-option QR-only /uplevelingstep/selection settles 1 tick, clicks QR, and proceeds normally.
+    - Default stop_on_face_option=False preserves legacy behavior (clicks QR) while still recording has_face_option in trace_out.
+    """
+    import base64
+
+    qrcode = pytest.importorskip("qrcode")
+    buf = io.BytesIO()
+    qrcode.make("https://g.co/verify/FaceTest1").convert("1").save(buf, format="PNG")
+    data_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    class _SelectionPage(_FakePage):
+        def __init__(self, *, dual_option: bool) -> None:
+            super().__init__("https://accounts.google.com/uplevelingstep/selection?TL=SEL1")
+            self.dual_option = dual_option
+            self.qr_clicked = False
+            self.sms_sent = False
+
+        def evaluate(self, script: str) -> Any:
+            if "data-challengetype" in script:
+                if self.dual_option:
+                    return [
+                        "扫描二维码 使用您的手机扫描二维码",
+                        "使用您的手机自拍 请使用手机拍摄面部短视频",
+                    ]
+                return ["扫描二维码 使用您的手机扫描二维码"]
+            if "/qrcode" in self.url:
+                return data_uri
+            return None
+
+        def inner_text(self, selector: str) -> str:
+            if "/qrcode" in self.url:
+                return "使用您的手机扫描二维码\ng.co/verify/FaceTest1"
+            if self.dual_option:
+                return "选择一种方法进行验证\n扫描二维码\n使用您的手机自拍\n面部短视频"
+            return "选择一种方法进行验证\n扫描二维码\n使用您的手机扫描二维码"
+
+        def get_by_text(self, text: str, exact: bool = False) -> Any:
+            page_ref = self
+
+            class _OptLoc:
+                def count(self) -> int:
+                    return 1 if text == "扫描二维码" else 0
+
+                @property
+                def first(self) -> "_OptLoc":
+                    return self
+
+                def is_visible(self) -> bool:
+                    return text == "扫描二维码"
+
+                def click(self) -> None:
+                    page_ref.qr_clicked = True
+                    page_ref.url = "https://accounts.google.com/v3/signin/challenge/iap/qrcode?TL=QR1"
+
+            return _OptLoc()
+
+        def wait_for_timeout(self, ms: int) -> None:
+            if self.sms_sent and "/qrcode" in self.url:
+                self.url = "https://developers.google.com/gemini-code-assist/auth/auth_success_gemini"
+
+    monkeypatch.setattr(mod, "_obtain_oauth_code", lambda *a, **kw: ("code", "http://127.0.0.1:9/oauth-callback"))
+    monkeypatch.setattr(mod, "_exchange_code", lambda *a, **kw: {"access_token": "tok"})
+
+    # Case A: Dual-option + stop_on_face_option=True -> PAUSE, screenshot, zero QR click, zero callback
+    monkeypatch.setattr(
+        mod,
+        "_check_cloudcode_status",
+        lambda *a, **kw: ("validation_required", "https://accounts.google.com/v3/signin/continue?plt=SEL", ""),
+    )
+    page_dual = _SelectionPage(dual_option=True)
+    cb_calls: list[Any] = []
+    trace_dual: dict[str, Any] = {}
+    res_dual = mod.get_antigravity_verify_link_from_context(
+        _FakeContext(page_dual),
+        email="dual@gmail.com",
+        stop_on_face_option=True,
+        on_qr_ready=lambda q: cb_calls.append(q) or True,
+        trace_out=trace_dual,
+        screenshot_dir=tmp_path / "shots",
+        qr_dir=tmp_path / "qr",
+    )
+    assert set(res_dual.keys()) == EXPECTED_KEYS
+    assert res_dual["ok"] is False
+    assert res_dual["status"] == "face_verify_available"
+    assert res_dual["logged_in"] is True
+    assert res_dual["short_url"] == ""
+    assert res_dual["screenshot"] and "face_verify_option" in Path(res_dual["screenshot"]).name
+    assert Path(res_dual["screenshot"]).is_file()
+    assert page_dual.qr_clicked is False
+    assert cb_calls == []
+    assert trace_dual["selection_seen"] is True
+    assert trace_dual["has_face_option"] is True
+    assert trace_dual["face_option_reason"] == "face_keyword"
+    assert len(trace_dual["selection_options"]) == 2
+
+    # Case B: Single-option QR-only + stop_on_face_option=True -> proceeds cleanly to QR & verifies
+    cc_b = [0]
+
+    def fake_cc_b(*_a: Any, **_kw: Any):
+        cc_b[0] += 1
+        return ("validation_required", "https://accounts.google.com/v3/signin/continue?plt=QRONLY", "") if cc_b[0] == 1 else ("ok", "", "")
+
+    monkeypatch.setattr(mod, "_check_cloudcode_status", fake_cc_b)
+    page_single = _SelectionPage(dual_option=False)
+    trace_single: dict[str, Any] = {}
+
+    def cb_single(q: dict[str, Any]) -> bool:
+        cb_calls.append(q["short_url"])
+        page_single.sms_sent = True
+        return True
+
+    res_single = mod.get_antigravity_verify_link_from_context(
+        _FakeContext(page_single),
+        email="single@gmail.com",
+        stop_on_face_option=True,
+        wait_for_verify_sec=10,
+        on_qr_ready=cb_single,
+        trace_out=trace_single,
+        screenshot_dir=tmp_path / "shots",
+        qr_dir=tmp_path / "qr",
+    )
+    assert res_single["ok"] is True
+    assert res_single["status"] == "already_verified"
+    assert page_single.qr_clicked is True
+    assert cb_calls == ["https://g.co/verify/FaceTest1"]
+    assert trace_single["selection_seen"] is True
+    assert trace_single["has_face_option"] is False
+
+    # Case C: Dual-option + stop_on_face_option=False (legacy default) -> clicks QR, still logs has_face_option=True
+    monkeypatch.setattr(
+        mod,
+        "_check_cloudcode_status",
+        lambda *a, **kw: ("validation_required", "https://accounts.google.com/v3/signin/continue?plt=LEG", ""),
+    )
+    page_legacy = _SelectionPage(dual_option=True)
+    trace_legacy: dict[str, Any] = {}
+    res_legacy = mod.get_antigravity_verify_link_from_context(
+        _FakeContext(page_legacy),
+        email="legacy@gmail.com",
+        stop_on_face_option=False,
+        trace_out=trace_legacy,
+        screenshot_dir=tmp_path / "shots",
+        qr_dir=tmp_path / "qr",
+    )
+    assert res_legacy["ok"] is True
+    assert res_legacy["status"] == "qr_ready"
+    assert res_legacy["short_url"] == "https://g.co/verify/FaceTest1"
+    assert page_legacy.qr_clicked is True
+    assert trace_legacy["has_face_option"] is True

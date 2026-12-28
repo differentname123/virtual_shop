@@ -2528,3 +2528,506 @@ def test_admin_internal_note_persistence_and_public_isolation(tmp_path: Path):
     )
     assert seen_probe_kw[0].get("hold_on_success_until_closed") is True
     assert "hold_on_success_until_closed" not in seen_probe_kw[1]
+
+
+def test_run_once_auto_continues_second_verification_on_same_card_and_caps_at_one(tmp_path: Path):
+    """Reproduces xiaohuolong123456: Round 1 passes 1st verify (desktop_verified=True, post-check=validation_required)
+    -> does NOT blacklist the card -> auto-continues Round 2 with the SAME card to pass 2nd verify; bounded at max 1 follow-up."""
+    run_log = tmp_path / "followup_runs.jsonl"
+    rej_file = tmp_path / "followup_rej.json"
+    probe_calls = [0]
+    seen_excludes: list[list[str]] = []
+
+    def fake_probe(pdir, **kw):
+        probe_calls[0] += 1
+        r = probe_calls[0]
+        trace = kw.get("trace_out")
+        assert kw["on_qr_ready"]({"short_url": f"https://g.co/verify/V{r}"}) is True
+        if trace is not None:
+            trace["desktop_verified"] = True
+        if r == 1:
+            return {
+                "ok": False,
+                "status": "validation_required",
+                "logged_in": True,
+                "email": "xiaohuolong@gmail.com",
+                "short_url": "https://g.co/verify/V1",
+                "qr_url": "",
+                "validation_url": "https://accounts.google.com/v3/signin/continue?plt=V2",
+                "qr_image": "",
+                "screenshot": "",
+                "message": "刚过一验触发二验",
+            }
+        return {
+            "ok": True,
+            "status": "already_verified",
+            "logged_in": True,
+            "email": "xiaohuolong@gmail.com",
+            "short_url": "https://g.co/verify/V2",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "ok",
+        }
+
+    def fake_send(recipient, body, **kw):
+        seen_excludes.append(list(kw.get("exclude_reservation_ids") or []))
+        return SmsDispatchResult(
+            reservation_id="ren-910",
+            sender_number="9102941330",
+            send_to="96831",
+            recipient_raw=recipient,
+            body=body,
+            target_kind="us_shortcode",
+            rented_new=False,
+            attempts=(CardAttempt("ren-910", "9102941330", True),),
+        )
+
+    ok, rec = run_once(
+        profile_dir=str(tmp_path / "xhl_prof"),
+        send_sms=True,
+        show_browser=False,
+        run_log_path=run_log,
+        rejected_cards_path=rej_file,
+        _probe_fn=fake_probe,
+        _extract_fn=_make_fake_extract(recipient="96831"),
+        _send_fn=fake_send,
+    )
+    assert ok is True
+    assert probe_calls[0] == 2
+    assert rec["followup_verify_count"] == 1
+    assert len(rec["attempts_history"]) == 2
+    assert seen_excludes == [[], []]  # card 9102941330 was NOT blacklisted between 1st & 2nd verify
+    assert load_google_rejected_cards(rej_file) == []
+
+    # Hard cap check: if Round 2 ALSO returns validation_required, MUST stop after 1 follow-up (never infinite loop)
+    stuck_calls = [0]
+
+    def stuck_probe(pdir, **kw):
+        stuck_calls[0] += 1
+        trace = kw.get("trace_out")
+        assert kw["on_qr_ready"]({"short_url": f"https://g.co/verify/Stuck{stuck_calls[0]}"}) is True
+        if trace is not None:
+            trace["desktop_verified"] = True
+        return {
+            "ok": False,
+            "status": "validation_required",
+            "logged_in": True,
+            "email": "stuck@gmail.com",
+            "short_url": f"https://g.co/verify/Stuck{stuck_calls[0]}",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "still validation_required",
+        }
+
+    ok_stuck, rec_stuck = run_once(
+        profile_dir=str(tmp_path / "stuck_prof"),
+        send_sms=True,
+        show_browser=False,
+        max_followup_verifies=1,
+        run_log_path=run_log,
+        rejected_cards_path=rej_file,
+        _probe_fn=stuck_probe,
+        _extract_fn=_make_fake_extract(recipient="96831"),
+        _send_fn=fake_send,
+    )
+    assert ok_stuck is False
+    assert stuck_calls[0] == 2
+    assert rec_stuck["followup_verify_count"] == 1
+
+
+def test_run_once_stops_on_face_option_by_default_without_sending_sms(tmp_path: Path) -> None:
+    """run.py defaults STOP_ON_FACE_OPTION=True: when probe returns face_verify_available,
+    run_once MUST pause cleanly without extracting or sending SMS, and record face metadata in JSONL."""
+    from tools.google_qr_sms.run import STOP_ON_FACE_OPTION, run_once
+
+    assert STOP_ON_FACE_OPTION is True
+
+    run_log = tmp_path / "face_runs.jsonl"
+    rej_file = tmp_path / "rejected.json"
+    probe_kwargs_seen: list[dict[str, Any]] = []
+    extract_calls = [0]
+    send_calls = [0]
+
+    def fake_probe_face(pdir, **kw):
+        probe_kwargs_seen.append(dict(kw))
+        trace = kw.get("trace_out")
+        if trace is not None:
+            trace["selection_seen"] = True
+            trace["has_face_option"] = True
+            trace["selection_options"] = ["扫描二维码", "使用您的手机自拍"]
+            trace["face_option_reason"] = "face_keyword"
+        return {
+            "ok": False,
+            "status": "face_verify_available",
+            "logged_in": True,
+            "email": "faceuser@gmail.com",
+            "short_url": "",
+            "qr_url": "",
+            "validation_url": "https://accounts.google.com/v3/signin/continue?plt=FACE1",
+            "qr_image": "",
+            "screenshot": str(tmp_path / "faceuser_face_verify_option.png"),
+            "message": "检测到人脸/自拍验证选项，已自动暂停。",
+        }
+
+    def forbidden_extract(*_a, **_kw):
+        extract_calls[0] += 1
+        raise AssertionError("extract should never be called when paused on face option")
+
+    def forbidden_send(*_a, **_kw):
+        send_calls[0] += 1
+        raise AssertionError("send_sms should never be called when paused on face option")
+
+    # 1. Standard keep_desktop_open=True path
+    ok, rec = run_once(
+        profile_dir=str(tmp_path / "face_prof"),
+        send_sms=True,
+        show_browser=False,
+        run_log_path=run_log,
+        rejected_cards_path=rej_file,
+        _probe_fn=fake_probe_face,
+        _extract_fn=forbidden_extract,
+        _send_fn=forbidden_send,
+    )
+    assert ok is False
+    assert probe_kwargs_seen[-1]["stop_on_face_option"] is True
+    assert extract_calls[0] == 0
+    assert send_calls[0] == 0
+    assert rec["final_status"] == "face_verify_available"
+    assert rec["error_code"] == "face_verify_available"
+    assert rec["stop_on_face_option"] is True
+    assert rec["has_face_option"] is True
+    assert rec["selection_options"] == ["扫描二维码", "使用您的手机自拍"]
+    assert rec["face_option_reason"] == "face_keyword"
+    assert rec["sms_sent"] is False
+    assert rec["screenshot"].endswith("faceuser_face_verify_option.png")
+
+    # 2. Control mode keep_desktop_open=False path also honors STOP_ON_FACE_OPTION
+    ok2, rec2 = run_once(
+        profile_dir=str(tmp_path / "face_prof"),
+        send_sms=True,
+        show_browser=False,
+        keep_desktop_open=False,
+        run_log_path=run_log,
+        rejected_cards_path=rej_file,
+        _probe_fn=fake_probe_face,
+        _extract_fn=forbidden_extract,
+        _send_fn=forbidden_send,
+    )
+    assert ok2 is False
+    assert probe_kwargs_seen[-1]["stop_on_face_option"] is True
+    assert rec2["final_status"] == "face_verify_available"
+    assert rec2["has_face_option"] is True
+    assert extract_calls[0] == 0 and send_calls[0] == 0
+
+    # Verify JSONL persistence
+    logged = [json.loads(line) for line in run_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(logged) == 2
+    assert all(row["final_status"] == "face_verify_available" and row["has_face_option"] is True for row in logged)
+
+    # 3. Explicit stop_on_face_option=False passes False through to probe
+    def fake_probe_pass(pdir, **kw):
+        probe_kwargs_seen.append(dict(kw))
+        return {
+            "ok": True,
+            "status": "no_verification_needed",
+            "logged_in": True,
+            "email": "force@gmail.com",
+            "short_url": "",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "ok",
+        }
+
+    ok3, rec3 = run_once(
+        profile_dir=str(tmp_path / "force_prof"),
+        send_sms=True,
+        stop_on_face_option=False,
+        show_browser=False,
+        run_log_path=run_log,
+        rejected_cards_path=rej_file,
+        _probe_fn=fake_probe_pass,
+        _extract_fn=forbidden_extract,
+        _send_fn=forbidden_send,
+    )
+    assert ok3 is True
+    assert probe_kwargs_seen[-1]["stop_on_face_option"] is False
+    assert rec3["stop_on_face_option"] is False
+
+
+def test_profile_sms_passes_stop_on_face_option_and_surfaces_status(tmp_path: Path) -> None:
+    prof = tmp_path / "face_profile"
+    (prof / "Default").mkdir(parents=True)
+    seen_kw: dict[str, Any] = {}
+
+    def fake_probe(pdir, **kw):
+        seen_kw.update(kw)
+        return {
+            "ok": False,
+            "status": "face_verify_available",
+            "logged_in": True,
+            "email": "face@gmail.com",
+            "short_url": "",
+            "qr_url": "",
+            "qr_image": "",
+            "screenshot": str(tmp_path / "shot.png"),
+            "message": "检测到人脸自拍选项",
+        }
+
+    res = fetch_and_parse_from_profile(
+        prof,
+        stop_on_face_option=True,
+        probe_fn=fake_probe,
+        extract_fn=lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not parse")),
+    )
+    assert seen_kw.get("stop_on_face_option") is True
+    assert res.ok is False
+    assert res.status == "face_verify_available"
+    assert res.email == "face@gmail.com"
+    assert res.screenshot.endswith("shot.png")
+
+
+def _seed_order_for_auto_worker(
+    store: CheckinKeyStore,
+    tmp_path: Path,
+    *,
+    email: str,
+    issue_desc: str,
+    entry_mode: str = "logged_in",
+    create_profile: bool = True,
+    admin_note: str = "",
+) -> tuple[str, Path]:
+    key = store.create_keys(count=1, note="auto-test")[0]
+    prof = tmp_path / "profiles" / email.replace("@", "_").replace(".", "_")
+    if create_profile:
+        (prof / "Default").mkdir(parents=True, exist_ok=True)
+    task_id = f"task-{key}"
+    store.acquire_for_task(key, email, task_id, issue_desc=issue_desc)
+    err_tag = "" if entry_mode in ("", "logged_in") else entry_mode
+    store.finish_task(
+        key,
+        task_id,
+        success=True,
+        message="queued",
+        profile_dir=str(prof),
+        error_tag=err_tag,
+    )
+    if admin_note:
+        store.save_review_update(key, admin_note=admin_note)
+    return key, prof
+
+
+def test_auto_worker_eligibility_only_logged_in_antigravity_orders(tmp_path: Path) -> None:
+    """Only processing + logged_in + Antigravity issue_desc orders are picked up, in FIFO order."""
+    from tools.google_qr_sms.auto_worker import AutoVerifyWorker
+
+    db_path = tmp_path / "auto_elig.db"
+    store = CheckinKeyStore(db_path=db_path, profile_base_dir=str(tmp_path / "profiles"))
+
+    k_ag1, _ = _seed_order_for_auto_worker(store, tmp_path, email="ag1@gmail.com", issue_desc="反重力弹扫码验证")
+    k_login, _ = _seed_order_for_auto_worker(store, tmp_path, email="login1@gmail.com", issue_desc="正常谷歌登录弹验证")
+    k_qr, _ = _seed_order_for_auto_worker(
+        store, tmp_path, email="ag_qr@gmail.com", issue_desc="反重力弹扫码验证", entry_mode="qr_verify"
+    )
+    k_empty, _ = _seed_order_for_auto_worker(store, tmp_path, email="empty@gmail.com", issue_desc="")
+    k_ag2, _ = _seed_order_for_auto_worker(
+        store, tmp_path, email="ag2@gmail.com", issue_desc="其他：反重力出现扫码或者视频验证"
+    )
+
+    seen_dirs: list[str] = []
+
+    def fake_run(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        seen_dirs.append(Path(kw["profile_dir"]).name)
+        return True, {
+            "final_status": "already_verified",
+            "sender_number": "7071112222",
+            "new_cards_rented": 0,
+        }
+
+    worker = AutoVerifyWorker(store, run_once_fn=fake_run)
+    processed = worker.process_one_cycle()
+    assert processed == 2
+    assert seen_dirs == ["ag1_gmail_com", "ag2_gmail_com"]
+
+    assert store.inspect_key(k_ag1)["review_status"] == "approved"
+    assert store.inspect_key(k_ag2)["review_status"] == "approved"
+    # Non-eligible orders remain completely untouched
+    for skipped_key in (k_login, k_qr, k_empty):
+        info = store.inspect_key(skipped_key)
+        assert info["review_status"] == "processing"
+        assert info["auto_attempts"] == 0
+        assert info["admin_note"] == ""
+
+
+def test_auto_worker_face_option_skips_preserves_manual_note_and_never_retries(tmp_path: Path) -> None:
+    """When run_once returns face_verify_available, worker skips without changing review_status,
+    appends note preserving operator's manual note, and never retries on subsequent cycles."""
+    from tools.google_qr_sms.auto_worker import AutoVerifyWorker
+
+    store = CheckinKeyStore(db_path=tmp_path / "auto_face.db", profile_base_dir=str(tmp_path / "profiles"))
+    k_face, _ = _seed_order_for_auto_worker(
+        store,
+        tmp_path,
+        email="face1@gmail.com",
+        issue_desc="反重力弹扫码验证",
+        admin_note="人工备注：老客户优先",
+    )
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_run_face(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        calls.append(dict(kw))
+        return False, {
+            "final_status": "face_verify_available",
+            "error_code": "face_verify_available",
+            "selection_options": ["扫描二维码", "使用您的手机自拍"],
+            "screenshot": str(tmp_path / "face1_face_verify_option.png"),
+            "new_cards_rented": 0,
+        }
+
+    worker = AutoVerifyWorker(store, run_once_fn=fake_run_face)
+    assert worker.process_one_cycle() == 1
+    assert len(calls) == 1
+    assert calls[0]["stop_on_face_option"] is True
+    assert calls[0]["show_browser"] is False
+    assert calls[0]["keep_success_window_open"] is False
+
+    info = store.inspect_key(k_face)
+    assert info["review_status"] == "processing"  # NEVER changed on non-success
+    assert info["auto_status"] == "skipped_face"
+    assert info["auto_attempts"] == 1
+    assert info["auto_new_cards"] == 0
+    assert "人工备注：老客户优先" in info["admin_note"]
+    assert "检测到人脸自拍双选项" in info["admin_note"]
+    assert "face1_face_verify_option.png" in info["admin_note"]
+
+    # Subsequent cycle MUST NOT touch this skipped_face order again
+    assert worker.process_one_cycle() == 0
+    assert len(calls) == 1
+
+
+def test_auto_worker_max_2_attempts_and_hard_cap_1_new_card_across_restarts(tmp_path: Path) -> None:
+    """Each account gets at most 2 automatic attempts and at most 1 newly rented card total,
+    persisted in SQLite across web_server restarts."""
+    from tools.google_qr_sms.auto_worker import AutoVerifyWorker
+
+    db_path = tmp_path / "auto_caps.db"
+    store1 = CheckinKeyStore(db_path=db_path, profile_base_dir=str(tmp_path / "profiles"))
+    k1, _ = _seed_order_for_auto_worker(store1, tmp_path, email="retry1@gmail.com", issue_desc="反重力弹扫码验证")
+
+    call_log: list[dict[str, Any]] = []
+
+    def fake_run_transient(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        call_log.append(dict(kw))
+        if len(call_log) == 1:
+            # Attempt 1 rented 1 new card and then failed with transient timeout
+            return False, {
+                "final_status": "qr_failed",
+                "error_message": "提取短链超时",
+                "new_cards_rented": 1,
+            }
+        # Attempt 2 fails transiently too (must have auto_rent=False, max_new_cards_per_run=0!)
+        return False, {
+            "final_status": "qr_failed",
+            "error_message": "再次超时",
+            "new_cards_rented": 0,
+        }
+
+    worker1 = AutoVerifyWorker(store1, max_attempts_per_order=2, max_new_cards_per_order=1, run_once_fn=fake_run_transient)
+    assert worker1.process_one_cycle() == 1
+    assert call_log[0]["auto_rent"] is True
+    assert call_log[0]["max_new_cards_per_run"] == 1
+
+    mid = store1.inspect_key(k1)
+    assert mid["review_status"] == "processing"
+    assert mid["auto_attempts"] == 1
+    assert mid["auto_new_cards"] == 1
+    assert mid["auto_status"] == "retry_wait"
+    assert "第 1/2 次" in mid["admin_note"]
+
+    # Simulate full web_server restart with fresh CheckinKeyStore + AutoVerifyWorker on the same DB
+    store2 = CheckinKeyStore(db_path=db_path, profile_base_dir=str(tmp_path / "profiles"))
+    worker2 = AutoVerifyWorker(store2, max_attempts_per_order=2, max_new_cards_per_order=1, run_once_fn=fake_run_transient)
+    assert worker2.process_one_cycle() == 1
+    assert call_log[1]["auto_rent"] is False
+    assert call_log[1]["max_new_cards_per_run"] == 0
+
+    end = store2.inspect_key(k1)
+    assert end["review_status"] == "processing"
+    assert end["auto_attempts"] == 2
+    assert end["auto_new_cards"] == 1
+    assert end["auto_status"] == "paused"
+    assert "第 2/2 次" in end["admin_note"]
+    assert "已达自动上限" in end["admin_note"]
+
+    # Cycle 3 must skip permanently (reached max 2 attempts)
+    assert worker2.process_one_cycle() == 0
+    assert len(call_log) == 2
+
+
+def test_auto_worker_only_approves_verified_success_protects_manual_verdict_and_short_circuits_on_balance(
+    tmp_path: Path,
+) -> None:
+    """Verify:
+    1. forbidden (banned) keeps review_status=processing and pauses with note.
+    2. Manual status change during run is NOT overwritten by auto_worker approval.
+    3. Global insufficient_balance short-circuits the rest of the cycle.
+    """
+    from tools.google_qr_sms.auto_worker import AutoVerifyWorker
+
+    store = CheckinKeyStore(db_path=tmp_path / "auto_rules.db", profile_base_dir=str(tmp_path / "profiles"))
+    k_ban, _ = _seed_order_for_auto_worker(store, tmp_path, email="banned@gmail.com", issue_desc="反重力弹扫码验证")
+    k_manual, _ = _seed_order_for_auto_worker(store, tmp_path, email="manual@gmail.com", issue_desc="反重力弹扫码验证")
+    k_bal1, _ = _seed_order_for_auto_worker(store, tmp_path, email="bal1@gmail.com", issue_desc="反重力弹扫码验证")
+    k_bal2, _ = _seed_order_for_auto_worker(store, tmp_path, email="bal2@gmail.com", issue_desc="反重力弹扫码验证")
+
+    ran: list[str] = []
+
+    def fake_run(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        name = Path(kw["profile_dir"]).name
+        ran.append(name)
+        if name == "banned_gmail_com":
+            return False, {
+                "final_status": "forbidden",
+                "error_message": "账号或服务已被官方封禁",
+                "screenshot": str(tmp_path / "banned_shot.png"),
+                "new_cards_rented": 0,
+            }
+        if name == "manual_gmail_com":
+            # Simulate operator manually marking verified_disabled while auto_worker is mid-flight
+            store.save_review_update(k_manual, review_status="verified_disabled")
+            return True, {"final_status": "already_verified", "sender_number": "707999", "new_cards_rented": 0}
+        if name == "bal1_gmail_com":
+            return False, {
+                "final_status": "sms_error",
+                "error_code": "insufficient_balance",
+                "error_message": "账户余额不足 $2.00",
+                "new_cards_rented": 0,
+            }
+        raise AssertionError(f"bal2 should not be touched after insufficient_balance! got {name}")
+
+    worker = AutoVerifyWorker(store, run_once_fn=fake_run)
+    processed = worker.process_one_cycle()
+    assert processed == 3
+    assert ran == ["banned_gmail_com", "manual_gmail_com", "bal1_gmail_com"]
+
+    ban_info = store.inspect_key(k_ban)
+    assert ban_info["review_status"] == "processing"
+    assert ban_info["auto_status"] == "paused"
+    assert "封禁" in ban_info["admin_note"]
+
+    manual_info = store.inspect_key(k_manual)
+    assert manual_info["review_status"] == "verified_disabled"  # operator verdict preserved!
+
+    bal1_info = store.inspect_key(k_bal1)
+    assert bal1_info["review_status"] == "processing"
+    assert bal1_info["auto_status"] == "paused"
+    assert "余额不足" in bal1_info["admin_note"]
+
+    bal2_info = store.inspect_key(k_bal2)
+    assert bal2_info["auto_attempts"] == 0  # spared by cycle short-circuit!

@@ -1,6 +1,6 @@
 # 上游数据源横向对比与监测档案 (`SOURCE_INGESTION_REPORT.md`)
 
-> **自动更新时间（UTC）**：`2026-12-28T04:25:32+00:00`  
+> **自动更新时间（UTC）**：`2026-12-28T05:04:14+00:00`  
 > **数据库**：`virtual_shop`（商品集合 `supply_offers` / 状态集合 `supply_sources` / 运行审计 `supply_runs`）  
 > **复盘日志**：`logs/supply_sync.log`（可读摘要，自动滚动） · `logs/supply_runs.jsonl`（逐轮逐源结构化明细）
 
@@ -108,7 +108,7 @@
 | ★ `xinghaopu` | [星号铺 (xinghaopu.com)](https://xinghaopu.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 610 (-1) | 610 | 24976ms | CNY: 0.05 ~ 1029 (610条) | CNY: 0.05 ~ 1029 (610条) |
 | ★ `linshou` | [临手 AI (linshou.me)](https://linshou.me) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 12 (+0) | 12 | 2329ms | CNY: 0.1 ~ 700 (12条) | CNY: 0.1 ~ 700 (12条) |
 | ★ `faka_16688` | [16688 卡网货源广场 (16688.com.cn)](https://www.16688.com.cn) | 分区1 · `resale_api` | `faka_16688_square_sync` | 否 | `auth_required` | 0 | 3893 | 12375ms | - | 状态异常=auth_required: 本地会话 Token 已失效，请重新打开浏览器登录: 登录态失效 (code=0): Token失效！ |
-| ★ `ldxp` | [链动小铺货源广场 (wzyp.cn)](https://wzyp.cn) | 分区1 · `resale_api` | `ldxp_square_sync` | 否 | `challenge_blocked` | 0 | 6825 | 11109ms | - | 状态异常=challenge_blocked: 命中上游防护 (aliyun_waf): HTTP 200 Aliyun WAF verification |
+| ★ `ldxp` | [链动小铺货源广场 (wzyp.cn)](https://wzyp.cn) | 分区1 · `resale_api` | `ldxp_square_sync` | 否 | `challenge_blocked` | 0 | 6825 | 46ms | - | 状态异常=challenge_blocked: 命中上游防护 (aliyun_waf): HTTP 200 Aliyun WAF verification |
 
 ---
 
@@ -1276,8 +1276,8 @@
 ### `ldxp` — 链动小铺货源广场 (wzyp.cn)
 
 - **官网**：https://wzyp.cn | **定位**：`resale_api` / `isolated_grey` | **需代理**：`False` | **需密钥**：`True`
-- **最近拉取**：`2026-12-28T02:04:12+00:00` | **状态**：`challenge_blocked` (HTTP `-`) | **方式**：`ldxp_square_sync` | **耗时**：`11109 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `5` 次 | 上次成功 `2026-12-27T11:03:45+00:00` | 最近失败 `2026-12-28T02:04:12+00:00`
+- **最近拉取**：`2026-12-28T05:04:13+00:00` | **状态**：`challenge_blocked` (HTTP `-`) | **方式**：`ldxp_square_sync` | **耗时**：`46 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `6` 次 | 上次成功 `2026-12-27T11:03:45+00:00` | 最近失败 `2026-12-28T05:04:13+00:00`
 - **数量**：本轮抓到 **0** 条（基线首轮），库内活跃 **6825** 条
 - **未产出原因**：`challenge_blocked` — 命中上游防护 (aliyun_waf): HTTP 200 Aliyun WAF verification
 - **处理建议**：命中上游风控/限流拦截，已按故障域隔离退避，请等待冷却后自动重试或人工排查。

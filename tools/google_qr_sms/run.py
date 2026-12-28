@@ -45,18 +45,21 @@ from tools.google_qr_sms.textverified_sender import (
 
 # ==================== 直接改下面参数后点击运行 ====================
 # 【二选一，未使用的那一项请留空 ""】
-PROFILE_DIR = r"W:\temp\google_checkin_accounts\xiaohuolong123456_gmail_com"
-PROFILE_DIR = ""
+PROFILE_DIR = r"W:\temp\google_checkin_accounts\anafernizaimoj_gmail_com"
+# PROFILE_DIR = ""
 
 SHORT_URL = "g.co/verify/m4ekQ9yd"
-# SHORT_URL = ""
+SHORT_URL = ""
 
 PROXY = "http://127.0.0.1:7891"    # 美区代理；直连改为 None
 SEND_SMS = True                    # True=解析完立刻发短信；只想测试解析不发信改为 False
+STOP_ON_FACE_OPTION = True         # True（默认省卡）=检测到「人脸自拍 + 扫码」双选项一验页时立刻暂停并保存截图，不烧短信，方便先通知客户自己过人脸一验；如确认要直接走短信强过改 False
 AUTO_RENT = True                   # True=满足确定性条件（0张可用卡或已有卡均确证失效/被Google限次）时自动花 $2.00 租 1 天卡；有疑问自动暂停
 RETRY_ON_PHONE_LIMIT = True        # True=方式 1 检测到桌面报“号码/设备次数过多”时自动排除该卡并换卡重拉二维码重试
-# 安全硬上限：防止代理 IP 或账号风控引发无限重试/连环烧卡；单次运行最多换卡重试 3 次，最多自动新租 1 张 $2.00 卡
+AUTO_CONTINUE_SECOND_VERIFY = True # True=刚过一验（桌面已跳成功页但接口复核仍需二验）时自动用当前可用卡再跑 1 轮过二验
+# 安全硬上限：防止代理 IP 或账号风控引发无限重试/连环烧卡；单次运行最多换卡重试 3 次、最多自动补二验 1 次、最多自动新租 1 张 $2.00 卡
 MAX_PHONE_LIMIT_RETRIES = 3
+MAX_FOLLOWUP_VERIFIES = 1
 MAX_NEW_CARDS_PER_RUN = 1
 EXCLUDE_CARDS: list[str] = []      # 手动额外排除的卡号或租用 ID（24h 内被 Google 限次拒收的已有卡也会自动跳过）
 KEEP_ALIVE_SECONDS = 90            # 发短信后页面保活等待秒数（确认 Google 跳转完成）
@@ -265,12 +268,33 @@ def _preflight_card_retry(
         )
 
 
+def _print_face_option_notice(record: dict[str, Any]) -> None:
+    """识别到人脸/自拍一验双选项并自动暂停时打印醒目指引，方便人工通知客户自过人脸或决定是否放行。"""
+    opts = record.get("selection_options") or []
+    opt_line = " | ".join(str(x) for x in opts[:4]) if opts else "（见现场截图）"
+    reason = str(record.get("face_option_reason") or "face_keyword")
+    shot = str(record.get("screenshot") or "（无）")
+    print("=" * 64, flush=True)
+    print("⏸ [识别到人脸验证选项 · 已自动暂停，未发短信（省下 1 次美卡额度）]", flush=True)
+    print(f"  账号: {record.get('email') or '-'}", flush=True)
+    print(f"  识别依据: {reason}", flush=True)
+    print(f"  页面选项: {opt_line}", flush=True)
+    print(f"  现场截图: {shot}", flush=True)
+    print(
+        "  处理建议: 先联系客户用手机自拍过一验，完成后再重跑本脚本过二验扫码；\n"
+        "            如确认要直接烧短信强过一验，把 run.py 顶部 STOP_ON_FACE_OPTION 改为 False 后重跑即可。",
+        flush=True,
+    )
+    print("=" * 64, flush=True)
+
+
 def run_once(
     *,
     profile_dir: str = "",
     short_url: str = "",
     proxy: Optional[str] = PROXY,
     send_sms: bool = SEND_SMS,
+    stop_on_face_option: bool = STOP_ON_FACE_OPTION,
     auto_rent: bool = AUTO_RENT,
     exclude_cards: Sequence[str] = (),
     keep_alive_seconds: int = KEEP_ALIVE_SECONDS,
@@ -281,6 +305,8 @@ def run_once(
     debug: bool = DEBUG,
     retry_on_phone_limit: bool = RETRY_ON_PHONE_LIMIT,
     max_phone_limit_retries: int = MAX_PHONE_LIMIT_RETRIES,
+    auto_continue_second_verify: bool = AUTO_CONTINUE_SECOND_VERIFY,
+    max_followup_verifies: int = MAX_FOLLOWUP_VERIFIES,
     max_new_cards_per_run: int = MAX_NEW_CARDS_PER_RUN,
     run_log_path: Optional[Path | str] = None,
     rejected_cards_path: Optional[Path | str] = None,
@@ -324,12 +350,16 @@ def run_once(
         "email": "",
         "proxy": str(proxy or ""),
         "send_sms_enabled": bool(send_sms),
+        "stop_on_face_option": bool(stop_on_face_option),
         "auto_rent_enabled": bool(auto_rent),
         "retry_on_phone_limit": bool(retry_on_phone_limit),
         "exclude_cards": list(effective_exclude),
         "desktop_kept_alive": bool(mode == "profile_dir" and send_sms and keep_desktop_open),
         "show_browser": bool(show_browser),
         "keep_alive_seconds": int(keep_alive_seconds),
+        "has_face_option": False,
+        "selection_options": [],
+        "face_option_reason": "",
         "short_url": url,
         "recipient_raw": "",
         "send_to": "",
@@ -344,6 +374,7 @@ def run_once(
         "rent_reason": "",
         "new_cards_rented": 0,
         "retry_count": 0,
+        "followup_verify_count": 0,
         "google_rejected_cards_added": [],
         "card_attempts": [],
         "attempts_history": [],
@@ -548,6 +579,7 @@ def run_once(
                 headless=not show_browser,
                 fetch_qr_link=True,
                 wait_for_verify_sec=0,
+                stop_on_face_option=stop_on_face_option,
                 trace_out=desktop_trace,
                 on_event=_live_event,
             )
@@ -555,7 +587,20 @@ def run_once(
             record["screenshot"] = str(probe1.get("screenshot") or "")
             if desktop_trace:
                 record["desktop_url_trace"] = list(desktop_trace.get("desktop_url_trace") or [])
+                if desktop_trace.get("has_face_option"):
+                    record["has_face_option"] = True
+                if desktop_trace.get("selection_options"):
+                    record["selection_options"] = list(desktop_trace.get("selection_options") or [])
+                if desktop_trace.get("face_option_reason"):
+                    record["face_option_reason"] = str(desktop_trace.get("face_option_reason") or "")
             st1 = str(probe1.get("status") or "")
+            if st1 == "face_verify_available":
+                record["has_face_option"] = True
+                record["final_status"] = st1
+                record["error_code"] = st1
+                record["error_message"] = str(probe1.get("message") or "")
+                _print_face_option_notice(record)
+                return False, record
             if st1 in ("no_verification_needed", "already_verified"):
                 record["final_status"] = st1
                 record["error_message"] = str(probe1.get("message") or "")
@@ -634,7 +679,11 @@ def run_once(
             f"[方式 1 · 目录取链（桌面二维码页全程保活 | 窗口={'可见' if show_browser else '静默'}）] {prof}",
             flush=True,
         )
-        max_rounds = 1 + (max(0, int(max_phone_limit_retries)) if (send_sms and retry_on_phone_limit) else 0)
+        phone_limit_retries = 0
+        followup_verifies = 0
+        max_limit_retries = max(0, int(max_phone_limit_retries)) if (send_sms and retry_on_phone_limit) else 0
+        max_followups = max(0, int(max_followup_verifies)) if (send_sms and auto_continue_second_verify) else 0
+        max_rounds = 1 + max_limit_retries + max_followups
         hard_new_card_cap = max(0, int(max_new_cards_per_run))
 
         for round_idx in range(1, max_rounds + 1):
@@ -726,6 +775,7 @@ def run_once(
                 "headless": not show_browser,
                 "fetch_qr_link": True,
                 "wait_for_verify_sec": max(30, int(keep_alive_seconds)) if send_sms else 0,
+                "stop_on_face_option": stop_on_face_option,
                 "on_qr_ready": _on_desktop_qr_ready,
                 "trace_out": desktop_trace,
                 "on_event": _live_event,
@@ -745,6 +795,12 @@ def run_once(
             record["desktop_error_kind"] = str(desktop_trace.get("desktop_error_kind") or "")
             record["desktop_error_text"] = str(desktop_trace.get("desktop_error_text") or "")
             record["post_checks"] = list(desktop_trace.get("post_checks") or [])
+            if desktop_trace.get("has_face_option") or status == "face_verify_available":
+                record["has_face_option"] = True
+            if desktop_trace.get("selection_options"):
+                record["selection_options"] = list(desktop_trace.get("selection_options") or [])
+            if desktop_trace.get("face_option_reason"):
+                record["face_option_reason"] = str(desktop_trace.get("face_option_reason") or "")
             for k_src, k_dst in (
                 ("qr_ready_t_sec", "desktop_qr_ready"),
                 ("desktop_spinner_t_sec", "desktop_spinner"),
@@ -775,6 +831,12 @@ def run_once(
             )
             if record["screenshot"]:
                 print(f"[现场截图] {record['screenshot']}", flush=True)
+
+            if status == "face_verify_available":
+                record["error_code"] = "face_verify_available"
+                _print_face_option_notice(record)
+                ok = False
+                return ok, record
 
             if status in ("no_verification_needed", "already_verified"):
                 ok = True
@@ -826,13 +888,14 @@ def run_once(
                     record["error_code"] = "phone_limit_exceeded"
                     return False, record
 
-                if round_idx >= max_rounds:
+                if phone_limit_retries >= max_limit_retries:
                     record["error_code"] = "phone_limit_retry_exhausted"
                     record["error_message"] = (
-                        f"已连续 {round_idx} 轮命中 Google 号码/设备次数过多（达单次运行重试上限 {max_phone_limit_retries} 次），已熔断停止。"
+                        f"已连续 {phone_limit_retries + 1} 轮命中 Google 号码/设备次数过多（达单次运行重试上限 {max_phone_limit_retries} 次），已熔断停止。"
                     )
                     print(f"[安全停止] {record['error_message']}", flush=True)
                     return False, record
+                phone_limit_retries += 1
 
                 # 换卡重拉浏览器前做零花费只读预检（真实 TextVerified 模式或注入了 _preflight_fn 时执行）
                 preflight = _preflight_fn
@@ -852,6 +915,25 @@ def run_once(
                         print(f"[停止自动换卡:{record['error_code']}] {pf_reason}", flush=True)
                         return False, record
                     print(f"[换卡预检通过] {pf_reason}", flush=True)
+                continue
+
+            # 连续验证闭环：桌面已明确跳到 auth_success_gemini（说明刚过了一验），但 Cloud Code 复核仍为 validation_required
+            # （典型「一验刚过、立刻触发二验」）。绝不拉黑刚立功的卡，直接复用当前可用卡再跑 1 轮完成二验！
+            if (
+                status == "validation_required"
+                and record["desktop_verified"] is True
+                and round_meta["sms_sent"]
+                and auto_continue_second_verify
+                and followup_verifies < max_followups
+            ):
+                followup_verifies += 1
+                record["followup_verify_count"] = followup_verifies
+                print(
+                    f"[自动续跑二验 · 第 {followup_verifies}/{max_followups} 次] "
+                    "本轮桌面已跳「身份验证成功」，但 Cloud Code 复核仍提示需要验证（刚过一验紧接着触发二验），"
+                    "将保留当前可用卡自动进入下一轮完成二验...",
+                    flush=True,
+                )
                 continue
 
             # 其他一切非成功状态（账号封禁 forbidden / 未知 desktop_iap_error / 超时 / 未登录等）：Fail-Closed 直接停止
@@ -884,6 +966,7 @@ def main() -> None:
         short_url=SHORT_URL,
         proxy=PROXY,
         send_sms=SEND_SMS,
+        stop_on_face_option=STOP_ON_FACE_OPTION,
         auto_rent=AUTO_RENT,
         exclude_cards=EXCLUDE_CARDS,
         keep_alive_seconds=KEEP_ALIVE_SECONDS,
@@ -894,6 +977,8 @@ def main() -> None:
         debug=DEBUG,
         retry_on_phone_limit=RETRY_ON_PHONE_LIMIT,
         max_phone_limit_retries=MAX_PHONE_LIMIT_RETRIES,
+        auto_continue_second_verify=AUTO_CONTINUE_SECOND_VERIFY,
+        max_followup_verifies=MAX_FOLLOWUP_VERIFIES,
         max_new_cards_per_run=MAX_NEW_CARDS_PER_RUN,
     )
     if not ok:

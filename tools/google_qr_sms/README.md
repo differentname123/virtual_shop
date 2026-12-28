@@ -12,7 +12,7 @@
 
 | 模块 | 包含文件 | 唯一职责（输入 → 输出） | 依赖边界 |
 | :--- | :--- | :--- | :--- |
-| **1. 客户接单、查询与本机审核台** | [`web_server.py`](./web_server.py) + [`static/index.html`](./static/index.html) + [`static/admin.html`](./static/admin.html) + [`key_store.py`](./key_store.py) | 客户前台提交验证、查进度/凭证截图（`POST /api/progress/image` 严验密钥+邮箱）、补填 QQ 与台账队列管理；同进程 `127.0.0.1:8090` 仅本机审核传图后台 | 复用 `tools.google_login` 登录底座；**零依赖解析与发短信** |
+| **1. 客户接单、查询、本机审核台与自动过验定时任务** | [`web_server.py`](./web_server.py) + [`auto_worker.py`](./auto_worker.py) + [`static/index.html`](./static/index.html) + [`static/admin.html`](./static/admin.html) + [`key_store.py`](./key_store.py) | 客户前台提交验证、查进度/凭证截图（`POST /api/progress/image` 严验密钥+邮箱）、补填 QQ 与台账队列管理；同进程 `127.0.0.1:8090` 仅本机审核传图后台；同进程 `AutoVerifyWorker` 每 60s 串行自动处理「已登录 + 反重力」待办单（人脸双选项自动跳过写备注、单号最多 2 次尝试且累计最多新租 1 张卡、仅实锤通过才改前台为 `approved`） | 复用 `tools.google_login` 登录底座，定时任务薄调用 `run.run_once` |
 | **2. 短链提取与解析** | [`parser.py`](./parser.py) + [`extractor.py`](./extractor.py) + [`profile_sms.py`](./profile_sms.py) + [`run.py`](./run.py) | 已登录目录（`profile_sms.py`）或手头短链（`run.py`） → 输出 `(收信号码, 短信正文, 是否美区可发)` | **零依赖接单网站与发短信** |
 | **3. 美区发短信** | [`textverified_sender.py`](./textverified_sender.py) | 查余额与已买/可用号码清单；接收 `(目标号码, 短信正文)`，已有卡不设死白名单直接实测，支持排除被 Google 拉黑的卡；严格遵守**确定性买卡原则**（仅在确凿无卡或全卡确证失效/限额时才花 \$2.00 自动买新卡，任何不明报错或非美区目标号均暂停打印疑问等你介入） | 仅调 `parser.py` 清洗目标号格式；**零依赖浏览器与网站** |
 
@@ -73,7 +73,8 @@ python tools/google_qr_sms/textverified_sender.py
     - 通过：自动先跳 `/uplevelingstep/spinner`（约 11 秒）再落到 `developers.google.com/gemini-code-assist/auth/auth_success_gemini`，随后 Cloud Code 接口变为 `no_verification_needed`；
     - 账号已封：跳至 `/disabled` 或「访问权限已被锁定」；
     - **号码/设备验证次数过多（2026-12-28 实盘实证）**：跳至 `/v3/signin/challenge/iap/error`（中文「请尝试换部设备或换个电话号码进行验证 / 您在扫描二维码时使用的设备或电话号码用于验证的次数过多」；英文 `Try using another device or phone number to verify / has been used too many times for verification`）。[`tools/antigravity_verify_link.py`](../antigravity_verify_link.py) 现已 1 秒内即时捕获并返回 `phone_limit_exceeded` + 截证；[`run.py`](./run.py) 方式 1 会自动把被拒的已有卡写入 24h 自动跳过清单（`logs/google_rejected_cards.json`），零花费预检后优先切下一张已有活跃卡（\$0）或最多自动新租 **1 张**新卡重试；若刚新租的新卡首单依然报次数过多则立即触发 `suspected_ip_or_env_limit` 硬熔断停止且不拉黑新卡，严防代理 IP/账号风控引发连环烧卡。
-  - 同一条短链只解析一次；出现「人脸视频 + 扫码」双选项时直接免费人脸过一验，只剩扫码单选项时再发短信。
+  - **人脸/自拍双选项一验自动识别与暂停（2026-12-28 省卡保护）**：当账号落到 `/uplevelingstep/selection` 且出现「使用您的手机自拍 / Take a selfie with your phone」等人脸视频选项（或 ≥ 2 个验证选项，兼顾冷门语种 Fail-Closed）时，[`run.py`](./run.py) 默认开启 **`STOP_ON_FACE_OPTION = True`**，会在点击扫码之前立刻暂停、保存现场截图（`*_face_verify_option_*.png`）、写入 `logs/google_qr_sms_runs.jsonl`（`final_status="face_verify_available"`）并打印醒目提示（**0 短信消耗、0 购卡风险**），方便先联系客户自行免费过人脸一验，过完后再跑二验扫码（单号成本从 ¥14.50 降回 ¥7.25）。若账号已处于纯扫码单选项则不受影响直接过；如需强行烧短信过一验，把 `run.py` 顶部 `STOP_ON_FACE_OPTION` 改为 `False` 即可。
+  - **一验 → 二验连续验证实证（2026-12-28 实盘实证）**：当关闭 `STOP_ON_FACE_OPTION` 从 `/uplevelingstep/selection` 强走短信扫码时，第 1 条短信过后桌面虽会跳到 `auth_success_gemini`（仅代表一验通过），但 Cloud Code 接口紧接着会返回 `validation_required`（触发二验）。[`tools/antigravity_verify_link.py`](../antigravity_verify_link.py) 现已改为**先跑 Cloud Code 复核、确认彻底放行（`ok`）后才等待右上角头像渲染并保留窗口**；若复核仍为 `validation_required` 则不误留假完成窗口，由 [`run.py`](./run.py) 在 `AUTO_CONTINUE_SECOND_VERIFY=True` 下保留刚立功的活跃卡自动再跑 1 轮完成二验（硬上限 1 次，防死循环）。
   - **短链提取路由实证（2026-12-26）**：Google 打开 `validation_url` 后会先落到 `path='/signin/continue'` 且查询参数带 `continue=https://accounts.google.com/uplevelingstep/selection`，并在该路径上提前 3～4 秒把二维码和 `g.co/verify/...` 渲染出来，之后才 `replaceState` 为 `/v3/signin/challenge/iap/qrcode`。[`tools/antigravity_verify_link.py`](../antigravity_verify_link.py) 已修复为严格按 `urlparse(url).path` 判定路由、并在 `/signin/continue` 渲染出短链/二维码时直接提取，避免被 `continue=` 误判成 `no_qr_option`。
 
 ### 2. TextVerified 购买、充值与 API 契约核验

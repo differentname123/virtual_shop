@@ -58,6 +58,12 @@ from tools.google_login.web_server import (
     create_app,
     get_lan_ipv4_addresses,
 )
+from tools.google_qr_sms.auto_worker import (
+    DEFAULT_AUTO_VERIFY_INTERVAL_SEC,
+    DEFAULT_AUTO_VERIFY_MAX_ATTEMPTS,
+    DEFAULT_AUTO_VERIFY_MAX_NEW_CARDS,
+    AutoVerifyWorker,
+)
 from tools.google_qr_sms.key_store import (
     DEFAULT_CHECKIN_PROFILE_BASE_DIR,
     DEFAULT_PROXY_URL,
@@ -88,6 +94,12 @@ MAX_TASK_DURATION_SEC = DEFAULT_MAX_TASK_DURATION_SEC
 INTERACTION_TIMEOUT_SEC = 300.0
 HEARTBEAT_TIMEOUT_SEC = 45.0
 SUPPORT_CONTACT = f"售后 QQ：{SUPPORT_QQ}"
+
+# 反重力已登录订单后台定时自动过验（随本服务同进程启停；检测到人脸双选项自动跳过写备注，仅实锤通过才改状态）
+AUTO_VERIFY_ENABLED = True
+AUTO_VERIFY_INTERVAL_SEC = DEFAULT_AUTO_VERIFY_INTERVAL_SEC    # 每 60 秒扫描一次
+AUTO_VERIFY_MAX_ATTEMPTS = DEFAULT_AUTO_VERIFY_MAX_ATTEMPTS    # 每账号最多自动尝试 2 次
+AUTO_VERIFY_MAX_NEW_CARDS = DEFAULT_AUTO_VERIFY_MAX_NEW_CARDS  # 每账号累计最多新租 1 张手机号
 
 # 单 IP 滑动窗口防刷保护（去掉该限制的可验证风险：单 IP 恶意并发刷写接口耗尽 SQLite 锁、浏览器槽位或带宽）
 IP_RATE_LIMIT_WINDOW_SEC = 60.0
@@ -699,6 +711,24 @@ if __name__ == "__main__":
     admin_thread = threading.Thread(target=admin_server.run, name="gverify-local-admin", daemon=True)
     admin_thread.start()
 
+    auto_worker: Optional[AutoVerifyWorker] = None
+    if AUTO_VERIFY_ENABLED:
+        worker_proxy = PROXY if PROXY is not None else get_proxy_url()
+        auto_worker = AutoVerifyWorker(
+            admin_store,
+            proxy=worker_proxy,
+            interval_sec=AUTO_VERIFY_INTERVAL_SEC,
+            max_attempts_per_order=AUTO_VERIFY_MAX_ATTEMPTS,
+            max_new_cards_per_order=AUTO_VERIFY_MAX_NEW_CARDS,
+            show_browser=False,
+        )
+        auto_worker.start()
+        print(
+            f"[google_qr_sms] 反重力自动过验定时任务已启动："
+            f"每 {AUTO_VERIFY_INTERVAL_SEC:.0f}s 扫描一次 | 单账号最多 {AUTO_VERIFY_MAX_ATTEMPTS} 次尝试 "
+            f"| 单账号累计最多新租 {AUTO_VERIFY_MAX_NEW_CARDS} 张卡 | 人脸双选项自动跳过写备注"
+        )
+
     tunnel = TunnelSupervisor(
         exe_path=FRPC_EXE_PATH,
         config_path=FRPC_CONFIG_PATH,
@@ -716,6 +746,8 @@ if __name__ == "__main__":
     try:
         uvicorn.run(run_app, host=HOST, port=PORT, workers=1)
     finally:
+        if auto_worker is not None:
+            auto_worker.stop(timeout=3.0)
         admin_server.should_exit = True
         admin_thread.join(timeout=3.0)
         tunnel.stop()

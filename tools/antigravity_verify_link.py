@@ -5,7 +5,7 @@ Google Antigravity 账号验证状态检查与手机短链提取模块 (`tools/a
 极简外部调用接口：传入 Chrome 登录目录 `profile_dir`，返回精简 10 字段字典 `dict`：
     {
         "ok": bool,                 # True=拿到短链，或确认账号正常无需验证/已通过；False=被拦截或出错
-        "status": str,              # qr_ready | no_verification_needed | already_verified |
+        "status": str,              # qr_ready | face_verify_available | no_verification_needed | already_verified |
                                     # phone_limit_exceeded | desktop_iap_error |
                                     # not_logged_in | oauth_2fa_required | oauth_reauth_required |
                                     # forbidden | qr_failed | error
@@ -108,11 +108,205 @@ _OAUTH_APPROVE_SELECTORS = (
 
 _QR_OPTION_TEXTS = (
     "Scan QR code",
+    "Scan a QR code",
     "扫描二维码",
     "掃描 QR 圖碼",
     "掃描二維碼",
     "QR コードをスキャン",
+    "Pindai kode QR",
 )
+
+# 2026-12-28 实证（中/繁/英/日/韩/印尼及欧洲主流 Google 语言）：
+# `/uplevelingstep/selection` 出现人脸/自拍短视频验证选项即代表账号尚在「一验双选项」阶段，
+# 若此处直接点扫码发短信，过完一验后 Google 往往立刻再弹二验导致白白多花 1 条短信（$1.00）。
+_FACE_OPTION_MARKERS = (
+    # 简体中文（实证截图：使用您的手机自拍 / 请使用手机从多个不同角度给自己拍摄一个面部短视频）
+    "使用您的手机自拍",
+    "用手机自拍",
+    "手机自拍",
+    "面部短视频",
+    "拍摄一段面部",
+    "视频自拍",
+    "人脸验证",
+    "人脸识别",
+    # 繁体中文
+    "使用您的手機自拍",
+    "使用手機自拍",
+    "手機自拍",
+    "臉部短片",
+    "視訊自拍",
+    "人臉驗證",
+    # 英文（实证截图：Take a selfie with your phone / Use your phone to record a short video of your face）
+    "take a selfie",
+    "selfie with your phone",
+    "video selfie",
+    "short video of your face",
+    "video of your face",
+    "record a short video",
+    # 印尼/马来（实证截图：Ambil selfie dengan ponsel Anda / merekam video singkat wajah Anda）
+    "ambil selfie",
+    "video singkat wajah",
+    "swafoto",
+    # 日/韩/欧/俄
+    "セルフィー",
+    "自撮り",
+    "顔の短い動画",
+    "顔の動画",
+    "셀카",
+    "얼굴 동영상",
+    "selfie",
+    "селфи",
+    "vídeo corto de tu cara",
+    "video corto de tu cara",
+    "vídeo curto do seu rosto",
+    "courte vidéo de votre visage",
+    "kurzes video deines gesichts",
+)
+
+_SELECTION_FOOTER_NOISE = frozenset(
+    {
+        "help",
+        "privacy",
+        "terms",
+        "帮助",
+        "隐私权",
+        "条款",
+        "說明",
+        "隱私權",
+        "條款",
+        "ヘルプ",
+        "プライバシー",
+        "利用規約",
+        "bantuan",
+        "privasi",
+        "persyaratan",
+    }
+)
+
+_SELECTION_OPTIONS_JS = """() => {
+    const out = [];
+    const seen = new Set();
+    const candidates = document.querySelectorAll(
+        '[data-challengetype], [data-sendmethod], [data-challengeentry], ' +
+        'form ul li, main ul li, [role="main"] ul li, [role="list"] [role="listitem"]'
+    );
+    for (const el of candidates) {
+        if (el.closest('footer, [role="contentinfo"], nav, [role="menu"], [role="listbox"]')) continue;
+        if (el.parentElement && el.parentElement.closest('[data-challengetype], [data-sendmethod], [data-challengeentry]')) continue;
+        const rect = el.getBoundingClientRect();
+        if (!rect || rect.width < 120 || rect.height < 36) continue;
+        const style = window.getComputedStyle(el);
+        if (style.visibility === 'hidden' || style.display === 'none') continue;
+        const interactive = el.matches('a, button, [role="button"], [role="link"], [tabindex], [data-challengetype], [data-sendmethod], [data-challengeentry]')
+            || !!el.querySelector('a, button, [role="button"], [role="link"], [tabindex], svg, img');
+        if (!interactive) continue;
+        const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+        if (!txt || txt.length < 2) continue;
+        const key = txt.slice(0, 120);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(key);
+    }
+    return out;
+}"""
+
+
+def _extract_selection_options_from_page(page: Any) -> list[str]:
+    """从 `/uplevelingstep/selection` 页面的 DOM 列表提取可见验证方式选项（排除页脚与下拉菜单）。"""
+    try:
+        raw = page.evaluate(_SELECTION_OPTIONS_JS)
+    except Exception:
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [str(x).strip() for x in raw if str(x or "").strip()]
+
+
+def _classify_selection_page(
+    body_text: str,
+    dom_options: Any = (),
+) -> Dict[str, Any]:
+    """纯函数判定 `/uplevelingstep/selection` 是否包含人脸/自拍验证选项或多项可选验证方式。
+
+    双重不变量设计（兼顾语言覆盖与结构稳健）：
+    1. 关键词命中：命中中/繁/英/日/韩/印尼/欧俄常见人脸自拍文案 -> `has_face_option=True` (`reason="face_keyword"`)；
+    2. 结构不变量（Fail-Closed）：即便账号界面为冷门语种，只要选择页可见验证选项 >= 2 项 -> `has_face_option=True` (`reason="multi_option_selection"`)；
+    3. 仅剩单一扫码选项 -> `has_face_option=False` (`reason="qr_only"`)。
+    """
+    raw_opts: list[str] = []
+    if isinstance(dom_options, (list, tuple)):
+        for item in dom_options:
+            cleaned = re.sub(r"\s+", " ", str(item or "")).strip()
+            if not cleaned:
+                continue
+            low_item = cleaned.lower()
+            if low_item in _SELECTION_FOOTER_NOISE:
+                continue
+            # 过滤纯邮箱芯片（不含其他选项文案）
+            if "@" in cleaned and " " not in cleaned:
+                continue
+            if cleaned not in raw_opts:
+                raw_opts.append(cleaned[:120])
+
+    # 去除被嵌套容器重复采集的严格子串项，保留更完整的选项描述
+    options: list[str] = []
+    for idx, opt in enumerate(raw_opts):
+        if any(
+            idx != other_idx and opt in other and len(other) > len(opt)
+            for other_idx, other in enumerate(raw_opts)
+        ):
+            continue
+        options.append(opt)
+
+    body_clean = re.sub(r"\s+", " ", str(body_text or "")).strip()
+    search_low = (body_clean + "\n" + "\n".join(options)).lower()
+
+    matched_marker = ""
+    for marker in _FACE_OPTION_MARKERS:
+        if marker.lower() in search_low:
+            matched_marker = marker
+            break
+
+    has_qr_option = any(t.lower() in search_low for t in _QR_OPTION_TEXTS)
+
+    if matched_marker:
+        return {
+            "has_face_option": True,
+            "has_qr_option": has_qr_option,
+            "option_count": len(options),
+            "options": options,
+            "reason": "face_keyword",
+            "matched_marker": matched_marker,
+        }
+
+    if len(options) >= 2:
+        return {
+            "has_face_option": True,
+            "has_qr_option": has_qr_option,
+            "option_count": len(options),
+            "options": options,
+            "reason": "multi_option_selection",
+            "matched_marker": "",
+        }
+
+    if has_qr_option or len(options) == 1:
+        return {
+            "has_face_option": False,
+            "has_qr_option": has_qr_option,
+            "option_count": len(options),
+            "options": options,
+            "reason": "qr_only",
+            "matched_marker": "",
+        }
+
+    return {
+        "has_face_option": False,
+        "has_qr_option": False,
+        "option_count": 0,
+        "options": [],
+        "reason": "empty",
+        "matched_marker": "",
+    }
 
 
 # ==============================================================================
@@ -862,10 +1056,14 @@ _SUCCESS_AVATAR_SELECTORS = (
     'button[aria-label*="Google Account"]',
     'button[aria-label*="Google 账号"]',
     'button[aria-label*="Google 账户"]',
-    "a.gb_B",
-    "a.gb_A",
+    '[aria-label*="Google Account"]',
+    '[aria-label*="Google 账号"]',
+    '[aria-label*="Google 账户"]',
     "devsite-user button",
     "devsite-user a",
+    'devsite-user [role="button"]',
+    "a.gb_B",
+    "a.gb_A",
 )
 
 
@@ -876,16 +1074,22 @@ def _try_open_success_account_popup_and_capture(
     screenshot_dir: Path,
     start_mono: float,
     on_event: Optional[Callable[[str], None]] = None,
+    avatar_wait_sec: float = 6.0,
 ) -> str:
-    """在身份验证成功页尽力点开右上角 Google 账号弹窗并保存参考截图（纯只读尽力而为，绝不阻断主流程）。"""
+    """在身份验证成功页等待右上角头像渲染后尽力点开账号弹窗并保存参考截图（纯只读尽力而为，绝不阻断主流程）。"""
     clicked_avatar = False
     try:
-        for sel in _SUCCESS_AVATAR_SELECTORS:
-            loc = page.locator(sel)
-            if loc.count() > 0 and loc.first.is_visible():
-                loc.first.click(timeout=2000)
-                clicked_avatar = True
+        wait_deadline = time.monotonic() + max(0.0, float(avatar_wait_sec))
+        while True:
+            for sel in _SUCCESS_AVATAR_SELECTORS:
+                loc = page.locator(sel)
+                if loc.count() > 0 and loc.first.is_visible():
+                    loc.first.click(timeout=2000)
+                    clicked_avatar = True
+                    break
+            if clicked_avatar or time.monotonic() >= wait_deadline:
                 break
+            page.wait_for_timeout(300)
         if clicked_avatar:
             page.wait_for_timeout(1200)
     except Exception:
@@ -967,7 +1171,8 @@ def _extract_qr_link_on_page(
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
     hold_on_success_until_closed: bool = False,
-    on_before_success_hold: Optional[Callable[[], None]] = None,
+    on_before_success_hold: Optional[Callable[[], bool]] = None,
+    stop_on_face_option: bool = False,
 ) -> Dict[str, Any]:
     start_mono = trace_start_mono if trace_start_mono is not None else time.monotonic()
     out: Dict[str, Any] = {
@@ -1003,6 +1208,8 @@ def _extract_qr_link_on_page(
         deadline = time.time() + timeout_sec
         clicked_qr_option = False
         selection_seen_at: Optional[float] = None
+        selection_qr_only_checks = 0
+        selection_face_logged = False
         short_only_seen_at: Optional[float] = None
 
         while time.time() < deadline:
@@ -1019,21 +1226,23 @@ def _extract_qr_link_on_page(
                 out["message"] = "账号已登录，打开验证页后直接通过验证。"
                 if hold_on_success_until_closed:
                     page.wait_for_timeout(1200)
-                    shot = _try_open_success_account_popup_and_capture(
-                        page,
-                        label=label,
-                        screenshot_dir=screenshot_dir,
-                        start_mono=start_mono,
-                        on_event=on_event,
-                    )
-                    if shot:
-                        out["screenshot"] = shot
+                    should_hold = True
                     if on_before_success_hold is not None:
                         try:
-                            on_before_success_hold()
+                            should_hold = bool(on_before_success_hold())
                         except Exception:
-                            pass
-                    _wait_for_manual_page_close(page, start_mono=start_mono, on_event=on_event)
+                            should_hold = True
+                    if should_hold:
+                        shot = _try_open_success_account_popup_and_capture(
+                            page,
+                            label=label,
+                            screenshot_dir=screenshot_dir,
+                            start_mono=start_mono,
+                            on_event=on_event,
+                        )
+                        if shot:
+                            out["screenshot"] = shot
+                        _wait_for_manual_page_close(page, start_mono=start_mono, on_event=on_event)
                 return out
 
             # 注意：/challenge/iap/qrcode 是正常二维码页，不视为登录阻断；
@@ -1056,6 +1265,7 @@ def _extract_qr_link_on_page(
 
             # Google 经常在 path 仍为 /signin/continue 时就已把二维码和 g.co/verify/... 渲染到 DOM 中
             # （延迟 3~4 秒才 replaceState 为 /qrcode），因此只要页面已出现短链或二维码就直接提取。
+            body_text = ""
             if any(seg in cur_path for seg in ("/qrcode", "/signin/continue", "/uplevelingstep/")):
                 try:
                     qr_src = page.evaluate(
@@ -1100,6 +1310,72 @@ def _extract_qr_link_on_page(
                 if selection_seen_at is None:
                     selection_seen_at = time.time()
                 try:
+                    sel_body_text = body_text or page.inner_text("body")
+                except Exception:
+                    sel_body_text = body_text or ""
+                dom_opts = _extract_selection_options_from_page(page)
+                sel_info = _classify_selection_page(sel_body_text, dom_opts)
+                if trace_out is not None:
+                    trace_out["selection_seen"] = True
+                    if sel_info["options"]:
+                        trace_out["selection_options"] = list(sel_info["options"])
+                    if sel_info["has_face_option"]:
+                        trace_out["has_face_option"] = True
+                        trace_out["face_option_reason"] = str(sel_info["reason"] or "")
+                        if sel_info["matched_marker"]:
+                            trace_out["face_option_marker"] = str(sel_info["matched_marker"])
+                    else:
+                        trace_out.setdefault("has_face_option", False)
+
+                if sel_info["has_face_option"]:
+                    if stop_on_face_option:
+                        shot = _save_screenshot(
+                            page,
+                            label=label,
+                            tag="face_verify_option",
+                            enabled=save_error_screenshot,
+                            screenshot_dir=screenshot_dir,
+                        )
+                        out["error_status"] = "face_verify_available"
+                        out["screenshot"] = shot
+                        opt_summary = " | ".join(sel_info["options"][:4])
+                        opt_part = f"；页面选项：{opt_summary}" if opt_summary else ""
+                        if sel_info["reason"] == "face_keyword":
+                            out["message"] = (
+                                f"检测到人脸/自拍验证选项（命中「{sel_info['matched_marker']}」{opt_part}），"
+                                "属于一验双选项页面，已自动暂停并保存现场截图（未点击扫码、未发送短信）；"
+                                "建议先让用户自行完成人脸一验后再跑二验扫码。"
+                            )
+                        else:
+                            out["message"] = (
+                                f"检测到验证选择页存在 {sel_info['option_count']} 个可选项（{opt_summary}），"
+                                "疑似包含人脸/其他一验选项，已按保守策略自动暂停并保存现场截图（未点击扫码、未发送短信）。"
+                            )
+                        _emit_event(
+                            on_event,
+                            start_mono,
+                            f"[桌面] ⏸ 识别到人脸/一验多选项页（reason={sel_info['reason']}），已自动暂停（未发短信），现场截图: {shot}",
+                        )
+                        if finish_hold_sec > 0:
+                            _emit_event(on_event, start_mono, f"[桌面] 窗口停留 {finish_hold_sec:.0f}s 供肉眼查看后关闭...")
+                            page.wait_for_timeout(int(finish_hold_sec * 1000))
+                        return out
+                    if not selection_face_logged:
+                        selection_face_logged = True
+                        _emit_event(
+                            on_event,
+                            start_mono,
+                            f"[桌面] 检测到人脸/多选项一验页（reason={sel_info['reason']}），因 stop_on_face_option=False 继续点击扫码...",
+                        )
+
+                # 开启 stop_on_face_option 时，首次看到疑似单选项扫码先多等 1 轮确认（约 0.5s），
+                # 防止人脸自拍选项渲染略慢被抢先点进扫码页。
+                if stop_on_face_option and sel_info["reason"] == "qr_only" and selection_qr_only_checks < 1:
+                    selection_qr_only_checks += 1
+                    page.wait_for_timeout(500)
+                    continue
+
+                try:
                     for opt_text in _QR_OPTION_TEXTS:
                         loc = page.get_by_text(opt_text, exact=False)
                         if loc.count() > 0 and loc.first.is_visible():
@@ -1121,6 +1397,7 @@ def _extract_qr_link_on_page(
                     return out
             elif "/uplevelingstep/selection" not in cur_path:
                 selection_seen_at = None
+                selection_qr_only_checks = 0
 
             page.wait_for_timeout(400)
 
@@ -1270,21 +1547,26 @@ def _extract_qr_link_on_page(
             out["desktop_final_url"] = str(page.url or "")
 
         if out["verified"] and hold_on_success_until_closed:
-            shot = _try_open_success_account_popup_and_capture(
-                page,
-                label=label,
-                screenshot_dir=screenshot_dir,
-                start_mono=start_mono,
-                on_event=on_event,
-            )
-            if shot:
-                out["screenshot"] = shot
+            # 先执行 Cloud Code 复核（顺带给 developers.google.com 顶部导航栏与头像自然渲染时间）：
+            # 只有确认彻底放行（api_state == ok）才展开右上角截图并保留窗口；若仍为 validation_required（刚过一验立刻弹二验），
+            # 立刻结束本轮，避免误保留“假完成”窗口卡住后续二验！
+            should_hold = True
             if on_before_success_hold is not None:
                 try:
-                    on_before_success_hold()
+                    should_hold = bool(on_before_success_hold())
                 except Exception:
-                    pass
-            _wait_for_manual_page_close(page, start_mono=start_mono, on_event=on_event)
+                    should_hold = True
+            if should_hold:
+                shot = _try_open_success_account_popup_and_capture(
+                    page,
+                    label=label,
+                    screenshot_dir=screenshot_dir,
+                    start_mono=start_mono,
+                    on_event=on_event,
+                )
+                if shot:
+                    out["screenshot"] = shot
+                _wait_for_manual_page_close(page, start_mono=start_mono, on_event=on_event)
         elif finish_hold_sec > 0:
             _emit_event(on_event, start_mono, f"[桌面] 窗口停留 {finish_hold_sec:.0f}s 供肉眼查看后关闭...")
             page.wait_for_timeout(int(finish_hold_sec * 1000))
@@ -1331,6 +1613,7 @@ def _run_pipeline_with_context(
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
     hold_on_success_until_closed: bool = False,
+    stop_on_face_option: bool = False,
 ) -> Dict[str, Any]:
     start_mono = time.monotonic()
     _emit_event(on_event, start_mono, f"[桌面] 开始检查账号 ({result['email'] or label})，正在执行 OAuth 授权...")
@@ -1408,8 +1691,8 @@ def _run_pipeline_with_context(
                 }
             )
         if post_state == "validation_required" and desktop_verified:
-            # Google auth_success_gemini 落态到 Cloud Code 偶有 1~3 秒传播延迟，短暂重试一次确认最终真值
-            time.sleep(3.0)
+            # Google auth_success_gemini 落态到 Cloud Code 偶有几秒传播延迟，等待 4s 后复测一次确认真值
+            time.sleep(4.0)
             post_state, post_val_url, post_detail = _check_cloudcode_status(access_token, proxy)
             _emit_event(on_event, start_mono, f"[复核] Cloud Code 第 2 次复核: api_state={post_state}")
             if post_checks is not None:
@@ -1427,11 +1710,22 @@ def _run_pipeline_with_context(
 
     effective_hold_until_closed = bool(hold_on_success_until_closed and not headless)
 
-    def _before_success_hold() -> None:
+    def _before_success_hold() -> bool:
         if on_qr_ready is not None:
             ps, _pv, _pd = _run_cloudcode_post_check(True)
             if ps == "ok":
-                _emit_event(on_event, start_mono, "[复核] ✅ Antigravity 接口已确认放行通过！")
+                _emit_event(on_event, start_mono, "[复核] ✅ Antigravity 接口已确认彻底放行通过！")
+                return True
+            if ps == "validation_required":
+                _emit_event(
+                    on_event,
+                    start_mono,
+                    "[复核] ⚠️ 桌面虽跳「身份验证成功」，但 Cloud Code 仍返回 validation_required（刚过一验紧接着触发二验），不保留假完成窗口，将收尾进入下一轮！",
+                )
+                return False
+            _emit_event(on_event, start_mono, f"[复核] ⚠️ Cloud Code 复核状态={ps}，结束本轮保留等待。")
+            return False
+        return True
 
     _emit_event(on_event, start_mono, "[桌面] 正在打开验证页提取二维码/短链...")
     qr_info = _extract_qr_link_on_page(
@@ -1451,6 +1745,7 @@ def _run_pipeline_with_context(
         finish_hold_sec=finish_hold_sec if not headless else 0.0,
         hold_on_success_until_closed=effective_hold_until_closed,
         on_before_success_hold=_before_success_hold if effective_hold_until_closed else None,
+        stop_on_face_option=stop_on_face_option,
     )
     result["short_url"] = qr_info["short_url"]
     result["qr_url"] = qr_info["qr_url"]
@@ -1499,7 +1794,18 @@ def _run_pipeline_with_context(
             if qr_info["verified"]:
                 result["ok"] = False
                 result["status"] = "validation_required"
-                result["message"] = "桌面页已跳至验证成功页，但 Antigravity 复核仍提示需要验证（可能存在二次验证或延迟，请稍后复查）。"
+                saw_selection = bool(
+                    trace_out
+                    and any(
+                        "/uplevelingstep/selection" in str(it.get("path") or "")
+                        for it in (trace_out.get("desktop_url_trace") or [])
+                    )
+                )
+                result["message"] = (
+                    "桌面页已跳至验证成功页，但 Antigravity 复核仍提示需要验证（本轮经过 /uplevelingstep/selection 一验选择页，属刚过一验后紧接着触发二验）。"
+                    if saw_selection
+                    else "桌面页已跳至验证成功页，但 Antigravity 复核仍提示需要验证（可能刚过一验又触发二验，或存在同步延迟）。"
+                )
                 return result
             result["ok"] = False
             result["status"] = "qr_ready"
@@ -1544,6 +1850,7 @@ def get_antigravity_verify_link(
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
     hold_on_success_until_closed: bool = False,
+    stop_on_face_option: bool = False,
 ) -> Dict[str, Any]:
     """
     给定 Chrome 登录目录路径，区分登录态与反重力验证状态，并返回精简 10 字段字典。
@@ -1558,6 +1865,7 @@ def get_antigravity_verify_link(
         save_qr_image / qr_dir: 是否保存二维码 PNG 及目录。
         save_error_screenshot / screenshot_dir: 出现任何问题是否自动保存现场截图及目录。
         wait_for_verify_sec: >0 时保持电脑扫码页等待验证完成（默认 0）。
+        stop_on_face_option: 默认 False；设为 True 时若在 `/uplevelingstep/selection` 检测到人脸/自拍验证选项（或多项可选验证）则立即暂停并截证返回 `face_verify_available`，不点扫码也不触发 `on_qr_ready`。
     """
     pdir = Path(profile_dir)
     result = _new_result()
@@ -1619,6 +1927,7 @@ def get_antigravity_verify_link(
                         on_event=on_event,
                         finish_hold_sec=finish_hold_sec,
                         hold_on_success_until_closed=hold_on_success_until_closed,
+                        stop_on_face_option=stop_on_face_option,
                     )
                 finally:
                     try:
@@ -1661,6 +1970,7 @@ def get_antigravity_verify_link_from_context(
     on_event: Optional[Callable[[str], None]] = None,
     finish_hold_sec: float = 0.0,
     hold_on_success_until_closed: bool = False,
+    stop_on_face_option: bool = False,
 ) -> Dict[str, Any]:
     """复用外部已打开的 Playwright 同步 BrowserContext（不关闭外部 context），返回同样的 10 字段字典。"""
     result = _new_result(email=str(email or "").strip())
@@ -1687,6 +1997,7 @@ def get_antigravity_verify_link_from_context(
             on_event=on_event,
             finish_hold_sec=finish_hold_sec,
             hold_on_success_until_closed=hold_on_success_until_closed,
+            stop_on_face_option=stop_on_face_option,
         )
     except _StageError as exc:
         result["status"] = exc.status
