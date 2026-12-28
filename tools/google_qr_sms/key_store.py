@@ -1483,6 +1483,65 @@ class CheckinKeyStore(KeyStore):
         )
         return self.inspect_key(clean_key)
 
+    def revoke_key(
+        self,
+        access_key: str,
+        reason: str = "manual_revoke",
+        *,
+        admin_note: str = "",
+    ) -> bool:
+        """作废指定密钥，并可选将订单号/退款说明等备注原子写入 `access_keys.admin_note`（保留已有备注不覆盖）。"""
+        clean_key = str(access_key or "").strip()
+        if not clean_key:
+            return False
+        clean_reason = str(reason or "manual_revoke").strip()[:120] or "manual_revoke"
+        clean_note = sanitize_admin_note(admin_note)
+        now = _now_iso()
+        changed = False
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(
+                        "SELECT admin_note FROM access_keys WHERE access_key = ?",
+                        (clean_key,),
+                    ).fetchone()
+                    if row is None:
+                        conn.execute("ROLLBACK")
+                        return False
+                    existing_note = str(row["admin_note"] or "").strip()
+                    if clean_note:
+                        if existing_note and clean_note not in existing_note:
+                            combined = f"{existing_note}\n{clean_note}"
+                            if len(combined) > 1000:
+                                combined = combined[-1000:].lstrip()
+                            next_note = sanitize_admin_note(combined)
+                        else:
+                            next_note = existing_note or clean_note
+                    else:
+                        next_note = existing_note
+
+                    cur = conn.execute(
+                        """
+                        UPDATE access_keys
+                        SET status = 'revoked', active_task_id = '', last_error = ?,
+                            admin_note = ?, updated_at = ?
+                        WHERE access_key = ?
+                        """,
+                        (clean_reason, next_note, now, clean_key),
+                    )
+                    conn.execute("COMMIT")
+                    changed = cur.rowcount > 0
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+        if changed:
+            self._audit_logger.warning(
+                f"[Audit/作废] key={clean_key} | reason={clean_reason} | has_note={bool(clean_note)}"
+            )
+        return changed
+
 
 if __name__ == "__main__":
     # ==========================================================================

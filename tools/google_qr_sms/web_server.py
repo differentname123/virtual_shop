@@ -157,6 +157,7 @@ class AdminOrderUpdateRequest(BaseModel):
 class AdminRevokeKeyRequest(BaseModel):
     access_key: str
     reason: str = "售后退款作废"
+    admin_note: str = ""
 
 
 class _IpRateLimiter:
@@ -631,6 +632,7 @@ def create_local_admin_app(
             "max_attempts": int(info.get("max_attempts") or 0),
             "review_status": info.get("review_status", ""),
             "note": info.get("note", ""),
+            "admin_note": info.get("admin_note", ""),
             "last_error": info.get("last_error", ""),
             "updated_at": info.get("updated_at", ""),
         }
@@ -658,8 +660,10 @@ def create_local_admin_app(
             raise HTTPException(status_code=404, detail=f"未找到卡密：{clean_key}")
         already_revoked = str(before.get("status") or "") == "revoked"
         clean_reason = str(req.reason or "").strip()[:120] or "售后退款作废"
-        if not already_revoked:
-            store.revoke_key(clean_key, reason=clean_reason)
+        clean_note = str(req.admin_note or "").strip()
+        if not already_revoked or clean_note:
+            effective_reason = str(before.get("last_error") or "").strip() or clean_reason if already_revoked else clean_reason
+            store.revoke_key(clean_key, reason=effective_reason, admin_note=clean_note)
         after = store.inspect_key(clean_key) or before
         return {
             "ok": True,

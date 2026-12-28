@@ -3542,20 +3542,30 @@ def test_local_admin_standalone_revoke_page_and_api_flow(tmp_path: Path) -> None
         assert r_ins.json()["key"]["status"] == "unused"
         assert r_ins.json()["key"]["note"] == "正常批次1"
 
-        # 4) Revoke unknown key -> 404 (Fail-Closed); revoke k1 -> 200 revoked; repeat -> already_revoked=True
+        # 4) Revoke unknown key -> 404 (Fail-Closed); revoke k1 with order-id admin_note -> persisted in DB;
+        #    repeat with empty note preserves existing note, repeat with extra note appends cleanly
         assert adm_client.post("/api/admin/keys/revoke", json={"access_key": "GM-NOPE-0000-0000"}).status_code == 404
         r_rev1 = adm_client.post(
             "/api/admin/keys/revoke",
-            json={"access_key": k1, "reason": "售后退款作废"},
+            json={"access_key": k1, "reason": "售后退款作废", "admin_note": "订单号 2026122800999，买家全额退款"},
         )
         assert r_rev1.status_code == 200
         d1 = r_rev1.json()
         assert d1["ok"] is True and d1["already_revoked"] is False
         assert d1["key"]["status"] == "revoked"
         assert d1["key"]["last_error"] == "售后退款作废"
+        assert d1["key"]["admin_note"] == "订单号 2026122800999，买家全额退款"
+        assert store.inspect_key(k1)["admin_note"] == "订单号 2026122800999，买家全额退款"
 
         r_rev2 = adm_client.post("/api/admin/keys/revoke", json={"access_key": k1})
         assert r_rev2.status_code == 200 and r_rev2.json()["already_revoked"] is True
+        assert r_rev2.json()["key"]["admin_note"] == "订单号 2026122800999，买家全额退款"
+
+        r_rev3 = adm_client.post("/api/admin/keys/revoke", json={"access_key": k1, "admin_note": "补充：已核对财务"})
+        assert r_rev3.status_code == 200 and r_rev3.json()["already_revoked"] is True
+        assert "订单号 2026122800999" in r_rev3.json()["key"]["admin_note"]
+        assert "补充：已核对财务" in r_rev3.json()["key"]["admin_note"]
+        assert adm_client.get(f"/api/admin/keys/inspect?access_key={k1}").json()["key"]["admin_note"] == r_rev3.json()["key"]["admin_note"]
 
         # 5) Public submit & progress immediately reject the revoked key with 403
         r_pub_task = pub_client.post(
