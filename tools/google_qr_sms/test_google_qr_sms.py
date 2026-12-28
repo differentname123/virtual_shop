@@ -4118,6 +4118,7 @@ def test_qr_handoff_independent_budget_and_auto_approve_with_email_proof(tmp_pat
         max_task_duration_sec=0.25,  # Short Phase 1 budget to prove Phase 2 is independent!
         task_runner=fake_login_with_handoff,
         login_sms_fallback_enabled=True,
+        login_sms_auto_update_status=True,
         login_sms_provider=DummyProvider(),
     )
 
@@ -4202,13 +4203,17 @@ def test_normal_login_sms_fallback_switch_default_off_and_issue_gating(tmp_path:
 
     from tools.google_login.web_server import CreateTaskRequest
     from tools.google_qr_sms.web_server import (
+        AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS,
         AUTO_LOGIN_SMS_FALLBACK_ENABLED,
+        QR_LIVE_TAKEOVER_HOLD_ENABLED,
         is_normal_login_issue,
         create_checkin_task_manager,
     )
 
-    # 1. Master switch MUST default to False (Fail-Closed)
-    assert AUTO_LOGIN_SMS_FALLBACK_ENABLED is False
+    # 1. Production rollout switches: automatic QR->SMS ON in observation mode (no auto status mutation, no live hold)
+    assert AUTO_LOGIN_SMS_FALLBACK_ENABLED is True
+    assert AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS is False
+    assert QR_LIVE_TAKEOVER_HOLD_ENABLED is False
 
     # 2. Strict Fail-Closed issue predicate
     assert is_normal_login_issue("正常谷歌登录弹验证") is True
@@ -4265,13 +4270,14 @@ def test_normal_login_sms_fallback_switch_default_off_and_issue_gating(tmp_path:
             time.sleep(0.02)
         raise AssertionError("Task did not settle in time")
 
-    # 3. Switch OFF (default): even "正常谷歌登录弹验证" receives provider=None
+    # 3. Switch explicitly OFF: even "正常谷歌登录弹验证" receives provider=None
     dummy = DummyProvider(remaining=10)
     mgr_off = create_checkin_task_manager(
         key_store=store,
         profile_base_dir=str(tmp_path / "profiles"),
         proxy="",
         task_runner=fake_login_runner,
+        login_sms_fallback_enabled=False,
         login_sms_provider=dummy,
     )
     _run_and_wait(
@@ -4331,6 +4337,537 @@ def test_normal_login_sms_fallback_switch_default_off_and_issue_gating(tmp_path:
         ),
     )
     assert captured_calls[-1]["provider"] is None
+
+
+def test_qr_to_sms_fallback_empirical_iap_dom_return_retry_and_out_of_quota_stop(monkeypatch):
+    """Regression test reproducing exact 2026-12-29 live Google IAP DOM facts:
+    1. Real SMS input is `input#idvAnyPhonePin` (`name="pin"`) with external `G-` prefix (not `idvPin`).
+    2. Attempt #1 rejected on `/challenge/iap` leaves stale `[role="alert"]`; Attempt #2 succeeds into `/verify`.
+    3. On 60s SMS timeout on `/verify`, NEVER clicks `Try another way` (which locks session into `/error`);
+       instead returns via `page.goto(saved_phone_input_url)` so Attempt #3 succeeds with `G-847291` -> `847291`.
+    4. When `#assistiveActionOutOfQuota` / disabled `Next` / `/challenge/iap/error` appears (ZH or EN),
+       immediately stops burning keys on Attempt #1 instead of looping 5 times.
+    """
+    from dataclasses import dataclass
+    import tools.google_login.login as login_mod
+
+    monkeypatch.setattr(login_mod, "_human_pause", lambda *a, **k: None)
+    monkeypatch.setattr(login_mod, "_save_screenshot", lambda *a, **k: "mock_shot.png")
+
+    @dataclass
+    class _MockSmsNum:
+        redeem_code: str
+        phone_full: str
+        dial_code: str
+        country_name: str
+
+        @property
+        def e164(self) -> str:
+            return f"+{self.phone_full}"
+
+    class _FakeLoc:
+        def __init__(self, page: "_IapMockPage", key: str, text: str = "", attrs: Optional[dict[str, str]] = None) -> None:
+            self._page = page
+            self._key = key
+            self._text = text
+            self._attrs = dict(attrs or {})
+
+        @property
+        def first(self) -> "_FakeLoc":
+            return self
+
+        def count(self) -> int:
+            return 1 if self._page._is_key_visible(self._key) else 0
+
+        def is_visible(self, timeout: int = 200) -> bool:
+            return self.count() > 0
+
+        def wait_for(self, state: str = "visible", timeout: int = 10000) -> None:
+            return None
+
+        def scroll_into_view_if_needed(self, timeout: int = 4000) -> None:
+            return None
+
+        def bounding_box(self) -> None:
+            return None
+
+        def inner_text(self, timeout: int = 300) -> str:
+            return self._page._text_for(self._key, self._text)
+
+        def input_value(self, timeout: int = 1500) -> str:
+            return self._page.input_values.get(self._key, "")
+
+        def get_attribute(self, name: str) -> Optional[str]:
+            return self._page._attr_for(self._key, name, self._attrs)
+
+        def locator(self, sub: str) -> "_FakeGroup":
+            return _FakeGroup([])
+
+        def click(self, timeout: int = 10000) -> None:
+            self._page._on_click(self._key)
+
+        def press(self, key: str, timeout: int = 3000) -> None:
+            if key == "Backspace":
+                self._page.input_values[self._key] = ""
+            elif key == "Enter":
+                self._page._on_click("submit_enter")
+
+        def press_sequentially(self, chunk: str, delay: int = 50, timeout: int = 30000) -> None:
+            self._page.input_values[self._key] = self._page.input_values.get(self._key, "") + chunk
+
+    class _FakeGroup:
+        def __init__(self, items: list[_FakeLoc]) -> None:
+            self._items = items
+
+        @property
+        def first(self) -> _FakeLoc:
+            return self._items[0] if self._items else _FakeLoc(_NullPage(), "__missing__")  # type: ignore[arg-type]
+
+        def count(self) -> int:
+            return len(self._items)
+
+        def nth(self, idx: int) -> _FakeLoc:
+            return self._items[idx]
+
+        def filter(self, has_text: Any = None) -> "_FakeGroup":
+            if has_text is None:
+                return self
+            matched = [it for it in self._items if has_text.search(it.inner_text())]
+            return _FakeGroup(matched)
+
+    class _NullPage:
+        input_values: dict[str, str] = {}
+
+        def _is_key_visible(self, key: str) -> bool:
+            return False
+
+        def _text_for(self, key: str, default: str) -> str:
+            return default
+
+        def _attr_for(self, key: str, name: str, attrs: dict[str, str]) -> Optional[str]:
+            return None
+
+        def _on_click(self, key: str) -> None:
+            return None
+
+    class _IapMockPage:
+        def __init__(self, *, mode: str) -> None:
+            self.mode = mode  # "retry_then_pass" | "out_of_quota_en"
+            self.phone_url = "https://accounts.google.com/v3/signin/challenge/iap?TL=LIVE_TOKEN&cid=6"
+            self.verify_url = "https://accounts.google.com/v3/signin/challenge/iap/verify?TL=LIVE_TOKEN&cid=6"
+            self.url = "https://accounts.google.com/v3/signin/challenge/iap/qrcode?TL=LIVE_TOKEN&cid=6"
+            self.stage = "qr"
+            self.body_text = "Verify it's you\nScan the QR code\ng.co/verify/Mock123\nTry another way"
+            self.alert_text = ""
+            self.next_disabled = False
+            self.out_of_quota_visible = False
+            self.input_values: dict[str, str] = {}
+            self.phone_submits = 0
+            self.goto_history: list[str] = []
+            self.clicked_try_another_on_verify = False
+            self.ctx_cookies: list[dict[str, str]] = []
+
+        def is_closed(self) -> bool:
+            return False
+
+        def cookies(self, urls: Any = None) -> list[dict[str, str]]:
+            return list(self.ctx_cookies)
+
+        def goto(self, target_url: str, wait_until: str = "domcontentloaded", timeout: int = 30000) -> None:
+            self.goto_history.append(target_url)
+            if target_url == self.phone_url:
+                self.stage = "phone"
+                self.url = self.phone_url
+                self.input_values["input#phoneNumberId"] = ""
+                self.body_text = "Verify it's you\nEnter a phone number to get a text message\nNext\nTry another way"
+
+        def _is_key_visible(self, key: str) -> bool:
+            if key == "body":
+                return True
+            if key == "input#phoneNumberId":
+                return self.stage == "phone"
+            if key in ("input#idvAnyPhonePin", 'input[name="pin"]'):
+                return self.stage == "verify"
+            if key == "#assistiveActionOutOfQuota":
+                return self.out_of_quota_visible
+            if key == '[role="alert"]':
+                return bool(self.alert_text)
+            if key == "btn_try_another":
+                return self.stage in ("qr", "phone", "verify")
+            if key == "btn_next":
+                return self.stage in ("phone", "verify")
+            return False
+
+        def _text_for(self, key: str, default: str) -> str:
+            if key == "body":
+                return self.body_text
+            if key == '[role="alert"]':
+                return self.alert_text
+            return default
+
+        def _attr_for(self, key: str, name: str, attrs: dict[str, str]) -> Optional[str]:
+            if key == "btn_next" and name == "aria-disabled":
+                return "true" if self.next_disabled else None
+            if key in ("input#idvAnyPhonePin", 'input[name="pin"]'):
+                return {"id": "idvAnyPhonePin", "name": "pin", "type": "tel"}.get(name)
+            return attrs.get(name)
+
+        def locator(self, sel: str) -> _FakeGroup:
+            if sel == "body":
+                return _FakeGroup([_FakeLoc(self, "body")])
+            if sel in ("input#phoneNumberId", "input#idvAnyPhonePin", 'input[name="pin"]', "#assistiveActionOutOfQuota", '[role="alert"]'):
+                return _FakeGroup([_FakeLoc(self, sel)]) if self._is_key_visible(sel) else _FakeGroup([])
+            if sel == "button, [role='button'], a":
+                items: list[_FakeLoc] = []
+                if self._is_key_visible("btn_next"):
+                    items.append(_FakeLoc(self, "btn_next", "Next"))
+                if self._is_key_visible("btn_try_another"):
+                    items.append(_FakeLoc(self, "btn_try_another", "Try another way"))
+                return _FakeGroup(items)
+            return _FakeGroup([])
+
+        def get_by_role(self, role: str, name: Any = None) -> _FakeGroup:
+            return self.locator("button, [role='button'], a").filter(has_text=name)
+
+        def _on_click(self, key: str) -> None:
+            if key == "btn_try_another":
+                if self.stage == "qr":
+                    self.stage = "phone"
+                    self.url = self.phone_url
+                    self.body_text = "Verify it's you\nEnter a phone number to get a text message\nNext\nTry another way"
+                elif self.stage == "verify":
+                    self.clicked_try_another_on_verify = True
+                    self.stage = "error"
+                    self.url = "https://accounts.google.com/v3/signin/challenge/iap/error?TL=LIVE_TOKEN&cid=7"
+                    self.out_of_quota_visible = True
+            elif key in ("btn_next", "submit_enter"):
+                if self.stage == "phone":
+                    self.phone_submits += 1
+                    if self.mode == "out_of_quota_en":
+                        self.out_of_quota_visible = True
+                        self.next_disabled = True
+                        self.alert_text = "Too many failed attempts Unavailable because of too many failed attempts. Try again in a few hours."
+                        self.body_text = (
+                            "Verify it's you\nToo many failed attempts\n"
+                            "Unavailable because of too many failed attempts. Try again in a few hours.\nTry another way"
+                        )
+                        return
+                    if self.phone_submits == 1:
+                        # Attempt #1 rejected -> stale alert stays on /challenge/iap
+                        self.alert_text = "This phone number cannot be used for verification."
+                        self.body_text = "Verify it's you\nThis phone number cannot be used for verification.\nNext"
+                        return
+                    # Attempts #2 and #3 accepted -> enter /challenge/iap/verify with input#idvAnyPhonePin
+                    self.stage = "verify"
+                    self.url = self.verify_url
+                    self.alert_text = ""
+                    self.input_values["input#idvAnyPhonePin"] = ""
+                    self.body_text = "Verify it's you\nG-\nEnter the code\nNext\nTry another way"
+                elif self.stage == "verify":
+                    code_entered = self.input_values.get("input#idvAnyPhonePin", "")
+                    if code_entered == "847291":
+                        self.stage = "logged_in"
+                        self.url = login_mod.GOOGLE_VERIFY_URL
+                        self.body_text = "Personal info\nlousteauweitzel@gmail.com"
+                        self.ctx_cookies = [
+                            {"name": "SID", "value": "sid"},
+                            {"name": "SAPISID", "value": "sapisid"},
+                            {"name": "__Secure-1PSID", "value": "1psid"},
+                        ]
+
+    class _StubProvider:
+        def __init__(self, sms_responses: dict[str, Optional[str]]) -> None:
+            self.sms_responses = sms_responses
+            self.acquired: list[str] = []
+            self.outcomes: list[tuple[str, str]] = []
+            self._nums = [
+                _MockSmsNum("HS-LIVE-0001-AAAA", "48700000001", "+48", "波兰 Poland"),
+                _MockSmsNum("HS-LIVE-0002-BBBB", "30690000002", "+30", "希腊 Greece"),
+                _MockSmsNum("HS-LIVE-0003-CCCC", "48700000003", "+48", "波兰 Poland"),
+                _MockSmsNum("HS-LIVE-0004-DDDD", "48700000004", "+48", "波兰 Poland"),
+                _MockSmsNum("HS-LIVE-0005-EEEE", "48700000005", "+48", "波兰 Poland"),
+            ]
+
+        def acquire_next_number(self, *, context_label: str = "") -> _MockSmsNum:
+            idx = len(self.acquired)
+            num = self._nums[idx]
+            self.acquired.append(num.redeem_code)
+            return num
+
+        def wait_for_sms_code(self, number: _MockSmsNum, **kwargs: Any) -> Optional[str]:
+            return self.sms_responses.get(number.redeem_code)
+
+        def record_attempt_outcome(self, number: _MockSmsNum, *, outcome: str, detail: str = "", context_label: str = "") -> None:
+            self.outcomes.append((number.redeem_code, outcome))
+
+    # Scenario 1: Attempt #1 phone rejected -> Attempt #2 enters real idvAnyPhonePin & 60s times out ->
+    # returns via goto(phone_url) (NEVER clicks Try another way on /verify) -> Attempt #3 gets G-847291 & succeeds!
+    page1 = _IapMockPage(mode="retry_then_pass")
+    prov1 = _StubProvider({"HS-LIVE-0002-BBBB": None, "HS-LIVE-0003-CCCC": "G-847291"})
+    status1, meta1 = login_mod._try_qr_to_sms_fallback(
+        page1,
+        page1,
+        "lousteauweitzel@gmail.com",
+        prov1,
+        max_attempts=5,
+        sms_wait_timeout_sec=60.0,
+    )
+    assert status1 == "progressed"
+    assert meta1["attempts_used"] == 3
+    assert len(prov1.acquired) == 3
+    assert page1.goto_history == [page1.phone_url]
+    assert page1.clicked_try_another_on_verify is False
+    assert page1.input_values.get("input#idvAnyPhonePin") == "847291"
+    assert prov1.outcomes == [
+        ("HS-LIVE-0001-AAAA", "phone_rejected"),
+        ("HS-LIVE-0002-BBBB", "sms_timeout"),
+        ("HS-LIVE-0003-CCCC", "verified_ok"),
+    ]
+
+    # Scenario 2: Out-of-quota (English `#assistiveActionOutOfQuota` + disabled `Next`) stops IMMEDIATELY on #1!
+    page2 = _IapMockPage(mode="out_of_quota_en")
+    prov2 = _StubProvider({})
+    status2, meta2 = login_mod._try_qr_to_sms_fallback(
+        page2,
+        page2,
+        "lousteauweitzel@gmail.com",
+        prov2,
+        max_attempts=5,
+        sms_wait_timeout_sec=60.0,
+    )
+    assert status2 == "failed"
+    assert len(prov2.acquired) == 1  # Strictly stopped after 1st key; NEVER burned keys 2..5!
+    assert prov2.outcomes == [("HS-LIVE-0001-AAAA", "out_of_quota")]
+    assert "止损" in meta2["detail"]
+
+    # Scenario 3: /challenge/ipp/qrcode (locked to bound phone ••• ••• •09, e.g. ttyrqy300187444)
+    # exits IMMEDIATELY with 0 HS keys consumed!
+    page_ipp = _IapMockPage(mode="retry_then_pass")
+    page_ipp.url = "https://accounts.google.com/v3/signin/challenge/ipp/qrcode?TL=LIVE&cid=7"
+    page_ipp.body_text = "请扫描二维码，以验证您的电话号码\n在号码为 ••• ••• •09 的手机上扫描二维码\n试试其他方式"
+    prov_ipp = _StubProvider({})
+    status_ipp, meta_ipp = login_mod._try_qr_to_sms_fallback(
+        page_ipp,
+        page_ipp,
+        "ttyrqy300187444@gmail.com",
+        prov_ipp,
+        max_attempts=5,
+        sms_wait_timeout_sec=60.0,
+    )
+    assert status_ipp == "no_phone_input"
+    assert len(prov_ipp.acquired) == 0
+    assert "/challenge/ipp" in meta_ipp["detail"]
+    assert "09" in meta_ipp["detail"]
+
+    # Scenario 4: Post-SMS landing on account_disabled/locked -> verified_disabled auto-updates status & attaches PNG!
+    assert login_mod._classify_page(
+        type(
+            "_LockedPage",
+            (),
+            {
+                "url": "https://accounts.google.com/v3/signin/disabled",
+                "locator": lambda self, sel: _FakeGroup([_FakeLoc(_NullPage(), "body", "您的账号已被锁定 locked_user@gmail.com")]) if sel == "body" else _FakeGroup([]),
+            },
+        )()
+    )[0] == "account_disabled"
+
+
+def test_qr_handoff_post_sms_verified_disabled_auto_attaches_screenshot(tmp_path: Path):
+    """Verify post-SMS landing on Google account disabled/locked page counts as verified_disabled:
+    - WITH visible email & PNG screenshot -> auto-sets review_status='verified_disabled' + attaches PNG + writes admin_note.
+    - WITHOUT visible email -> Fail-Closed keeps 'processing' + writes admin_note for manual check.
+    """
+    import threading
+    from tools.google_login.web_server import CreateTaskRequest
+    from tools.google_qr_sms.web_server import create_checkin_task_manager
+
+    valid_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    disabled_shot = tmp_path / "disabled_with_email.png"
+    disabled_shot.write_bytes(valid_png)
+
+    store = CheckinKeyStore(
+        db_path=tmp_path / "disabled_handoff.db",
+        audit_log=_null_logger("disabled_handoff"),
+        evidence_dir=tmp_path / "evidence",
+    )
+    keys = store.create_keys(count=2, max_attempts=5)
+
+    class DummyProvider:
+        def count_remaining_codes(self) -> int:
+            return 10
+
+    mode_box = {"has_email": True}
+    done_evts: dict[str, threading.Event] = {}
+
+    def fake_runner(
+        email: str,
+        password: str,
+        totp_secret: str = "",
+        *,
+        profile_base_dir: str = "",
+        proxy: Optional[str] = None,
+        headless: bool = True,
+        interaction_timeout_sec: float = 30.0,
+        max_task_duration_sec: float = 30.0,
+        controller: Any = None,
+        qr_sms_fallback_provider: Any = None,
+        qr_sms_max_attempts: int = 5,
+        qr_sms_wait_timeout_sec: float = 60.0,
+        on_qr_handoff: Any = None,
+        on_qr_sms_complete: Any = None,
+    ) -> GoogleLoginResult:
+        on_qr_handoff(str(tmp_path / "prof"), str(disabled_shot))
+        on_qr_sms_complete(
+            {
+                "ok": True,
+                "status": "verified_disabled",
+                "attempts_used": 1,
+                "max_attempts": 5,
+                "redeem_code_mask": "HS-TEST****8888",
+                "phone_tail": "尾号8888",
+                "detail": "短信验证已通过，登录后 Google 提示账号已停用/锁定",
+                "screenshot_path": str(disabled_shot),
+                "screenshot_has_email": mode_box["has_email"],
+            }
+        )
+        done_evts[email].set()
+        return GoogleLoginResult(False, "账号已停用", str(tmp_path / "prof"), str(disabled_shot), error_tag="account_disabled")
+
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_runner,
+        login_sms_fallback_enabled=True,
+        login_sms_auto_update_status=True,
+        login_sms_provider=DummyProvider(),
+    )
+
+    # Case 1: verified_disabled WITH email in screenshot -> auto-sets verified_disabled + attaches PNG!
+    mode_box["has_email"] = True
+    done_evts["locked1@gmail.com"] = threading.Event()
+    mgr.create_task(
+        CreateTaskRequest(
+            access_key=keys[0],
+            email="locked1@gmail.com",
+            password="pw",
+            issue_desc="正常谷歌登录弹验证",
+        ),
+        client_ip="127.0.0.1",
+    )
+    assert done_evts["locked1@gmail.com"].wait(timeout=3.0)
+    time.sleep(0.05)
+    info1 = store.inspect_key(keys[0])
+    assert info1 is not None
+    assert info1["review_status"] == "verified_disabled"
+    assert "验证已通过 · 账号被封" in info1["admin_note"]
+    img1 = store.get_review_image_bytes(keys[0], "locked1@gmail.com")
+    assert img1 is not None and img1[0] == valid_png
+    prog1 = store.query_progress(keys[0], "locked1@gmail.com")
+    assert prog1["stage"] == "verified_disabled"
+    assert prog1["has_review_image"] is True
+
+    # Case 2: verified_disabled WITHOUT email visible -> Fail-Closed stays processing + admin_note!
+    mode_box["has_email"] = False
+    done_evts["locked2@gmail.com"] = threading.Event()
+    mgr.create_task(
+        CreateTaskRequest(
+            access_key=keys[1],
+            email="locked2@gmail.com",
+            password="pw",
+            issue_desc="正常谷歌登录弹验证",
+        ),
+        client_ip="127.0.0.1",
+    )
+    assert done_evts["locked2@gmail.com"].wait(timeout=3.0)
+    time.sleep(0.05)
+    info2 = store.inspect_key(keys[1])
+    assert info2 is not None
+    assert info2["review_status"] == "processing"
+    assert "未能确认截图内露出客户邮箱" in info2["admin_note"]
+    assert store.get_review_image_bytes(keys[1], "locked2@gmail.com") is None
+
+    # Case 3: Observation mode (default AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS=False):
+    # BOTH logged-in verified AND verified_disabled write full admin_note + screenshot filename,
+    # while STRICTLY keeping review_status='processing' and NOT exposing review_image to customer!
+    keys_obs = store.create_keys(count=2, max_attempts=5)
+    obs_status_box = {"status": "verified"}
+
+    def fake_obs_runner(
+        email: str,
+        password: str,
+        totp_secret: str = "",
+        *,
+        profile_base_dir: str = "",
+        proxy: Optional[str] = None,
+        headless: bool = True,
+        interaction_timeout_sec: float = 30.0,
+        max_task_duration_sec: float = 30.0,
+        controller: Any = None,
+        qr_sms_fallback_provider: Any = None,
+        qr_sms_max_attempts: int = 5,
+        qr_sms_wait_timeout_sec: float = 60.0,
+        on_qr_handoff: Any = None,
+        on_qr_sms_complete: Any = None,
+    ) -> GoogleLoginResult:
+        on_qr_handoff(str(tmp_path / "prof"), str(disabled_shot))
+        on_qr_sms_complete(
+            {
+                "ok": True,
+                "status": obs_status_box["status"],
+                "attempts_used": 2,
+                "max_attempts": 5,
+                "redeem_code_mask": "HS-OBS0****9999",
+                "phone_tail": "尾号9999",
+                "detail": "ok",
+                "screenshot_path": str(disabled_shot),
+                "screenshot_has_email": True,
+            }
+        )
+        done_evts[email].set()
+        return GoogleLoginResult(True, "ok", str(tmp_path / "prof"), str(disabled_shot))
+
+    mgr_obs = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_obs_runner,
+        login_sms_fallback_enabled=True,
+        login_sms_provider=DummyProvider(),  # Uses default AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS=False!
+    )
+
+    for idx_obs, (st_name, em_obs, expect_label) in enumerate(
+        (
+            ("verified", "obs_ok@gmail.com", "验证已通过"),
+            ("verified_disabled", "obs_dis@gmail.com", "验证已通过 · 账号被封"),
+        )
+    ):
+        obs_status_box["status"] = st_name
+        done_evts[em_obs] = threading.Event()
+        mgr_obs.create_task(
+            CreateTaskRequest(
+                access_key=keys_obs[idx_obs],
+                email=em_obs,
+                password="pw",
+                issue_desc="正常谷歌登录弹验证",
+            ),
+            client_ip="127.0.0.1",
+        )
+        assert done_evts[em_obs].wait(timeout=3.0)
+        time.sleep(0.05)
+        info_o = store.inspect_key(keys_obs[idx_obs])
+        assert info_o is not None
+        assert info_o["review_status"] == "processing"  # Strictly NOT mutated in observation mode!
+        assert info_o["auto_status"] == "done"
+        assert "观察期未自动改前台状态" in info_o["admin_note"]
+        assert expect_label in info_o["admin_note"]
+        assert "disabled_with_email.png" in info_o["admin_note"]
+        assert store.get_review_image_bytes(keys_obs[idx_obs], em_obs) is None
+
+
+
 
 
 

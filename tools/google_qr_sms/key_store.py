@@ -1535,9 +1535,10 @@ class CheckinKeyStore(KeyStore):
         note_line: str = "",
         new_cards_rented: int = 0,
         mark_approved: bool = False,
+        target_review_status: str = REVIEW_STATUS_APPROVED,
         review_image_bytes: Optional[bytes] = None,
     ) -> Optional[Dict[str, Any]]:
-        """原子回写单次自动验证结果：累计尝试/购卡次数、追加后台内部备注，且仅在明确通过且仍为 processing 时更新前台状态为 approved（可选附带验证通过截图）。"""
+        """原子回写单次自动验证结果：累计尝试/购卡次数、追加后台内部备注，且仅在明确通过且仍为 processing 时更新前台状态（approved 或 verified_disabled，可选附带留证截图）。"""
         clean_key = str(access_key or "").strip()
         if not clean_key:
             return None
@@ -1545,6 +1546,11 @@ class CheckinKeyStore(KeyStore):
         clean_line = sanitize_admin_note(note_line)
         added_cards = max(0, int(new_cards_rented or 0))
         now = _now_iso()
+        resolved_review_status = (
+            REVIEW_STATUS_VERIFIED_DISABLED
+            if normalize_review_status(target_review_status) == REVIEW_STATUS_VERIFIED_DISABLED
+            else REVIEW_STATUS_APPROVED
+        )
 
         validated_img: Optional[Tuple[bytes, str]] = None
         if mark_approved and review_image_bytes and len(review_image_bytes) <= MAX_REVIEW_IMAGE_BYTES:
@@ -1607,7 +1613,7 @@ class CheckinKeyStore(KeyStore):
                                 WHERE access_key = ?
                                 """,
                                 (
-                                    REVIEW_STATUS_APPROVED,
+                                    resolved_review_status,
                                     next_image,
                                     next_note,
                                     next_attempts,
@@ -1651,8 +1657,9 @@ class CheckinKeyStore(KeyStore):
 
         self._audit_logger.info(
             f"[Audit/自动过验] key={clean_key} | auto_status={clean_auto_status or '-'} "
-            f"| approved={bool(mark_approved and still_processing)} | attached_img={attached_image} "
-            f"| attempts={next_attempts} | new_cards={next_cards}"
+            f"| approved={bool(mark_approved and still_processing)} "
+            f"| review_status={resolved_review_status if (mark_approved and still_processing) else '-'} "
+            f"| attached_img={attached_image} | attempts={next_attempts} | new_cards={next_cards}"
         )
         return self.inspect_key(clean_key)
 

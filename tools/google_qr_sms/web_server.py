@@ -72,6 +72,7 @@ from tools.google_qr_sms.key_store import (
     HANDOFF_ERROR_TAGS,
     MAX_REVIEW_IMAGE_BYTES,
     QUEUE_DISPLAY_BASE,
+    REVIEW_STATUS_VERIFIED_DISABLED,
     SUPPORT_QQ,
     CheckinKeyStore,
     checkin_audit_logger,
@@ -110,12 +111,15 @@ AUTO_VERIFY_INTERVAL_SEC = DEFAULT_AUTO_VERIFY_INTERVAL_SEC    # 每 60 秒扫�
 AUTO_VERIFY_MAX_ATTEMPTS = DEFAULT_AUTO_VERIFY_MAX_ATTEMPTS    # 每账号最多自动尝试 2 次
 AUTO_VERIFY_MAX_NEW_CARDS = DEFAULT_AUTO_VERIFY_MAX_NEW_CARDS  # 每账号累计最多新租 1 张手机号
 
-# 正常谷歌登录触发扫码验证时，是否原地点击「尝试其他方式」并调用线上接码服务自动绑定手机号收码
-# 默认关闭（False）：仅在手动改为 True 后，且用户明确选择「正常谷歌登录弹验证」时才触发，不影响反重力与既有扫码流程
-AUTO_LOGIN_SMS_FALLBACK_ENABLED = False
-# 实号现场联调保活开关（当前临时开启）：「正常谷歌登录弹验证」抵达扫码页时不关浏览器，
-# 立刻结束前台排队提示并把该浏览器原地保活挂起在本机 127.0.0.1:8090，等你通知接管后再逐步测试与释放。
-# 测通后将本开关改回 False、并把上方 AUTO_LOGIN_SMS_FALLBACK_ENABLED 改为 True 即可全自动运行。
+# 正常谷歌登录触发扫码验证时，是否原地点击「试试其他方式」并调用线上接码服务自动绑定手机号收码
+# 仅在用户明确选择「正常谷歌登录弹验证」时触发，不影响反重力与既有扫码流程
+AUTO_LOGIN_SMS_FALLBACK_ENABLED = True
+# 正常谷歌登录自动接码观察期开关：
+# False（当前观察期）：照常全自动切手机号接码、保存露出客户邮箱的成功/被封截图并把截图名与详情写入后台备注，
+# 但绝不自动修改前台订单状态（保持「处理中」），也不向前台客户展示凭证图；
+# 次日抽检确认实跑效果稳定后，仅需把本开关改为 True 即可自动改前台状态（approved / verified_disabled）并附带截图。
+AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS = False
+# 实号现场联调保活开关（默认关闭 False，正式自动运行期间必须保持关闭，确保自动接码结束后及时释放浏览器）
 QR_LIVE_TAKEOVER_HOLD_ENABLED = False
 ONLINE_SMS_SERVICE_BASE_URL = DEFAULT_ONLINE_SMS_BASE_URL
 ONLINE_SMS_CODES_PATH = DEFAULT_ONLINE_SMS_CODES_PATH
@@ -389,6 +393,7 @@ def _build_verify_intake_runner(
     store: CheckinKeyStore,
     *,
     login_sms_fallback_enabled: bool = False,
+    login_sms_auto_update_status: bool = AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS,
     login_sms_provider: Optional[Any] = None,
     login_sms_max_attempts: int = ONLINE_SMS_MAX_ATTEMPTS,
     login_sms_wait_timeout_sec: float = ONLINE_SMS_WAIT_TIMEOUT_SEC,
@@ -461,20 +466,77 @@ def _build_verify_intake_runner(
                     except OSError:
                         proof_bytes = None
 
-            if ok_flag and has_email and proof_bytes:
+            outcome_status = str(outcome.get("status") or "").strip()
+            if ok_flag and outcome_status == "verified_disabled" and has_email and proof_bytes:
+                if login_sms_auto_update_status:
+                    note_line = (
+                        f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次通过线上短信验证，登录后 Google 提示账号已停用/锁定"
+                        f"（卡密 {code_mask}，{phone_tail}），已保留带客户邮箱截图{shot_hint}，"
+                        "已自动更新前台状态为「验证已通过 · 账号被封」。"
+                    )
+                    store.record_auto_verify_outcome(
+                        clean_access_key,
+                        auto_status="done",
+                        note_line=note_line,
+                        new_cards_rented=0,
+                        mark_approved=True,
+                        target_review_status=REVIEW_STATUS_VERIFIED_DISABLED,
+                        review_image_bytes=proof_bytes,
+                    )
+                else:
+                    note_line = (
+                        f"[登录自动接码 {ts}] ✅ 第 {used_cnt}/{max_cnt} 次通过线上短信验证，登录后 Google 提示账号已停用/锁定"
+                        f"（卡密 {code_mask}，{phone_tail}），已保留带客户邮箱截图{shot_hint}。"
+                        "【观察期未自动改前台状态，核对截图后可标为「验证已通过 · 账号被封」】"
+                    )
+                    store.record_auto_verify_outcome(
+                        clean_access_key,
+                        auto_status="done",
+                        note_line=note_line,
+                        new_cards_rented=0,
+                        mark_approved=False,
+                    )
+            elif ok_flag and outcome_status == "verified_disabled":
                 note_line = (
-                    f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次通过线上短信自动验证登录成功"
-                    f"（卡密 {code_mask}，{phone_tail}），已确认截图露出客户邮箱{shot_hint}，"
-                    "已自动更新前台状态为「验证已通过」。"
+                    f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次短信验证已通过且页面提示账号已停用/锁定"
+                    f"（卡密 {code_mask}，{phone_tail}），但未能确认截图内露出客户邮箱{shot_hint}，"
+                    "暂不自动改前台状态，请人工复核截图后标为「验证已通过 · 账号被封」。"
                 )
                 store.record_auto_verify_outcome(
                     clean_access_key,
-                    auto_status="done",
+                    auto_status="paused",
                     note_line=note_line,
                     new_cards_rented=0,
-                    mark_approved=True,
-                    review_image_bytes=proof_bytes,
+                    mark_approved=False,
                 )
+            elif ok_flag and has_email and proof_bytes:
+                if login_sms_auto_update_status:
+                    note_line = (
+                        f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次通过线上短信自动验证登录成功"
+                        f"（卡密 {code_mask}，{phone_tail}），已确认截图露出客户邮箱{shot_hint}，"
+                        "已自动更新前台状态为「验证已通过」。"
+                    )
+                    store.record_auto_verify_outcome(
+                        clean_access_key,
+                        auto_status="done",
+                        note_line=note_line,
+                        new_cards_rented=0,
+                        mark_approved=True,
+                        review_image_bytes=proof_bytes,
+                    )
+                else:
+                    note_line = (
+                        f"[登录自动接码 {ts}] ✅ 第 {used_cnt}/{max_cnt} 次通过线上短信自动验证登录成功"
+                        f"（卡密 {code_mask}，{phone_tail}），已确认截图露出客户邮箱{shot_hint}。"
+                        "【观察期未自动改前台状态，核对截图后可标为「验证已通过」】"
+                    )
+                    store.record_auto_verify_outcome(
+                        clean_access_key,
+                        auto_status="done",
+                        note_line=note_line,
+                        new_cards_rented=0,
+                        mark_approved=False,
+                    )
             elif ok_flag:
                 note_line = (
                     f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次短信验证已登录成功"
@@ -627,6 +689,7 @@ def create_checkin_task_manager(
     task_runner: Optional[Callable[..., Any]] = None,
     proxy_health_checker: Optional[Callable[[], Tuple[bool, str]]] = None,
     login_sms_fallback_enabled: bool = AUTO_LOGIN_SMS_FALLBACK_ENABLED,
+    login_sms_auto_update_status: bool = AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS,
     login_sms_provider: Optional[Any] = None,
     login_sms_max_attempts: int = ONLINE_SMS_MAX_ATTEMPTS,
     login_sms_wait_timeout_sec: float = ONLINE_SMS_WAIT_TIMEOUT_SEC,
@@ -645,6 +708,7 @@ def create_checkin_task_manager(
         task_runner or login_google_account,
         store,
         login_sms_fallback_enabled=bool(login_sms_fallback_enabled),
+        login_sms_auto_update_status=bool(login_sms_auto_update_status),
         login_sms_provider=effective_sms_provider,
         login_sms_max_attempts=login_sms_max_attempts,
         login_sms_wait_timeout_sec=login_sms_wait_timeout_sec,
@@ -1092,10 +1156,15 @@ if __name__ == "__main__":
             f"| 线上接码卡池剩余 {login_sms_provider.count_remaining_codes() if login_sms_provider else 0} 张"
         )
     elif AUTO_LOGIN_SMS_FALLBACK_ENABLED:
+        status_mode_txt = (
+            "自动改前台状态=开启"
+            if AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS
+            else "自动改前台状态=关闭（观察期：正常保存截图与写备注，不改前台状态）"
+        )
         _console_log(
-            f"[LoginSmsFallback] 已开启：正常登录扫码自动切手机收码 | 服务={ONLINE_SMS_SERVICE_BASE_URL} "
+            f"[LoginSmsFallback] 已开启：正常登录扫码自动切手机收码 | {status_mode_txt} | 服务={ONLINE_SMS_SERVICE_BASE_URL} "
             f"| 卡密池={ONLINE_SMS_CODES_PATH}（剩余 {login_sms_provider.count_remaining_codes() if login_sms_provider else 0} 张）"
-            f" | 最多尝试 {ONLINE_SMS_MAX_ATTEMPTS} 次"
+            f" | 最多尝试 {ONLINE_SMS_MAX_ATTEMPTS} 次 | 单次等码 {ONLINE_SMS_WAIT_TIMEOUT_SEC:.0f}s"
         )
     else:
         _console_log(
@@ -1117,6 +1186,7 @@ if __name__ == "__main__":
             proxy=PROXY,
             proxy_health_checker=make_cached_proxy_checker(PROXY),
             login_sms_fallback_enabled=AUTO_LOGIN_SMS_FALLBACK_ENABLED,
+            login_sms_auto_update_status=AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS,
             login_sms_provider=login_sms_provider,
             login_sms_max_attempts=ONLINE_SMS_MAX_ATTEMPTS,
             login_sms_wait_timeout_sec=ONLINE_SMS_WAIT_TIMEOUT_SEC,
@@ -1129,6 +1199,7 @@ if __name__ == "__main__":
             proxy=None,
             proxy_health_checker=make_cached_proxy_checker(fallback_proxy),
             login_sms_fallback_enabled=AUTO_LOGIN_SMS_FALLBACK_ENABLED,
+            login_sms_auto_update_status=AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS,
             login_sms_provider=login_sms_provider,
             login_sms_max_attempts=ONLINE_SMS_MAX_ATTEMPTS,
             login_sms_wait_timeout_sec=ONLINE_SMS_WAIT_TIMEOUT_SEC,

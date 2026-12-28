@@ -15,7 +15,7 @@
 | **1. 客户接单、查询、本机审核台与自动过验定时任务** | [`web_server.py`](./web_server.py) + [`auto_worker.py`](./auto_worker.py) + [`static/index.html`](./static/index.html) + [`static/admin.html`](./static/admin.html) + [`key_store.py`](./key_store.py) | 客户前台提交验证、查进度/凭证截图（`POST /api/progress/image` 严验密钥+邮箱）、补填 QQ 与台账队列管理；同进程 `127.0.0.1:8090` 仅本机审核传图后台；同进程 `AutoVerifyWorker` 每 60s 串行自动处理「已登录 + 反重力」待办单（人脸双选项自动跳过写备注、单号最多 2 次尝试且累计最多新租 1 张卡、仅实锤通过才改前台为 `approved`） | 复用 `tools.google_login` 登录底座，定时任务薄调用 `run.run_once` |
 | **2. 短链提取与解析** | [`parser.py`](./parser.py) + [`extractor.py`](./extractor.py) + [`profile_sms.py`](./profile_sms.py) + [`run.py`](./run.py) | 已登录目录（`profile_sms.py`）或手头短链（`run.py`） → 输出 `(收信号码, 短信正文, 是否美区可发)` | **零依赖接单网站与发短信** |
 | **3. 美区发短信** | [`textverified_sender.py`](./textverified_sender.py) | 查余额与已买/可用号码清单；接收 `(目标号码, 短信正文)`，已有卡不设死白名单直接实测，支持排除被 Google 拉黑的卡；严格遵守**确定性买卡原则**（仅在确凿无卡或全卡确证失效/限额时才花 \$2.00 自动买新卡，任何不明报错或非美区目标号均暂停打印疑问等你介入） | 仅调 `parser.py` 清洗目标号格式；**零依赖浏览器与网站** |
-| **4. 线上接码客户端（默认关闭）** | [`online_sms_client.py`](./online_sms_client.py) | 管理本地 `HS-` 卡密池（`logs/online_sms_codes.txt`，消耗留痕 `logs/online_sms_codes_used.jsonl`）并对接线上 `https://sms.easyeverything.top/`（`/api/health`、`/api/sms/acquire`、`/api/sms/poll`）；在 `web_server.py` 将 `AUTO_LOGIN_SMS_FALLBACK_ENABLED = True` 后，仅当用户选择「正常谷歌登录弹验证」且登录抵达扫码页时：首阶段立即入队并结束 5 分钟登录计时，后续在同一未关闭页面上以独立时间预算点「尝试其他方式」，直接填 `+区号+号码` 最多统一尝试 5 次（拒号不等 2 分钟直接换新卡密，单次等码 60 秒）；确认登录成功且截图露出客户邮箱时自动存图、写备注并将状态更新为「验证已通过」，其余情况写备注留待人工 | **零依赖浏览器与接单页面**；登录模块仅通过可选注入接口调用，零反向依赖 |
+| **4. 线上接码客户端（已开启观察期）** | [`online_sms_client.py`](./online_sms_client.py) | 管理本地 `HS-` 卡密池（`logs/online_sms_codes.txt`，消耗留痕 `logs/online_sms_codes_used.jsonl`）并对接线上 `https://sms.easyeverything.top/`（`/api/health`、`/api/sms/acquire`、`/api/sms/poll`）；`web_server.py` 当前开启 `AUTO_LOGIN_SMS_FALLBACK_ENABLED = True` + 观察期 `AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS = False`：仅当用户选择「正常谷歌登录弹验证」且抵达 `/challenge/iap/qrcode` 时，首阶段立即入队并结束 5 分钟登录计时，后续在同一未关闭页面以独立时间预算点「试试其他方式」直接填 `+区号+号码` 最多统一尝试 5 次（拒号不等 2 分钟换新卡密，单次等码 60 秒，60 秒未收码直接 `goto` 回输号页换号，遇限额锁定或 `/challenge/ipp/` 锁原绑号立刻止损）；无论登录成功还是跳转账号停用/锁定均保留带客户邮箱截图并把截图名与详情写入后台备注，但观察期暂不自动改前台状态；确认实跑稳定后仅需把 `AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS` 改为 `True` 即可自动改状态（`approved` / `verified_disabled`）并附带截图 | **零依赖浏览器与接单页面**；登录模块仅通过可选注入接口调用，零反向依赖 |
 
 ### 验证终态入队规则与安全防刷边界
 - **终态归类（业务边界收口于 `web_server.py` + `key_store.py`，零侵入 `login.py`）**：
@@ -83,6 +83,20 @@ python tools/google_qr_sms/textverified_sender.py
 - **避坑**：`Verifications` 里的 `Google (Send)`（\$1.50）与普通 `Rentals → Google`（\$1.40）均**不能主动发短信**；`30/90/365 Day` 默认勾选自动续费。
 - **充值推荐**：农行外币信用卡走 `Card (Stripe)` 首充 **\$2.50** 试水，跑通后单笔 **\$50～\$100**；备用走 **LTC（\$5 起）** 或 **USDT-TRC20（\$20 起，永不退款）**。
 - **发信号码规则（已对照现网 FAQ + 官方 Python SDK + 现网 Swagger v2 核验）**：`sendTo` 仅接受纯数字（无 `+` 号），支持官方 FAQ 列出的美区 Google 短码（`244444` / `96831` / `7664400` / `22000`）与去 `+1` 后的美区 10 位长号，其余非美区号码由 `parser.classify_sms_target()` 提前拦截。
+
+### 3. 正常谷歌登录扫码页 → 切手机号收码实号 DOM 实证（2026-12-29，实号 `lousteauweitzel@gmail.com` + `ttyrqy300187444@gmail.com`）
+- **两类扫码页的本质区分（极其关键）**：
+  - **`/v3/signin/challenge/iap/qrcode`（`lousteauweitzel@gmail.com` 实测，Any Phone 允许绑定任意新号）**：点击 `试试其他方式`（英文 `Try another way`）后经约 2.5～4 秒 SPA 过渡直达 `/v3/signin/challenge/iap?TL=...&cid=6`（无中间选方式菜单），可输入新手机号接码。**禁止**直接 `goto` 回 `/challenge/iap/qrcode`（实测返回 HTTP 500）。
+  - **`/v3/signin/challenge/ipp/qrcode`（`ttyrqy300187444@gmail.com` 实测，Preregistered Phone 锁死原绑手机号尾号 `••• ••• •09`）**：扫码页正文明确限定「在号码为 `••• ••• •09` 的手机上扫描」，底部还可能出现圆形 `向下滚动 / Scroll down` 浮层遮挡 `试试其他方式`；点开后实测 `cid=7 → 8 → 9` 只会在 `/challenge/ipp/qrcode` 与 `/challenge/ipp/consent`（给原绑尾号 `•09` 发短信）之间死循环，**绝无新手机号输入框**。代码现已在入口秒级识别 `/challenge/ipp/` 或锁尾号文案，0 耗卡直接退出留给人工。
+- **底部滚动遮罩处理**：在 `/challenge/iap/qrcode` 点击 `试试其他方式` 前，若检测到 `button[aria-label*="向下滚动"]` / `Scroll down` 浮层按钮则先点开再点切换，防止点击被淡出遮罩吞掉。
+- **过验后两种成功终态统一自动留证**：短信验证提交通过后，若进入个人页并确认截图露出客户邮箱，自动更新前台为 `approved`（验证已通过）并附带截图；若 Google 明确跳转「账号已停用 / 账号已被锁定」（`/disabled` 或停用/锁定文案）且截图露出客户邮箱，同样视为验证完成，自动保存停用/锁定截图并更新前台为 `verified_disabled`（验证已通过 · 账号被封，内置不予退款标准话术）。
+- **直接输入 `+区号+号码` 自动切国旗**：手机号输入框为语言无关的 `input#phoneNumberId`（`type="tel"`）。实测直接输入美国 `+1`、波兰 `+48`、英国 `+44`、希腊 `+30` 完整国际号，Google 均自动识别区号并切换左侧国旗，**无需任何国家下拉框匹配逻辑**。号码格式无效时停留在 `/challenge/iap` 并提示「抱歉，Google 未能识别出您输入的电话号码。请核对国家/地区及电话号码。」。
+- **验证码输入框真实选择器（关键纠偏）**：提交有效号码进入 `/v3/signin/challenge/iap/verify?TL=...&cid=6` 后，页面 `G-` 为输入框外视觉前缀，真实输入框为语言无关的 **`input#idvAnyPhonePin`**（`name="pin"`, `type="tel"`, `autocomplete="off"`，非历史 `idvPin`）。填错验证码后停留在 `/verify` 提示「验证码错误，请重试。」。
+- **退回改号与限额锁定铁律（关键纠偏）**：
+  - **绝不可点击 `/challenge/iap/verify` 页的「试试其他方式」**：实测该按钮不会退回输号页，而是直接推进 `cid` 并跳入 `/v3/signin/challenge/iap/error` 触发账号/会话级限额锁定（`id="assistiveActionOutOfQuota"`，中文「尝试的失败次数过多 / 失败的尝试次数过多，暂时无法登录。请过几小时后重试。」；英文 `Too many failed attempts / Unavailable because of too many failed attempts. Try again in a few hours.`），且同步将输号页 `下一步 / Next` 按钮置灰禁用。
+  - **正确退回路径**：首次进入 `/challenge/iap` 时保存原始带 `TL=` 的输号页 URL；60 秒未收到短信或验码未过时直接 `page.goto(phone_input_url)` 回到输号页换新卡密重试（最多统一 5 次）；若页面出现 `#assistiveActionOutOfQuota`、`/challenge/iap/error`、限额提示文案或提交按钮被置灰禁用，立刻止损停止不再消耗剩余卡密。
+  - **旧报错防早判**：退回 `/challenge/iap` 或二次试号时，上一次失败的 `[role="alert"]` 仍短暂残留在 DOM 中直至本次 RPC 返回，`_wait_state_change` 对提交前已存在的旧报错强制顺延等待（≥ 3 秒且等进度条消失），防止抢跑误判新号码被拒。
+  - **待下次未锁定新号补完的最后一步**：本次因先故意测试错码并点击 `/verify` 页的「试试其他方式」触发了该测试号数小时限额锁定，后续拿未锁定测试号时可直接走「正常收码 → 填入 `idvAnyPhonePin` → 验证登录后跳转与邮箱截图留证」闭环。
 
 ---
 

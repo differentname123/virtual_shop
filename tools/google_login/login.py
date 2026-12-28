@@ -68,9 +68,9 @@ _MYACCOUNT_OSID_DOMAINS = frozenset({"myaccount.google.com"})
 # - /accounts/: SetOSID 等跳转中间端点
 _MYACCOUNT_NON_LOGGED_IN_PREFIXES = ("/intro", "/verification/", "/accounts/")
 _EMAIL_RE = re.compile(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", re.IGNORECASE)
-_TRY_ANOTHER_WAY_RE = re.compile(r"(尝试其他方式|试试其他方式|try another way)", re.IGNORECASE)
+_TRY_ANOTHER_WAY_RE = re.compile(r"(尝试其他方式|试试其他方式|嘗試其他方式|試試其他方式|try another way)", re.IGNORECASE)
 _QR_MORE_WAYS_RE = re.compile(
-    r"(尝试其他方式|试试其他方式|其他验证方式|更多方式|更多选项|try another way|more ways)",
+    r"(尝试其他方式|试试其他方式|嘗試其他方式|試試其他方式|其他验证方式|更多方式|更多选项|try another way|more ways)",
     re.IGNORECASE,
 )
 _PHONE_BIND_SELECTION_RE = re.compile(
@@ -163,9 +163,11 @@ _RATE_LIMITED_CHALLENGE_HINTS = (
     "尝试次数过多",
     "嘗試失敗次數過多",
     "请等待几小时",
+    "请过几小时后重试",
     "請稍候幾小時",
     "too many failed attempts",
     "wait a few hours",
+    "try again in a few hours",
     "unavailable because of too many failed attempts",
     "没有提供足够的信息",
     "didn't provide enough info",
@@ -188,6 +190,8 @@ _PHONE_SELECTORS = (
     'input[autocomplete="tel"]',
 )
 _SMS_CODE_SELECTORS = (
+    "input#idvAnyPhonePin",
+    'input[name="pin"]',
     "input#idvPin",
     'input[name="idvPin"]',
     'input[name="Pin"]',
@@ -217,7 +221,7 @@ _DISMISS_BODY_HINTS = ("passkey", "通行密钥", *_SELFIE_BODY_HINTS)
 _SPEEDBUMP_URL_HINT = "speedbump"
 _INTERSTITIAL_HINTS = (*_DISMISS_INTERSTITIAL_HINTS, _SPEEDBUMP_URL_HINT)
 _CN_OPTION_RE = re.compile(r"(\+86|中国|China)", re.IGNORECASE)
-_MASKED_PHONE_RE = re.compile(r"(?:[•*·●‧∙]{2,}[\s\-]*)+(\d{2,4})")
+_MASKED_PHONE_RE = re.compile(r"(?:[•*·●‧∙]{2,}[\s\-]*)+(?:[•*·●‧∙]+)?(\d{2,4})")
 _WRONG_PASSWORD_HINTS = (
     "wrong password",
     "incorrect password",
@@ -1699,9 +1703,26 @@ def _classify_page(
 
     # 1. 终局拦截（不可自动通过，需明确提示并截图交给售后）
     if "/disabled" in low_url or any(
-        h in low_body for h in ("your account has been disabled", "account disabled", "账号已停用", "您的账号已被停用")
+        h in low_body
+        for h in (
+            "your account has been disabled",
+            "account disabled",
+            "account is disabled",
+            "your account is locked",
+            "account has been locked",
+            "account is locked",
+            "账号已停用",
+            "您的账号已停用",
+            "您的账号已被停用",
+            "账号已被停用",
+            "账号已锁定",
+            "您的账号已锁定",
+            "您的账号已被锁定",
+            "账号已被锁定",
+            "访问权限已被锁定",
+        )
     ):
-        return "account_disabled", "该 Google 账号已被停用（账号本身异常，按规则不予退款）"
+        return "account_disabled", "该 Google 账号已被停用或锁定（账号本身异常，按规则不予退款）"
 
     if "/signin/rejected" in low_url or any(
         h in low_body
@@ -1762,6 +1783,8 @@ def _classify_page(
             (
                 "input#totpPin",
                 'input[name="totpPin"]',
+                "input#idvAnyPhonePin",
+                'input[name="pin"]',
                 "input#idvPin",
                 'input[name="idvPin"]',
                 "input#backupCodePin",
@@ -2052,12 +2075,24 @@ def _terminal_body_rendered(kind: str, low_body: str) -> bool:
             for h in (
                 "your account has been disabled",
                 "account disabled",
+                "account is disabled",
+                "your account is locked",
+                "account has been locked",
+                "account is locked",
                 "账号已停用",
                 "您的账号已停用",
                 "您的账号已被停用",
+                "账号已被停用",
+                "账号已锁定",
+                "您的账号已锁定",
+                "您的账号已被锁定",
+                "账号已被锁定",
+                "访问权限已被锁定",
                 "遭到停用",
                 "停用",
+                "锁定",
                 "disabled",
+                "locked",
             )
         )
     if kind == "browser_rejected":
@@ -2131,9 +2166,19 @@ def _wait_state_change(
         kind, payload = _classify_page(page, context, email)
         if kind != from_kind and kind not in ("loading", "phone_unknown"):
             return kind, payload, ""
-        if (time.monotonic() - start) >= 0.8:
+        elapsed = time.monotonic() - start
+        if elapsed >= 0.8:
             err_txt = _extract_google_error_text(page, ignore_texts=ignore_alerts)
             if err_txt:
+                # 实测 /challenge/iap 退回或二次试号时，旧报错 [role="alert"] 会残留在 DOM 中直至 RPC 返回；
+                # 若命中提交前已存在的旧报错或页面仍在加载过渡，必须顺延等待，避免把上一次报错误判为本次被拒。
+                is_stale_err = bool(ignore_alerts and _normalize_text(err_txt) in ignore_alerts)
+                if is_stale_err and (elapsed < 3.0 or _is_page_visually_busy(page)):
+                    _human_pause(150, 240, page=page)
+                    continue
+                if not is_stale_err and _is_page_visually_busy(page) and elapsed < 2.5:
+                    _human_pause(150, 240, page=page)
+                    continue
                 re_kind, re_payload = _classify_page(page, context, email)
                 if re_kind != from_kind and re_kind not in ("loading", "phone_unknown"):
                     return re_kind, re_payload, ""
@@ -3159,6 +3204,26 @@ def _capture_email_proof_screenshot(
     return shot, email_visible
 
 
+def _is_iap_out_of_quota(page: Any) -> Tuple[bool, str]:
+    """基于实测 Google IAP 锁定态 DOM 判断当前会话/账号是否已触发限额锁定（语言无关优先，防无效连烧卡密）。"""
+    low_url = str(getattr(page, "url", "") or "").lower()
+    if "/challenge/iap/error" in low_url:
+        return True, "页面进入 /challenge/iap/error（尝试次数过多或无法验证）"
+    if _first_visible(page, ("#assistiveActionOutOfQuota",), timeout_ms=150) is not None:
+        return True, "触发 Google 限额锁定（assistiveActionOutOfQuota）"
+    low_body = _normalize_text(_body_text(page))
+    if _is_rate_limited_challenge(low_body):
+        return True, "触发 Google 尝试次数过多限额，请数小时后重试"
+    # 语言无关兜底：若当前处于手机号输入页但提交按钮已被 Google 置灰禁用，说明表单已锁定
+    if _first_visible(page, _PHONE_SELECTORS, timeout_ms=150) is not None:
+        submit_btn = _first_visible(page, ("#idvanyphonecollectNext button", "#idvanyphonecollectNext"), timeout_ms=150)
+        if submit_btn is None:
+            submit_btn = _visible_button(page, _PHONE_SUBMIT_RE)
+        if submit_btn is not None and _is_choice_disabled(submit_btn):
+            return True, "手机号提交按钮已被 Google 置灰禁用（表单已锁定）"
+    return False, ""
+
+
 def _try_qr_to_sms_fallback(
     page: Any,
     context: Any,
@@ -3170,11 +3235,14 @@ def _try_qr_to_sms_fallback(
     task_deadline: Optional[float] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """
-    在扫码验证页不关闭浏览器的前提下，运行独立于首阶段登录计时的自动手机号收码流程（极简确定版）：
-    1. 点击「尝试其他方式 / 更多方式」，检查是否出现未锁死尾号的手机号输入框；
+    在扫码验证页不关闭浏览器的前提下，运行独立于首阶段登录计时的自动手机号收码流程（按真实页面 DOM 实证版）：
+    1. 点击「试试其他方式 / Try another way」，等待 SPA 过渡完成并记录当前 `/challenge/iap` 输号页 URL；
     2. 最多统一尝试 `max_attempts` 次（默认 5 次）：每次从本地池取 1 张新卡密，直接填入 `+区号+号码` 提交；
-       若 Google 拒号则不等 2 分钟直接换下一张新卡密重试；
-    3. 若进入短信验证码输入框，等待最多 `sms_wait_timeout_sec`（默认 60 秒）收码并提交。
+       - 若触发 Google 限额锁定（`#assistiveActionOutOfQuota` / `/challenge/iap/error` / 提交按钮置灰），立刻止损不再烧卡；
+       - 若 Google 仅拒收当前号码且输入框仍可用，不等 2 分钟直接换下一张新卡密重试；
+    3. 若进入 `/challenge/iap/verify`（实测输入框 `input#idvAnyPhonePin` / `name="pin"`），等待最多 `sms_wait_timeout_sec`（默认 60 秒）收码并提交；
+       - 若 60 秒未收到短信或校验未通过且未达上限，**绝不点击 `/verify` 页的「试试其他方式」**（实测会直接锁死会话跳 `/error`），
+         而是直接 `goto(saved_phone_input_url)` 回到输号页继续换新卡密重试，直至成功、限额锁定或用满 5 次。
 
     返回 `(status, meta)`：`status` 为 `"progressed"` / `"no_phone_input"` / `"failed"` / `"task_timeout"`。
     """
@@ -3197,7 +3265,27 @@ def _try_qr_to_sms_fallback(
 
     _audit("qr_sms_fallback_start", f"开始独立后台尝试从扫码验证页切手机号收码（最多 {limit} 次，单次等码 {wait_cap:.0f}s）")
 
-    # 1. 不关闭当前页面，点击“尝试其他方式 / 更多方式”
+    # 0. 实测纠偏（2026-12-29）：/challenge/ipp/qrcode（IdvPreregisteredPhone）锁死原绑定手机号尾号，
+    # 点「试试其他方式」只会在 /ipp/qrcode 与 /ipp/consent（给原绑尾号发短信）之间循环，绝无新手机号输入框，直接 0 耗卡退出。
+    cur_qr_url = str(getattr(page, "url", "") or "").lower()
+    qr_locked_tail = _extract_masked_phone_tail(_body_text(page))
+    if "/challenge/ipp/" in cur_qr_url or qr_locked_tail:
+        tail_desc = f"尾号 {qr_locked_tail}" if qr_locked_tail else "原绑定手机号"
+        reason = f"扫码页为 /challenge/ipp（锁死{tail_desc}，仅支持原绑手机扫码或收码），无法改绑新接码号码"
+        _audit("qr_sms_ipp_locked", reason)
+        return "no_phone_input", {"attempts_used": 0, "max_attempts": limit, "detail": reason, "screenshot_path": ""}
+
+    # 实测扫码页底部可能存在圆形「向下滚动 / Scroll down」浮层遮挡「试试其他方式」，先点开再点切换按钮
+    scroll_down_btn = _first_visible(
+        page,
+        ('button[aria-label*="向下滚动"]', 'button[aria-label*="Scroll down" i]'),
+        timeout_ms=250,
+    )
+    if scroll_down_btn is not None:
+        if _safe_click(page, scroll_down_btn, desc="qr_scroll_down"):
+            _human_pause(600, 900, page=page)
+
+    # 1. 不关闭当前页面，点击“试试其他方式 / Try another way”（实测 SPA 过渡约 2.5~4s）
     switched_kind, _np, _sw_err = _click_try_another_way(
         page,
         context,
@@ -3205,7 +3293,7 @@ def _try_qr_to_sms_fallback(
         "qr_verify",
         controller=None,
         task_deadline=task_deadline,
-        timeout_sec=10.0,
+        timeout_sec=12.0,
     )
     if switched_kind == "not_found":
         more_btn = _visible_button(page, _QR_MORE_WAYS_RE)
@@ -3217,7 +3305,7 @@ def _try_qr_to_sms_fallback(
                     context,
                     email,
                     "qr_verify",
-                    timeout_sec=10.0,
+                    timeout_sec=12.0,
                     controller=None,
                     task_deadline=task_deadline,
                     ignore_alerts=pre_alerts,
@@ -3237,7 +3325,7 @@ def _try_qr_to_sms_fallback(
                     context,
                     email,
                     switched_kind,
-                    timeout_sec=10.0,
+                    timeout_sec=12.0,
                     controller=None,
                     task_deadline=task_deadline,
                     ignore_alerts=pre_alerts,
@@ -3245,8 +3333,8 @@ def _try_qr_to_sms_fallback(
                 if switched_kind == "task_timeout":
                     return "task_timeout", {"attempts_used": 0, "max_attempts": limit, "detail": "点击手机号选项超时", "screenshot_path": ""}
 
-    # 2. 确认是否出现可绑定新手机号的输入框（排除锁死原绑定尾号页面）
-    phone_loc = _first_visible(page, _PHONE_SELECTORS, timeout_ms=2500)
+    # 2. 确认是否出现可绑定新手机号的输入框（排除锁死原绑定尾号页面及已限额锁定页）
+    phone_loc = _first_visible(page, _PHONE_SELECTORS, timeout_ms=3500)
     if phone_loc is None:
         cur_kind, _ = _classify_page(page, context, email)
         if cur_kind in ("logged_in", "logged_in_osid_only", "interstitial_dismiss", "interstitial_speedbump"):
@@ -3262,11 +3350,50 @@ def _try_qr_to_sms_fallback(
         _audit("qr_sms_no_phone", reason)
         return "no_phone_input", {"attempts_used": 0, "max_attempts": limit, "detail": reason, "screenshot_path": ""}
 
-    # 3. 单一总次数循环（最多 limit=5 次）：每次 1 张新卡密，直接填 +区号+号码（沿用仓内既有实现）
+    locked_init, lock_reason_init = _is_iap_out_of_quota(page)
+    if locked_init:
+        shot = _save_screenshot(page, email, "qr_sms_out_of_quota")
+        _audit("qr_sms_out_of_quota", lock_reason_init)
+        return "failed", {"attempts_used": 0, "max_attempts": limit, "detail": lock_reason_init, "screenshot_path": shot}
+
+    # 保存原始 /challenge/iap 手机号输入页 URL，供 60s 未收码时直接跳回换号（绝不点 /verify 页的「试试其他方式」）
+    phone_input_url = str(getattr(page, "url", "") or "").strip()
+
+    def _return_to_phone_input() -> Tuple[bool, str]:
+        low_saved = phone_input_url.lower()
+        if not (
+            phone_input_url.startswith(("https://", "http://"))
+            and "/challenge/iap" in low_saved
+            and "/qrcode" not in low_saved
+            and "/verify" not in low_saved
+            and "/error" not in low_saved
+        ):
+            return False, "未保存可返回的 /challenge/iap 手机号输入页地址"
+        try:
+            nav_ms = int(min(20.0, max(5.0, _remaining_budget(task_deadline, 20.0))) * 1000)
+            page.goto(phone_input_url, wait_until="domcontentloaded", timeout=nav_ms)
+            _human_pause(900, 1300, page=page)
+        except Exception as exc:
+            return False, f"跳回手机号输入页异常:{type(exc).__name__}"
+        locked_now, lock_msg = _is_iap_out_of_quota(page)
+        if locked_now:
+            return False, lock_msg
+        if _first_visible(page, _PHONE_SELECTORS, timeout_ms=3000) is None:
+            re_kind, _ = _classify_page(page, context, email)
+            return False, f"跳回后未出现手机号输入框({re_kind})"
+        return True, ""
+
+    # 3. 单一总次数循环（最多 limit=5 次）：每次 1 张新卡密，直接填 +区号+号码（Google 自动切换国旗）
     attempt_traces: List[str] = []
     for attempt in range(1, limit + 1):
         if _should_stop():
             return "task_timeout", {"attempts_used": len(attempt_traces), "max_attempts": limit, "detail": "后台自动接码超时", "screenshot_path": ""}
+
+        locked_pre, lock_reason_pre = _is_iap_out_of_quota(page)
+        if locked_pre:
+            attempt_traces.append(f"#{attempt}:止损({lock_reason_pre})")
+            _audit("qr_sms_out_of_quota", lock_reason_pre)
+            break
 
         phone_loc = _first_visible(page, _PHONE_SELECTORS, timeout_ms=2500)
         if phone_loc is None:
@@ -3308,17 +3435,17 @@ def _try_qr_to_sms_fallback(
             f"第 {attempt}/{limit} 次尝试 | 卡密={code_mask} | 国家={country_name or '-'} | 号码={tail}",
         )
 
-        # 直接填入带 +区号 的完整国际号码（与仓内 _interact_phone_input 既有海外号码做法一致）
+        # 直接填入带 +区号 的完整国际号码（实测美/波/英/希 4 国均由 Google 自动识别并切换国旗）
         _human_type(page, phone_loc, e164)
         _human_pause(220, 400, page=page)
         pre_alerts = _snapshot_alert_texts(page)
 
         next_btn = _first_visible(page, ("#idvanyphonecollectNext button", "#idvanyphonecollectNext"))
-        if next_btn is not None:
+        if next_btn is not None and not _is_choice_disabled(next_btn):
             _human_click(page, next_btn)
         else:
             btn = _visible_button(page, _PHONE_SUBMIT_RE)
-            if btn is not None:
+            if btn is not None and not _is_choice_disabled(btn):
                 _human_click(page, btn)
             else:
                 try:
@@ -3370,14 +3497,17 @@ def _try_qr_to_sms_fallback(
                 "detail": f"第 {attempt}/{limit} 次提交手机号后直接推进至 {new_kind}",
             }
 
-        # Google 拒绝手机号：不等 2 分钟，直接换新卡密重试
+        # Google 拒绝手机号：先判断是否已触发账号/会话级限额锁定，锁定则立刻止损不再烧卡；否则不等 2 分钟直接换新卡密重试
         if new_kind != "sms_code_input":
+            locked_post, lock_reason_post = _is_iap_out_of_quota(page)
             visible_err = err_txt or _extract_google_error_text(page)
-            reject_reason = visible_err or f"未进入输码页(state={new_kind})"
-            _record_outcome(sms_num, "phone_rejected", reject_reason)
-            trace = f"#{attempt}:{code_mask}({tail})被拒:{reject_reason[:60]}"
+            reject_reason = lock_reason_post if locked_post else (visible_err or f"未进入输码页(state={new_kind})")
+            _record_outcome(sms_num, "out_of_quota" if locked_post else "phone_rejected", reject_reason)
+            trace = f"#{attempt}:{code_mask}({tail}){'限额锁定止损' if locked_post else '被拒'}:{reject_reason[:60]}"
             attempt_traces.append(trace)
-            _audit("qr_sms_phone_rejected", trace)
+            _audit("qr_sms_out_of_quota" if locked_post else "qr_sms_phone_rejected", trace)
+            if locked_post:
+                break
             if attempt < limit and _first_visible(page, _PHONE_SELECTORS, timeout_ms=800) is not None:
                 continue
             break
@@ -3407,9 +3537,16 @@ def _try_qr_to_sms_fallback(
             trace = f"#{attempt}:{code_mask}({tail})等待{wait_budget:.0f}秒未收到短信"
             attempt_traces.append(trace)
             _audit("qr_sms_timeout", trace)
+            if attempt < limit:
+                returned, ret_err = _return_to_phone_input()
+                if returned:
+                    _audit("qr_sms_return_phone_ok", f"第 {attempt}/{limit} 次未收码，已通过原输号页 URL 退回准备换号")
+                    continue
+                attempt_traces.append(f"退回换号中止:{ret_err[:60]}")
+                _audit("qr_sms_return_phone_failed", ret_err)
             break
 
-        # 5. 填入收到的短信验证码并提交
+        # 5. 填入收到的短信验证码并提交（实测 G- 为框外前缀，输入框 id="idvAnyPhonePin" / name="pin"）
         clean_code = re.sub(r"^\s*g-\s*", "", str(sms_code), flags=re.IGNORECASE).strip()
         clean_code = re.sub(r"[\s\-]+", "", clean_code) or str(sms_code).strip()
         sms_loc = _detect_sms_code_input(page)
@@ -3423,11 +3560,11 @@ def _try_qr_to_sms_fallback(
         _human_pause(220, 400, page=page)
 
         sms_next = _first_visible(page, ("#idvPreregisteredPhoneNext button", "#idvanyphoneverifyNext button"))
-        if sms_next is not None:
+        if sms_next is not None and not _is_choice_disabled(sms_next):
             _human_click(page, sms_next)
         else:
             btn = _visible_button(page, _SMS_SUBMIT_RE)
-            if btn is not None:
+            if btn is not None and not _is_choice_disabled(btn):
                 _human_click(page, btn)
             else:
                 try:
@@ -3466,10 +3603,20 @@ def _try_qr_to_sms_fallback(
                 "detail": f"第 {attempt}/{limit} 次短信验证通过({after_kind})",
             }
 
-        err_reason = after_err or f"短信校验未通过(state={after_kind})"
-        _record_outcome(sms_num, "code_rejected", err_reason)
+        locked_after, lock_reason_after = _is_iap_out_of_quota(page)
+        err_reason = lock_reason_after if locked_after else (after_err or f"短信校验未通过(state={after_kind})")
+        _record_outcome(sms_num, "out_of_quota" if locked_after else "code_rejected", err_reason)
         attempt_traces.append(f"#{attempt}:{code_mask}({tail})验码失败:{err_reason[:60]}")
         _audit("qr_sms_code_rejected", attempt_traces[-1])
+        if locked_after:
+            break
+        if attempt < limit:
+            returned, ret_err = _return_to_phone_input()
+            if returned:
+                _audit("qr_sms_return_phone_ok", f"第 {attempt}/{limit} 次验码未过，已退回原输号页准备换号")
+                continue
+            attempt_traces.append(f"退回换号中止:{ret_err[:60]}")
+            _audit("qr_sms_return_phone_failed", ret_err)
         break
 
     summary = f"自动手机短信验证未通过（共尝试 {len(attempt_traces)}/{limit} 次）：" + "；".join(attempt_traces)
@@ -3794,6 +3941,7 @@ def login_google_account(
     osid_verified_once = False
     osid_upgrade_started = False
     in_post_qr_background = False
+    post_qr_sms_progressed = False
     post_qr_sms_meta: Dict[str, Any] = {}
     post_qr_reported = False
     post_qr_done_event = threading.Event()
@@ -4204,6 +4352,7 @@ def login_google_account(
                             continue
                     if on_qr_hold_handler is not None and not qr_sms_fallback_attempted:
                         qr_sms_fallback_attempted = True
+                        _wait_screenshot_ready(page, "qr_verify", task_deadline=task_deadline)
                         qr_shot = _save_screenshot(page, clean_email, "qr_verify")
                         # 实号现场联调保活模式：立即结束首阶段 5 分钟计时与前台结单，原地保活当前浏览器页面直至显式释放
                         done_event.set()
@@ -4218,6 +4367,7 @@ def login_google_account(
                         return GoogleLoginResult(False, str(payload), profile_dir, qr_shot, error_tag="qr_verify")
                     if qr_sms_fallback_provider is not None and not qr_sms_fallback_attempted:
                         qr_sms_fallback_attempted = True
+                        _wait_screenshot_ready(page, "qr_verify", task_deadline=task_deadline)
                         qr_shot = _save_screenshot(page, clean_email, "qr_verify")
                         # 首阶段（用户登录至扫码界面）已结束：立即停止首阶段 5 分钟看门狗并通知前台受理入队，
                         # 后续自动切手机号接码进入独立后台阶段与全新时间预算，不再受前台关闭页面或 5 分钟登录计时影响。
@@ -4269,6 +4419,7 @@ def login_google_account(
                         )
                         post_qr_sms_meta = dict(fb_meta)
                         if fb_status == "progressed":
+                            post_qr_sms_progressed = True
                             pending_kind = ""
                             continue
                         final_shot = str(fb_meta.get("screenshot_path") or qr_shot)
@@ -4281,6 +4432,24 @@ def login_google_account(
                             screenshot_has_email=False,
                         )
                         return GoogleLoginResult(False, f"{payload}（{fb_detail}）", profile_dir, final_shot, error_tag="qr_verify")
+
+                if kind == "account_disabled" and in_post_qr_background and post_qr_sms_progressed:
+                    _wait_screenshot_ready(current_page, "account_disabled", task_deadline=task_deadline)
+                    _human_pause(350, 550, page=current_page)
+                    has_email = _is_email_visually_shown(current_page, clean_email)
+                    shot = _save_screenshot(current_page, clean_email, "qr_sms_verified_disabled")
+                    _report_post_qr_once(
+                        ok=True,
+                        status="verified_disabled",
+                        detail="短信验证已通过，登录后 Google 提示账号已停用/锁定",
+                        screenshot_path=shot,
+                        screenshot_has_email=has_email,
+                    )
+                    logger.info(
+                        f"[GoogleLogin/QR->SMS] 后台自动接码验证已通过，但账号已被 Google 停用/锁定 | email={clean_email} "
+                        f"| has_email_shot={has_email} | 截图={shot}"
+                    )
+                    return GoogleLoginResult(False, str(payload), profile_dir, shot, error_tag="account_disabled")
 
                 if kind in ("account_disabled", "browser_rejected", "account_not_found", "wrong_password", "invalid_totp", "qr_verify"):
                     return _fail_with_shot(kind, str(payload), wait_render=True)
@@ -5277,7 +5446,7 @@ if __name__ == "__main__":
     # 仅保留最高会员等级（Google AI Ultra）的 9 个已登录账号（前 8 个已完成 3×3 免费 API Key，末位 1 个免费 API 受限 403）
     # 修改 SELECTED_INDEX（0 起）或设为 None 在控制台交互选择即可直接打开
     SAVED_PROFILE_DIRS =  [
-    r"W:\temp\google_checkin_accounts\yl2751815_gmail_com",  # 本人付费共享中 (3人组, Jan 20)
+    r"W:\temp\google_checkin_accounts\ttyrqy300187444_gmail_com",  # 本人付费共享中 (3人组, Jan 20)
     # r"W:\temp\google_accounts\gintytenneyogi_gmail_com",       # 家庭组管理员 (4人组, Jan 18)
     # r"W:\temp\google_accounts\brynnebedford_gmail_com",         # 共享成员 (3人组, Shakera共享)
 ]
