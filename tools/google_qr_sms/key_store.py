@@ -35,7 +35,7 @@ from tools.google_login.key_store import (
     _format_log_detail,
     _now_iso,
 )
-from tools.google_login.login import open_saved_profile_browser
+from tools.google_login.login import get_account_profile_dir, open_saved_profile_browser
 
 checkin_audit_logger = setup_logger(app_name="google_checkin_audit")
 
@@ -237,8 +237,10 @@ class CheckinKeyStore(KeyStore):
         *,
         audit_log: Optional[logging.Logger] = None,
         evidence_dir: Optional[Union[str, Path]] = None,
+        profile_base_dir: str = DEFAULT_CHECKIN_PROFILE_BASE_DIR,
     ) -> None:
         self.evidence_dir = Path(evidence_dir) if evidence_dir is not None else DEFAULT_CHECKIN_EVIDENCE_DIR
+        self.profile_base_dir = str(profile_base_dir or DEFAULT_CHECKIN_PROFILE_BASE_DIR)
         super().__init__(db_path=db_path, audit_log=audit_log or checkin_audit_logger)
 
     def _init_schema(self) -> None:
@@ -1034,7 +1036,8 @@ class CheckinKeyStore(KeyStore):
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
                                review_image, contact_qq, entry_mode, issue_desc, note,
-                               registered_at, updated_at, used_attempts, max_attempts
+                               registered_at, updated_at, used_attempts, max_attempts,
+                               last_screenshot_path
                         FROM access_keys
                         WHERE bound_email != ''
                           AND status = 'succeeded'
@@ -1049,7 +1052,8 @@ class CheckinKeyStore(KeyStore):
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
                                review_image, contact_qq, entry_mode, issue_desc, note,
-                               registered_at, updated_at, used_attempts, max_attempts
+                               registered_at, updated_at, used_attempts, max_attempts,
+                               last_screenshot_path
                         FROM access_keys
                         WHERE bound_email != ''
                         ORDER BY CASE WHEN registered_at != '' THEN registered_at ELSE updated_at END DESC, updated_at DESC
@@ -1060,7 +1064,8 @@ class CheckinKeyStore(KeyStore):
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
                                review_image, contact_qq, entry_mode, issue_desc, note,
-                               registered_at, updated_at, used_attempts, max_attempts
+                               registered_at, updated_at, used_attempts, max_attempts,
+                               last_screenshot_path
                         FROM access_keys
                         WHERE bound_email != ''
                         ORDER BY CASE WHEN registered_at != '' THEN registered_at ELSE updated_at END DESC, updated_at DESC
@@ -1068,34 +1073,103 @@ class CheckinKeyStore(KeyStore):
                         """,
                         (max_rows,),
                     ).fetchall()
-        out: List[Dict[str, Any]] = []
-        for r in rows:
-            d = dict(r)
-            raw_rev = str(d.get("review_status") or "").strip()
-            if d.get("status") == "succeeded":
-                canon = normalize_review_status(raw_rev)
-            elif raw_rev and normalize_review_status(raw_rev) in (
-                REVIEW_STATUS_APPROVED,
-                REVIEW_STATUS_VERIFIED_DISABLED,
-                REVIEW_STATUS_REJECTED,
-            ):
-                canon = normalize_review_status(raw_rev)
-            else:
-                canon = str(d.get("status") or "")
-            if filter_canon and canon != filter_canon:
-                continue
-            d["review_status_canon"] = canon
-            d["badge"] = (
-                format_review_badge(canon, raw_fallback=raw_rev)
-                if canon in VALID_REVIEW_STATUSES
-                else canon
-            )
-            d["entry_mode_label"] = format_entry_mode_label(str(d.get("entry_mode") or ""))
-            d["has_review_image"] = self._resolve_evidence_file(str(d.get("review_image") or "")) is not None
-            d.pop("review_image", None)
-            out.append(d)
-            if len(out) >= max_rows:
-                break
+
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    d = dict(r)
+                    raw_rev = str(d.get("review_status") or "").strip()
+                    if d.get("status") == "succeeded":
+                        canon = normalize_review_status(raw_rev)
+                    elif raw_rev and normalize_review_status(raw_rev) in (
+                        REVIEW_STATUS_APPROVED,
+                        REVIEW_STATUS_VERIFIED_DISABLED,
+                        REVIEW_STATUS_REJECTED,
+                    ):
+                        canon = normalize_review_status(raw_rev)
+                    else:
+                        canon = str(d.get("status") or "")
+                    if filter_canon and canon != filter_canon:
+                        continue
+                    d["review_status_canon"] = canon
+                    d["badge"] = (
+                        format_review_badge(canon, raw_fallback=raw_rev)
+                        if canon in VALID_REVIEW_STATUSES
+                        else canon
+                    )
+                    d["entry_mode_label"] = format_entry_mode_label(str(d.get("entry_mode") or ""))
+                    d["has_review_image"] = self._resolve_evidence_file(str(d.get("review_image") or "")) is not None
+                    d.pop("review_image", None)
+                    out.append(d)
+                    if len(out) >= max_rows:
+                        break
+
+                if out:
+                    keys = [str(item["access_key"]) for item in out]
+                    placeholders = ",".join("?" for _ in keys)
+                    log_meta: Dict[str, Dict[str, str]] = {}
+                    for lr in conn.execute(
+                        f"""
+                        SELECT access_key, password, totp_secret, profile_dir, screenshot_path
+                        FROM verify_logs
+                        WHERE access_key IN ({placeholders})
+                        ORDER BY created_at DESC
+                        """,
+                        keys,
+                    ).fetchall():
+                        k = str(lr["access_key"] or "")
+                        slot = log_meta.setdefault(
+                            k,
+                            {"password": "", "totp_secret": "", "profile_dir": "", "screenshot_path": ""},
+                        )
+                        if not slot["password"] and str(lr["password"] or "").strip():
+                            slot["password"] = str(lr["password"]).strip()
+                        if not slot["totp_secret"] and str(lr["totp_secret"] or "").strip():
+                            slot["totp_secret"] = str(lr["totp_secret"]).strip()
+                        if not slot["profile_dir"] and str(lr["profile_dir"] or "").strip():
+                            slot["profile_dir"] = str(lr["profile_dir"]).strip()
+                        if not slot["screenshot_path"] and str(lr["screenshot_path"] or "").strip():
+                            slot["screenshot_path"] = str(lr["screenshot_path"]).strip()
+
+                    missing_cred_keys = [
+                        k
+                        for k in keys
+                        if not log_meta.get(k, {}).get("password") or not log_meta.get(k, {}).get("totp_secret")
+                    ]
+                    if missing_cred_keys:
+                        sub_ph = ",".join("?" for _ in missing_cred_keys)
+                        for sr in conn.execute(
+                            f"""
+                            SELECT access_key, password, totp_secret
+                            FROM verify_submissions
+                            WHERE access_key IN ({sub_ph})
+                            ORDER BY id DESC
+                            """,
+                            missing_cred_keys,
+                        ).fetchall():
+                            k = str(sr["access_key"] or "")
+                            slot = log_meta.setdefault(
+                                k,
+                                {"password": "", "totp_secret": "", "profile_dir": "", "screenshot_path": ""},
+                            )
+                            if not slot["password"] and str(sr["password"] or "").strip():
+                                slot["password"] = str(sr["password"]).strip()
+                            if not slot["totp_secret"] and str(sr["totp_secret"] or "").strip():
+                                slot["totp_secret"] = str(sr["totp_secret"]).strip()
+
+                    for item in out:
+                        k = str(item["access_key"])
+                        slot = log_meta.get(k) or {}
+                        email_val = str(item.get("bound_email") or "").strip()
+                        # 无论账号是否成功登录，统一返回该账号对应的本机持久化目录路径，方便直接复制给脚本或核查
+                        prof_dir = str(slot.get("profile_dir") or "").strip()
+                        if not prof_dir and email_val:
+                            prof_dir = get_account_profile_dir(email_val, profile_base_dir=self.profile_base_dir)
+                        item["password"] = str(slot.get("password") or "")
+                        item["totp_secret"] = str(slot.get("totp_secret") or "")
+                        item["profile_dir"] = prof_dir
+                        item["profile_dir_exists"] = bool(prof_dir and Path(prof_dir).is_dir())
+                        shot_val = str(slot.get("screenshot_path") or item.get("last_screenshot_path") or "").strip()
+                        item["last_screenshot_path"] = shot_val if (shot_val and Path(shot_val).is_file()) else ""
         return out
 
     def count_pending_queue(self, *, ensure_email_included: str = "") -> int:

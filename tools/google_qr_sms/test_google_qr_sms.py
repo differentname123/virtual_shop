@@ -1506,15 +1506,19 @@ def _sample_jpeg_bytes() -> bytes:
 def test_local_admin_isolation_evidence_upload_and_customer_image_delivery(tmp_path: Path):
     """Local admin port is physically isolated from public app, rejects proxy headers, and manages proof images safely."""
     evidence_dir = tmp_path / "evidence"
+    profiles_dir = tmp_path / "profiles"
     store = CheckinKeyStore(
         db_path=tmp_path / "evidence.db",
         evidence_dir=evidence_dir,
+        profile_base_dir=str(profiles_dir),
         audit_log=_null_logger("t_evidence"),
     )
     k1, k2, k_unused = store.create_keys(count=3, max_attempts=3)
 
-    store.acquire_for_task(k1, "user1@gmail.com", "t1", password="p1", contact_qq="10001")
-    store.finish_task(k1, "t1", success=True, message="ok")
+    u1_prof = profiles_dir / "user1_gmail_com"
+    u1_prof.mkdir(parents=True, exist_ok=True)
+    store.acquire_for_task(k1, "user1@gmail.com", "t1", password="p1", totp_secret="TOTP1111", contact_qq="10001")
+    store.finish_task(k1, "t1", success=True, message="ok", profile_dir=str(u1_prof))
     store.acquire_for_task(k2, "user2@gmail.com", "t2", password="p2", contact_qq="10002")
     store.finish_task(k2, "t2", success=True, message="ok", error_tag="qr_verify")
 
@@ -1554,6 +1558,10 @@ def test_local_admin_isolation_evidence_upload_and_customer_image_delivery(tmp_p
     assert "排队处理中" not in admin_html
     assert "暂未通过" not in admin_html
     assert "申诉" not in admin_html
+    assert 'id="filter-processing"' in admin_html
+    assert 'id="order-detail-card"' in admin_html
+    assert 'id="copy-bundle-btn"' in admin_html
+    assert 'listFilter = "processing"' in admin_html
 
     # Legacy DB status 'pending' normalizes seamlessly into unified 'processing'
     assert normalize_review_status("") == "processing"
@@ -1594,13 +1602,23 @@ def test_local_admin_isolation_evidence_upload_and_customer_image_delivery(tmp_p
             assert local_admin.get("/", headers=hdr).status_code == 403
             assert local_admin.get("/api/admin/orders", headers=hdr).status_code == 403
 
-        # Clean direct loopback succeeds
+        # Clean direct loopback succeeds (no-store + includes full local creds & profile_dir for ALL orders)
         assert local_admin.get("/").status_code == 200
         orders_resp = local_admin.get("/api/admin/orders")
         assert orders_resp.status_code == 200
+        assert "no-store" in orders_resp.headers.get("cache-control", "")
         orders = orders_resp.json()["orders"]
         assert {o["access_key"] for o in orders} == {k1, k2}
         assert all("review_image" not in o for o in orders)
+        by_key = {o["access_key"]: o for o in orders}
+        assert by_key[k1]["password"] == "p1"
+        assert by_key[k1]["totp_secret"] == "TOTP1111"
+        assert by_key[k1]["profile_dir"] == str(u1_prof)
+        assert by_key[k1]["profile_dir_exists"] is True
+        # Even qr_verify order without logged-in profile_dir still derives its exact local profile_dir path
+        assert by_key[k2]["password"] == "p2"
+        assert by_key[k2]["profile_dir"].endswith("user2_gmail_com")
+        assert by_key[k2]["profile_dir_exists"] is False
 
         # Fail-closed validation: unused key, email mismatch, invalid image bytes, bad base64, invalid status
         assert (

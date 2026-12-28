@@ -595,12 +595,15 @@ def create_local_admin_app(
         return HTMLResponse(content=STATIC_ADMIN_PATH.read_text(encoding="utf-8"))
 
     @admin_app.get("/api/admin/orders")
-    def admin_list_orders(limit: int = 60, status: str = "") -> Dict[str, Any]:
+    def admin_list_orders(limit: int = 60, status: str = "") -> JSONResponse:
         try:
             orders = store.list_admin_orders(limit=min(200, max(1, int(limit))), status=status)
         except KeyRejectedError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-        return {"orders": orders}
+        return JSONResponse(
+            content={"orders": orders},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @admin_app.get("/api/admin/orders/{access_key}/image")
     def admin_get_order_image(access_key: str) -> Response:
