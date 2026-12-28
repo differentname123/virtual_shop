@@ -305,3 +305,148 @@ def test_signin_continue_with_uplevelingstep_query_extracts_qr_without_no_qr_opt
     assert res["short_url"] == "https://g.co/verify/TestQR99"
     assert res["qr_url"] == "https://g.co/verify/TestQR99"
     assert res["screenshot"] == ""
+
+
+def test_on_qr_ready_keeps_desktop_page_open_and_verifies_via_cloudcode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When on_qr_ready is provided, desktop QR page MUST stay open until callback completes & redirects to auth_success_gemini,
+    followed by authoritative Cloud Code post-check."""
+    import base64
+    import threading
+
+    qrcode = pytest.importorskip("qrcode")
+    buf = io.BytesIO()
+    qrcode.make("https://g.co/verify/KeepAlive1").convert("1").save(buf, format="PNG")
+    data_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    class _DesktopQrPage(_FakePage):
+        def __init__(self) -> None:
+            super().__init__("https://accounts.google.com/v3/signin/challenge/iap/qrcode?TL=1")
+            self.sms_sent_flag = False
+            self.wait_ticks_after_sms = 0
+
+        def evaluate(self, script: str) -> Any:
+            return data_uri
+
+        def inner_text(self, selector: str) -> str:
+            return "使用您的手机扫描二维码\ng.co/verify/KeepAlive1"
+
+        def wait_for_timeout(self, ms: int) -> None:
+            if self.sms_sent_flag:
+                self.wait_ticks_after_sms += 1
+                if self.wait_ticks_after_sms == 1:
+                    self.url = "https://accounts.google.com/uplevelingstep/spinner?TL=1"
+                elif self.wait_ticks_after_sms >= 2:
+                    self.url = "https://developers.google.com/gemini-code-assist/auth/auth_success_gemini"
+
+    page = _DesktopQrPage()
+    fake_ctx = _FakeContext(page)
+    main_tid = threading.get_ident()
+    cb_observations: list[dict[str, Any]] = []
+    cc_calls = [0]
+
+    def fake_cloudcode(*_a: Any, **_kw: Any):
+        cc_calls[0] += 1
+        if cc_calls[0] == 1:
+            return "validation_required", "https://accounts.google.com/v3/signin/continue?plt=KA", ""
+        return "ok", "", ""
+
+    monkeypatch.setattr(mod, "_obtain_oauth_code", lambda *a, **kw: ("code", "http://127.0.0.1:9/oauth-callback"))
+    monkeypatch.setattr(mod, "_exchange_code", lambda *a, **kw: {"access_token": "tok"})
+    monkeypatch.setattr(mod, "_check_cloudcode_status", fake_cloudcode)
+
+    def _cb(qr_info: dict[str, Any]) -> bool:
+        cb_observations.append(
+            {
+                "short_url": qr_info["short_url"],
+                "page_open_during_cb": not page.is_closed(),
+                "in_worker_thread": threading.get_ident() != main_tid,
+            }
+        )
+        page.sms_sent_flag = True
+        return True
+
+    trace: dict[str, Any] = {}
+    res = mod.get_antigravity_verify_link_from_context(
+        fake_ctx,
+        email="ka@gmail.com",
+        wait_for_verify_sec=10,
+        on_qr_ready=_cb,
+        trace_out=trace,
+        screenshot_dir=tmp_path / "shots",
+        qr_dir=tmp_path / "qr",
+    )
+    assert set(res.keys()) == EXPECTED_KEYS
+    assert len(cb_observations) == 1
+    assert cb_observations[0]["short_url"] == "https://g.co/verify/KeepAlive1"
+    assert cb_observations[0]["page_open_during_cb"] is True
+    assert cb_observations[0]["in_worker_thread"] is True
+    assert cc_calls[0] == 2
+    assert res["ok"] is True
+    assert res["status"] == "already_verified"
+    assert page.is_closed() is True
+    paths = [item["path"] for item in trace.get("desktop_url_trace", [])]
+    assert "/v3/signin/challenge/iap/qrcode" in paths
+    assert "/uplevelingstep/spinner" in paths
+    assert "/gemini-code-assist/auth/auth_success_gemini" in paths
+    assert trace.get("desktop_verified") is True
+    assert "desktop_spinner_t_sec" in trace and "desktop_verified_t_sec" in trace
+    assert trace.get("post_checks") and trace["post_checks"][0]["api_state"] == "ok"
+
+
+def test_on_qr_ready_detects_post_sms_disabled_page_and_captures_screenshot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """If desktop redirects to Google disabled/locked page right after SMS, capture proof screenshot & report forbidden."""
+    import base64
+
+    qrcode = pytest.importorskip("qrcode")
+    buf = io.BytesIO()
+    qrcode.make("https://g.co/verify/Disabled1").convert("1").save(buf, format="PNG")
+    data_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    class _DisabledAfterSmsPage(_FakePage):
+        def __init__(self) -> None:
+            super().__init__("https://accounts.google.com/v3/signin/challenge/iap/qrcode?TL=2")
+            self.sms_sent_flag = False
+
+        def evaluate(self, script: str) -> Any:
+            return data_uri
+
+        def inner_text(self, selector: str) -> str:
+            if self.sms_sent_flag:
+                return "您的 Google 账号访问权限已被锁定\n此账号已于 2026年12月21日停用"
+            return "g.co/verify/Disabled1"
+
+        def wait_for_timeout(self, ms: int) -> None:
+            if self.sms_sent_flag:
+                self.url = "https://accounts.google.com/v3/signin/disabled?TL=2"
+
+    page = _DisabledAfterSmsPage()
+    fake_ctx = _FakeContext(page)
+    monkeypatch.setattr(mod, "_obtain_oauth_code", lambda *a, **kw: ("code", "http://127.0.0.1:9/oauth-callback"))
+    monkeypatch.setattr(mod, "_exchange_code", lambda *a, **kw: {"access_token": "tok"})
+    monkeypatch.setattr(
+        mod,
+        "_check_cloudcode_status",
+        lambda *a, **kw: ("validation_required", "https://accounts.google.com/v3/signin/continue?plt=DIS", ""),
+    )
+
+    def _cb(_qr_info: dict[str, Any]) -> bool:
+        page.sms_sent_flag = True
+        return True
+
+    res = mod.get_antigravity_verify_link_from_context(
+        fake_ctx,
+        email="dis@gmail.com",
+        wait_for_verify_sec=10,
+        on_qr_ready=_cb,
+        screenshot_dir=tmp_path / "shots",
+        qr_dir=tmp_path / "qr",
+    )
+    assert set(res.keys()) == EXPECTED_KEYS
+    assert res["ok"] is False
+    assert res["status"] == "forbidden"
+    assert res["screenshot"] and Path(res["screenshot"]).is_file()
+    assert "停用或封禁" in res["message"]

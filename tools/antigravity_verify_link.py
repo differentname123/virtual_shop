@@ -26,6 +26,7 @@ Google Antigravity 账号验证状态检查与手机短链提取模块 (`tools/a
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timedelta, timezone
 import http.server
 import io
 import json
@@ -36,7 +37,7 @@ import secrets
 import sys
 import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -778,6 +779,64 @@ def _check_cloudcode_status(access_token: str, proxy: Optional[str]) -> Tuple[st
 # ==============================================================================
 # 阶段 4：打开验证页 -> 提取手机短链 & 二维码解码直达链（失败必截图）
 # ==============================================================================
+_TZ_CN = timezone(timedelta(hours=8))
+
+
+def _now_iso_cn() -> str:
+    return datetime.now(tz=_TZ_CN).isoformat(timespec="seconds")
+
+
+def _emit_event(on_event: Optional[Callable[[str], None]], start_mono: float, msg: str) -> None:
+    if on_event is None:
+        return
+    try:
+        elapsed = round(max(0.0, time.monotonic() - start_mono), 1)
+        on_event(f"[+{elapsed:5.1f}s] {msg}")
+    except Exception:
+        pass
+
+
+def _record_desktop_trace(
+    trace_out: Optional[Dict[str, Any]],
+    start_mono: float,
+    url: str,
+    on_event: Optional[Callable[[str], None]] = None,
+) -> None:
+    """记录桌面端去重后的 URL 路径跳转时间轴（不含敏感查询 token，便于后续多变量因果复盘）。"""
+    path = _url_path(url)
+    if not path or path == "blank":
+        return
+    t_sec = round(max(0.0, time.monotonic() - start_mono), 2)
+    if trace_out is not None:
+        items = trace_out.setdefault("desktop_url_trace", [])
+        changed = not items or items[-1].get("path") != path
+        if changed:
+            items.append({"ts": _now_iso_cn(), "t_sec": t_sec, "path": path})
+            _emit_event(on_event, start_mono, f"[桌面] 页面跳转 -> {path}")
+        if "/uplevelingstep/spinner" in path and "desktop_spinner_t_sec" not in trace_out:
+            trace_out["desktop_spinner_t_sec"] = t_sec
+    elif on_event is not None:
+        _emit_event(on_event, start_mono, f"[桌面] 当前路径 -> {path}")
+
+
+def _is_account_disabled_page(url: str, body_text: str = "") -> bool:
+    """识别桌面验证页在过完短信后是否直接跳到了 Google 账号停用/封禁页（便于立即截证并结束等待）。"""
+    path = _url_path(url)
+    if any(seg in path for seg in ("/disabled", "/signin/rejected", "/appeal")):
+        return True
+    low = str(body_text or "").lower()
+    return any(
+        marker in low
+        for marker in (
+            "访问权限已被锁定",
+            "此账号已于",
+            "account has been disabled",
+            "your google account is disabled",
+            "violation of terms of service",
+        )
+    )
+
+
 def _extract_qr_link_on_page(
     context: Any,
     *,
@@ -789,12 +848,21 @@ def _extract_qr_link_on_page(
     screenshot_dir: Path,
     wait_for_verify_sec: int,
     timeout_sec: float,
+    on_qr_ready: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    trace_out: Optional[Dict[str, Any]] = None,
+    trace_start_mono: Optional[float] = None,
+    on_event: Optional[Callable[[str], None]] = None,
+    finish_hold_sec: float = 0.0,
 ) -> Dict[str, Any]:
+    start_mono = trace_start_mono if trace_start_mono is not None else time.monotonic()
     out: Dict[str, Any] = {
         "short_url": "",
         "qr_url": "",
         "qr_image": "",
         "verified": False,
+        "disabled": False,
+        "desktop_waited": False,
+        "desktop_final_url": "",
         "screenshot": "",
         "error_status": "",
         "message": "",
@@ -823,9 +891,14 @@ def _extract_qr_link_on_page(
         while time.time() < deadline:
             cur_url = str(page.url or "")
             cur_path = _url_path(cur_url)
+            _record_desktop_trace(trace_out, start_mono, cur_url, on_event=on_event)
 
             if _is_verified_success_url(cur_url):
                 out["verified"] = True
+                if trace_out is not None:
+                    trace_out["desktop_verified"] = True
+                    trace_out["desktop_verified_t_sec"] = round(max(0.0, time.monotonic() - start_mono), 2)
+                _emit_event(on_event, start_mono, "[桌面] 验证页直接落地 auth_success_gemini")
                 out["message"] = "账号已登录，打开验证页后直接通过验证。"
                 return out
 
@@ -925,14 +998,102 @@ def _extract_qr_link_on_page(
             out["message"] = "已拿到验证入口链接，但提取手机短链/二维码超时（详见截图）。"
             return out
 
-        if wait_for_verify_sec > 0:
-            wait_deadline = time.time() + wait_for_verify_sec
-            while time.time() < wait_deadline:
-                if _is_verified_success_url(str(page.url or "")):
-                    out["verified"] = True
-                    break
-                page.wait_for_timeout(1000)
+        if trace_out is not None:
+            trace_out["qr_ready_t_sec"] = round(max(0.0, time.monotonic() - start_mono), 2)
+        _emit_event(
+            on_event,
+            start_mono,
+            f"[桌面] 已捕获二维码/短链: {out['short_url'] or out['qr_url'][:60]}",
+        )
 
+        should_wait_desktop = wait_for_verify_sec > 0
+        if on_qr_ready is not None:
+            # 桌面二维码原网页必须保持打开并持续 pump 事件循环，否则手机发完短信后桌面端无法承接
+            # 跳转至 continue=.../auth_success_gemini，导致账号仍停留在 validation_required。
+            # 子线程执行 on_qr_ready（可安全运行异步 Playwright 解析短链+发短信），主线程保活桌面页。
+            cb_result: Dict[str, Any] = {"val": None, "err": None}
+
+            def _run_cb() -> None:
+                try:
+                    cb_result["val"] = on_qr_ready(dict(out))
+                except BaseException as exc:  # noqa: BLE001
+                    cb_result["err"] = exc
+
+            worker = threading.Thread(target=_run_cb, name="antigravity-on-qr-ready", daemon=True)
+            worker.start()
+            while worker.is_alive():
+                cur_w_url = str(page.url or "")
+                _record_desktop_trace(trace_out, start_mono, cur_w_url, on_event=on_event)
+                if _is_verified_success_url(cur_w_url):
+                    out["verified"] = True
+                    if trace_out is not None and "desktop_verified_t_sec" not in trace_out:
+                        trace_out["desktop_verified"] = True
+                        trace_out["desktop_verified_t_sec"] = round(max(0.0, time.monotonic() - start_mono), 2)
+                page.wait_for_timeout(500)
+            worker.join()
+            if cb_result["err"] is not None:
+                raise cb_result["err"]
+            if cb_result["val"] is False:
+                should_wait_desktop = False
+
+        out["desktop_waited"] = bool(should_wait_desktop)
+        if should_wait_desktop and not out["verified"]:
+            wait_deadline = time.time() + max(1, int(wait_for_verify_sec))
+            while time.time() < wait_deadline:
+                cur_url = str(page.url or "")
+                out["desktop_final_url"] = cur_url
+                _record_desktop_trace(trace_out, start_mono, cur_url, on_event=on_event)
+                if _is_verified_success_url(cur_url):
+                    page.wait_for_timeout(1500)
+                    out["verified"] = True
+                    out["desktop_final_url"] = str(page.url or cur_url)
+                    if trace_out is not None:
+                        trace_out["desktop_verified"] = True
+                        trace_out["desktop_verified_t_sec"] = round(max(0.0, time.monotonic() - start_mono), 2)
+                    _emit_event(on_event, start_mono, "[桌面] 已自动跳转至 auth_success_gemini！")
+                    break
+                if "/qrcode" not in _url_path(cur_url):
+                    try:
+                        body_txt = page.inner_text("body")
+                    except Exception:
+                        body_txt = ""
+                    if _is_account_disabled_page(cur_url, body_txt):
+                        out["disabled"] = True
+                        if trace_out is not None:
+                            trace_out["desktop_disabled"] = True
+                        out["screenshot"] = _save_screenshot(
+                            page,
+                            label=label,
+                            tag="post_sms_disabled",
+                            enabled=save_error_screenshot,
+                            screenshot_dir=screenshot_dir,
+                        )
+                        _emit_event(on_event, start_mono, f"[桌面] 检测到账号停用/封禁页，已截证: {out['screenshot']}")
+                        out["message"] = "手机短信验证已触发，但桌面端跳转显示该账号/服务已被官方停用或封禁（详见截图）。"
+                        break
+                page.wait_for_timeout(600)
+
+            if not out["verified"] and not out["disabled"] and on_qr_ready is not None:
+                out["desktop_final_url"] = str(page.url or "")
+                out["screenshot"] = _save_screenshot(
+                    page,
+                    label=label,
+                    tag="post_sms_desktop",
+                    enabled=save_error_screenshot,
+                    screenshot_dir=screenshot_dir,
+                )
+                _emit_event(on_event, start_mono, f"[桌面] 保活超时未跳成功页，已保存现场截图: {out['screenshot']}")
+        elif out["verified"]:
+            page.wait_for_timeout(1500)
+            out["desktop_final_url"] = str(page.url or "")
+
+        if finish_hold_sec > 0:
+            _emit_event(on_event, start_mono, f"[桌面] 窗口停留 {finish_hold_sec:.0f}s 供肉眼查看后关闭...")
+            page.wait_for_timeout(int(finish_hold_sec * 1000))
+
+        if trace_out is not None:
+            trace_out.setdefault("desktop_verified", bool(out["verified"]))
+            trace_out.setdefault("desktop_disabled", bool(out["disabled"]))
         return out
     except Exception as exc:
         out["error_status"] = "qr_failed"
@@ -965,7 +1126,13 @@ def _run_pipeline_with_context(
     screenshot_dir: Path,
     wait_for_verify_sec: int,
     timeout_sec: float,
+    on_qr_ready: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    trace_out: Optional[Dict[str, Any]] = None,
+    on_event: Optional[Callable[[str], None]] = None,
+    finish_hold_sec: float = 0.0,
 ) -> Dict[str, Any]:
+    start_mono = time.monotonic()
+    _emit_event(on_event, start_mono, f"[桌面] 开始检查账号 ({result['email'] or label})，正在执行 OAuth 授权...")
     # 1. OAuth 获取授权码（通过即确证已登录）
     code, redirect_uri = _obtain_oauth_code(
         context=context,
@@ -989,10 +1156,12 @@ def _run_pipeline_with_context(
         )
     if not result["email"]:
         result["email"] = _fetch_email(access_token, proxy)
+    _emit_event(on_event, start_mono, f"[桌面] OAuth 完成 ({result['email'] or label})，正在查询 Cloud Code 状态...")
 
     # 3. 检查 Cloud Code 验证状态
     api_state, validation_url, detail = _check_cloudcode_status(access_token, proxy)
     result["validation_url"] = validation_url
+    _emit_event(on_event, start_mono, f"[桌面] Cloud Code 初检结果: api_state={api_state}")
 
     if api_state == "ok":
         result["ok"] = True
@@ -1018,7 +1187,8 @@ def _run_pipeline_with_context(
         result["message"] = "账号已登录且需要验证，已获取验证入口链接。"
         return result
 
-    # 4. 打开验证页提取手机短链与二维码链接
+    # 4. 打开验证页提取手机短链与二维码链接（传入 on_qr_ready 时全程保活桌面二维码页直到完成跳转）
+    _emit_event(on_event, start_mono, "[桌面] 正在打开验证页提取二维码/短链...")
     qr_info = _extract_qr_link_on_page(
         context=context,
         validation_url=validation_url,
@@ -1029,6 +1199,11 @@ def _run_pipeline_with_context(
         screenshot_dir=screenshot_dir,
         wait_for_verify_sec=wait_for_verify_sec,
         timeout_sec=timeout_sec,
+        on_qr_ready=on_qr_ready,
+        trace_out=trace_out,
+        trace_start_mono=start_mono,
+        on_event=on_event,
+        finish_hold_sec=finish_hold_sec if not headless else 0.0,
     )
     result["short_url"] = qr_info["short_url"]
     result["qr_url"] = qr_info["qr_url"]
@@ -1041,7 +1216,67 @@ def _run_pipeline_with_context(
         result["message"] = qr_info["message"] or "账号已登录，反重力验证已通过。"
         return result
 
+    if qr_info.get("disabled"):
+        result["ok"] = False
+        result["status"] = "forbidden"
+        result["message"] = qr_info["message"] or "过验后页面显示账号或服务已被官方停用/封禁（详见截图）。"
+        return result
+
     if result["short_url"] or result["qr_url"]:
+        # 若调用方在桌面页保活期间执行了发短信/等待，做一次 0 成本 Cloud Code 接口实锤复核，避免“假通过”
+        if on_qr_ready is not None and qr_info.get("desktop_waited"):
+            post_checks = trace_out.setdefault("post_checks", []) if trace_out is not None else None
+            post_state, post_val_url, post_detail = _check_cloudcode_status(access_token, proxy)
+            _emit_event(on_event, start_mono, f"[复核] Cloud Code 第 1 次复核: api_state={post_state}")
+            if post_checks is not None:
+                post_checks.append(
+                    {
+                        "attempt": 1,
+                        "ts": _now_iso_cn(),
+                        "t_sec": round(max(0.0, time.monotonic() - start_mono), 2),
+                        "api_state": post_state,
+                        "detail": post_detail,
+                    }
+                )
+            if post_state == "validation_required" and qr_info["verified"]:
+                # Google auth_success_gemini 落态到 Cloud Code 偶有 1~3 秒传播延迟，短暂重试一次确认最终真值
+                time.sleep(3.0)
+                post_state, post_val_url, post_detail = _check_cloudcode_status(access_token, proxy)
+                _emit_event(on_event, start_mono, f"[复核] Cloud Code 第 2 次复核: api_state={post_state}")
+                if post_checks is not None:
+                    post_checks.append(
+                        {
+                            "attempt": 2,
+                            "ts": _now_iso_cn(),
+                            "t_sec": round(max(0.0, time.monotonic() - start_mono), 2),
+                            "api_state": post_state,
+                            "detail": post_detail,
+                        }
+                    )
+            if post_val_url:
+                result["validation_url"] = post_val_url
+            if post_state == "ok":
+                result["ok"] = True
+                result["status"] = "already_verified"
+                result["message"] = "桌面二维码页已跳转完成，且 Antigravity 接口复核通过（账号现已正常可用）。"
+                return result
+            if post_state == "forbidden":
+                result["ok"] = False
+                result["status"] = "forbidden"
+                result["message"] = f"验证流程已执行，但 Antigravity 复核返回无权访问/服务受限：{post_detail}"
+                return result
+            if qr_info["verified"]:
+                result["ok"] = False
+                result["status"] = "validation_required"
+                result["message"] = "桌面页已跳至验证成功页，但 Antigravity 复核仍提示需要验证（可能存在二次验证或延迟，请稍后复查）。"
+                return result
+            result["ok"] = False
+            result["status"] = "qr_ready"
+            result["message"] = (
+                "桌面二维码页在保活时间内尚未跳转完成，且 Antigravity 复核仍需验证（详见现场截图）。"
+            )
+            return result
+
         result["ok"] = True
         result["status"] = "already_verified" if qr_info["verified"] else "qr_ready"
         result["message"] = (
@@ -1073,6 +1308,10 @@ def get_antigravity_verify_link(
     wait_for_verify_sec: int = 0,
     timeout_sec: float = 30.0,
     lock_timeout_sec: float = 15.0,
+    on_qr_ready: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    trace_out: Optional[Dict[str, Any]] = None,
+    on_event: Optional[Callable[[str], None]] = None,
+    finish_hold_sec: float = 0.0,
 ) -> Dict[str, Any]:
     """
     给定 Chrome 登录目录路径，区分登录态与反重力验证状态，并返回精简 10 字段字典。
@@ -1143,6 +1382,10 @@ def get_antigravity_verify_link(
                         screenshot_dir=resolved_shot_dir,
                         wait_for_verify_sec=wait_for_verify_sec,
                         timeout_sec=timeout_sec,
+                        on_qr_ready=on_qr_ready,
+                        trace_out=trace_out,
+                        on_event=on_event,
+                        finish_hold_sec=finish_hold_sec,
                     )
                 finally:
                     ctx.close()
@@ -1177,6 +1420,10 @@ def get_antigravity_verify_link_from_context(
     qr_dir: Optional[str | Path] = None,
     wait_for_verify_sec: int = 0,
     timeout_sec: float = 30.0,
+    on_qr_ready: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    trace_out: Optional[Dict[str, Any]] = None,
+    on_event: Optional[Callable[[str], None]] = None,
+    finish_hold_sec: float = 0.0,
 ) -> Dict[str, Any]:
     """复用外部已打开的 Playwright 同步 BrowserContext（不关闭外部 context），返回同样的 10 字段字典。"""
     result = _new_result(email=str(email or "").strip())
@@ -1198,6 +1445,10 @@ def get_antigravity_verify_link_from_context(
             screenshot_dir=resolved_shot_dir,
             wait_for_verify_sec=wait_for_verify_sec,
             timeout_sec=timeout_sec,
+            on_qr_ready=on_qr_ready,
+            trace_out=trace_out,
+            on_event=on_event,
+            finish_hold_sec=finish_hold_sec,
         )
     except _StageError as exc:
         result["status"] = exc.status

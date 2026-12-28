@@ -13,10 +13,13 @@ import argparse
 from datetime import datetime
 import json
 import logging
+import os
 from pathlib import Path
 import re
+import secrets
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Union
+import time
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(_PROJECT_ROOT) not in sys.path:
@@ -37,12 +40,15 @@ from tools.google_login.login import open_saved_profile_browser
 checkin_audit_logger = setup_logger(app_name="google_checkin_audit")
 
 DEFAULT_CHECKIN_DB_PATH = DEFAULT_LOG_DIR / "google_checkin_audit.db"
+DEFAULT_CHECKIN_EVIDENCE_DIR = DEFAULT_LOG_DIR / "google_checkin_evidence"
 DEFAULT_CHECKIN_KEY_PREFIX = "GM"
 DEFAULT_CHECKIN_PROFILE_BASE_DIR = r"W:\temp\google_checkin_accounts"
 DEFAULT_PROXY_URL = "http://127.0.0.1:7891"
 SUPPORT_QQ = "2290583208"
 # 排队展示基数：真实未处理排单数叠加基数，稳定用户等待预期并为后台处理留出缓冲时间
 QUEUE_DISPLAY_BASE = 23
+# 单张审核凭证截图大小上限（10 MB，防止异常大文件撑爆本机磁盘或内存）
+MAX_REVIEW_IMAGE_BYTES = 10 * 1024 * 1024
 
 # 第一性原理：客户已通过账密/2FA/人机校验、真正抵达 Google 强制扫码或网页不可继续的验证拦截页时，
 # 业务实质是“已交齐信息进入后台代过验证队列”，而非“验证失败”。
@@ -63,13 +69,25 @@ def sanitize_issue_desc(raw: str) -> str:
     return cleaned[:120]
 
 
+def detect_image_format(data: bytes) -> Tuple[str, str]:
+    """按真实文件头魔数校验图片格式，仅允许 PNG / JPEG / WebP（防伪造后缀或 SVG/HTML 注入）。"""
+    if not data:
+        return "", ""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png", "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg", "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp", "image/webp"
+    return "", ""
+
+
 def format_queue_message(display_count: int) -> str:
-    """统一的排队提示话术（提交成功页与查询进度页共用同一模板）。"""
+    """统一的处理中提示话术（提交成功页与查询进度页共用同一模板，让用户安心等待且明确 12 小时预期）。"""
     cnt = max(QUEUE_DISPLAY_BASE, int(display_count))
     return (
-        f"您的验证请求已受理，目前排队处理中（当前共 {cnt} 人排队）。"
-        "当前单量较多，正在按顺序逐个处理通过，12 小时内一定会有结果，请耐心等待。"
-        "请妥善保存好您的密钥，随时凭密钥和账号回到本页查询进度。"
+        f"您的账号已受理，正在按顺序处理中（当前前方约 {cnt} 单），12 小时内必出结果，请放心等待。"
+        "请妥善保存密钥，随时回本页查询即可。"
     )
 
 
@@ -83,32 +101,131 @@ def format_entry_mode_label(entry_mode: str) -> str:
     return f"卡验证页({mode})"
 
 
-_PENDING_ALIASES = frozenset(
-    {"", "pending", "queued", "waiting", "等待排队", "排队中", "等待人工", "待处理", "待审核"}
+# 唯一权威订单处理状态枚举（前台展示、本机管理台、CLI 与未来全自动化脚本共用同一契约）
+REVIEW_STATUS_PROCESSING = "processing"
+REVIEW_STATUS_APPROVED = "approved"
+REVIEW_STATUS_VERIFIED_DISABLED = "verified_disabled"
+REVIEW_STATUS_REJECTED = "rejected"
+VALID_REVIEW_STATUSES: Tuple[str, ...] = (
+    REVIEW_STATUS_PROCESSING,
+    REVIEW_STATUS_APPROVED,
+    REVIEW_STATUS_VERIFIED_DISABLED,
+    REVIEW_STATUS_REJECTED,
 )
+
+# 兼容历史库中的 pending / 空值及常见中英文别称，统一收敛为 4 个正交状态
 _PROCESSING_ALIASES = frozenset(
-    {"processing", "working", "in_review", "处理中", "人工处理中", "审核中", "办理中"}
+    {
+        "",
+        "pending",
+        "queued",
+        "waiting",
+        "processing",
+        "working",
+        "in_review",
+        "等待排队",
+        "排队中",
+        "排队处理中",
+        "等待人工",
+        "待处理",
+        "待审核",
+        "处理中",
+        "人工处理中",
+        "审核中",
+        "办理中",
+    }
 )
 _APPROVED_ALIASES = frozenset(
     {"approved", "passed", "pass", "done", "completed", "success", "ok", "通过", "已通过", "已完成", "成功"}
 )
+_VERIFIED_DISABLED_ALIASES = frozenset(
+    {
+        "verified_disabled",
+        "passed_disabled",
+        "verified_banned",
+        "account_disabled",
+        "disabled",
+        "banned",
+        "已过验账号被封",
+        "已通过账号被封",
+        "验证已通过账号被封",
+        "验证通过账号被封",
+        "过验后账号被封",
+        "账号已停用",
+        "账号被封",
+        "服务被封",
+    }
+)
 _REJECTED_ALIASES = frozenset(
-    {"rejected", "failed", "fail", "denied", "refused", "不通过", "未通过", "失败", "已驳回", "驳回"}
+    {
+        "rejected",
+        "failed",
+        "fail",
+        "denied",
+        "refused",
+        "unable",
+        "不通过",
+        "未通过",
+        "无法办理",
+        "失败",
+        "已驳回",
+        "驳回",
+    }
 )
 
 
 def normalize_review_status(raw: str) -> str:
-    """将数据库或手工输入的处理进度状态归一为标准枚举；未知文本走保守处理（永不误判为通过）。"""
+    """将数据库、手工输入或自动化传入的处理状态归一为 4 个标准枚举；未知文本走保守处理（永不误判为通过）。"""
     clean = str(raw or "").strip().lower()
-    if clean in _PENDING_ALIASES:
-        return "pending"
     if clean in _PROCESSING_ALIASES:
-        return "processing"
+        return REVIEW_STATUS_PROCESSING
     if clean in _APPROVED_ALIASES:
-        return "approved"
+        return REVIEW_STATUS_APPROVED
+    if clean in _VERIFIED_DISABLED_ALIASES:
+        return REVIEW_STATUS_VERIFIED_DISABLED
     if clean in _REJECTED_ALIASES:
-        return "rejected"
+        return REVIEW_STATUS_REJECTED
     return "custom"
+
+
+def format_review_badge(review_status: str, raw_fallback: str = "") -> str:
+    """面向客户查询页的简洁状态徽章文案（单一真源）。"""
+    canon = normalize_review_status(review_status)
+    if canon == REVIEW_STATUS_PROCESSING:
+        return "处理中"
+    if canon == REVIEW_STATUS_APPROVED:
+        return "验证已通过"
+    if canon == REVIEW_STATUS_VERIFIED_DISABLED:
+        return "验证已通过 · 账号被封"
+    if canon == REVIEW_STATUS_REJECTED:
+        return "无法办理"
+    return str(raw_fallback or review_status or "").strip()[:24] or "处理中"
+
+
+def format_default_review_message(
+    review_status: str,
+    *,
+    queue_count: int = QUEUE_DISPLAY_BASE,
+    raw_fallback: str = "",
+) -> str:
+    """面向客户的各状态默认精简话术（单一真源；未来自动化脚本留空 review_message 即自动复用）。"""
+    canon = normalize_review_status(review_status)
+    if canon == REVIEW_STATUS_PROCESSING:
+        return format_queue_message(queue_count)
+    if canon == REVIEW_STATUS_APPROVED:
+        return "您的账号验证已处理通过，可直接使用；如有疑问请联系下方售后。"
+    if canon == REVIEW_STATUS_VERIFIED_DISABLED:
+        return (
+            "验证已为您完成通过，服务已履约完成。"
+            "过验后页面显示该账号本身已被官方封禁/停用（见下方截图），属账号自身问题，按拍前商品规则不予退款。"
+        )
+    if canon == REVIEW_STATUS_REJECTED:
+        return (
+            f"该账号因不符合办理条件（如页面要求固定手机尾号等）无法完成验证，"
+            f"请查看说明或联系下方售后 QQ（{SUPPORT_QQ}）按规则处理。"
+        )
+    label = str(raw_fallback or review_status or "").strip()
+    return f"当前状态：{label}。如有疑问请联系下方售后。" if label else format_queue_message(queue_count)
 
 
 class CheckinKeyStore(KeyStore):
@@ -119,7 +236,9 @@ class CheckinKeyStore(KeyStore):
         db_path: Union[str, Path] = DEFAULT_CHECKIN_DB_PATH,
         *,
         audit_log: Optional[logging.Logger] = None,
+        evidence_dir: Optional[Union[str, Path]] = None,
     ) -> None:
+        self.evidence_dir = Path(evidence_dir) if evidence_dir is not None else DEFAULT_CHECKIN_EVIDENCE_DIR
         super().__init__(db_path=db_path, audit_log=audit_log or checkin_audit_logger)
 
     def _init_schema(self) -> None:
@@ -133,6 +252,7 @@ class CheckinKeyStore(KeyStore):
                 for col_name, col_def in (
                     ("review_status", "TEXT NOT NULL DEFAULT ''"),
                     ("review_message", "TEXT NOT NULL DEFAULT ''"),
+                    ("review_image", "TEXT NOT NULL DEFAULT ''"),
                     ("registered_at", "TEXT NOT NULL DEFAULT ''"),
                     ("reviewed_at", "TEXT NOT NULL DEFAULT ''"),
                     ("contact_qq", "TEXT NOT NULL DEFAULT ''"),
@@ -218,7 +338,7 @@ class CheckinKeyStore(KeyStore):
                 if bound and bound == clean_email:
                     raise KeyRejectedError(
                         403,
-                        "该账号已提交验证并在排队处理中，无需重复提交，请切换到上方「查询进度」查看当前状态",
+                        "该账号已提交验证并正在处理中，无需重复提交，请切换到上方「查询进度」查看当前状态",
                     ) from exc
                 raise KeyRejectedError(
                     403,
@@ -344,7 +464,7 @@ class CheckinKeyStore(KeyStore):
                         conn.execute(
                             """
                             UPDATE access_keys
-                            SET review_status = CASE WHEN review_status = '' THEN 'pending' ELSE review_status END,
+                            SET review_status = CASE WHEN review_status = '' THEN 'processing' ELSE review_status END,
                                 registered_at = CASE WHEN registered_at = '' THEN ? ELSE registered_at END,
                                 entry_mode = ?,
                                 updated_at = ?
@@ -357,7 +477,7 @@ class CheckinKeyStore(KeyStore):
                         conn.execute("ROLLBACK")
                         raise
             self._audit_logger.info(
-                f"[Audit/验证入队] key={clean_key} | task={task_id} | entry_mode={entry_mode} | review_status=pending"
+                f"[Audit/验证入队] key={clean_key} | task={task_id} | entry_mode={entry_mode} | review_status=processing"
             )
         return new_key_status
 
@@ -462,12 +582,22 @@ class CheckinKeyStore(KeyStore):
                 ).fetchall()
                 return [dict(r) for r in rows]
 
+    def _resolve_evidence_file(self, filename: str) -> Optional[Path]:
+        """严格防路径穿越解析本机凭证截图路径；不存在或文件名不合法时返回 None。"""
+        clean = str(filename or "").strip()
+        if not clean or "/" in clean or "\\" in clean or ".." in clean or Path(clean).name != clean:
+            return None
+        path = self.evidence_dir / clean
+        return path if path.is_file() else None
+
     def reset_key(self, access_key: str, *, reason: str = "manual_reset") -> Optional[Dict[str, Any]]:
+        clean_key = str(access_key or "").strip()
+        old_info = self.inspect_key(clean_key)
+        old_img = str((old_info or {}).get("review_image") or "")
         res = super().reset_key(access_key, reason=reason)
         if res is None:
             return None
         if str(res.get("status") or "") == "unused":
-            clean_key = str(access_key or "").strip()
             now = _now_iso()
             with self._lock:
                 with self._connect() as conn:
@@ -476,7 +606,7 @@ class CheckinKeyStore(KeyStore):
                         conn.execute(
                             """
                             UPDATE access_keys
-                            SET review_status = '', review_message = '', registered_at = '',
+                            SET review_status = '', review_message = '', review_image = '', registered_at = '',
                                 reviewed_at = '', contact_qq = '', entry_mode = '', issue_desc = '', updated_at = ?
                             WHERE access_key = ?
                             """,
@@ -486,6 +616,12 @@ class CheckinKeyStore(KeyStore):
                     except Exception:
                         conn.execute("ROLLBACK")
                         raise
+            old_path = self._resolve_evidence_file(old_img)
+            if old_path is not None:
+                try:
+                    old_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             return self.inspect_key(clean_key)
         return res
 
@@ -527,6 +663,7 @@ class CheckinKeyStore(KeyStore):
         custom_msg = str(row["review_message"] or "").strip()
         has_contact_qq = bool(str(row["contact_qq"] or "").strip())
         issue_desc = str(row["issue_desc"] or "").strip()
+        has_review_image = self._resolve_evidence_file(str(row["review_image"] or "")) is not None
 
         if status == "revoked":
             raise KeyRejectedError(403, "该授权密钥已失效或停用")
@@ -542,6 +679,7 @@ class CheckinKeyStore(KeyStore):
             "updated_at": updated_at,
             "remaining_attempts": remaining_attempts,
             "has_contact_qq": has_contact_qq,
+            "has_review_image": has_review_image,
             "issue_desc": issue_desc,
         }
 
@@ -561,58 +699,63 @@ class CheckinKeyStore(KeyStore):
                 "title": "验证进行中",
                 "message": "当前账号正在提交验证中，请回到「提交验证」完成后续提示操作。",
             }
+        terminal_verdicts = (
+            REVIEW_STATUS_APPROVED,
+            REVIEW_STATUS_VERIFIED_DISABLED,
+            REVIEW_STATUS_REJECTED,
+        )
         if status == "retryable":
-            return {
-                **base_resp,
-                "stage": "not_registered",
-                "badge": "暂未入队",
-                "title": "暂未入队",
-                "message": f"上次未能完成提交（还剩 {remaining_attempts} 次机会），请切换到「提交验证」核对信息后重新提交。",
-            }
+            if raw_review and normalize_review_status(raw_review) in terminal_verdicts:
+                pass
+            else:
+                return {
+                    **base_resp,
+                    "stage": "not_registered",
+                    "badge": "暂未入队",
+                    "title": "暂未入队",
+                    "message": custom_msg
+                    or f"上次未能完成提交（还剩 {remaining_attempts} 次机会），请切换到「提交验证」核对信息后重新提交。",
+                }
         if status == "exhausted":
-            return {
-                **base_resp,
-                "stage": "login_exhausted",
-                "badge": "次数已用尽",
-                "title": "次数已用尽",
-                "message": f"该密钥可用次数已用尽，请联系下方售后 QQ（{SUPPORT_QQ}）处理。",
-            }
+            if raw_review and normalize_review_status(raw_review) in terminal_verdicts:
+                pass
+            else:
+                return {
+                    **base_resp,
+                    "stage": "login_exhausted",
+                    "badge": "次数已用尽",
+                    "title": "次数已用尽",
+                    "message": custom_msg or f"该密钥可用次数已用尽，请联系下方售后 QQ（{SUPPORT_QQ}）处理。",
+                }
 
         canon_review = normalize_review_status(raw_review)
-        if canon_review in ("pending", "processing"):
+        if canon_review == REVIEW_STATUS_PROCESSING:
             queue_count = QUEUE_DISPLAY_BASE + self.count_pending_queue()
+            badge = format_review_badge(canon_review)
+            return {
+                **base_resp,
+                "stage": REVIEW_STATUS_PROCESSING,
+                "badge": badge,
+                "title": badge,
+                "queue_count": queue_count,
+                "message": custom_msg or format_default_review_message(canon_review, queue_count=queue_count),
+            }
+        if canon_review in terminal_verdicts:
+            badge = format_review_badge(canon_review)
             return {
                 **base_resp,
                 "stage": canon_review,
-                "badge": "排队处理中",
-                "title": "排队处理中",
-                "queue_count": queue_count,
-                "message": custom_msg or format_queue_message(queue_count),
+                "badge": badge,
+                "title": badge,
+                "message": custom_msg or format_default_review_message(canon_review),
             }
-        if canon_review == "approved":
-            return {
-                **base_resp,
-                "stage": "approved",
-                "badge": "验证已通过",
-                "title": "验证已通过",
-                "message": custom_msg
-                or "恭喜！您的账号验证已处理通过，可以直接使用；如有疑问请联系下方售后人员。",
-            }
-        if canon_review == "rejected":
-            return {
-                **base_resp,
-                "stage": "rejected",
-                "badge": "暂未通过",
-                "title": "暂未通过",
-                "message": custom_msg
-                or f"本次验证暂未通过，请联系下方售后 QQ（{SUPPORT_QQ}）核实处理。",
-            }
+        badge = format_review_badge("custom", raw_fallback=raw_review)
         return {
             **base_resp,
-            "stage": "processing",
-            "badge": raw_review[:24] or "处理中",
-            "title": "处理中",
-            "message": custom_msg or f"当前状态：{raw_review}。如有疑问请联系下方售后人员。",
+            "stage": REVIEW_STATUS_PROCESSING,
+            "badge": badge,
+            "title": badge,
+            "message": custom_msg or format_default_review_message("custom", raw_fallback=raw_review),
         }
 
     def set_review_status(
@@ -621,12 +764,12 @@ class CheckinKeyStore(KeyStore):
         review_status: str,
         review_message: str = "",
     ) -> Optional[Dict[str, Any]]:
-        """更新后台验证处理进度（pending / processing / approved / rejected 及其中文别名）。"""
+        """更新后台验证处理进度（processing / approved / verified_disabled / rejected 及其中文别名）。"""
         clean_key = str(access_key or "").strip()
         canon = normalize_review_status(review_status)
         if canon == "custom":
             raise ValueError(
-                f"不支持的处理状态: {review_status!r}（可选: pending/processing/approved/rejected 或对应中文）"
+                f"不支持的处理状态: {review_status!r}（可选: {'/'.join(VALID_REVIEW_STATUSES)} 或对应中文）"
             )
         clean_msg = str(review_message or "").strip()
         now = _now_iso()
@@ -651,15 +794,312 @@ class CheckinKeyStore(KeyStore):
                     )
                     conn.execute("COMMIT")
                 except Exception:
-                    conn.execute("ROLLBACK")
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
                     raise
         self._audit_logger.info(
             f"[Audit/进度更新] key={clean_key} | review_status={canon} | msg={clean_msg or '-'}"
         )
         return self.inspect_key(clean_key)
 
+    def save_review_update(
+        self,
+        access_key: str,
+        *,
+        email: str = "",
+        review_status: Optional[str] = None,
+        review_message: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        image_path: Optional[Union[str, Path]] = None,
+        clear_image: bool = False,
+    ) -> Dict[str, Any]:
+        """订单处理状态、话术与凭证截图的单一真源写入入口（供本机管理台、CLI 与未来全自动化脚本统一调用）。
+
+        - ``review_status`` 归一为 4 个标准值：``processing`` / ``approved`` / ``verified_disabled`` / ``rejected``。
+        - ``review_message`` 为 ``None`` 时保持原话术；传空串 ``""`` 时清空自定义话术并自动展示该状态的规范默认话术。
+        - ``image_bytes``（如 Playwright ``page.screenshot()``）与 ``image_path`` 二选一，均按真实文件头魔数校验并原子落盘。
+        """
+        clean_key = str(access_key or "").strip()
+        clean_email = str(email or "").strip().lower()
+        if not clean_key:
+            raise KeyRejectedError(400, "请输入访问密钥")
+        if image_bytes is not None and image_path is not None:
+            raise KeyRejectedError(400, "image_bytes 与 image_path 只能二选一")
+
+        if image_path is not None and not clear_image:
+            src_path = Path(image_path)
+            if not src_path.is_file():
+                raise KeyRejectedError(400, f"截图文件不存在：{src_path}")
+            if src_path.stat().st_size > MAX_REVIEW_IMAGE_BYTES:
+                raise KeyRejectedError(400, "图片体积超过 10 MB 上限，请压缩后再上传")
+            image_bytes = src_path.read_bytes()
+
+        canon_status: Optional[str] = None
+        if review_status is not None and str(review_status).strip() != "":
+            canon_status = normalize_review_status(str(review_status))
+            if canon_status == "custom":
+                raise KeyRejectedError(
+                    400,
+                    f"不支持的处理状态: {review_status!r}（可选: {'/'.join(VALID_REVIEW_STATUSES)}）",
+                )
+
+        new_filename: Optional[str] = None
+        written_path: Optional[Path] = None
+        if image_bytes is not None:
+            if len(image_bytes) == 0:
+                raise KeyRejectedError(400, "上传的图片为空")
+            if len(image_bytes) > MAX_REVIEW_IMAGE_BYTES:
+                raise KeyRejectedError(400, "图片体积超过 10 MB 上限，请压缩后再上传")
+            ext, _mime = detect_image_format(image_bytes)
+            if not ext:
+                raise KeyRejectedError(400, "仅支持 PNG / JPG / WebP 格式图片")
+            safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", clean_key)[:48] or "order"
+            new_filename = f"{safe_prefix}_{int(time.time() * 1000)}_{secrets.token_hex(4)}.{ext}"
+
+        now = _now_iso()
+        old_filename = ""
+        try:
+            with self._lock:
+                with self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        row = conn.execute(
+                            "SELECT * FROM access_keys WHERE access_key = ?",
+                            (clean_key,),
+                        ).fetchone()
+                        if row is None:
+                            raise KeyRejectedError(404, f"未找到密钥：{clean_key}")
+
+                        bound = str(row["bound_email"] or "").strip().lower()
+                        if not bound:
+                            raise KeyRejectedError(
+                                400,
+                                "该密钥尚未绑定任何客户账号，请核对密钥后再保存处理结果或截图",
+                            )
+                        if clean_email and bound != clean_email:
+                            raise KeyRejectedError(
+                                400,
+                                f"填写的账号（{clean_email}）与该密钥已绑定账号（{bound}）不一致，请核对后再保存",
+                            )
+
+                        old_filename = str(row["review_image"] or "").strip()
+                        if new_filename is not None and image_bytes is not None:
+                            self.evidence_dir.mkdir(parents=True, exist_ok=True)
+                            written_path = self.evidence_dir / new_filename
+                            tmp_path = self.evidence_dir / f".{new_filename}.tmp"
+                            tmp_path.write_bytes(image_bytes)
+                            os.replace(str(tmp_path), str(written_path))
+
+                        next_status = canon_status if canon_status is not None else str(row["review_status"] or "")
+                        next_msg = (
+                            str(review_message).strip()[:1000]
+                            if review_message is not None
+                            else str(row["review_message"] or "")
+                        )
+                        if clear_image:
+                            next_image = ""
+                        elif new_filename is not None:
+                            next_image = new_filename
+                        else:
+                            next_image = old_filename
+
+                        conn.execute(
+                            """
+                            UPDATE access_keys
+                            SET review_status = ?, review_message = ?, review_image = ?,
+                                reviewed_at = ?, updated_at = ?
+                            WHERE access_key = ?
+                            """,
+                            (next_status, next_msg, next_image, now, now, clean_key),
+                        )
+                        conn.execute("COMMIT")
+                    except Exception:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                        raise
+        except Exception:
+            if written_path is not None:
+                try:
+                    written_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
+        # 事务提交成功后清理被替换或被清除的旧截图文件
+        if old_filename and (clear_image or (new_filename is not None and new_filename != old_filename)):
+            old_path = self._resolve_evidence_file(old_filename)
+            if old_path is not None:
+                try:
+                    old_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        self._audit_logger.info(
+            f"[Audit/后台更新] key={clean_key} | status={next_status or '-'} "
+            f"| has_msg={bool(next_msg)} | image={next_image or '-'}"
+        )
+        info = self.inspect_key(clean_key) or {}
+        eff_status = normalize_review_status(str(info.get("review_status") or ""))
+        eff_badge = format_review_badge(eff_status, raw_fallback=str(info.get("review_status") or ""))
+        eff_msg = str(info.get("review_message") or "").strip() or format_default_review_message(
+            eff_status,
+            queue_count=QUEUE_DISPLAY_BASE + self.count_pending_queue(),
+            raw_fallback=str(info.get("review_status") or ""),
+        )
+        info["review_status_canon"] = eff_status
+        info["badge"] = eff_badge
+        info["effective_message"] = eff_msg
+        info["has_review_image"] = self._resolve_evidence_file(str(info.get("review_image") or "")) is not None
+        return info
+
+    def get_review_image_bytes(
+        self,
+        access_key: str,
+        email: str,
+        *,
+        client_ip: str = "",
+    ) -> Optional[Tuple[bytes, str]]:
+        """面向公网客户查图：严格校验密钥 + 绑定邮箱一致后返回 `(image_bytes, mime)`。"""
+        clean_key = str(access_key or "").strip()
+        clean_email = str(email or "").strip().lower()
+        if not clean_key:
+            raise KeyRejectedError(400, "请输入访问密钥")
+        if not clean_email or "@" not in clean_email:
+            raise KeyRejectedError(400, "请输入有效的 Google 账号邮箱")
+
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT status, bound_email, review_image FROM access_keys WHERE access_key = ?",
+                    (clean_key,),
+                ).fetchone()
+
+        if row is None:
+            self._audit_logger.warning(
+                f"[Audit/查图拒绝] 无效密钥尝试 | ip={client_ip or '-'} | email={clean_email}"
+            )
+            raise KeyRejectedError(403, "访问密钥不存在或输入错误")
+        if str(row["status"] or "") == "revoked":
+            raise KeyRejectedError(403, "该授权密钥已失效或停用")
+        bound = str(row["bound_email"] or "").strip().lower()
+        if not bound or bound != clean_email:
+            self._audit_logger.warning(
+                f"[Audit/查图拒绝] 密钥与账号不匹配 | key={clean_key} | ip={client_ip or '-'}"
+            )
+            raise KeyRejectedError(403, "该密钥与所填账号不匹配，请核对后重试")
+
+        img_path = self._resolve_evidence_file(str(row["review_image"] or ""))
+        if img_path is None:
+            return None
+        data = img_path.read_bytes()
+        _ext, mime = detect_image_format(data)
+        return (data, mime) if mime else None
+
+    def get_admin_order_image_bytes(self, access_key: str) -> Optional[Tuple[bytes, str]]:
+        """供本机 127.0.0.1 后台预览指定密钥当前已上传的凭证截图。"""
+        clean_key = str(access_key or "").strip()
+        if not clean_key:
+            return None
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT review_image FROM access_keys WHERE access_key = ?",
+                    (clean_key,),
+                ).fetchone()
+        if row is None:
+            return None
+        img_path = self._resolve_evidence_file(str(row["review_image"] or ""))
+        if img_path is None:
+            return None
+        data = img_path.read_bytes()
+        _ext, mime = detect_image_format(data)
+        return (data, mime) if mime else None
+
+    def list_admin_orders(self, limit: int = 60, *, status: str = "") -> List[Dict[str, Any]]:
+        """列出本机后台/自动化订单：严格按时间倒序（最新在前），支持可选按规范状态过滤。"""
+        filter_canon = ""
+        if str(status or "").strip():
+            filter_canon = normalize_review_status(status)
+            if filter_canon == "custom":
+                raise KeyRejectedError(
+                    400,
+                    f"不支持的状态筛选: {status!r}（可选: {'/'.join(VALID_REVIEW_STATUSES)}）",
+                )
+
+        max_rows = max(1, int(limit))
+        with self._lock:
+            with self._connect() as conn:
+                if filter_canon == REVIEW_STATUS_PROCESSING:
+                    rows = conn.execute(
+                        """
+                        SELECT access_key, bound_email, status, review_status, review_message,
+                               review_image, contact_qq, entry_mode, issue_desc, note,
+                               registered_at, updated_at, used_attempts, max_attempts
+                        FROM access_keys
+                        WHERE bound_email != ''
+                          AND status = 'succeeded'
+                          AND review_status IN ('', 'pending', 'processing')
+                        ORDER BY CASE WHEN registered_at != '' THEN registered_at ELSE updated_at END DESC, updated_at DESC
+                        LIMIT ?
+                        """,
+                        (max_rows,),
+                    ).fetchall()
+                elif filter_canon:
+                    rows = conn.execute(
+                        """
+                        SELECT access_key, bound_email, status, review_status, review_message,
+                               review_image, contact_qq, entry_mode, issue_desc, note,
+                               registered_at, updated_at, used_attempts, max_attempts
+                        FROM access_keys
+                        WHERE bound_email != ''
+                        ORDER BY CASE WHEN registered_at != '' THEN registered_at ELSE updated_at END DESC, updated_at DESC
+                        """
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT access_key, bound_email, status, review_status, review_message,
+                               review_image, contact_qq, entry_mode, issue_desc, note,
+                               registered_at, updated_at, used_attempts, max_attempts
+                        FROM access_keys
+                        WHERE bound_email != ''
+                        ORDER BY CASE WHEN registered_at != '' THEN registered_at ELSE updated_at END DESC, updated_at DESC
+                        LIMIT ?
+                        """,
+                        (max_rows,),
+                    ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            raw_rev = str(d.get("review_status") or "").strip()
+            if d.get("status") == "succeeded":
+                canon = normalize_review_status(raw_rev)
+            elif raw_rev and normalize_review_status(raw_rev) in (
+                REVIEW_STATUS_APPROVED,
+                REVIEW_STATUS_VERIFIED_DISABLED,
+                REVIEW_STATUS_REJECTED,
+            ):
+                canon = normalize_review_status(raw_rev)
+            else:
+                canon = str(d.get("status") or "")
+            if filter_canon and canon != filter_canon:
+                continue
+            d["review_status_canon"] = canon
+            d["badge"] = (
+                format_review_badge(canon, raw_fallback=raw_rev)
+                if canon in VALID_REVIEW_STATUSES
+                else canon
+            )
+            d["entry_mode_label"] = format_entry_mode_label(str(d.get("entry_mode") or ""))
+            d["has_review_image"] = self._resolve_evidence_file(str(d.get("review_image") or "")) is not None
+            d.pop("review_image", None)
+            out.append(d)
+            if len(out) >= max_rows:
+                break
+        return out
+
     def count_pending_queue(self, *, ensure_email_included: str = "") -> int:
-        """统计当前已入队但尚未出结果的真实排单数；可选把当前刚入队的账号计入。"""
+        """统计当前已入队但尚未出结果的真实处理中单数；可选把当前刚入队的账号计入。"""
         target_email = str(ensure_email_included or "").strip().lower()
         with self._lock:
             with self._connect() as conn:
@@ -670,7 +1110,7 @@ class CheckinKeyStore(KeyStore):
         count = 0
         for row in rows:
             canon = normalize_review_status(str(row["review_status"] or ""))
-            if canon in ("pending", "processing"):
+            if canon == REVIEW_STATUS_PROCESSING:
                 count += 1
                 em = str(row["bound_email"] or "").strip().lower()
                 if em:
@@ -719,10 +1159,22 @@ if __name__ == "__main__":
     parser.add_argument("--note", type=str, default="验证卡密", help="生码备注（配合 --generate 使用）")
     parser.add_argument("--pending", action="store_true", help="查看当前待处理队列（含联系 QQ 与入队方式）")
     parser.add_argument("--qq", type=str, default="", help="按客户联系 QQ 反查关联密钥与账号")
-    parser.add_argument("--approve", type=str, default="", help="将指定密钥标记为验证通过")
-    parser.add_argument("--reject", type=str, default="", help="将指定密钥标记为暂未通过")
-    parser.add_argument("--set-progress", nargs=2, metavar=("KEY", "STATUS"), help="自定义更新处理状态")
-    parser.add_argument("--msg", type=str, default="", help="附加给客户展示的进度说明/原因")
+    parser.add_argument("--approve", type=str, default="", help="将指定密钥标记为验证已通过（approved）")
+    parser.add_argument(
+        "--verified-disabled",
+        type=str,
+        default="",
+        help="将指定密钥标记为已过验但账号本身被封（verified_disabled）",
+    )
+    parser.add_argument("--reject", type=str, default="", help="将指定密钥标记为无法办理（rejected）")
+    parser.add_argument(
+        "--set-progress",
+        nargs=2,
+        metavar=("KEY", "STATUS"),
+        help="更新处理状态（processing / approved / verified_disabled / rejected）",
+    )
+    parser.add_argument("--msg", type=str, default="", help="附加给客户展示的自定义说明（留空则用该状态默认话术）")
+    parser.add_argument("--image", type=str, default="", help="可选：附带上传本机凭证截图文件路径")
     parser.add_argument("--key", type=str, default="", help="按访问密钥查询详细留痕")
     parser.add_argument("--email", type=str, default="", help="按 Google 账号邮箱反查提交凭据与历史记录")
     parser.add_argument("--open", type=str, default="", help="以可见浏览器打开已保存账号目录")
@@ -766,15 +1218,38 @@ if __name__ == "__main__":
                 f"| 处理态={r.get('review_status') or '-'} | 问题={issue_label} | 方式={mode_label} | 更新={r.get('updated_at') or '-'}"
             )
     elif cli_args.approve:
-        info = store.set_review_status(cli_args.approve, "approved", cli_args.msg)
-        print(json.dumps(info, ensure_ascii=False, indent=2) if info else f"未找到密钥: {cli_args.approve}")
+        info = store.save_review_update(
+            cli_args.approve,
+            review_status=REVIEW_STATUS_APPROVED,
+            review_message=cli_args.msg,
+            image_path=cli_args.image or None,
+        )
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+    elif cli_args.verified_disabled:
+        info = store.save_review_update(
+            cli_args.verified_disabled,
+            review_status=REVIEW_STATUS_VERIFIED_DISABLED,
+            review_message=cli_args.msg,
+            image_path=cli_args.image or None,
+        )
+        print(json.dumps(info, ensure_ascii=False, indent=2))
     elif cli_args.reject:
-        info = store.set_review_status(cli_args.reject, "rejected", cli_args.msg)
-        print(json.dumps(info, ensure_ascii=False, indent=2) if info else f"未找到密钥: {cli_args.reject}")
+        info = store.save_review_update(
+            cli_args.reject,
+            review_status=REVIEW_STATUS_REJECTED,
+            review_message=cli_args.msg,
+            image_path=cli_args.image or None,
+        )
+        print(json.dumps(info, ensure_ascii=False, indent=2))
     elif cli_args.set_progress:
         k_arg, s_arg = cli_args.set_progress
-        info = store.set_review_status(k_arg, s_arg, cli_args.msg)
-        print(json.dumps(info, ensure_ascii=False, indent=2) if info else f"未找到密钥: {k_arg}")
+        info = store.save_review_update(
+            k_arg,
+            review_status=s_arg,
+            review_message=cli_args.msg,
+            image_path=cli_args.image or None,
+        )
+        print(json.dumps(info, ensure_ascii=False, indent=2))
     elif cli_args.open:
         open_saved_profile_browser(
             cli_args.open,

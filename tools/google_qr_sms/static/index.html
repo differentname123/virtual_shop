@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
+  <link rel="icon" href="data:," />
   <title>Google 账号验证</title>
   <style>
     :root {
@@ -737,6 +738,38 @@
     .progress-expect-list li + li {
       margin-top: 3px;
     }
+    .progress-evidence-wrap {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: rgba(255, 255, 255, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.45);
+    }
+    .progress-evidence-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #334155;
+    }
+    .progress-evidence-tip {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: #64748b;
+    }
+    .progress-evidence-img {
+      display: block;
+      width: 100%;
+      max-height: 440px;
+      object-fit: contain;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      cursor: zoom-in;
+    }
     @media (max-width: 480px) {
       .progress-meta {
         grid-template-columns: minmax(0, 1fr);
@@ -1140,10 +1173,10 @@
             </div>
           </div>
 
-          <!-- 已受理 · 排队处理中 -->
+          <!-- 已受理 · 正在处理中 -->
           <div id="view-success" class="status-box result-wait hidden">
-            <div class="status-title">已提交验证 · 排队处理中</div>
-            <div id="success-msg" class="status-msg">您的验证请求已受理，目前排队处理中（当前共 23 人排队）。当前单量较多，正在按顺序逐个处理通过，12 小时内一定会有结果，请耐心等待。请妥善保存好您的密钥，随时凭密钥和账号回到本页查询进度。</div>
+            <div class="status-title">已受理 · 正在处理中</div>
+            <div id="success-msg" class="status-msg">您的账号已受理，正在按顺序处理中，12 小时内必出结果，请放心等待。请妥善保存密钥，随时回本页查询即可。</div>
             <div id="success-qq-box" class="qq-followup-box">
               <div id="success-qq-title" class="qq-followup-title">请确认联系 QQ（方便出结果或需配合时联系您）</div>
               <form id="success-qq-form" class="inline-form" style="margin-top:8px;">
@@ -1196,12 +1229,19 @@
           </div>
           <div id="progress-meta" class="progress-meta hidden"></div>
           <div id="progress-message" class="status-msg"></div>
+          <div id="progress-evidence-wrap" class="progress-evidence-wrap hidden">
+            <div class="progress-evidence-head">
+              <span>办理结果凭证截图</span>
+              <span class="progress-evidence-tip">点击图片可放大查看</span>
+            </div>
+            <img id="progress-evidence-img" class="progress-evidence-img" alt="办理结果凭证截图" />
+          </div>
           <div id="progress-expect-box" class="progress-expect-box hidden">
-            <div class="progress-expect-title">排队与等待说明（无需反复刷新）</div>
+            <div class="progress-expect-title">处理说明（无需反复刷新）</div>
             <ul class="progress-expect-list">
-              <li><strong>人工按先后顺序逐个处理</strong>，并非系统自动秒过，短时间内反复刷新不会立刻变化。</li>
-              <li>当前前面排队单量较多，预计需等待 <strong>数小时（12 小时内一定出结果）</strong>。</li>
-              <li><strong>现在即可安心关闭页面</strong>，保存好密钥隔几个小时再查；已留联系 QQ 的订单会在完成后或需配合时主动联系您。</li>
+              <li><strong>已按提交顺序进入处理流程</strong>，短时间内反复刷新不会立刻变化。</li>
+              <li>预计需等待 <strong>数小时（12 小时内必出结果）</strong>，请放心等待。</li>
+              <li><strong>现在即可安心关闭页面</strong>，保存好密钥隔一段时间再查；已留联系 QQ 的订单出结果后也会主动联系您。</li>
             </ul>
           </div>
           <div id="progress-qq-box" class="qq-followup-box hidden">
@@ -1282,6 +1322,8 @@
     const progressEmailLabel = document.getElementById("progress-email-label");
     const progressMeta = document.getElementById("progress-meta");
     const progressMessage = document.getElementById("progress-message");
+    const progressEvidenceWrap = document.getElementById("progress-evidence-wrap");
+    const progressEvidenceImg = document.getElementById("progress-evidence-img");
     const progressExpectBox = document.getElementById("progress-expect-box");
     const progressActions = document.getElementById("progress-actions");
     const progressToCheckinBtn = document.getElementById("progress-to-checkin-btn");
@@ -1872,7 +1914,7 @@
         stopFramePolling();
         saveActiveTask(null);
         document.getElementById("success-msg").textContent =
-          data.message || "您的验证请求已受理，目前排队处理中（当前共 23 人排队）。当前单量较多，正在按顺序逐个处理通过，12 小时内一定会有结果，请耐心等待。请妥善保存好您的密钥，随时凭密钥和账号回到本页查询进度。";
+          data.message || "您的账号已受理，正在按顺序处理中，12 小时内必出结果，请放心等待。请妥善保存密钥，随时回本页查询即可。";
         renderSuccessQqBox(data.entry_mode || "");
         showOnlyView("success");
         return false;
@@ -2204,6 +2246,48 @@
     let progressInFlight = false;
     let lastProgressQueryAt = 0;
     let lastProgressQuerySig = "";
+    let progressEvidenceObjectUrl = null;
+    let progressEvidenceLoadGen = 0;
+
+    function clearProgressEvidence() {
+      progressEvidenceLoadGen += 1;
+      if (progressEvidenceWrap) progressEvidenceWrap.classList.add("hidden");
+      if (progressEvidenceImg) progressEvidenceImg.removeAttribute("src");
+      if (progressEvidenceObjectUrl) {
+        try { URL.revokeObjectURL(progressEvidenceObjectUrl); } catch (_e) {}
+        progressEvidenceObjectUrl = null;
+      }
+    }
+
+    if (progressEvidenceImg) {
+      progressEvidenceImg.addEventListener("click", () => {
+        if (progressEvidenceObjectUrl) {
+          window.open(progressEvidenceObjectUrl, "_blank", "noopener");
+        }
+      });
+    }
+
+    async function loadProgressEvidenceImage(accessKey, email) {
+      clearProgressEvidence();
+      if (!progressEvidenceWrap || !progressEvidenceImg) return;
+      const gen = progressEvidenceLoadGen;
+      try {
+        const resp = await fetch("/api/progress/image", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ access_key: accessKey, email }),
+        });
+        if (!resp.ok || gen !== progressEvidenceLoadGen) return;
+        const blob = await resp.blob();
+        if (!blob || blob.size === 0 || gen !== progressEvidenceLoadGen) return;
+        const objUrl = URL.createObjectURL(blob);
+        progressEvidenceObjectUrl = objUrl;
+        progressEvidenceImg.src = objUrl;
+        progressEvidenceWrap.classList.remove("hidden");
+      } catch (_err) {
+        // 图片加载失败不影响文字进度正常展示
+      }
+    }
 
     function clearProgressHint() {
       if (!progressHint) return;
@@ -2259,7 +2343,7 @@
         lastProgressQuerySig = querySig;
         lastProgressQueryAt = Date.now();
         saveLastCred(cleanKey, cleanEmail);
-        renderProgressResult(data);
+        renderProgressResult(data, cleanKey, cleanEmail);
       } catch (_err) {
         progressError.textContent = "网络查询异常，请稍后重试";
         progressError.style.display = "block";
@@ -2283,25 +2367,31 @@
       return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
     }
 
-    function renderProgressResult(data) {
-      const stage = data.stage || "pending";
+    function renderProgressResult(data, accessKey = "", email = "") {
+      const stage = data.stage || "processing";
       const isWaiting = stage === "pending" || stage === "processing";
       let boxClass = "result-wait";
       if (stage === "approved") boxClass = "result-ok";
+      else if (stage === "verified_disabled" || stage === "not_registered") boxClass = "result-warn";
       else if (stage === "rejected" || stage === "login_exhausted") boxClass = "result-err";
-      else if (stage === "not_registered") boxClass = "result-warn";
 
       progressResult.className = `progress-result-card ${boxClass}`;
       progressBadge.textContent = data.badge || "办理进度";
       progressEmailLabel.textContent = data.email || "";
       progressMessage.textContent = data.message || "";
 
+      if (data.has_review_image && accessKey && email) {
+        loadProgressEvidenceImage(accessKey, email);
+      } else {
+        clearProgressEvidence();
+      }
+
       if (progressMeta) {
         const metaItems = [];
         const regTime = formatShortIsoTime(data.registered_at);
         if (regTime) metaItems.push({ label: "已受理时间", val: regTime });
         if (isWaiting && Number(data.queue_count) > 0) {
-          metaItems.push({ label: "当前排队", val: `共 ${data.queue_count} 人排队中` });
+          metaItems.push({ label: "当前进度", val: `按序处理中（前方约 ${data.queue_count} 单）` });
         }
         metaItems.push({ label: "本次查询时间", val: `${formatNowClock()}（最新状态）` });
         if (data.issue_desc) {
@@ -2331,7 +2421,7 @@
 
       progressActions.classList.toggle("hidden", stage !== "not_registered");
       if (progressQqBox) {
-        const showQqBox = stage === "pending" || stage === "processing" || stage === "rejected";
+        const showQqBox = isWaiting || stage === "rejected";
         progressQqBox.classList.toggle("hidden", !showQqBox);
         if (showQqBox) {
           progressQqStatus.classList.add("hidden");

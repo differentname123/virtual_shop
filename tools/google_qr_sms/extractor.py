@@ -255,15 +255,21 @@ async def _wait_keep_alive(
 ) -> str:
     """Keep the verification page open while Google polls for the sent SMS."""
     deadline = time.monotonic() + seconds
-    debug_log(f"进入保活轮询模式（最长 {seconds} 秒），请发送短信并在 Google 原页面确认...")
+    debug_log(f"进入保活轮询模式（最长 {seconds} 秒），等待 Google 手机端确认跳转...")
+    last_url = ""
     try:
         while time.monotonic() < deadline:
-            if page.is_closed() or is_google_error_page(page.url):
+            cur_url = page.url or ""
+            if cur_url and cur_url != last_url:
+                last_url = cur_url
+                debug_log(f"手机页当前 URL: {cur_url[:140]}")
+            if page.is_closed() or is_google_error_page(cur_url):
                 return "expired"
             body_text = ""
             with contextlib.suppress(Exception):
                 body_text = await page.locator("body").inner_text(timeout=1200)
-            if is_google_verified_page(page.url, body_text):
+            if is_google_verified_page(cur_url, body_text):
+                debug_log("手机页已确认过验（verified），等待 2s 让最终确认请求落态...")
                 # Brief grace period so Google's final acknowledgement request completes.
                 await asyncio.sleep(2.0)
                 return "verified"
@@ -282,6 +288,7 @@ async def extract_sms(
     headless: bool = True,
     browser_path: str | None = None,
     keep_alive_seconds: int = 0,
+    finish_hold_seconds: float = 0.0,
     on_extracted: Callable[[ExtractResult], None] | None = None,
     debug: bool = False,
     _route_interceptor: Callable[[Any], Awaitable[bool]] | None = None,
@@ -614,6 +621,10 @@ async def extract_sms(
             final_url=final_url,
         )
     finally:
+        if not headless and finish_hold_seconds > 0 and browser is not None:
+            debug_log(f"手机窗口停留 {finish_hold_seconds:.0f}s 供肉眼查看后关闭...")
+            with contextlib.suppress(Exception):
+                await asyncio.sleep(finish_hold_seconds)
         for task in list(pending_tasks):
             task.cancel()
         if pending_tasks:

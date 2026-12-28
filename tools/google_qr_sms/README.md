@@ -3,7 +3,8 @@
 高内聚、低耦合的单一收口模块（承接 **`https://gemini.easyeverything.cn/`**，与主站 `tools/google_login` :8088 物理隔离；已彻底移除无关的 iPhone 自动验证定时任务，仅保留必要职责）：
 
 - **公网入口与端口**：`https://gemini.easyeverything.cn`（本机 `127.0.0.1:8089`，`tunnel/frpc.toml` 映射 `8089 -> 18089`）
-- **密钥台账与账号目录**：沿用 `logs/google_checkin_audit.db`（前缀 `GM-`）与 `W:\temp\google_checkin_accounts`，平滑承接全部历史订单与存量密钥
+- **仅本机管理台 & 自动化回写接口**：随 `web_server.py` 同进程自动启动于 **`http://127.0.0.1:8090`**（不配置 frpc 穿透，且中间件拒绝一切非本机来源与反代转发头，公网物理不可达）。统一使用 4 个规范状态码：`processing`（处理中）、`approved`（验证已通过）、`verified_disabled`（验证已通过 · 账号被封，内置按拍前规则不予退款默认话术）、`rejected`（无法办理）；既支持浏览器 `Ctrl+V` 传图更新，也支持后续自动化直接调用 `GET /api/admin/orders?status=processing` + `POST /api/admin/orders/update` 或进程内 `CheckinKeyStore.save_review_update(..., image_bytes=...)` / `image_path=...`
+- **密钥台账与账号目录**：沿用 `logs/google_checkin_audit.db`（前缀 `GM-`）、证据截图目录 `logs/google_checkin_evidence/` 与 `W:\temp\google_checkin_accounts`，平滑承接全部历史订单与存量密钥
 
 ---
 
@@ -11,7 +12,7 @@
 
 | 模块 | 包含文件 | 唯一职责（输入 → 输出） | 依赖边界 |
 | :--- | :--- | :--- | :--- |
-| **1. 客户接单与查询** | [`web_server.py`](./web_server.py) + [`static/index.html`](./static/index.html) + [`key_store.py`](./key_store.py) | 客户前台提交验证、查进度、补填 QQ 与台账队列管理；区分已登录有目录与登录即弹扫码两类入队 | 复用 `tools.google_login` 登录底座；**零依赖解析与发短信** |
+| **1. 客户接单、查询与本机审核台** | [`web_server.py`](./web_server.py) + [`static/index.html`](./static/index.html) + [`static/admin.html`](./static/admin.html) + [`key_store.py`](./key_store.py) | 客户前台提交验证、查进度/凭证截图（`POST /api/progress/image` 严验密钥+邮箱）、补填 QQ 与台账队列管理；同进程 `127.0.0.1:8090` 仅本机审核传图后台 | 复用 `tools.google_login` 登录底座；**零依赖解析与发短信** |
 | **2. 短链提取与解析** | [`parser.py`](./parser.py) + [`extractor.py`](./extractor.py) + [`profile_sms.py`](./profile_sms.py) + [`run.py`](./run.py) | 已登录目录（`profile_sms.py`）或手头短链（`run.py`） → 输出 `(收信号码, 短信正文, 是否美区可发)` | **零依赖接单网站与发短信** |
 | **3. 美区发短信** | [`textverified_sender.py`](./textverified_sender.py) | 查余额与已买/可用号码清单；接收 `(目标号码, 短信正文)`，已有卡不设死白名单直接实测，支持排除被 Google 拉黑的卡；严格遵守**确定性买卡原则**（仅在确凿无卡或全卡确证失效/限额时才花 \$2.00 自动买新卡，任何不明报错或非美区目标号均暂停打印疑问等你介入） | 仅调 `parser.py` 清洗目标号格式；**零依赖浏览器与网站** |
 
@@ -20,7 +21,7 @@
   - **已受理入队（绿页）**：登录成功（`entry_mode=logged_in`，已有本地会话目录），或凭据有效并已抵达目标验证页（`entry_mode` 记为 `qr_verify` / `unsupported_challenge` / `phone_input_missing`，后台凭已存档账密接手过验证）。未填联系 QQ 时在结果页和查询页均高亮引导一键补填（`POST /api/contact_qq`）。
   - **未入队 / 不可办理（红页）**：账号密码错误、账号不存在、缺 2FA/辅助邮箱、人机未完、超时或取消，以及账号已停用/封禁（`account_disabled` 明确提示无法办理）。
 - **单 IP 频率限制（HTTP 中间件统一防刷）**：
-  - 写接口（`POST /api/tasks`、`POST /api/progress`、`POST /api/contact_qq`）默认每 IP 每分钟上限 `30` 次；常规静态/查询请求默认 `180` 次/分；内存表上限 `2000` 键并自动驱逐过期项，超限返回 `429` + `Retry-After`，且同一 IP 限流审计日志按 30 秒窗口自动折叠汇总（防单 IP 连点或刷量把日志刷屏）。前端「查询当前进度」同步内置防并发锁与 3 秒同凭据短冷却。
+  - 写接口（`POST /api/tasks`、`POST /api/progress`、`POST /api/progress/image`、`POST /api/contact_qq`）默认每 IP 每分钟上限 `30` 次；常规静态/查询请求默认 `180` 次/分；内存表上限 `2000` 键并自动驱逐过期项，超限返回 `429` + `Retry-After`，且同一 IP 限流审计日志按 30 秒窗口自动折叠汇总（防单 IP 连点或刷量把日志刷屏）。前端「查询当前进度」同步内置防并发锁与 3 秒同凭据短冷却。
   - 如需在公网反代层进一步挡住 L3/L4 大流量洪泛，可在云服务器 Nginx `server` 前加两行 `limit_req_zone $binary_remote_addr zone=gverify:10m rate=10r/m;` 与 `limit_req zone=gverify burst=10 nodelay;` 即可，应用层代码无需改动。
 
 ---
@@ -35,13 +36,15 @@ python tools/google_qr_sms/key_store.py --key GM-XXXX-XXXX-XXXX
 python tools/google_qr_sms/key_store.py --qq 123456789
 python tools/google_qr_sms/key_store.py --approve GM-XXXX-XXXX-XXXX
 
-# 模块 2：解析出收信号码与短信正文（纯解析，不发短信）
-#   - 已有登录目录：改 profile_sms.py 顶部目录后运行
-python tools/google_qr_sms/profile_sms.py
-#   - 已有短链接：改 run.py 顶部 URL 后运行
+# 串联运行（改 run.py 顶部二选一：填 PROFILE_DIR 走目录取链，或填 SHORT_URL 跳过目录直接发）
+# 测试期默认 SHOW_BROWSER=True（弹出桌面与手机真实 Chrome 窗口，关闭前停留 5 秒）+ DEBUG=True（实时时间轴），并保留 KEEP_DESKTOP_OPEN 对照开关
+# 每次运行无论成败均自动追加全变量结构化记录到 logs/google_qr_sms_runs.jsonl（发信/租卡流水另记 logs/textverified_sms.jsonl）
 python tools/google_qr_sms/run.py
 
-# 模块 3：查询已买/可用号码或发送短信（改 textverified_sender.py 底部 MODE/号码/正文后运行）
+# 模块 2 单独纯解析（不发短信）：改 profile_sms.py 顶部目录后运行
+python tools/google_qr_sms/profile_sms.py
+
+# 模块 3 单独查余额/已买可用号码，或手动指定号码+正文发短信
 python tools/google_qr_sms/textverified_sender.py
 ```
 
@@ -66,8 +69,8 @@ python tools/google_qr_sms/textverified_sender.py
 - **核心决定因素是干净的美国节点 IP（US IP）**，与登录页是中文还是英文**无关**。
   - **2026-12-26 实测纠偏（已证伪旧假设）**：此前 12-25 首次对比测试曾误以为必须用英文登录页（`?hl=en-US`）才能避免下发比利时 `+32460252xxx`；后续换用干净稳定的美区 IP 后实测证实，**中文登录与英文登录均可正常下发美区短码**，之前的比利时号系早期节点 IP 质量问题所致。已撤销对 `tools/google_login/login.py` 的英文 URL 改动，保持底层登录引擎零侵入。
 - **操作防踩坑**：
-  - 二维码原网页在发短信期间**切勿关闭或刷新**；同一条短链只解析一次。
-  - 出现「人脸视频 + 扫码」双选项时直接免费人脸过一验，只剩扫码单选项时再发短信。
+  - **桌面二维码原网页全程保活铁律（2026-12-28 实盘对比实证）**：手机短链侧发完短信看到 `devicephoneverification/success` **仅代表手机侧收到了短信**，并不会直接把账号标为已过验；必须让**生成该二维码的桌面原网页保持打开**，实测观察到手机过验瞬间桌面端会自动先跳 `/uplevelingstep/spinner`（约 11 秒）再落到 `developers.google.com/gemini-code-assist/auth/auth_success_gemini`，至此 Cloud Code 接口才会真正变为 `no_verification_needed`！`run.py` 方式 1 已通过 `on_qr_ready` 回调修复为“桌面二维码页全程保活 + 过验后自动复核 Cloud Code 接口”；方式 2（手动传 `SHORT_URL`）运行期间切勿关闭或刷新本机桌面二维码窗口。
+  - 同一条短链只解析一次；出现「人脸视频 + 扫码」双选项时直接免费人脸过一验，只剩扫码单选项时再发短信。
   - **短链提取路由实证（2026-12-26）**：Google 打开 `validation_url` 后会先落到 `path='/signin/continue'` 且查询参数带 `continue=https://accounts.google.com/uplevelingstep/selection`，并在该路径上提前 3～4 秒把二维码和 `g.co/verify/...` 渲染出来，之后才 `replaceState` 为 `/v3/signin/challenge/iap/qrcode`。[`tools/antigravity_verify_link.py`](../antigravity_verify_link.py) 已修复为严格按 `urlparse(url).path` 判定路由、并在 `/signin/continue` 渲染出短链/二维码时直接提取，避免被 `continue=` 误判成 `no_qr_option`。
 
 ### 2. TextVerified 购买、充值与 API 契约核验

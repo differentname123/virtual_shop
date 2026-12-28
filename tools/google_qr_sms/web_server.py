@@ -13,6 +13,8 @@ Google 账号验证与进度查询 Web 服务 (`tools/google_qr_sms/web_server.p
 from __future__ import annotations
 
 import atexit
+import base64
+import binascii
 from collections import deque
 import inspect
 import math
@@ -32,7 +34,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 import uvicorn
 
@@ -60,6 +62,7 @@ from tools.google_qr_sms.key_store import (
     DEFAULT_CHECKIN_PROFILE_BASE_DIR,
     DEFAULT_PROXY_URL,
     HANDOFF_ERROR_TAGS,
+    MAX_REVIEW_IMAGE_BYTES,
     QUEUE_DISPLAY_BASE,
     SUPPORT_QQ,
     CheckinKeyStore,
@@ -74,6 +77,9 @@ PROFILE_BASE_DIR = DEFAULT_CHECKIN_PROFILE_BASE_DIR
 PROXY: Optional[str] = DEFAULT_PROXY_URL  # 统一走 7891 美区代理端口
 HOST = "127.0.0.1"
 PORT = 8089
+# 仅本机可访问的后台审核与凭证上传端口（不配置 frpc 穿透，公网物理不可达）
+ADMIN_HOST = "127.0.0.1"
+ADMIN_PORT = 8090
 
 MAX_CONCURRENT_BROWSERS = 4
 MAX_QUEUED_TASKS = 10
@@ -91,7 +97,7 @@ IP_GENERAL_LIMIT_PER_MIN = 180
 IP_RATE_LIMIT_LOG_COOLDOWN_SEC = 30.0
 # 限流表最大追踪键数（去掉该上限的可验证风险：伪造大量不同来源 IP 导致内存无界增长）
 IP_RATE_LIMIT_MAX_KEYS = 2000
-_WRITE_RATE_LIMIT_PATHS = frozenset({"/api/tasks", "/api/progress", "/api/contact_qq"})
+_WRITE_RATE_LIMIT_PATHS = frozenset({"/api/tasks", "/api/progress", "/api/progress/image", "/api/contact_qq"})
 
 AUTO_START_TUNNEL = True
 TUNNEL_DIR = Path(__file__).resolve().parent / "tunnel"
@@ -108,6 +114,7 @@ FRPC_CONFIG_PATH = TUNNEL_DIR / "frpc.toml"
 PUBLIC_CHECKIN_URL = "https://gemini.easyeverything.cn"
 
 STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
+STATIC_ADMIN_PATH = Path(__file__).resolve().parent / "static" / "admin.html"
 SUCCESS_CHECKIN_MESSAGE = format_queue_message(QUEUE_DISPLAY_BASE)
 
 
@@ -120,6 +127,15 @@ class ContactQqRequest(BaseModel):
     access_key: str
     email: str
     contact_qq: str
+
+
+class AdminOrderUpdateRequest(BaseModel):
+    access_key: str
+    email: str = ""
+    review_status: Optional[str] = None
+    review_message: Optional[str] = None
+    image_base64: str = ""
+    clear_image: bool = False
 
 
 class _IpRateLimiter:
@@ -505,7 +521,131 @@ def create_checkin_app(
         manager._clear_bad_key_hits(client_ip)
         return res
 
+    @fastapi_app.post("/api/progress/image")
+    def query_progress_image(req: ProgressQueryRequest, request: Request) -> Response:
+        """凭密钥 + 绑定邮箱鉴权返回该订单专属的结果凭证截图（绝不泄露文件路径或越权读他人截图）。"""
+        manager = _get_or_create_manager()
+        client_ip = _resolve_client_ip(request)
+        manager._check_bad_key_rate(client_ip)
+
+        store = manager.key_store
+        if not isinstance(store, CheckinKeyStore):
+            raise HTTPException(status_code=500, detail="当前台账不支持查询截图")
+
+        try:
+            img_pair = store.get_review_image_bytes(req.access_key, req.email, client_ip=client_ip)
+        except KeyRejectedError as exc:
+            if exc.status_code == 403 and "不存在" in exc.detail:
+                manager._record_bad_key_hit(client_ip)
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+        manager._clear_bad_key_hits(client_ip)
+        if img_pair is None:
+            raise HTTPException(status_code=404, detail="该订单暂无结果截图")
+        img_bytes, mime = img_pair
+        return Response(
+            content=img_bytes,
+            media_type=mime,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
     return fastapi_app
+
+
+def _decode_base64_image(raw_b64: str) -> bytes:
+    text = str(raw_b64 or "").strip()
+    if not text:
+        return b""
+    if "," in text and text.lower().startswith("data:"):
+        text = text.split(",", 1)[1].strip()
+    # 先按 base64 编码膨胀比例做粗估拦截，防止超大 payload 占内存
+    if len(text) > int(MAX_REVIEW_IMAGE_BYTES * 1.45):
+        raise HTTPException(status_code=400, detail="图片体积超过 10 MB 上限，请压缩后再上传")
+    try:
+        return base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="图片数据格式异常，请重新选择或粘贴截图") from exc
+
+
+def create_local_admin_app(
+    key_store: Optional[CheckinKeyStore] = None,
+    *,
+    allow_testclient: bool = False,
+) -> FastAPI:
+    """仅本机 127.0.0.1 可访问的极简审核与凭证上传后台（与公网 8089 物理隔离，拒绝任何反代转发头）。"""
+    store = key_store or CheckinKeyStore()
+    admin_app = FastAPI(title="Google 账号验证 · 本机管理台", docs_url=None, redoc_url=None)
+    allowed_peers = {"127.0.0.1", "::1"} | ({"testclient"} if allow_testclient else set())
+
+    @admin_app.middleware("http")
+    async def _localhost_only_middleware(request: Request, call_next: Any) -> Any:
+        peer = request.client.host if request.client else ""
+        has_proxy_hdr = any(
+            request.headers.get(h)
+            for h in ("x-forwarded-for", "x-real-ip", "forwarded")
+        )
+        if peer not in allowed_peers or has_proxy_hdr:
+            return JSONResponse(status_code=403, content={"detail": "仅允许本机直连访问"})
+        return await call_next(request)
+
+    @admin_app.get("/", response_class=HTMLResponse)
+    def admin_index() -> HTMLResponse:
+        if not STATIC_ADMIN_PATH.is_file():
+            raise HTTPException(status_code=500, detail="本机管理页面文件缺失")
+        return HTMLResponse(content=STATIC_ADMIN_PATH.read_text(encoding="utf-8"))
+
+    @admin_app.get("/api/admin/orders")
+    def admin_list_orders(limit: int = 60, status: str = "") -> Dict[str, Any]:
+        try:
+            orders = store.list_admin_orders(limit=min(200, max(1, int(limit))), status=status)
+        except KeyRejectedError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+        return {"orders": orders}
+
+    @admin_app.get("/api/admin/orders/{access_key}/image")
+    def admin_get_order_image(access_key: str) -> Response:
+        img_pair = store.get_admin_order_image_bytes(access_key)
+        if img_pair is None:
+            raise HTTPException(status_code=404, detail="暂无凭证截图")
+        img_bytes, mime = img_pair
+        return Response(
+            content=img_bytes,
+            media_type=mime,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    @admin_app.post("/api/admin/orders/update")
+    def admin_update_order(req: AdminOrderUpdateRequest) -> Dict[str, Any]:
+        img_bytes: Optional[bytes] = None
+        if req.image_base64 and not req.clear_image:
+            img_bytes = _decode_base64_image(req.image_base64)
+        try:
+            updated = store.save_review_update(
+                req.access_key,
+                email=req.email,
+                review_status=req.review_status,
+                review_message=req.review_message,
+                image_bytes=img_bytes,
+                clear_image=bool(req.clear_image),
+            )
+        except KeyRejectedError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+        return {
+            "ok": True,
+            "order": {
+                "access_key": updated.get("access_key", ""),
+                "bound_email": updated.get("bound_email", ""),
+                "review_status": updated.get("review_status_canon") or updated.get("review_status", ""),
+                "badge": updated.get("badge", ""),
+                "review_message": updated.get("review_message", ""),
+                "effective_message": updated.get("effective_message", ""),
+                "has_review_image": bool(updated.get("has_review_image")),
+                "reviewed_at": updated.get("reviewed_at", ""),
+                "updated_at": updated.get("updated_at", ""),
+            },
+        }
+
+    return admin_app
 
 
 app = create_checkin_app()
@@ -543,6 +683,15 @@ if __name__ == "__main__":
         )
 
     run_app = create_checkin_app(task_manager)
+    admin_store = task_manager.key_store if isinstance(task_manager.key_store, CheckinKeyStore) else CheckinKeyStore()
+    admin_app = create_local_admin_app(admin_store)
+    admin_server = uvicorn.Server(
+        uvicorn.Config(admin_app, host=ADMIN_HOST, port=ADMIN_PORT, log_level="warning")
+    )
+    # 子线程启动 uvicorn 时跳过主线程信号注册，避免 Windows/POSIX 报 signal only works in main thread
+    admin_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+    admin_thread = threading.Thread(target=admin_server.run, name="gverify-local-admin", daemon=True)
+    admin_thread.start()
 
     tunnel = TunnelSupervisor(
         exe_path=FRPC_EXE_PATH,
@@ -556,8 +705,11 @@ if __name__ == "__main__":
         print(f"[提示] 未检测到内网穿透文件 ({FRPC_EXE_PATH} / {FRPC_CONFIG_PATH})，当前仅本机/局域网可访问")
 
     display_host = "127.0.0.1" if HOST in ("0.0.0.0", "::", "") else HOST
-    print(f"[google_qr_sms] 本机页面（点击访问）: http://{display_host}:{PORT}")
+    print(f"[google_qr_sms] 本机前台页面（点击访问）: http://{display_host}:{PORT}")
+    print(f"[google_qr_sms] 本机专用审核与传图后台（仅本机可访问，未做公网穿透）: http://{ADMIN_HOST}:{ADMIN_PORT}")
     try:
         uvicorn.run(run_app, host=HOST, port=PORT, workers=1)
     finally:
+        admin_server.should_exit = True
+        admin_thread.join(timeout=3.0)
         tunnel.stop()

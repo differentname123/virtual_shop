@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -33,10 +33,13 @@ import httpx
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from core.logging_utils import is_file_logging_disabled
+from core.paths import DEFAULT_LOG_DIR
 from tools.google_qr_sms.parser import SmsTargetClassification, classify_sms_target
 
 TEXTVERIFIED_BASE_URL = "https://www.textverified.com"
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config.local.json"
+DEFAULT_SMS_AUDIT_LOG_PATH = DEFAULT_LOG_DIR / "textverified_sms.jsonl"
 DEFAULT_SERVICE_NAME = "googlesend"
 DEFAULT_DURATION = "oneDay"
 DEFAULT_ONE_DAY_RENTAL_PRICE = 2.0
@@ -48,6 +51,38 @@ _SALE_POLL_TIMEOUT_SEC = 30.0
 _TRANSIENT_RETRY_DELAYS_SEC = (0.5, 1.2)
 # 租用列表翻页硬上限（防止异常分页链接死循环）
 _MAX_RENTAL_LIST_PAGES = 10
+# 单份 JSONL 审计日志体积上限（超限自动原子滚动到 .1，确保磁盘占用有界）
+_JSONL_MAX_BYTES = 5 * 1024 * 1024
+_JSONL_LOCK = threading.Lock()
+_TZ_CN = timezone(timedelta(hours=8))
+
+
+def append_jsonl_record(
+    path: Path | str,
+    record: dict[str, Any],
+    *,
+    max_bytes: int = _JSONL_MAX_BYTES,
+    respect_disable_env: bool = True,
+) -> bool:
+    """线程安全、有界滚动地追加 1 行结构化 JSONL 审计记录（SSOT 公共入口）。"""
+    if respect_disable_env and is_file_logging_disabled():
+        return False
+    target = Path(path)
+    line = json.dumps(record, ensure_ascii=False) + "\n"
+    with _JSONL_LOCK:
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if max_bytes > 0 and target.is_file() and target.stat().st_size >= max_bytes:
+                backup = target.with_name(f"{target.name}.1")
+                try:
+                    os.replace(str(target), str(backup))
+                except OSError:
+                    pass
+            with target.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+            return True
+        except OSError:
+            return False
 
 _DIGITS_RE = re.compile(r"\D+")
 
@@ -308,11 +343,13 @@ class TextVerifiedSender:
         timeout: float = 20.0,
         transport: Optional[httpx.BaseTransport] = None,
         sleep_fn: Callable[[float], None] = time.sleep,
+        audit_log_path: Optional[Path | str] = None,
     ) -> None:
         self.config = config or load_textverified_config()
         self.timeout = max(5.0, float(timeout))
         self._transport = transport
         self._sleep = sleep_fn
+        self._explicit_audit_log_path = Path(audit_log_path) if audit_log_path is not None else None
         self._lock = threading.Lock()
         self._bearer_token = ""
         self._bearer_expires_at = 0.0
@@ -578,6 +615,50 @@ class TextVerifiedSender:
         with self._new_client() as client:
             self._request_json(client, "POST", "/api/pub/v2/sms/send", json_body=payload)
 
+    def _record_sms_audit(
+        self,
+        *,
+        started_at: str,
+        duration_sec: float,
+        recipient: str,
+        auto_rent: bool,
+        exclude_reservation_ids: Optional[Sequence[str]],
+        result: Optional[SmsDispatchResult],
+        error: Optional[TextVerifiedError],
+    ) -> None:
+        target_path = self._explicit_audit_log_path or DEFAULT_SMS_AUDIT_LOG_PATH
+        respect_env = self._explicit_audit_log_path is None
+        attempts_src = result.attempts if result is not None else (error.attempts if error is not None else ())
+        record = {
+            "ts": started_at,
+            "duration_sec": round(max(0.0, duration_sec), 2),
+            "ok": result is not None and error is None,
+            "recipient_raw": str(recipient or "").strip(),
+            "send_to": result.send_to if result is not None else "",
+            "target_kind": result.target_kind if result is not None else classify_sms_target(recipient).kind,
+            "sender_number": result.sender_number if result is not None else "",
+            "reservation_id": result.reservation_id if result is not None else "",
+            "rented_new": bool(result.rented_new) if result is not None else any(a.rented_new for a in attempts_src),
+            "rent_reason": result.rent_reason if result is not None else "",
+            "auto_rent": bool(auto_rent),
+            "exclude_cards": [str(x) for x in (exclude_reservation_ids or ()) if str(x or "").strip()],
+            "error_code": error.code if error is not None else "",
+            "error_message": error.message if error is not None else "",
+            "http_status": error.status_code if error is not None else 200,
+            "attempts": [
+                {
+                    "reservation_id": a.reservation_id,
+                    "number": a.number,
+                    "ok": a.ok,
+                    "rented_new": a.rented_new,
+                    "error_code": a.error_code,
+                    "detail": a.detail,
+                }
+                for a in attempts_src
+            ],
+        }
+        append_jsonl_record(target_path, record, respect_disable_env=respect_env)
+
     def send_sms(
         self,
         recipient: str,
@@ -588,21 +669,45 @@ class TextVerifiedSender:
         auto_rent: bool = False,
         idempotency_key: Optional[str] = None,
     ) -> SmsDispatchResult:
-        """拿着 `(目标号码, 短信正文)` 发送验证短信（严格遵守确定性买卡原则）。
+        """拿着 `(目标号码, 短信正文)` 发送验证短信（严格遵守确定性买卡原则，并自动落盘发信/租卡流水）。"""
+        started_at = datetime.now(tz=_TZ_CN).isoformat(timespec="seconds")
+        t0 = time.monotonic()
+        res: Optional[SmsDispatchResult] = None
+        err: Optional[TextVerifiedError] = None
+        try:
+            res = self._send_sms_core(
+                recipient,
+                body,
+                reservation_id=reservation_id,
+                exclude_reservation_ids=exclude_reservation_ids,
+                auto_rent=auto_rent,
+                idempotency_key=idempotency_key,
+            )
+            return res
+        except TextVerifiedError as exc:
+            err = exc
+            raise
+        finally:
+            self._record_sms_audit(
+                started_at=started_at,
+                duration_sec=time.monotonic() - t0,
+                recipient=recipient,
+                auto_rent=auto_rent,
+                exclude_reservation_ids=exclude_reservation_ids,
+                result=res,
+                error=err,
+            )
 
-        执行逻辑：
-        1. 清洗目标号为接口所需纯数字（不以硬白名单拦死已有卡发送）；正文不能为空；
-        2. 显式指定 `reservation_id` 时，严格只用该卡发送；
-        3. 否则按顺序逐张尝试当前未排除的活跃 `googlesend` 卡：
-           - 若平台明确拒收目标号（`target_rejected`）或出现全局故障（没钱/鉴权/代理断）→ 立即止损，不换卡不买卡；
-           - 若卡片报错（确凿卡失效 `card_unavailable` 或原因不明 `uncertain_send_error`）→ 记录原因并顺手试下一张已有活跃卡（零花费）；
-        4. 若已有活跃卡都未成功（或当前无未排除的活跃卡）：
-           - 未开 `auto_rent` → 明确返回失败与每张卡原因；
-           - 开启 `auto_rent` → **仅在同时满足以下 3 个确定性条件时才花 `$2.00` 买新卡**：
-             (a) 目标号已确证属美区可发范围（否则不花钱赌未知号码，报 `uncertain_auto_rent` 暂停等你确认）；
-             (b) 要么当前确凿无可用活跃卡（0 张），要么**每一张尝试过的已有卡都明确报 `card_unavailable`**（只要有任何一张是 5xx 或语义不明报错，就报 `uncertain_auto_rent` 暂停等你确认，绝不贸然买卡）；
-             (c) 账户余额 `>= $2.00`（否则明确报 `insufficient_balance`）。
-        """
+    def _send_sms_core(
+        self,
+        recipient: str,
+        body: str,
+        *,
+        reservation_id: Optional[str] = None,
+        exclude_reservation_ids: Optional[Sequence[str]] = None,
+        auto_rent: bool = False,
+        idempotency_key: Optional[str] = None,
+    ) -> SmsDispatchResult:
         send_to, target, target_warning = _prepare_send_to(recipient)
         clean_body = str(body or "").strip()
         if not clean_body:

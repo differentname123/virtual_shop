@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from pathlib import Path
@@ -44,16 +45,22 @@ from tools.google_qr_sms.profile_sms import (
     validate_profile_dir,
 )
 from tools.google_qr_sms.textverified_sender import (
+    CardAttempt,
+    SmsDispatchResult,
     TextVerifiedConfig,
     TextVerifiedError,
     TextVerifiedSender,
+    append_jsonl_record,
     load_textverified_config,
 )
+from tools.google_qr_sms.run import run_once
 from tools.google_qr_sms.web_server import (
+    STATIC_ADMIN_PATH,
     STATIC_INDEX_PATH,
     _IpRateLimiter,
     create_checkin_app,
     create_checkin_task_manager,
+    create_local_admin_app,
 )
 
 
@@ -630,6 +637,203 @@ def test_load_textverified_config_from_local_file(tmp_path: Path, monkeypatch):
     assert cfg.proxy == "http://127.0.0.1:7891"
 
 
+def test_structured_jsonl_audit_logs_for_sms_sender_and_run_once(tmp_path: Path):
+    """Verifies causal telemetry JSONL persistence for both TextVerifiedSender and run.run_once (success + failure + rotation)."""
+    # 1) TextVerifiedSender writes structured SMS audit JSONL (never leaks api_key)
+    sms_log = tmp_path / "textverified_sms.jsonl"
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/pub/v2/auth":
+            return httpx.Response(200, json={"token": "tok-log", "expiresAt": "2099-01-01T00:00:00Z"})
+        if req.url.path == "/api/pub/v2/reservations/rental/nonrenewable":
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "ren-707", "serviceName": "googlesend", "state": "nonrenewableActive", "number": "7073541663"}]},
+            )
+        if req.url.path == "/api/pub/v2/sms/send":
+            body = json.loads(req.content.decode("utf-8"))
+            if body["sendTo"] == "96831":
+                return httpx.Response(200, json={"ok": True})
+            return httpx.Response(400, json={"errorDescription": "Invalid sendTo destination"})
+        raise AssertionError(f"Unexpected {req.url.path}")
+
+    sender = TextVerifiedSender(
+        TextVerifiedConfig(api_key="SUPER_SECRET_API_KEY", api_username="u@example.com"),
+        transport=httpx.MockTransport(handler),
+        audit_log_path=sms_log,
+    )
+    sender.send_sms("96831", "原样发送此消息。(abc)", auto_rent=False)
+    with pytest.raises(TextVerifiedError):
+        sender.send_sms("+32460252344", "原样发送此消息。(xyz)", auto_rent=False)
+
+    raw_sms_text = sms_log.read_text(encoding="utf-8")
+    assert "SUPER_SECRET_API_KEY" not in raw_sms_text
+    sms_rows = [json.loads(line) for line in raw_sms_text.splitlines() if line.strip()]
+    assert len(sms_rows) == 2
+    assert sms_rows[0]["ok"] is True and sms_rows[0]["send_to"] == "96831" and sms_rows[0]["sender_number"] == "7073541663"
+    assert sms_rows[1]["ok"] is False and sms_rows[1]["error_code"] == "target_rejected"
+
+    # 2) run.run_once Mode 1 (profile_dir) + Mode 2 (short_url failure) persist full multi-variable causal records
+    run_log = tmp_path / "google_qr_sms_runs.jsonl"
+
+    def fake_probe(pdir, **kw):
+        trace = kw.get("trace_out")
+        if trace is not None:
+            trace["desktop_url_trace"] = [
+                {"ts": "2026-12-28T10:48:35+08:00", "t_sec": 3.0, "path": "/v3/signin/challenge/iap/qrcode"},
+                {"ts": "2026-12-28T10:49:16+08:00", "t_sec": 44.0, "path": "/uplevelingstep/spinner"},
+                {"ts": "2026-12-28T10:49:27+08:00", "t_sec": 55.0, "path": "/gemini-code-assist/auth/auth_success_gemini"},
+            ]
+            trace["desktop_verified"] = True
+            trace["desktop_disabled"] = False
+            trace["desktop_spinner_t_sec"] = 44.0
+            trace["desktop_verified_t_sec"] = 55.0
+            trace["post_checks"] = [{"attempt": 1, "ts": "2026-12-28T10:49:29+08:00", "t_sec": 57.0, "api_state": "ok", "detail": ""}]
+        cb = kw.get("on_qr_ready")
+        assert cb is not None
+        assert cb({"short_url": "https://g.co/verify/LogTest1"}) is True
+        return {
+            "ok": True,
+            "status": "already_verified",
+            "logged_in": True,
+            "email": "test_causal@gmail.com",
+            "short_url": "https://g.co/verify/LogTest1",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "ok",
+        }
+
+    def fake_extract(url, **kw):
+        res = ExtractResult(
+            recipient="244444",
+            body="原样发送此消息。(TEST123)",
+            source="sms_uri",
+            input_url=url,
+            final_url="https://accounts.google.com/devicephoneverification/success",
+            keep_alive_state="verified",
+        )
+        if kw.get("on_extracted"):
+            kw["on_extracted"](res)
+        return res
+
+    def fake_send(recipient, body, **_kw):
+        return SmsDispatchResult(
+            reservation_id="ren-707",
+            sender_number="7073541663",
+            send_to="244444",
+            recipient_raw=recipient,
+            body=body,
+            target_kind="us_shortcode",
+            rented_new=False,
+            attempts=(CardAttempt("ren-707", "7073541663", True),),
+        )
+
+    ok1, rec1 = run_once(
+        profile_dir=str(tmp_path / "prof"),
+        proxy="http://127.0.0.1:7891",
+        send_sms=True,
+        auto_rent=False,
+        run_log_path=run_log,
+        _probe_fn=fake_probe,
+        _extract_fn=fake_extract,
+        _send_fn=fake_send,
+    )
+    assert ok1 is True and rec1["final_ok"] is True
+
+    # Mode 2 failure case (SMS send error) still persists causal record cleanly
+    def fake_send_fail(*_a, **_kw):
+        raise TextVerifiedError("insufficient_balance", "余额不足", attempts=(CardAttempt("ren-707", "7073541663", False, error_code="card_unavailable", detail="limit"),))
+
+    ok2, rec2 = run_once(
+        short_url="https://g.co/verify/FailCase2",
+        proxy="http://127.0.0.1:7891",
+        send_sms=True,
+        run_log_path=run_log,
+        _extract_fn=fake_extract,
+        _send_fn=fake_send_fail,
+    )
+    assert ok2 is False and rec2["final_status"] == "sms_error"
+
+    run_rows = [json.loads(line) for line in run_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(run_rows) == 2
+    r_ok, r_fail = run_rows
+    assert r_ok["mode"] == "profile_dir"
+    assert r_ok["email"] == "test_causal@gmail.com"
+    assert r_ok["desktop_kept_alive"] is True
+    assert r_ok["send_to"] == "244444" and r_ok["sender_number"] == "7073541663"
+    assert r_ok["mobile_keep_alive_state"] == "verified"
+    assert r_ok["desktop_verified"] is True
+    assert len(r_ok["desktop_url_trace"]) == 3
+    assert r_ok["post_checks"][0]["api_state"] == "ok"
+    assert "desktop_spinner" in r_ok["timings_sec"] and "sms_sent" in r_ok["timings_sec"]
+    assert r_fail["mode"] == "short_url" and r_fail["error_code"] == "insufficient_balance" and len(r_fail["card_attempts"]) == 1
+
+    # 3) Control experiment mode: keep_desktop_open=False + show_browser=True propagates headless=False & logs desktop_kept_alive=False
+    ctrl_log = tmp_path / "ctrl_runs.jsonl"
+    seen_probe_args: list[dict] = []
+    seen_extract_args: list[dict] = []
+
+    def ctrl_probe(pdir, **kw):
+        seen_probe_args.append(kw)
+        if kw.get("fetch_qr_link"):
+            return {
+                "ok": True,
+                "status": "qr_ready",
+                "logged_in": True,
+                "email": "ctrl@gmail.com",
+                "short_url": "https://g.co/verify/Ctrl01",
+                "qr_url": "",
+                "validation_url": "",
+                "qr_image": "",
+                "screenshot": "",
+                "message": "qr",
+            }
+        return {
+            "ok": True,
+            "status": "no_verification_needed",
+            "logged_in": True,
+            "email": "ctrl@gmail.com",
+            "short_url": "",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "message": "done",
+        }
+
+    def ctrl_extract(url, **kw):
+        seen_extract_args.append(kw)
+        return fake_extract(url, **kw)
+
+    ok_ctrl, rec_ctrl = run_once(
+        profile_dir=str(tmp_path / "prof"),
+        proxy="http://127.0.0.1:7891",
+        send_sms=True,
+        show_browser=True,
+        keep_desktop_open=False,
+        finish_hold_seconds=3,
+        run_log_path=ctrl_log,
+        _probe_fn=ctrl_probe,
+        _extract_fn=ctrl_extract,
+        _send_fn=fake_send,
+    )
+    assert ok_ctrl is True
+    assert seen_probe_args[0]["headless"] is False and seen_probe_args[0]["wait_for_verify_sec"] == 0
+    assert seen_probe_args[1]["fetch_qr_link"] is False
+    assert seen_extract_args[0]["headless"] is False and seen_extract_args[0]["finish_hold_seconds"] == 3
+    assert rec_ctrl["desktop_kept_alive"] is False and rec_ctrl["show_browser"] is True
+    assert rec_ctrl["post_checks"][0]["api_state"] == "ok"
+
+    # 4) Bounded rotation test on append_jsonl_record
+    rot_log = tmp_path / "rot.jsonl"
+    assert append_jsonl_record(rot_log, {"i": 1, "pad": "x" * 120}, max_bytes=100, respect_disable_env=False) is True
+    assert append_jsonl_record(rot_log, {"i": 2}, max_bytes=100, respect_disable_env=False) is True
+    assert rot_log.with_name("rot.jsonl.1").is_file()
+    assert json.loads(rot_log.read_text(encoding="utf-8").strip())["i"] == 2
+
+
 # ---------------------------------------------------------------------------
 # 5. Profile -> short link -> parsed SMS composition tests
 # ---------------------------------------------------------------------------
@@ -928,7 +1132,8 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
     assert 'id="issue-custom"' in html
     assert 'id="progress-meta"' in html
     assert 'id="progress-expect-box"' in html
-    assert "排队与等待说明" in html
+    assert "处理说明（无需反复刷新）" in html
+    assert "verified_disabled" in html
     assert 'LAST_CRED_KEY = "gcheckin_last_cred"' in html
     assert "prefillProgressInputs()" in html
     assert "PROGRESS_COOLDOWN_MS" in html
@@ -942,6 +1147,7 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
         "账号登记",
         "登录登记未通过",
         "强制扫码等明确无法通过",
+        "排队处理中",
         "登记",
         "恕不退款",
         "退款",
@@ -972,8 +1178,8 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
         snap1 = _wait_task_done(client, r1.json()["task_id"], store=store, access_key=k_qq)
         assert snap1["state"] == "success"
         assert snap1["entry_mode"] == "logged_in"
-        assert f"当前共 {QUEUE_DISPLAY_BASE + 1} 人排队" in snap1["message"]
-        assert "12 小时内一定会有结果" in snap1["message"]
+        assert f"当前前方约 {QUEUE_DISPLAY_BASE + 1} 单" in snap1["message"]
+        assert "12 小时内必出结果" in snap1["message"]
 
         info1 = store.inspect_key(k_qq)
         assert info1["contact_qq"] == "987654321"
@@ -986,7 +1192,8 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
         assert sub1["issue_desc"] == "反重力弹扫码验证"
 
         p1 = client.post("/api/progress", json={"access_key": k_qq, "email": "buyer@gmail.com"}).json()
-        assert p1["stage"] == "pending"
+        assert p1["stage"] == "processing"
+        assert p1["badge"] == "处理中"
         assert p1["has_contact_qq"] is True
         assert p1["issue_desc"] == "反重力弹扫码验证"
         assert p1["queue_count"] == QUEUE_DISPLAY_BASE + 1
@@ -1003,7 +1210,7 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
         assert r2.status_code == 200
         snap2 = _wait_task_done(client, r2.json()["task_id"], store=store, access_key=k_no_qq)
         assert snap2["state"] == "success"
-        assert f"当前共 {QUEUE_DISPLAY_BASE + 2} 人排队" in snap2["message"]
+        assert f"当前前方约 {QUEUE_DISPLAY_BASE + 2} 单" in snap2["message"]
         assert store.inspect_key(k_no_qq)["contact_qq"] == ""
         p2 = client.post("/api/progress", json={"access_key": k_no_qq, "email": "buyer2@gmail.com"}).json()
         assert p2["has_contact_qq"] is False
@@ -1069,11 +1276,11 @@ def test_verify_handoff_no_red_flash_and_real_failures_rejected(tmp_path: Path):
         assert snap_qr["state"] == "success"
         assert snap_qr["entry_mode"] == "qr_verify"
         assert "error_tag" not in snap_qr
-        assert f"当前共 {QUEUE_DISPLAY_BASE + 1} 人排队" in snap_qr["message"]
+        assert f"当前前方约 {QUEUE_DISPLAY_BASE + 1} 单" in snap_qr["message"]
 
         info_qr = store.inspect_key(k_qr)
         assert info_qr["status"] == "succeeded"
-        assert info_qr["review_status"] == "pending"
+        assert info_qr["review_status"] == "processing"
         assert info_qr["entry_mode"] == "qr_verify"
         events = json.loads(info_qr["logs"][0]["events_json"] or "[]")
         assert all(ev.get("state") != "failed" for ev in events), f"Premature failed event leaked: {events}"
@@ -1136,7 +1343,8 @@ def test_contact_qq_bind_update_find_and_fail_closed(tmp_path: Path):
         _wait_task_done(client, r_task.json()["task_id"], store=store, access_key=k_main)
 
         p_before = client.post("/api/progress", json={"access_key": k_main, "email": "noqq@gmail.com"}).json()
-        assert p_before["stage"] == "pending"
+        assert p_before["stage"] == "processing"
+        assert p_before["badge"] == "处理中"
         assert p_before["has_contact_qq"] is False
 
         # Short QQ -> 400; wrong email -> 403 without leaking bound email; unknown key -> 403
@@ -1281,6 +1489,338 @@ def test_ip_rate_limit_middleware_isolates_per_ip_and_buckets(tmp_path: Path, mo
     fake_now[0] += 30.0
     ok, _retry, should_log, suppressed = limiter.allow("1.2.3.4", is_write=True)
     assert (ok, should_log, suppressed) == (False, True, 4)
+
+
+def _sample_png_bytes() -> bytes:
+    """Minimal valid 1x1 PNG bytes."""
+    return base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+    )
+
+
+def _sample_jpeg_bytes() -> bytes:
+    """Minimal valid JPEG header/EOI payload recognized by detect_image_format."""
+    return b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+
+
+def test_local_admin_isolation_evidence_upload_and_customer_image_delivery(tmp_path: Path):
+    """Local admin port is physically isolated from public app, rejects proxy headers, and manages proof images safely."""
+    evidence_dir = tmp_path / "evidence"
+    store = CheckinKeyStore(
+        db_path=tmp_path / "evidence.db",
+        evidence_dir=evidence_dir,
+        audit_log=_null_logger("t_evidence"),
+    )
+    k1, k2, k_unused = store.create_keys(count=3, max_attempts=3)
+
+    store.acquire_for_task(k1, "user1@gmail.com", "t1", password="p1", contact_qq="10001")
+    store.finish_task(k1, "t1", success=True, message="ok")
+    store.acquire_for_task(k2, "user2@gmail.com", "t2", password="p2", contact_qq="10002")
+    store.finish_task(k2, "t2", success=True, message="ok", error_tag="qr_verify")
+
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        heartbeat_timeout_sec=0.0,
+    )
+    public_app = create_checkin_app(mgr, rate_limit_enabled=False)
+    admin_app = create_local_admin_app(store, allow_testclient=False)
+
+    def _with_peer(inner_app, peer_host: str):
+        async def _asgi(scope, receive, send):
+            if scope.get("type") == "http":
+                scope = dict(scope, client=(peer_host, 51234))
+            await inner_app(scope, receive, send)
+
+        return _asgi
+
+    # 1) Static HTML guardrails for both public progress image rendering and local admin page
+    public_html = STATIC_INDEX_PATH.read_text(encoding="utf-8")
+    assert 'id="progress-evidence-wrap"' in public_html
+    assert 'id="progress-evidence-img"' in public_html
+    assert "/api/progress/image" in public_html
+    assert "URL.createObjectURL" in public_html
+    assert "revokeObjectURL" in public_html
+
+    assert STATIC_ADMIN_PATH.is_file()
+    admin_html = STATIC_ADMIN_PATH.read_text(encoding="utf-8")
+    assert "/api/admin/orders" in admin_html
+    assert "/api/admin/orders/update" in admin_html
+    assert "Ctrl+V" in admin_html
+    assert "clear_image" in admin_html
+    assert "127.0.0.1" in admin_html
+    assert "verified_disabled" in admin_html
+    assert "排队处理中" not in admin_html
+    assert "暂未通过" not in admin_html
+    assert "申诉" not in admin_html
+
+    # Legacy DB status 'pending' normalizes seamlessly into unified 'processing'
+    assert normalize_review_status("") == "processing"
+    assert normalize_review_status("pending") == "processing"
+    assert normalize_review_status("已过验账号被封") == "verified_disabled"
+    assert normalize_review_status("账号已停用") == "verified_disabled"
+
+    # 2) Public app (:8089) exposes ZERO admin routes
+    with TestClient(public_app) as pub_client:
+        assert pub_client.get("/api/admin/orders").status_code == 404
+        assert pub_client.get(f"/api/admin/orders/{k1}/image").status_code == 404
+        assert (
+            pub_client.post(
+                "/api/admin/orders/update",
+                json={"access_key": k1, "review_status": "rejected"},
+            ).status_code
+            == 404
+        )
+
+    # 3) Local admin app (:8090) rejects non-loopback peers AND any reverse-proxy forwarding headers
+    with TestClient(_with_peer(admin_app, "203.0.113.5")) as remote_admin:
+        assert remote_admin.get("/").status_code == 403
+        assert remote_admin.get("/api/admin/orders").status_code == 403
+        assert (
+            remote_admin.post(
+                "/api/admin/orders/update",
+                json={"access_key": k1, "review_status": "rejected"},
+            ).status_code
+            == 403
+        )
+
+    with TestClient(_with_peer(admin_app, "127.0.0.1")) as local_admin:
+        for hdr in (
+            {"X-Forwarded-For": "203.0.113.5"},
+            {"X-Real-IP": "203.0.113.5"},
+            {"Forwarded": "for=203.0.113.5"},
+        ):
+            assert local_admin.get("/", headers=hdr).status_code == 403
+            assert local_admin.get("/api/admin/orders", headers=hdr).status_code == 403
+
+        # Clean direct loopback succeeds
+        assert local_admin.get("/").status_code == 200
+        orders_resp = local_admin.get("/api/admin/orders")
+        assert orders_resp.status_code == 200
+        orders = orders_resp.json()["orders"]
+        assert {o["access_key"] for o in orders} == {k1, k2}
+        assert all("review_image" not in o for o in orders)
+
+        # Fail-closed validation: unused key, email mismatch, invalid image bytes, bad base64, invalid status
+        assert (
+            local_admin.post(
+                "/api/admin/orders/update",
+                json={"access_key": k_unused, "review_status": "rejected", "review_message": "x"},
+            ).status_code
+            == 400
+        )
+        assert (
+            local_admin.post(
+                "/api/admin/orders/update",
+                json={"access_key": k1, "email": "wrong@gmail.com", "review_status": "rejected"},
+            ).status_code
+            == 400
+        )
+        fake_b64 = base64.b64encode(b"<script>alert(1)</script>").decode("ascii")
+        assert (
+            local_admin.post(
+                "/api/admin/orders/update",
+                json={
+                    "access_key": k1,
+                    "email": "user1@gmail.com",
+                    "review_status": "rejected",
+                    "image_base64": f"data:image/png;base64,{fake_b64}",
+                },
+            ).status_code
+            == 400
+        )
+        assert (
+            local_admin.post(
+                "/api/admin/orders/update",
+                json={"access_key": k1, "image_base64": "!!!not-base64!!!"},
+            ).status_code
+            == 400
+        )
+        assert (
+            local_admin.post(
+                "/api/admin/orders/update",
+                json={"access_key": k1, "review_status": "totally_unknown"},
+            ).status_code
+            == 400
+        )
+        assert not evidence_dir.exists() or list(evidence_dir.iterdir()) == []
+
+        # 4) Valid PNG upload with verified_disabled + EMPTY message -> automatic canonical fulfillment/no-refund copy!
+        png_bytes = _sample_png_bytes()
+        png_b64 = base64.b64encode(png_bytes).decode("ascii")
+        r_save = local_admin.post(
+            "/api/admin/orders/update",
+            json={
+                "access_key": k1,
+                "email": "User1@Gmail.com",
+                "review_status": "verified_disabled",
+                "review_message": "",
+                "image_base64": f"data:image/png;base64,{png_b64}",
+            },
+        )
+        assert r_save.status_code == 200
+        saved = r_save.json()
+        assert saved["ok"] is True
+        assert saved["order"]["review_status"] == "verified_disabled"
+        assert saved["order"]["badge"] == "验证已通过 · 账号被封"
+        assert "验证已为您完成通过" in saved["order"]["effective_message"]
+        assert "属账号自身问题" in saved["order"]["effective_message"]
+        assert "不予退款" in saved["order"]["effective_message"]
+        assert "申诉" not in saved["order"]["effective_message"]
+        assert saved["order"]["has_review_image"] is True
+
+        # Automation-friendly status filtering on GET /api/admin/orders
+        r_proc = local_admin.get("/api/admin/orders?status=processing")
+        assert r_proc.status_code == 200
+        assert [o["access_key"] for o in r_proc.json()["orders"]] == [k2]
+        r_dis = local_admin.get("/api/admin/orders?status=verified_disabled")
+        assert r_dis.status_code == 200
+        assert [o["access_key"] for o in r_dis.json()["orders"]] == [k1]
+        assert local_admin.get("/api/admin/orders?status=bogus").status_code == 400
+
+        # Admin list strictly sorts newest-first by time regardless of review_status
+        conn = sqlite3.connect(str(tmp_path / "evidence.db"))
+        try:
+            conn.execute("UPDATE access_keys SET registered_at = '2026-12-28T01:00:00+08:00' WHERE access_key = ?", (k2,))
+            conn.execute("UPDATE access_keys SET registered_at = '2026-12-28T02:00:00+08:00' WHERE access_key = ?", (k1,))
+            conn.commit()
+        finally:
+            conn.close()
+        all_sorted = local_admin.get("/api/admin/orders").json()["orders"]
+        assert [o["access_key"] for o in all_sorted] == [k1, k2]
+
+        files_after_png = list(evidence_dir.iterdir())
+        assert len(files_after_png) == 1 and files_after_png[0].suffix == ".png"
+
+        # Admin preview returns exact PNG bytes
+        r_admin_img = local_admin.get(f"/api/admin/orders/{k1}/image")
+        assert r_admin_img.status_code == 200
+        assert r_admin_img.headers["content-type"] == "image/png"
+        assert r_admin_img.content == png_bytes
+
+        # 5) Public progress query & strict ownership-checked image delivery
+        with TestClient(public_app) as pub_client:
+            p1 = pub_client.post("/api/progress", json={"access_key": k1, "email": "user1@gmail.com"})
+            assert p1.status_code == 200
+            p1_data = p1.json()
+            assert p1_data["stage"] == "verified_disabled"
+            assert p1_data["badge"] == "验证已通过 · 账号被封"
+            assert "验证已为您完成通过" in p1_data["message"]
+            assert "不予退款" in p1_data["message"]
+            assert p1_data["has_review_image"] is True
+            assert files_after_png[0].name not in json.dumps(p1_data, ensure_ascii=False)
+
+            r_img = pub_client.post("/api/progress/image", json={"access_key": k1, "email": "user1@gmail.com"})
+            assert r_img.status_code == 200
+            assert r_img.headers["content-type"] == "image/png"
+            assert "no-store" in r_img.headers.get("cache-control", "")
+            assert r_img.headers.get("x-content-type-options") == "nosniff"
+            assert r_img.content == png_bytes
+
+            # Cross-customer / wrong-email / unknown-key access MUST be denied 403
+            assert (
+                pub_client.post("/api/progress/image", json={"access_key": k1, "email": "user2@gmail.com"}).status_code
+                == 403
+            )
+            assert (
+                pub_client.post(
+                    "/api/progress/image",
+                    json={"access_key": "GM-NOPE-0000-0000", "email": "user1@gmail.com"},
+                ).status_code
+                == 403
+            )
+
+            # Order without screenshot reports processing + has_review_image=False and image endpoint returns 404
+            p2 = pub_client.post("/api/progress", json={"access_key": k2, "email": "user2@gmail.com"}).json()
+            assert p2["stage"] == "processing"
+            assert p2["badge"] == "处理中"
+            assert p2["has_review_image"] is False
+            assert (
+                pub_client.post("/api/progress/image", json={"access_key": k2, "email": "user2@gmail.com"}).status_code
+                == 404
+            )
+
+        # 6) Replacing image writes new JPEG and removes old PNG file
+        jpg_bytes = _sample_jpeg_bytes()
+        jpg_b64 = base64.b64encode(jpg_bytes).decode("ascii")
+        r_replace = local_admin.post(
+            "/api/admin/orders/update",
+            json={
+                "access_key": k1,
+                "email": "user1@gmail.com",
+                "review_status": "rejected",
+                "review_message": "已替换为最新截图",
+                "image_base64": jpg_b64,
+            },
+        )
+        assert r_replace.status_code == 200
+        files_after_jpg = list(evidence_dir.iterdir())
+        assert len(files_after_jpg) == 1 and files_after_jpg[0].suffix == ".jpg"
+        assert not files_after_png[0].exists()
+
+        with TestClient(public_app) as pub_client:
+            r_img2 = pub_client.post("/api/progress/image", json={"access_key": k1, "email": "user1@gmail.com"})
+            assert r_img2.status_code == 200
+            assert r_img2.headers["content-type"] == "image/jpeg"
+            assert r_img2.content == jpg_bytes
+
+        # 7) Clearing image deletes disk file & flips has_review_image back to False
+        r_clear = local_admin.post(
+            "/api/admin/orders/update",
+            json={
+                "access_key": k1,
+                "email": "user1@gmail.com",
+                "review_status": "approved",
+                "review_message": "已改为通过并移除附图",
+                "clear_image": True,
+            },
+        )
+        assert r_clear.status_code == 200
+        assert r_clear.json()["order"]["has_review_image"] is False
+        assert list(evidence_dir.iterdir()) == []
+
+        with TestClient(public_app) as pub_client:
+            p1_cleared = pub_client.post("/api/progress", json={"access_key": k1, "email": "user1@gmail.com"}).json()
+            assert p1_cleared["stage"] == "approved"
+            assert p1_cleared["has_review_image"] is False
+            assert (
+                pub_client.post("/api/progress/image", json={"access_key": k1, "email": "user1@gmail.com"}).status_code
+                == 404
+            )
+
+        # 8) In-process automation image_path upload + retryable verdict + reset_key cleanup
+        k_retry = store.create_keys(count=1, max_attempts=3)[0]
+        store.acquire_for_task(k_retry, "retry@gmail.com", "t_retry", password="p")
+        store.finish_task(k_retry, "t_retry", success=False, message="登录验证未完成")
+
+        shot_file = tmp_path / "auto_capture.png"
+        shot_file.write_bytes(png_bytes)
+        with pytest.raises(KeyRejectedError):
+            store.save_review_update(k_retry, image_bytes=png_bytes, image_path=shot_file)
+        with pytest.raises(KeyRejectedError):
+            store.save_review_update(k_retry, image_path=tmp_path / "missing.png")
+
+        auto_res = store.save_review_update(
+            k_retry,
+            email="retry@gmail.com",
+            review_status="verified_disabled",
+            review_message="",
+            image_path=shot_file,
+        )
+        assert auto_res["review_status_canon"] == "verified_disabled"
+        assert auto_res["has_review_image"] is True
+        assert len(list(evidence_dir.iterdir())) == 1
+        with TestClient(public_app) as pub_client:
+            p_retry = pub_client.post("/api/progress", json={"access_key": k_retry, "email": "retry@gmail.com"}).json()
+            assert p_retry["stage"] == "verified_disabled"
+            assert p_retry["badge"] == "验证已通过 · 账号被封"
+            assert p_retry["has_review_image"] is True
+            assert "验证已为您完成通过" in p_retry["message"]
+
+        reset_res = store.reset_key(k_retry)
+        assert reset_res["status"] == "unused"
+        assert list(evidence_dir.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------
