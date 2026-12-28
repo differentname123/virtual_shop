@@ -193,15 +193,20 @@ class LoginTaskManager:
             thread_name_prefix="glogin-worker",
         )
 
-    def _runner_accepts_max_duration(self) -> bool:
+    def _runner_accepts_kwarg(self, name: str, *, allow_var_keyword: bool = True) -> bool:
         try:
             sig = inspect.signature(self._task_runner)
         except (TypeError, ValueError):
             return False
         for param in sig.parameters.values():
-            if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "max_task_duration_sec":
+            if param.name == name:
+                return True
+            if allow_var_keyword and param.kind == inspect.Parameter.VAR_KEYWORD:
                 return True
         return False
+
+    def _runner_accepts_max_duration(self) -> bool:
+        return self._runner_accepts_kwarg("max_task_duration_sec", allow_var_keyword=True)
 
     def _settle_task_once(
         self,
@@ -431,6 +436,26 @@ class LoginTaskManager:
                     mgr_timer.daemon = True
                     mgr_timer.start()
 
+                def _handoff_to_background(
+                    entry_mode: str,
+                    queue_msg: str,
+                    screenshot_path: str = "",
+                ) -> None:
+                    """扫码交接后立刻结束首阶段 5 分钟计时与前台结单，让后续自动接码在独立时间预算内运行。"""
+                    mgr_done.set()
+                    if mgr_timer is not None:
+                        mgr_timer.cancel()
+                    self._settle_task_once(
+                        clean_key,
+                        task_id,
+                        success=True,
+                        message=str(queue_msg or ""),
+                        screenshot_path=str(screenshot_path or ""),
+                        profile_dir=profile_dir,
+                        error_tag=str(entry_mode or ""),
+                        refund_attempt=False,
+                    )
+
                 runner_kwargs: Dict[str, Any] = {
                     "email": clean_email,
                     "password": clean_password,
@@ -443,6 +468,12 @@ class LoginTaskManager:
                 }
                 if self.max_task_duration_sec > 0 and self._runner_accepts_max_duration():
                     runner_kwargs["max_task_duration_sec"] = self.max_task_duration_sec
+                if self._runner_accepts_kwarg("issue_desc", allow_var_keyword=False):
+                    runner_kwargs["issue_desc"] = clean_issue
+                if self._runner_accepts_kwarg("access_key", allow_var_keyword=False):
+                    runner_kwargs["access_key"] = clean_key
+                if self._runner_accepts_kwarg("on_background_handoff", allow_var_keyword=False):
+                    runner_kwargs["on_background_handoff"] = _handoff_to_background
 
                 res = self._task_runner(**runner_kwargs)
             except Exception as exc:

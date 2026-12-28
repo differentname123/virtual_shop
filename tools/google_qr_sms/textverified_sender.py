@@ -549,13 +549,23 @@ class TextVerifiedSender:
         extra_headers = {"Idempotency-Key": resolved_idem}
 
         with self._new_client() as client:
-            resp, data = self._request_json(
-                client,
-                "POST",
-                "/api/pub/v2/reservations/rental",
-                json_body=payload,
-                extra_headers=extra_headers,
-            )
+            try:
+                resp, data = self._request_json(
+                    client,
+                    "POST",
+                    "/api/pub/v2/reservations/rental",
+                    json_body=payload,
+                    extra_headers=extra_headers,
+                )
+            except TextVerifiedError as exc:
+                low_msg = str(exc.message or "").lower()
+                if "out of stock" in low_msg or "unavailable" in low_msg:
+                    raise TextVerifiedError(
+                        "out_of_stock",
+                        f"TextVerified 上游当前「Google (Send)」1 天美卡暂无可用现货（未扣款，{exc.message}）；请稍等几分钟等库存恢复后重试。",
+                        status_code=exc.status_code,
+                    ) from exc
+                raise
             sale_href = ""
             if isinstance(data, dict):
                 sale_href = str(data.get("href") or "")

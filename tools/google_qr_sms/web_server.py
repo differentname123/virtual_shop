@@ -77,6 +77,13 @@ from tools.google_qr_sms.key_store import (
     checkin_audit_logger,
     format_queue_message,
 )
+from tools.google_qr_sms.live_qr_hold import LiveQrSessionRegistry
+from tools.google_qr_sms.online_sms_client import (
+    DEFAULT_ONLINE_SMS_BASE_URL,
+    DEFAULT_ONLINE_SMS_CODES_PATH,
+    DEFAULT_SMS_WAIT_TIMEOUT_SEC,
+    OnlineSmsPhoneProvider,
+)
 
 # ==============================================================================
 # 服务配置（与 tools/google_login/web_server.py :8088 物理隔离）
@@ -102,6 +109,20 @@ AUTO_VERIFY_ENABLED = True
 AUTO_VERIFY_INTERVAL_SEC = DEFAULT_AUTO_VERIFY_INTERVAL_SEC    # 每 60 秒扫描一次
 AUTO_VERIFY_MAX_ATTEMPTS = DEFAULT_AUTO_VERIFY_MAX_ATTEMPTS    # 每账号最多自动尝试 2 次
 AUTO_VERIFY_MAX_NEW_CARDS = DEFAULT_AUTO_VERIFY_MAX_NEW_CARDS  # 每账号累计最多新租 1 张手机号
+
+# 正常谷歌登录触发扫码验证时，是否原地点击「尝试其他方式」并调用线上接码服务自动绑定手机号收码
+# 默认关闭（False）：仅在手动改为 True 后，且用户明确选择「正常谷歌登录弹验证」时才触发，不影响反重力与既有扫码流程
+AUTO_LOGIN_SMS_FALLBACK_ENABLED = False
+# 实号现场联调保活开关（当前临时开启）：「正常谷歌登录弹验证」抵达扫码页时不关浏览器，
+# 立刻结束前台排队提示并把该浏览器原地保活挂起在本机 127.0.0.1:8090，等你通知接管后再逐步测试与释放。
+# 测通后将本开关改回 False、并把上方 AUTO_LOGIN_SMS_FALLBACK_ENABLED 改为 True 即可全自动运行。
+QR_LIVE_TAKEOVER_HOLD_ENABLED = False
+ONLINE_SMS_SERVICE_BASE_URL = DEFAULT_ONLINE_SMS_BASE_URL
+ONLINE_SMS_CODES_PATH = DEFAULT_ONLINE_SMS_CODES_PATH
+ONLINE_SMS_MAX_ATTEMPTS = 5
+ONLINE_SMS_WAIT_TIMEOUT_SEC = DEFAULT_SMS_WAIT_TIMEOUT_SEC
+
+LIVE_QR_REGISTRY = LiveQrSessionRegistry()
 
 # 单 IP 滑动窗口防刷保护（去掉该限制的可验证风险：单 IP 恶意并发刷写接口耗尽 SQLite 锁、浏览器槽位或带宽）
 IP_RATE_LIMIT_WINDOW_SEC = 60.0
@@ -165,6 +186,24 @@ class AdminRevokeKeyRequest(BaseModel):
     access_key: str
     reason: str = "售后退款作废"
     admin_note: str = ""
+
+
+class AdminLiveQrActionRequest(BaseModel):
+    session_id: str = ""
+    action: str = "inspect"
+    text: str = ""
+    exact: bool = False
+    selector: str = ""
+    index: int = 0
+    value: str = ""
+    press_enter: bool = False
+    key: str = "Enter"
+    url: str = ""
+    wait_ms: int = 1500
+    save_screenshot: bool = True
+    max_attempts: int = ONLINE_SMS_MAX_ATTEMPTS
+    wait_timeout_sec: float = ONLINE_SMS_WAIT_TIMEOUT_SEC
+    command_timeout_sec: float = 180.0
 
 
 class _IpRateLimiter:
@@ -320,28 +359,193 @@ class VerifyIntakeController(LoginInteractionController):
         return snap
 
 
+def is_normal_login_issue(issue_desc: str) -> bool:
+    """严格判定用户选择的是「正常谷歌登录弹验证」场景（Fail-Closed：反重力或未明确说明登录验证均返回 False）。"""
+    text = str(issue_desc or "").strip()
+    if not text:
+        return False
+    low = text.lower()
+    if "反重力" in low or "antigravity" in low:
+        return False
+    return text == "正常谷歌登录弹验证" or (
+        "登录" in text and ("弹验证" in text or "验证码" in text or "扫码" in text)
+    )
+
+
+def _runner_accepts_param(fn: Callable[..., Any], name: str, *, allow_var_keyword: bool = True) -> bool:
+    try:
+        for param in inspect.signature(fn).parameters.values():
+            if param.name == name:
+                return True
+            if allow_var_keyword and param.kind == inspect.Parameter.VAR_KEYWORD:
+                return True
+    except (TypeError, ValueError):
+        return False
+    return False
+
+
 def _build_verify_intake_runner(
     base_runner: Callable[..., Any],
     store: CheckinKeyStore,
+    *,
+    login_sms_fallback_enabled: bool = False,
+    login_sms_provider: Optional[Any] = None,
+    login_sms_max_attempts: int = ONLINE_SMS_MAX_ATTEMPTS,
+    login_sms_wait_timeout_sec: float = ONLINE_SMS_WAIT_TIMEOUT_SEC,
+    qr_live_takeover_hold_enabled: bool = False,
+    live_qr_registry: Optional[LiveQrSessionRegistry] = None,
 ) -> Callable[..., Any]:
     """业务边界适配器：把登录成功与已到达目标验证页（HANDOFF_ERROR_TAGS）统一受理为入队成功。"""
-    accepts_max_duration = False
-    try:
-        for param in inspect.signature(base_runner).parameters.values():
-            if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "max_task_duration_sec":
-                accepts_max_duration = True
-                break
-    except (TypeError, ValueError):
-        accepts_max_duration = False
+    accepts_max_duration = _runner_accepts_param(base_runner, "max_task_duration_sec")
+    accepts_issue_desc = _runner_accepts_param(base_runner, "issue_desc", allow_var_keyword=False)
+    accepts_qr_sms = _runner_accepts_param(base_runner, "qr_sms_fallback_provider")
+    accepts_qr_handoff = _runner_accepts_param(base_runner, "on_qr_handoff")
+    accepts_qr_complete = _runner_accepts_param(base_runner, "on_qr_sms_complete")
+    accepts_qr_hold = _runner_accepts_param(base_runner, "on_qr_hold_handler")
 
-    def _runner(**kwargs: Any) -> Any:
+    def _runner(
+        *,
+        issue_desc: str = "",
+        access_key: str = "",
+        on_background_handoff: Optional[Callable[..., None]] = None,
+        **kwargs: Any,
+    ) -> Any:
         ctrl = kwargs.get("controller")
         email = str(kwargs.get("email") or "")
-        call_kwargs = (
-            kwargs
-            if accepts_max_duration
-            else {k: v for k, v in kwargs.items() if k != "max_task_duration_sec"}
-        )
+        clean_issue_desc = str(issue_desc or "")
+        clean_access_key = str(access_key or "").strip()
+        call_kwargs = dict(kwargs)
+        if not accepts_max_duration:
+            call_kwargs.pop("max_task_duration_sec", None)
+        if accepts_issue_desc:
+            call_kwargs["issue_desc"] = clean_issue_desc
+
+        handed_off_to_bg = False
+
+        def _handle_qr_handoff(pdir: str, qr_shot: str) -> None:
+            nonlocal handed_off_to_bg
+            handed_off_to_bg = True
+            queue_msg = store.build_queue_message(ensure_email_included=email)
+            if isinstance(ctrl, VerifyIntakeController):
+                ctrl.emit_terminal(
+                    "success",
+                    queue_msg,
+                    profile_dir=pdir,
+                    screenshot_path=qr_shot,
+                    entry_mode="qr_verify",
+                )
+            if callable(on_background_handoff):
+                on_background_handoff("qr_verify", queue_msg, qr_shot)
+
+        def _handle_qr_sms_complete(outcome: Dict[str, Any]) -> None:
+            if not clean_access_key:
+                return
+            ts = datetime.now(tz=TZ_CN).strftime("%m-%d %H:%M")
+            ok_flag = bool(outcome.get("ok"))
+            has_email = bool(outcome.get("screenshot_has_email"))
+            shot_str = str(outcome.get("screenshot_path") or "").strip()
+            shot_name = Path(shot_str).name if shot_str else ""
+            shot_hint = f"（截图：{shot_name}）" if shot_name else ""
+            used_cnt = int(outcome.get("attempts_used") or 0)
+            max_cnt = int(outcome.get("max_attempts") or login_sms_max_attempts)
+            code_mask = str(outcome.get("redeem_code_mask") or "-")
+            phone_tail = str(outcome.get("phone_tail") or "-")
+            detail = str(outcome.get("detail") or "").strip()
+
+            proof_bytes: Optional[bytes] = None
+            if ok_flag and has_email and shot_str:
+                shot_p = Path(shot_str)
+                if shot_p.is_file():
+                    try:
+                        proof_bytes = shot_p.read_bytes()
+                    except OSError:
+                        proof_bytes = None
+
+            if ok_flag and has_email and proof_bytes:
+                note_line = (
+                    f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次通过线上短信自动验证登录成功"
+                    f"（卡密 {code_mask}，{phone_tail}），已确认截图露出客户邮箱{shot_hint}，"
+                    "已自动更新前台状态为「验证已通过」。"
+                )
+                store.record_auto_verify_outcome(
+                    clean_access_key,
+                    auto_status="done",
+                    note_line=note_line,
+                    new_cards_rented=0,
+                    mark_approved=True,
+                    review_image_bytes=proof_bytes,
+                )
+            elif ok_flag:
+                note_line = (
+                    f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次短信验证已登录成功"
+                    f"（卡密 {code_mask}，{phone_tail}），但未能确认截图内露出客户邮箱{shot_hint}，"
+                    "暂不自动改前台状态，请人工复核。"
+                )
+                store.record_auto_verify_outcome(
+                    clean_access_key,
+                    auto_status="paused",
+                    note_line=note_line,
+                    new_cards_rented=0,
+                    mark_approved=False,
+                )
+            else:
+                note_line = (
+                    f"[登录自动接码 {ts}] 未通过：{detail or outcome.get('status') or '失败'}"
+                    f"{shot_hint}，已保留待人工处理。"
+                )
+                store.record_auto_verify_outcome(
+                    clean_access_key,
+                    auto_status="paused",
+                    note_line=note_line,
+                    new_cards_rented=0,
+                    mark_approved=False,
+                )
+
+        if (
+            qr_live_takeover_hold_enabled
+            and accepts_qr_hold
+            and live_qr_registry is not None
+            and is_normal_login_issue(clean_issue_desc)
+        ):
+            if accepts_qr_handoff:
+                call_kwargs["on_qr_handoff"] = _handle_qr_handoff
+
+            def _hold_handler(page_obj: Any, ctx_obj: Any, em: str, pdir: str, qr_shot: str) -> Dict[str, Any]:
+                return live_qr_registry.hold_live_page(
+                    page_obj,
+                    ctx_obj,
+                    email=em,
+                    access_key=clean_access_key,
+                    profile_dir=pdir,
+                    qr_screenshot=qr_shot,
+                    sms_provider=login_sms_provider,
+                    on_sms_complete=_handle_qr_sms_complete,
+                )
+
+            call_kwargs["on_qr_hold_handler"] = _hold_handler
+        elif (
+            login_sms_fallback_enabled
+            and accepts_qr_sms
+            and login_sms_provider is not None
+            and is_normal_login_issue(clean_issue_desc)
+        ):
+            rem_fn = getattr(login_sms_provider, "count_remaining_codes", None)
+            rem_codes = rem_fn() if callable(rem_fn) else 1
+            if rem_codes > 0:
+                call_kwargs["qr_sms_fallback_provider"] = login_sms_provider
+                if _runner_accepts_param(base_runner, "qr_sms_max_attempts"):
+                    call_kwargs["qr_sms_max_attempts"] = max(1, int(login_sms_max_attempts))
+                if _runner_accepts_param(base_runner, "qr_sms_wait_timeout_sec"):
+                    call_kwargs["qr_sms_wait_timeout_sec"] = max(10.0, float(login_sms_wait_timeout_sec))
+                if accepts_qr_handoff:
+                    call_kwargs["on_qr_handoff"] = _handle_qr_handoff
+                if accepts_qr_complete:
+                    call_kwargs["on_qr_sms_complete"] = _handle_qr_sms_complete
+            else:
+                checkin_audit_logger.warning(
+                    f"[LoginSmsFallback/跳过] 本地短信卡密池为空，本次按常规扫码入队 | email={email}"
+                )
+
         if isinstance(ctrl, VerifyIntakeController):
             ctrl.begin_runner_scope()
         try:
@@ -349,6 +553,9 @@ def _build_verify_intake_runner(
         finally:
             if isinstance(ctrl, VerifyIntakeController):
                 ctrl.end_runner_scope()
+
+        if handed_off_to_bg:
+            return res
 
         if not isinstance(res, GoogleLoginResult):
             return res
@@ -419,10 +626,31 @@ def create_checkin_task_manager(
     heartbeat_timeout_sec: float = HEARTBEAT_TIMEOUT_SEC,
     task_runner: Optional[Callable[..., Any]] = None,
     proxy_health_checker: Optional[Callable[[], Tuple[bool, str]]] = None,
+    login_sms_fallback_enabled: bool = AUTO_LOGIN_SMS_FALLBACK_ENABLED,
+    login_sms_provider: Optional[Any] = None,
+    login_sms_max_attempts: int = ONLINE_SMS_MAX_ATTEMPTS,
+    login_sms_wait_timeout_sec: float = ONLINE_SMS_WAIT_TIMEOUT_SEC,
+    qr_live_takeover_hold_enabled: bool = False,
+    live_qr_registry: Optional[LiveQrSessionRegistry] = None,
 ) -> LoginTaskManager:
     """构建绑定 CheckinKeyStore 与验证入队适配器的任务管理器。"""
     store = key_store or CheckinKeyStore()
-    wrapped_runner = _build_verify_intake_runner(task_runner or login_google_account, store)
+    effective_sms_provider = login_sms_provider
+    if (login_sms_fallback_enabled or qr_live_takeover_hold_enabled) and effective_sms_provider is None:
+        effective_sms_provider = OnlineSmsPhoneProvider(
+            codes_path=ONLINE_SMS_CODES_PATH,
+            base_url=ONLINE_SMS_SERVICE_BASE_URL,
+        )
+    wrapped_runner = _build_verify_intake_runner(
+        task_runner or login_google_account,
+        store,
+        login_sms_fallback_enabled=bool(login_sms_fallback_enabled),
+        login_sms_provider=effective_sms_provider,
+        login_sms_max_attempts=login_sms_max_attempts,
+        login_sms_wait_timeout_sec=login_sms_wait_timeout_sec,
+        qr_live_takeover_hold_enabled=bool(qr_live_takeover_hold_enabled),
+        live_qr_registry=(live_qr_registry if live_qr_registry is not None else LIVE_QR_REGISTRY),
+    )
     return LoginTaskManager(
         key_store=store,
         profile_base_dir=profile_base_dir,
@@ -626,9 +854,11 @@ def create_local_admin_app(
     key_store: Optional[CheckinKeyStore] = None,
     *,
     allow_testclient: bool = False,
+    live_qr_registry: Optional[LiveQrSessionRegistry] = None,
 ) -> FastAPI:
     """仅本机 127.0.0.1 可访问的极简审核与凭证上传后台（与公网 8089 物理隔离，拒绝任何反代转发头）。"""
     store = key_store or CheckinKeyStore()
+    qr_reg = live_qr_registry if live_qr_registry is not None else LIVE_QR_REGISTRY
     admin_app = FastAPI(title="Google 账号验证 · 本机管理台", docs_url=None, redoc_url=None)
     allowed_peers = {"127.0.0.1", "::1"} | ({"testclient"} if allow_testclient else set())
 
@@ -760,6 +990,50 @@ def create_local_admin_app(
             },
         }
 
+    @admin_app.get("/api/admin/live_qr/status")
+    def admin_live_qr_status() -> JSONResponse:
+        return JSONResponse(
+            content={
+                "ok": True,
+                "hold_enabled": bool(QR_LIVE_TAKEOVER_HOLD_ENABLED),
+                "sessions": qr_reg.list_sessions(),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @admin_app.post("/api/admin/live_qr/inspect")
+    def admin_live_qr_inspect(req: AdminLiveQrActionRequest) -> JSONResponse:
+        res = qr_reg.dispatch(
+            {"action": "inspect", "save_screenshot": bool(req.save_screenshot)},
+            session_id=req.session_id,
+            timeout_sec=min(60.0, max(5.0, float(req.command_timeout_sec))),
+        )
+        return JSONResponse(content=res, headers={"Cache-Control": "no-store"})
+
+    @admin_app.post("/api/admin/live_qr/action")
+    def admin_live_qr_action(req: AdminLiveQrActionRequest) -> JSONResponse:
+        cmd = {
+            "action": req.action,
+            "text": req.text,
+            "exact": req.exact,
+            "selector": req.selector,
+            "index": req.index,
+            "value": req.value,
+            "press_enter": req.press_enter,
+            "key": req.key,
+            "url": req.url,
+            "wait_ms": req.wait_ms,
+            "save_screenshot": req.save_screenshot,
+            "max_attempts": req.max_attempts,
+            "wait_timeout_sec": req.wait_timeout_sec,
+        }
+        res = qr_reg.dispatch(
+            cmd,
+            session_id=req.session_id,
+            timeout_sec=min(600.0, max(5.0, float(req.command_timeout_sec))),
+        )
+        return JSONResponse(content=res, headers={"Cache-Control": "no-store"})
+
     return admin_app
 
 
@@ -805,6 +1079,30 @@ if __name__ == "__main__":
     for lan_ip in get_lan_ipv4_addresses():
         _console_log(f"手机/局域网访问地址: http://{lan_ip}:{PORT}")
 
+    login_sms_provider: Optional[OnlineSmsPhoneProvider] = None
+    if AUTO_LOGIN_SMS_FALLBACK_ENABLED or QR_LIVE_TAKEOVER_HOLD_ENABLED:
+        login_sms_provider = OnlineSmsPhoneProvider(
+            codes_path=ONLINE_SMS_CODES_PATH,
+            base_url=ONLINE_SMS_SERVICE_BASE_URL,
+        )
+    if QR_LIVE_TAKEOVER_HOLD_ENABLED:
+        _console_log(
+            f"[LiveQrTakeover] 已开启现场测试保活模式（QR_LIVE_TAKEOVER_HOLD_ENABLED = True）："
+            f"「正常谷歌登录弹验证」到达扫码页时不关浏览器，原地保活供本机 http://{ADMIN_HOST}:{ADMIN_PORT}/api/admin/live_qr/status 接管 "
+            f"| 线上接码卡池剩余 {login_sms_provider.count_remaining_codes() if login_sms_provider else 0} 张"
+        )
+    elif AUTO_LOGIN_SMS_FALLBACK_ENABLED:
+        _console_log(
+            f"[LoginSmsFallback] 已开启：正常登录扫码自动切手机收码 | 服务={ONLINE_SMS_SERVICE_BASE_URL} "
+            f"| 卡密池={ONLINE_SMS_CODES_PATH}（剩余 {login_sms_provider.count_remaining_codes() if login_sms_provider else 0} 张）"
+            f" | 最多尝试 {ONLINE_SMS_MAX_ATTEMPTS} 次"
+        )
+    else:
+        _console_log(
+            "[LoginSmsFallback] 默认关闭（AUTO_LOGIN_SMS_FALLBACK_ENABLED = False），"
+            "正常登录弹扫码维持原入队流程"
+        )
+
     if PROXY is not None:
         _console_log(f"[Proxy] 使用指定代理: {PROXY or '直连'}")
         conflict_tip = get_windows_system_proxy_conflict(PROXY)
@@ -818,17 +1116,29 @@ if __name__ == "__main__":
         task_manager = create_checkin_task_manager(
             proxy=PROXY,
             proxy_health_checker=make_cached_proxy_checker(PROXY),
+            login_sms_fallback_enabled=AUTO_LOGIN_SMS_FALLBACK_ENABLED,
+            login_sms_provider=login_sms_provider,
+            login_sms_max_attempts=ONLINE_SMS_MAX_ATTEMPTS,
+            login_sms_wait_timeout_sec=ONLINE_SMS_WAIT_TIMEOUT_SEC,
+            qr_live_takeover_hold_enabled=QR_LIVE_TAKEOVER_HOLD_ENABLED,
+            live_qr_registry=LIVE_QR_REGISTRY,
         )
     else:
         fallback_proxy = get_proxy_url()
         task_manager = create_checkin_task_manager(
             proxy=None,
             proxy_health_checker=make_cached_proxy_checker(fallback_proxy),
+            login_sms_fallback_enabled=AUTO_LOGIN_SMS_FALLBACK_ENABLED,
+            login_sms_provider=login_sms_provider,
+            login_sms_max_attempts=ONLINE_SMS_MAX_ATTEMPTS,
+            login_sms_wait_timeout_sec=ONLINE_SMS_WAIT_TIMEOUT_SEC,
+            qr_live_takeover_hold_enabled=QR_LIVE_TAKEOVER_HOLD_ENABLED,
+            live_qr_registry=LIVE_QR_REGISTRY,
         )
 
     run_app = create_checkin_app(task_manager)
     admin_store = task_manager.key_store if isinstance(task_manager.key_store, CheckinKeyStore) else CheckinKeyStore()
-    admin_app = create_local_admin_app(admin_store)
+    admin_app = create_local_admin_app(admin_store, live_qr_registry=LIVE_QR_REGISTRY)
     admin_server = uvicorn.Server(
         uvicorn.Config(
             admin_app,
@@ -884,8 +1194,11 @@ if __name__ == "__main__":
             log_config=_build_timestamped_uvicorn_log_config(),
         )
     finally:
+        LIVE_QR_REGISTRY.release_all()
         if auto_worker is not None:
             auto_worker.stop(timeout=3.0)
+        if login_sms_provider is not None:
+            login_sms_provider.close()
         admin_server.should_exit = True
         admin_thread.join(timeout=3.0)
         tunnel.stop()

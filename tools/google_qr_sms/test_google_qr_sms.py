@@ -3803,6 +3803,537 @@ def test_force_rent_new_skips_active_cards_while_keeping_safety_gates(tmp_path: 
     assert rec["rented_new"] is True
     assert seen_send_kw and seen_send_kw[0].get("force_rent_new") is True
 
+    # 4) TextVerified upstream "Out of stock or unavailable." maps cleanly to explicit out_of_stock error
+    sender2 = TextVerifiedSender(cfg, audit_log_path=tmp_path / "sms_oos.jsonl")
+    sender2._request_json = lambda *a, **k: (_ for _ in ()).throw(  # type: ignore[method-assign]
+        TextVerifiedError("api_error", "HTTP 400: Out of stock or unavailable.", status_code=400)
+    )
+    with pytest.raises(TextVerifiedError) as exc_oos:
+        sender2.create_googlesend_1day_rental()
+    assert exc_oos.value.code == "out_of_stock"
+    assert "暂无可用现货" in exc_oos.value.message
+
+
+# ---------------------------------------------------------------------------
+# Online SMS client, local HS key pool & normal-login QR->SMS fallback switch
+# ---------------------------------------------------------------------------
+
+
+def test_local_sms_code_pool_atomic_pop_return_and_audit(tmp_path: Path):
+    from tools.google_qr_sms.online_sms_client import LocalSmsCodePool, OnlineSmsError
+
+    codes_file = tmp_path / "online_sms_codes.txt"
+    audit_file = tmp_path / "online_sms_codes_used.jsonl"
+    codes_file.write_text(
+        "# 线上短信卡密池\n\n  hs-aaaa-1111-bbbb  \nHS-CCCC-2222-DDDD\n",
+        encoding="utf-8",
+    )
+
+    pool = LocalSmsCodePool(codes_file, audit_log_path=audit_file)
+    assert pool.count_remaining() == 2
+
+    first = pool.pop_code()
+    assert first == "HS-AAAA-1111-BBBB"
+    assert pool.count_remaining() == 1
+
+    # Return unconsumed code cleanly back to top (and verify duplicate return is ignored)
+    pool.return_code(first)
+    pool.return_code(first)
+    assert pool.count_remaining() == 2
+    assert pool.pop_code() == "HS-AAAA-1111-BBBB"
+    assert pool.pop_code() == "HS-CCCC-2222-DDDD"
+    assert pool.count_remaining() == 0
+
+    with pytest.raises(OnlineSmsError) as empty_exc:
+        pool.pop_code()
+    assert empty_exc.value.code == "EMPTY_POOL"
+
+    pool.append_audit({"action": "acquired", "code": "HS-AAAA-1111-BBBB"})
+    logged = [json.loads(ln) for ln in audit_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(logged) == 1
+    assert logged[0]["action"] == "acquired"
+
+
+def test_online_sms_client_and_provider_against_real_hero_sms_app(tmp_path: Path):
+    """End-to-end contract test wiring OnlineSmsPhoneProvider directly into real tools.hero_sms FastAPI app."""
+    from tools.hero_sms.client import Activation, HeroSmsError, StatusResult
+    from tools.hero_sms.config import DEFAULT_PLANS
+    from tools.hero_sms.service import HeroSmsService
+    from tools.hero_sms.store import SmsStore
+    from tools.hero_sms.web_server import IpGuard, create_app as create_hero_sms_app
+    from tools.google_qr_sms.online_sms_client import (
+        LocalSmsCodePool,
+        OnlineSmsError,
+        OnlineSmsPhoneProvider,
+        OnlineSmsServiceClient,
+    )
+
+    class StubHeroUpstream:
+        def __init__(self) -> None:
+            self.buy_calls = 0
+            self.poll_calls: dict[str, int] = {}
+            self.fail_buy_with: Optional[HeroSmsError] = None
+
+        def request_number(self, service, country_id, **kwargs):
+            if self.fail_buy_with is not None:
+                raise self.fail_buy_with
+            self.buy_calls += 1
+            return Activation(
+                activation_id=f"act-{self.buy_calls}",
+                service=service,
+                country_id=country_id,
+                operator="",
+                phone_full=f"4851000000{self.buy_calls}",
+                dial_code="+48",
+                phone_local=f"51000000{self.buy_calls}",
+                cost_usd=0.12,
+            )
+
+        def get_status(self, activation_id: str) -> StatusResult:
+            cnt = self.poll_calls.get(activation_id, 0) + 1
+            self.poll_calls[activation_id] = cnt
+            if cnt >= 2:
+                return StatusResult(state="received", code="847291", text="G-847291 is your Google verification code.")
+            return StatusResult(state="waiting")
+
+        def complete_activation(self, activation_id: str) -> bool:
+            return True
+
+        def cancel_activation(self, activation_id: str) -> bool:
+            return True
+
+    hero_store = SmsStore(str(tmp_path / "hero_test.db"))
+    valid_codes = hero_store.create_codes(count=3, plan_id="google", max_swaps=5, note="contract_test")
+    # Mark one code as already completed to verify provider skips stale completed codes
+    hero_store.record_new_activation(
+        valid_codes[0],
+        activation_id="act-old",
+        service="go",
+        country_id=15,
+        operator="",
+        phone_full="48500000000",
+        dial_code="+48",
+        phone_local="500000000",
+        cost_usd=0.10,
+        expires_at=9999999999,
+        now=1000,
+    )
+    hero_store.mark_received(valid_codes[0], "act-old", sms_code="111111", sms_text="G-111111", now=1010)
+
+    upstream = StubHeroUpstream()
+    hero_svc = HeroSmsService(client=upstream, store=hero_store, plans=DEFAULT_PLANS)  # type: ignore[arg-type]
+    hero_app = create_hero_sms_app(service=hero_svc, ip_guard=IpGuard(write_limit=100, poll_limit=200))
+
+    # Bridge sync OnlineSmsServiceClient directly to real hero_sms FastAPI app via TestClient transport
+    hero_tc = TestClient(hero_app)
+
+    def _dispatch(request: httpx.Request) -> httpx.Response:
+        rel = str(request.url.raw_path.decode("ascii"))
+        r = hero_tc.request(
+            request.method,
+            rel,
+            content=request.content,
+            headers={"Content-Type": "application/json"},
+        )
+        return httpx.Response(r.status_code, content=r.content, headers=dict(r.headers))
+
+    codes_file = tmp_path / "pool.txt"
+    audit_file = tmp_path / "audit.jsonl"
+    codes_file.write_text(
+        "\n".join(["HS-DEAD-0000-0000", valid_codes[0], valid_codes[1], valid_codes[2]]) + "\n",
+        encoding="utf-8",
+    )
+
+    pool = LocalSmsCodePool(codes_file, audit_log_path=audit_file)
+    client = OnlineSmsServiceClient(base_url="https://sms.test", transport=httpx.MockTransport(_dispatch))
+    provider = OnlineSmsPhoneProvider(pool=pool, client=client, poll_interval_sec=1.0)
+
+    assert client.health()["ok"] is True
+
+    # 1. Each acquire_next_number consumes exactly 1 key (unified retry counter owned by caller):
+    #    - HS-DEAD raises INVALID_CODE (retryable_with_new_key=True)
+    with pytest.raises(OnlineSmsError) as dead_exc:
+        provider.acquire_next_number(context_label="alice@gmail.com")
+    assert dead_exc.value.code == "INVALID_CODE"
+    assert dead_exc.value.retryable_with_new_key is True
+    assert dead_exc.value.channel_blocked is False
+    assert pool.count_remaining() == 3
+
+    #    - valid_codes[0] (already completed) raises CODE_ALREADY_COMPLETED (retryable_with_new_key=True)
+    with pytest.raises(OnlineSmsError) as done_exc:
+        provider.acquire_next_number(context_label="alice@gmail.com")
+    assert done_exc.value.code == "CODE_ALREADY_COMPLETED"
+    assert done_exc.value.retryable_with_new_key is True
+    assert pool.count_remaining() == 2
+
+    #    - valid_codes[1] succeeds cleanly!
+    num = provider.acquire_next_number(context_label="alice@gmail.com")
+    assert num.redeem_code == valid_codes[1]
+    assert num.dial_code == "+48"
+    assert num.e164 == "+48510000001"
+    assert num.status == "waiting"
+    assert pool.count_remaining() == 1
+
+    # 2. Poll waits through "waiting" and returns extracted SMS code once "received"
+    received_code = client.wait_for_code(
+        num.redeem_code,
+        timeout_sec=10.0,
+        poll_interval_sec=1.0,
+        sleep_fn=lambda _: None,
+    )
+    assert received_code is not None
+    assert received_code.sms_code == "847291"
+
+    # 3. Upstream NO_NUMBERS returns the unconsumed last key back to the pool immediately
+    upstream.fail_buy_with = HeroSmsError("NO_NUMBERS", "缺号")
+    with pytest.raises(OnlineSmsError) as no_num_exc:
+        provider.acquire_next_number(context_label="bob@gmail.com")
+    assert no_num_exc.value.code == "NO_NUMBERS"
+    assert no_num_exc.value.code_unconsumed is True
+    assert no_num_exc.value.channel_blocked is True
+    assert pool.count_remaining() == 1  # valid_codes[2] safely returned to pool!
+    client.close()
+
+
+def test_qr_handoff_independent_budget_and_auto_approve_with_email_proof(tmp_path: Path):
+    """Verify:
+    1. Hitting QR immediately finishes Phase 1 (user gets green queued screen & 5-min login timer stops).
+    2. Phase 2 continues running PAST Phase 1's max_task_duration_sec without being timed out!
+    3. Confirmed success WITH email visible in PNG -> auto-approves, saves PNG evidence, writes admin_note.
+    4. Confirmed login WITHOUT email visible in PNG (or failure) -> Fail-Closed keeps processing & writes admin_note.
+    """
+    import threading
+
+    from tools.google_login.web_server import CreateTaskRequest
+    from tools.google_qr_sms.web_server import (
+        ONLINE_SMS_WAIT_TIMEOUT_SEC,
+        create_checkin_task_manager,
+    )
+
+    assert ONLINE_SMS_WAIT_TIMEOUT_SEC == 60.0
+
+    # Minimal valid 1x1 PNG bytes
+    valid_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    proof_png_path = tmp_path / "proof_with_email.png"
+    proof_png_path.write_bytes(valid_png)
+    fail_png_path = tmp_path / "fail_shot.png"
+    fail_png_path.write_bytes(valid_png)
+
+    store = CheckinKeyStore(
+        db_path=tmp_path / "handoff_test.db",
+        audit_log=_null_logger("handoff_test"),
+        evidence_dir=tmp_path / "evidence",
+    )
+    keys = store.create_keys(count=3, max_attempts=5)
+
+    class DummyProvider:
+        def count_remaining_codes(self) -> int:
+            return 10
+
+    scenario_box = {"mode": "approve_with_email"}
+    bg_done_events: dict[str, threading.Event] = {}
+
+    def fake_login_with_handoff(
+        email: str,
+        password: str,
+        totp_secret: str = "",
+        *,
+        profile_base_dir: str = "",
+        proxy: Optional[str] = None,
+        headless: bool = True,
+        interaction_timeout_sec: float = 30.0,
+        max_task_duration_sec: float = 0.25,
+        controller: Any = None,
+        qr_sms_fallback_provider: Any = None,
+        qr_sms_max_attempts: int = 5,
+        qr_sms_wait_timeout_sec: float = 60.0,
+        on_qr_handoff: Any = None,
+        on_qr_sms_complete: Any = None,
+    ) -> GoogleLoginResult:
+        assert qr_sms_fallback_provider is not None
+        assert qr_sms_wait_timeout_sec == 60.0
+        assert callable(on_qr_handoff) and callable(on_qr_sms_complete)
+
+        # Phase 1 hits QR immediately -> hand off to background!
+        on_qr_handoff(str(tmp_path / "prof"), str(fail_png_path))
+
+        # Sleep LONGER than max_task_duration_sec (0.25s) to prove Phase 1 timer was cancelled!
+        time.sleep(0.45)
+
+        mode = scenario_box["mode"]
+        if mode == "approve_with_email":
+            on_qr_sms_complete(
+                {
+                    "ok": True,
+                    "status": "verified",
+                    "attempts_used": 2,
+                    "max_attempts": 5,
+                    "redeem_code_mask": "HS-TEST****0002",
+                    "phone_tail": "尾号0222",
+                    "detail": "第 2/5 次短信验证通过",
+                    "screenshot_path": str(proof_png_path),
+                    "screenshot_has_email": True,
+                }
+            )
+            bg_done_events[email].set()
+            return GoogleLoginResult(True, "ok", str(tmp_path / "prof"), str(proof_png_path))
+        if mode == "login_no_email_shot":
+            on_qr_sms_complete(
+                {
+                    "ok": True,
+                    "status": "verified",
+                    "attempts_used": 1,
+                    "max_attempts": 5,
+                    "redeem_code_mask": "HS-TEST****0003",
+                    "phone_tail": "尾号0333",
+                    "detail": "第 1/5 次短信验证通过",
+                    "screenshot_path": str(proof_png_path),
+                    "screenshot_has_email": False,
+                }
+            )
+            bg_done_events[email].set()
+            return GoogleLoginResult(True, "ok", str(tmp_path / "prof"), str(proof_png_path))
+        on_qr_sms_complete(
+            {
+                "ok": False,
+                "status": "failed",
+                "attempts_used": 5,
+                "max_attempts": 5,
+                "redeem_code_mask": "-",
+                "phone_tail": "-",
+                "detail": "自动手机短信验证未通过（共尝试 5/5 次）",
+                "screenshot_path": str(fail_png_path),
+                "screenshot_has_email": False,
+            }
+        )
+        bg_done_events[email].set()
+        return GoogleLoginResult(False, "qr", str(tmp_path / "prof"), str(fail_png_path), error_tag="qr_verify")
+
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        max_task_duration_sec=0.25,  # Short Phase 1 budget to prove Phase 2 is independent!
+        task_runner=fake_login_with_handoff,
+        login_sms_fallback_enabled=True,
+        login_sms_provider=DummyProvider(),
+    )
+
+    # Case 1: Confirmed success WITH visible email screenshot -> auto-approved + PNG attached + admin_note!
+    scenario_box["mode"] = "approve_with_email"
+    bg_done_events["ok_email@gmail.com"] = threading.Event()
+    tid1 = mgr.create_task(
+        CreateTaskRequest(
+            access_key=keys[0],
+            email="ok_email@gmail.com",
+            password="pw",
+            issue_desc="正常谷歌登录弹验证",
+        ),
+        client_ip="127.0.0.1",
+    )
+    # Frontend turns green immediately on Phase 1 handoff (well before 0.45s Phase 2 finishes!)
+    deadline = time.monotonic() + 2.0
+    snap1 = {}
+    while time.monotonic() < deadline:
+        snap1 = mgr.get_task_snapshot(tid1)
+        if snap1.get("state") == "success":
+            break
+        time.sleep(0.02)
+    assert snap1.get("state") == "success"
+    assert snap1.get("timed_out") is False
+    assert bg_done_events["ok_email@gmail.com"].wait(timeout=3.0)
+    time.sleep(0.05)
+
+    info1 = store.inspect_key(keys[0])
+    assert info1 is not None
+    assert info1["review_status"] == "approved"
+    assert "自动更新前台状态为「验证已通过」" in info1["admin_note"]
+    assert "HS-TEST****0002" in info1["admin_note"]
+    img_pair = store.get_review_image_bytes(keys[0], "ok_email@gmail.com")
+    assert img_pair is not None and img_pair[0] == valid_png
+
+    # Case 2: Logged in but screenshot did NOT visually confirm email -> Fail-Closed stays processing + admin_note!
+    scenario_box["mode"] = "login_no_email_shot"
+    bg_done_events["no_email@gmail.com"] = threading.Event()
+    mgr.create_task(
+        CreateTaskRequest(
+            access_key=keys[1],
+            email="no_email@gmail.com",
+            password="pw",
+            issue_desc="正常谷歌登录弹验证",
+        ),
+        client_ip="127.0.0.1",
+    )
+    assert bg_done_events["no_email@gmail.com"].wait(timeout=3.0)
+    time.sleep(0.05)
+
+    info2 = store.inspect_key(keys[1])
+    assert info2 is not None
+    assert info2["review_status"] == "processing"
+    assert "未能确认截图内露出客户邮箱" in info2["admin_note"]
+    assert store.get_review_image_bytes(keys[1], "no_email@gmail.com") is None
+
+    # Case 3: Failed 5/5 attempts -> stays processing + admin_note records details & screenshot name!
+    scenario_box["mode"] = "failed_5"
+    bg_done_events["fail5@gmail.com"] = threading.Event()
+    mgr.create_task(
+        CreateTaskRequest(
+            access_key=keys[2],
+            email="fail5@gmail.com",
+            password="pw",
+            issue_desc="正常谷歌登录弹验证",
+        ),
+        client_ip="127.0.0.1",
+    )
+    assert bg_done_events["fail5@gmail.com"].wait(timeout=3.0)
+    time.sleep(0.05)
+
+    info3 = store.inspect_key(keys[2])
+    assert info3 is not None
+    assert info3["review_status"] == "processing"
+    assert "5/5" in info3["admin_note"]
+    assert "fail_shot.png" in info3["admin_note"]
+
+
+def test_normal_login_sms_fallback_switch_default_off_and_issue_gating(tmp_path: Path):
+    import threading
+
+    from tools.google_login.web_server import CreateTaskRequest
+    from tools.google_qr_sms.web_server import (
+        AUTO_LOGIN_SMS_FALLBACK_ENABLED,
+        is_normal_login_issue,
+        create_checkin_task_manager,
+    )
+
+    # 1. Master switch MUST default to False (Fail-Closed)
+    assert AUTO_LOGIN_SMS_FALLBACK_ENABLED is False
+
+    # 2. Strict Fail-Closed issue predicate
+    assert is_normal_login_issue("正常谷歌登录弹验证") is True
+    assert is_normal_login_issue("登录时弹扫码验证") is True
+    assert is_normal_login_issue("反重力弹扫码验证") is False
+    assert is_normal_login_issue("Antigravity 登录扫码") is False
+    assert is_normal_login_issue("") is False
+    assert is_normal_login_issue("其他账号异常") is False
+
+    store = CheckinKeyStore(db_path=tmp_path / "checkin_switch.db", audit_log=_null_logger("switch_test"))
+    keys = store.create_keys(count=4, max_attempts=5)
+
+    captured_calls: list[dict[str, Any]] = []
+
+    def fake_login_runner(
+        email: str,
+        password: str,
+        totp_secret: str = "",
+        *,
+        profile_base_dir: str = "",
+        proxy: Optional[str] = None,
+        headless: bool = True,
+        interaction_timeout_sec: float = 30.0,
+        max_task_duration_sec: float = 300.0,
+        controller: Any = None,
+        qr_sms_fallback_provider: Any = None,
+        qr_sms_max_attempts: int = 5,
+        qr_sms_wait_timeout_sec: float = 75.0,
+    ) -> GoogleLoginResult:
+        captured_calls.append(
+            {
+                "email": email,
+                "provider": qr_sms_fallback_provider,
+                "max_attempts": qr_sms_max_attempts,
+                "wait_timeout": qr_sms_wait_timeout_sec,
+            }
+        )
+        return GoogleLoginResult(True, "ok", str(tmp_path / "prof"))
+
+    class DummyProvider:
+        def __init__(self, remaining: int = 5) -> None:
+            self.remaining = remaining
+
+        def count_remaining_codes(self) -> int:
+            return self.remaining
+
+    def _run_and_wait(mgr, req: CreateTaskRequest) -> None:
+        tid = mgr.create_task(req, client_ip="127.0.0.1")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            snap = mgr.get_task_snapshot(tid)
+            if snap and snap.get("state") in ("success", "failed"):
+                return
+            time.sleep(0.02)
+        raise AssertionError("Task did not settle in time")
+
+    # 3. Switch OFF (default): even "正常谷歌登录弹验证" receives provider=None
+    dummy = DummyProvider(remaining=10)
+    mgr_off = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_login_runner,
+        login_sms_provider=dummy,
+    )
+    _run_and_wait(
+        mgr_off,
+        CreateTaskRequest(
+            access_key=keys[0],
+            email="u0@gmail.com",
+            password="pw",
+            issue_desc="正常谷歌登录弹验证",
+        ),
+    )
+    assert captured_calls[-1]["provider"] is None
+
+    # 4. Switch ON + "正常谷歌登录弹验证" -> injects provider!
+    mgr_on = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_login_runner,
+        login_sms_fallback_enabled=True,
+        login_sms_provider=dummy,
+        login_sms_max_attempts=5,
+    )
+    _run_and_wait(
+        mgr_on,
+        CreateTaskRequest(
+            access_key=keys[1],
+            email="u1@gmail.com",
+            password="pw",
+            issue_desc="正常谷歌登录弹验证",
+        ),
+    )
+    assert captured_calls[-1]["provider"] is dummy
+    assert captured_calls[-1]["max_attempts"] == 5
+
+    # 5. Switch ON + "反重力弹扫码验证" -> MUST NOT inject provider!
+    _run_and_wait(
+        mgr_on,
+        CreateTaskRequest(
+            access_key=keys[2],
+            email="u2@gmail.com",
+            password="pw",
+            issue_desc="反重力弹扫码验证",
+        ),
+    )
+    assert captured_calls[-1]["provider"] is None
+
+    # 6. Switch ON + empty pool (0 codes left) -> gracefully skips injection (provider=None)
+    dummy.remaining = 0
+    _run_and_wait(
+        mgr_on,
+        CreateTaskRequest(
+            access_key=keys[3],
+            email="u3@gmail.com",
+            password="pw",
+            issue_desc="正常谷歌登录弹验证",
+        ),
+    )
+    assert captured_calls[-1]["provider"] is None
+
+
+
 
 
 

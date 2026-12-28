@@ -48,14 +48,14 @@ from tools.google_qr_sms.textverified_sender import (
 # PROFILE_DIR = r"W:\temp\google_checkin_accounts\anafernizaimoj_gmail_com"
 PROFILE_DIR = ""
 
-SHORT_URL = "g.co/verify/PTub5F89"
+SHORT_URL = "g.co/verify/4yCkafMU"
 # SHORT_URL = ""
 
 PROXY = "http://127.0.0.1:7891"    # 美区代理；直连改为 None
 SEND_SMS = True                    # True=解析完立刻发短信；只想测试解析不发信改为 False
 STOP_ON_FACE_OPTION = True         # True（默认省卡）=检测到「人脸自拍 + 扫码」双选项一验页时立刻暂停并保存截图，不烧短信，方便先通知客户自己过人脸一验；如确认要直接走短信强过改 False
 AUTO_RENT = True                   # True=满足确定性条件（0张可用卡或已有卡均确证失效/被Google限次）时自动花 $2.00 租 1 天卡；有疑问自动暂停
-FORCE_RENT_NEW = False             # True=跳过所有已有活跃卡，直接花 $2.00 新租 1 张新卡发信（方式 2 短链已知老卡被拒时改 True 即可直接买新卡；跑完记得改回 False！）
+FORCE_RENT_NEW = True             # True=跳过所有已有活跃卡，直接花 $2.00 新租 1 张新卡发信（方式 2 短链已知老卡被拒时改 True 即可直接买新卡；跑完记得改回 False！）
 RETRY_ON_PHONE_LIMIT = True        # True=方式 1 检测到桌面报“号码/设备次数过多”时自动排除该卡并换卡重拉二维码重试
 AUTO_CONTINUE_SECOND_VERIFY = True # True=刚过一验（桌面已跳成功页但接口复核仍需二验）时自动用当前可用卡再跑 1 轮过二验
 # 安全硬上限：防止代理 IP 或账号风控引发无限重试/连环烧卡；单次运行最多换卡重试 5 次（可顺次试完多张冷却到期的老卡并留出 1 轮买新卡）、最多自动补二验 1 次、最多自动新租 1 张 $2.00 卡
