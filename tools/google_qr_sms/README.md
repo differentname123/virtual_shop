@@ -12,10 +12,10 @@
 
 | 模块 | 包含文件 | 唯一职责（输入 → 输出） | 依赖边界 |
 | :--- | :--- | :--- | :--- |
-| **1. 客户接单、查询、本机审核台与自动过验定时任务** | [`web_server.py`](./web_server.py) + [`auto_worker.py`](./auto_worker.py) + [`static/index.html`](./static/index.html) + [`static/admin.html`](./static/admin.html) + [`key_store.py`](./key_store.py) | 客户前台提交验证、查进度/凭证截图（`POST /api/progress/image` 严验密钥+邮箱）、补填 QQ 与台账队列管理；同进程 `127.0.0.1:8090` 仅本机审核传图后台；同进程 `AutoVerifyWorker` 每 60s 串行自动处理「已登录 + 反重力」待办单（人脸双选项自动跳过写备注、单号最多 2 次尝试且累计最多新租 1 张卡、仅实锤通过才改前台为 `approved`） | 复用 `tools.google_login` 登录底座，定时任务薄调用 `run.run_once` |
+| **1. 客户接单、同会话反重力授权取 RT、本机审核台与自动过验定时任务** | [`web_server.py`](./web_server.py) + [`auto_worker.py`](./auto_worker.py) + [`static/index.html`](./static/index.html) + [`static/admin.html`](./static/admin.html) + [`key_store.py`](./key_store.py) | 客户前台登录登记并在登录成功后**同会话自动触发反重力 OAuth 授权**（遇 2FA/弹窗直接由用户当场完成），将长期凭证 `antigravity_rt` 原子绑定到对应卡密（1 卡密 = 1 账号 = 1 RT）；同进程 `127.0.0.1:8090` 仅本机审核后台；同进程 `AutoVerifyWorker` 每 60s 串行优先凭 RT 纯接口探测反重力待办单（无需验证/封禁 0 浏览器返回；确需扫码才开目录直达验证页跳过浏览器 OAuth，人脸双选项自动跳过、仅实锤通过才改前台为 `approved`） | 复用 `tools.google_login` 通用登录/交互引擎（零反向依赖）与 `tools.antigravity_verify_link` RT/OAuth 单一真源 |
 | **2. 短链提取与解析** | [`parser.py`](./parser.py) + [`extractor.py`](./extractor.py) + [`profile_sms.py`](./profile_sms.py) + [`run.py`](./run.py) | 已登录目录（`profile_sms.py`）或手头短链（`run.py`） → 输出 `(收信号码, 短信正文, 是否美区可发)` | **零依赖接单网站与发短信** |
 | **3. 美区发短信** | [`textverified_sender.py`](./textverified_sender.py) | 查余额与已买/可用号码清单；接收 `(目标号码, 短信正文)`，已有卡不设死白名单直接实测，支持排除被 Google 拉黑的卡；严格遵守**确定性买卡原则**（仅在确凿无卡或全卡确证失效/限额时才花 \$2.00 自动买新卡，任何不明报错或非美区目标号均暂停打印疑问等你介入） | 仅调 `parser.py` 清洗目标号格式；**零依赖浏览器与网站** |
-| **4. 线上接码客户端（已开启观察期）** | [`online_sms_client.py`](./online_sms_client.py) | 管理本地 `HS-` 卡密池（`logs/online_sms_codes.txt`，消耗留痕 `logs/online_sms_codes_used.jsonl`）并对接线上 `https://sms.easyeverything.top/`（`/api/health`、`/api/sms/acquire`、`/api/sms/poll`）；`web_server.py` 当前开启 `AUTO_LOGIN_SMS_FALLBACK_ENABLED = True` + 观察期 `AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS = False`：仅当用户选择「正常谷歌登录弹验证」且抵达 `/challenge/iap/qrcode` 时，首阶段立即入队并结束 5 分钟登录计时，后续在同一未关闭页面以独立时间预算点「试试其他方式」直接填 `+区号+号码` 最多统一尝试 5 次（拒号不等 2 分钟换新卡密，单次等码 60 秒，60 秒未收码直接 `goto` 回输号页换号，遇限额锁定或 `/challenge/ipp/` 锁原绑号立刻止损）；无论登录成功还是跳转账号停用/锁定均保留带客户邮箱截图并把截图名与详情写入后台备注，但观察期暂不自动改前台状态；确认实跑稳定后仅需把 `AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS` 改为 `True` 即可自动改状态（`approved` / `verified_disabled`）并附带截图 | **零依赖浏览器与接单页面**；登录模块仅通过可选注入接口调用，零反向依赖 |
+| **4. 线上接码客户端（全量登录自动接码）** | [`online_sms_client.py`](./online_sms_client.py) | 管理本地 `HS-` 卡密池（`logs/online_sms_codes.txt`，消耗留痕 `logs/online_sms_codes_used.jsonl`）并对接线上 `https://sms.easyeverything.top/`（`/api/health`、`/api/sms/acquire`、`/api/sms/poll`）；`web_server.py` 当前开启 `AUTO_LOGIN_SMS_FALLBACK_ENABLED = True` + 观察期 `AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS = False`：对全量订单在登录阶段触发 `/challenge/iap/qrcode`（可换手机号）或自由输手机号页时，客户留在本页等待约 1~2 分钟，后台最多尝试 5 次线上接码（拒号不等 2 分钟换新卡密，单次等码 60 秒，遇限额锁定或 `/challenge/ipp/` 锁原绑号立刻止损；客户中途离场则无缝转后台跑完并升级登录态）；接码通过先原地拍带客户邮箱截图存入证据相册再继续反重力授权与验证页预检，绝不污染 `AutoVerifyWorker` 的 `auto_status` 与 `auto_attempts` | **零依赖浏览器与接单页面**；登录模块仅通过可选注入接口调用，零反向依赖 |
 
 ### 验证终态入队规则与安全防刷边界
 - **终态归类（业务边界收口于 `web_server.py` + `key_store.py`，零侵入 `login.py`）**：
@@ -34,6 +34,7 @@
 python tools/google_qr_sms/web_server.py
 python tools/google_qr_sms/key_store.py --pending
 python tools/google_qr_sms/key_store.py --key GM-XXXX-XXXX-XXXX
+python tools/google_qr_sms/key_store.py --check-rt GM-XXXX-XXXX-XXXX
 python tools/google_qr_sms/key_store.py --qq 123456789
 python tools/google_qr_sms/key_store.py --approve GM-XXXX-XXXX-XXXX
 

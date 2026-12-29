@@ -22,13 +22,14 @@ import secrets
 import sys
 import threading
 import time
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from core.logging_utils import is_file_logging_disabled
 from core.paths import DEFAULT_LOG_DIR
+from tools.antigravity_verify_link import mask_refresh_token
 from tools.google_qr_sms.aipax_qr_verify import (
     execute_aipax_short_link,
     is_aipax_error_retryable,
@@ -51,6 +52,7 @@ from tools.google_qr_sms.textverified_sender import (
 # 【二选一，未使用的那一项请留空 ""】
 # PROFILE_DIR = r"W:\temp\google_checkin_accounts\anafernizaimoj_gmail_com"
 PROFILE_DIR = ""
+REFRESH_TOKEN = ""                 # 可选：配合 PROFILE_DIR 填入已保存的 Antigravity RT，纯接口先查状态并彻底跳过浏览器 OAuth
 
 SHORT_URL = "g.co/verify/hxnEWJkB"
 # SHORT_URL = ""
@@ -79,7 +81,6 @@ PROBE_TIMEOUT_SEC = 60.0           # OAuth 授权与桌面验证页加载单阶�
 KEEP_ALIVE_SECONDS = 90            # 发验证后页面保活等待秒数（确认 Google 跳转完成）
 SHOW_BROWSER = True                # True=弹出可见 Chrome 窗口（桌面页肉眼全程可见）；稳定跑量后可改 False 静默运行
 KEEP_SUCCESS_WINDOW_OPEN = True    # True=桌面跳到「身份验证成功」后尝试展开右上角账号并保留窗口，等你亲自核对/截图后手动关闭（仅 SHOW_BROWSER=True 生效；后续稳定可改 False 自动关）
-KEEP_DESKTOP_OPEN = True           # 方式 1 专用实验开关：True=验证期间保持桌面二维码页打开；改 False 可做“关桌面页对照实验”
 FINISH_HOLD_SECONDS = 5            # SHOW_BROWSER=True 时，非成功页窗口关闭前多停留几秒方便你看清最终页面（0=不额外停留）
 DEBUG = True                       # True=实时打印每一步跳转、点击、RPC 与复核日志
 # =================================================================
@@ -342,6 +343,8 @@ def run_once(
     profile_dir: str = "",
     short_url: str = "",
     totp_secret: str = "",
+    refresh_token: str = "",
+    on_refresh_token: Optional[Callable[[str], None]] = None,
     executor: str = QR_EXECUTOR,
     aipax_card_code: str = AIPAX_CARD_CODE,
     aipax_require_hk_ip: bool = AIPAX_REQUIRE_HK_IP,
@@ -357,7 +360,6 @@ def run_once(
     show_browser: bool = SHOW_BROWSER,
     capture_success_screenshot: bool = True,
     keep_success_window_open: bool = KEEP_SUCCESS_WINDOW_OPEN,
-    keep_desktop_open: bool = KEEP_DESKTOP_OPEN,
     finish_hold_seconds: float = FINISH_HOLD_SECONDS,
     debug: bool = DEBUG,
     retry_on_phone_limit: bool = RETRY_ON_PHONE_LIMIT,
@@ -406,6 +408,7 @@ def run_once(
         persisted_rejected = []
         effective_exclude = []
 
+    active_rt = str(refresh_token or "").strip()
     record: dict[str, Any] = {
         "run_id": run_id,
         "started_at": started_at,
@@ -415,6 +418,8 @@ def run_once(
         "executor": exec_name,
         "profile_dir": prof,
         "email": "",
+        "used_refresh_token": bool(active_rt),
+        "refresh_token_preview": mask_refresh_token(active_rt),
         "proxy": str(proxy or ""),
         "send_sms_enabled": bool(send_sms),
         "stop_on_face_option": bool(stop_on_face_option),
@@ -422,7 +427,7 @@ def run_once(
         "force_rent_new": bool(force_rent_new),
         "retry_on_phone_limit": bool(retry_on_phone_limit),
         "exclude_cards": list(effective_exclude),
-        "desktop_kept_alive": bool(mode == "profile_dir" and send_sms and keep_desktop_open),
+        "desktop_kept_alive": bool(mode == "profile_dir" and send_sms),
         "show_browser": bool(show_browser),
         "keep_alive_seconds": int(keep_alive_seconds),
         "has_face_option": False,
@@ -724,133 +729,10 @@ def run_once(
             if debug or show_browser:
                 _log(msg)
 
-        # 实验对照模式：KEEP_DESKTOP_OPEN=False 时先关掉桌面页再解析发短信，随后单独复核接口
-        if not keep_desktop_open:
-            desktop_trace: dict[str, Any] = {}
-            _log(
-                f"[方式 1 · 目录取链（对照模式：关闭桌面页后再发短信 | 窗口={'可见' if show_browser else '静默'}）] {prof}"
-            )
-            probe1 = probe_fn(
-                prof,
-                proxy=proxy,
-                headless=not show_browser,
-                fetch_qr_link=True,
-                wait_for_verify_sec=0,
-                timeout_sec=probe_timeout_sec,
-                stop_on_face_option=stop_on_face_option,
-                trace_out=desktop_trace,
-                on_event=_live_event,
-                **({"totp_secret": str(totp_secret).strip()} if str(totp_secret or "").strip() else {}),
-            )
-            record["email"] = str(probe1.get("email") or "")
-            record["screenshot"] = str(probe1.get("screenshot") or "")
-            if desktop_trace:
-                record["desktop_url_trace"] = list(desktop_trace.get("desktop_url_trace") or [])
-                if desktop_trace.get("has_face_option"):
-                    record["has_face_option"] = True
-                if desktop_trace.get("selection_options"):
-                    record["selection_options"] = list(desktop_trace.get("selection_options") or [])
-                if desktop_trace.get("face_option_reason"):
-                    record["face_option_reason"] = str(desktop_trace.get("face_option_reason") or "")
-            st1 = str(probe1.get("status") or "")
-            if st1 == "face_verify_available":
-                record["has_face_option"] = True
-                record["final_status"] = st1
-                record["error_code"] = st1
-                record["error_message"] = str(probe1.get("message") or "")
-                _print_face_option_notice(record)
-                return False, record
-            if st1 in ("no_verification_needed", "already_verified"):
-                record["final_status"] = st1
-                record["error_message"] = str(probe1.get("message") or "")
-                ok = True
-                _log(f"✅ 无需发短信：{record['error_message']}")
-                return ok, record
-            extracted_url = str(probe1.get("short_url") or probe1.get("qr_url") or "").strip()
-            if st1 != "qr_ready" or not extracted_url:
-                record["final_status"] = st1 or "qr_missing"
-                record["error_message"] = str(probe1.get("message") or "")
-                _log(f"[取链未就绪] status={st1} | {record['error_message']}")
-                return False, record
-            _log(f"获取短链（桌面窗口已关闭 | 执行器={exec_name}）: {extracted_url}")
-            if exec_name == "aipax":
-                if not send_sms:
-                    record["final_status"] = "parsed_only"
-                    return True, record
-                exec_ok, _billed, err_code, err_msg = _run_aipax(extracted_url)
-                if not exec_ok:
-                    record["final_status"] = f"aipax_{err_code or 'failed'}"
-                    record["error_code"] = err_code or "aipax_failed"
-                    record["error_message"] = err_msg
-                    return False, record
-                sent_ok = True
-            else:
-                try:
-                    sent_ok = _extract_and_send(
-                        extracted_url,
-                        round_exclude=effective_exclude,
-                        round_auto_rent=bool(auto_rent and new_cards_rented < max_new_cards_per_run),
-                        round_force_rent_new=bool(force_rent_new and new_cards_rented < max_new_cards_per_run),
-                    )
-                except SmsExtractionError as exc:
-                    record["final_status"] = "extract_error"
-                    record["error_code"] = exc.code
-                    record["error_message"] = exc.message
-                    record["mobile_final_url"] = str(exc.final_url or "")
-                    _log(f"[解析失败:{exc.code}] {exc.message}")
-                    return False, record
-                except TextVerifiedError as exc:
-                    record["final_status"] = "sms_error"
-                    record["error_code"] = exc.code
-                    record["error_message"] = exc.message
-                    record["card_attempts"] = [
-                        {
-                            "reservation_id": a.reservation_id,
-                            "number": a.number,
-                            "ok": a.ok,
-                            "rented_new": a.rented_new,
-                            "error_code": a.error_code,
-                            "detail": a.detail,
-                        }
-                        for a in exc.attempts
-                    ]
-                    _log(f"[发信未完成:{exc.code}] {exc.message}")
-                    return False, record
-            if not send_sms:
-                record["final_status"] = "parsed_only"
-                return True, record
-            if not sent_ok:
-                record["final_status"] = "sms_not_sent"
-                return False, record
-            # 发完短信后单独复核 Cloud Code 接口状态
-            probe2 = probe_fn(
-                prof,
-                proxy=proxy,
-                headless=True,
-                fetch_qr_link=False,
-                timeout_sec=probe_timeout_sec,
-                on_event=_live_event,
-                **({"totp_secret": str(totp_secret).strip()} if str(totp_secret or "").strip() else {}),
-            )
-            st2 = str(probe2.get("status") or "")
-            record["post_checks"].append(
-                {
-                    "attempt": 1,
-                    "ts": _now_iso_cn(),
-                    "t_sec": round(max(0.0, time.monotonic() - t0), 2),
-                    "api_state": "ok" if st2 == "no_verification_needed" else st2,
-                    "detail": str(probe2.get("message") or ""),
-                }
-            )
-            record["final_status"] = "already_verified" if st2 == "no_verification_needed" else st2
-            record["error_message"] = str(probe2.get("message") or "")
-            ok = st2 in ("no_verification_needed", "already_verified")
-            _log(f"[对照复核结果] ok={ok} | status={record['final_status']} | {record['error_message']}")
-            return ok, record
-
-        # 标准方式 1：桌面二维码页全程保活 + 下游可插拔执行器 + 截证复核 + 受控自动重试
+        # 标准方式 1：RT 优先纯接口探测 + 桌面二维码页全程保活 + 下游可插拔执行器 + 截证复核 + 受控自动重试
+        rt_hint = "RT优先" if active_rt else "目录OAuth"
         _log(
-            f"[方式 1 · 目录取链（桌面二维码页全程保活 | 执行器={exec_name} | 窗口={'可见' if show_browser else '静默'}）] {prof}"
+            f"[方式 1 · 目录取链（{rt_hint} | 桌面二维码页全程保活 | 执行器={exec_name} | 窗口={'可见' if show_browser else '静默'}）] {prof}"
         )
         phone_limit_retries = 0
         aipax_free_retries = 0
@@ -993,11 +875,24 @@ def run_once(
                 probe_kwargs["capture_success_screenshot"] = True
             if str(totp_secret or "").strip():
                 probe_kwargs["totp_secret"] = str(totp_secret).strip()
+            if active_rt:
+                probe_kwargs["refresh_token"] = active_rt
             if show_browser and finish_hold_seconds > 0:
                 probe_kwargs["finish_hold_sec"] = finish_hold_seconds
             if show_browser and keep_success_window_open:
                 probe_kwargs["hold_on_success_until_closed"] = True
             probe = probe_fn(prof, **probe_kwargs)
+
+            returned_rt = str(probe.get("refresh_token") or "").strip()
+            if returned_rt and returned_rt != active_rt:
+                active_rt = returned_rt
+                record["used_refresh_token"] = True
+                record["refresh_token_preview"] = mask_refresh_token(returned_rt)
+                if callable(on_refresh_token):
+                    try:
+                        on_refresh_token(returned_rt)
+                    except Exception:
+                        pass
 
             status = str(probe.get("status") or "")
             record["email"] = str(probe.get("email") or record["email"] or "")
@@ -1225,6 +1120,7 @@ def main() -> None:
     ok, _rec = run_once(
         profile_dir=PROFILE_DIR,
         short_url=SHORT_URL,
+        refresh_token=REFRESH_TOKEN,
         executor=QR_EXECUTOR,
         aipax_card_code=AIPAX_CARD_CODE,
         aipax_require_hk_ip=AIPAX_REQUIRE_HK_IP,
@@ -1239,7 +1135,6 @@ def main() -> None:
         keep_alive_seconds=KEEP_ALIVE_SECONDS,
         show_browser=SHOW_BROWSER,
         keep_success_window_open=KEEP_SUCCESS_WINDOW_OPEN,
-        keep_desktop_open=KEEP_DESKTOP_OPEN,
         finish_hold_seconds=FINISH_HOLD_SECONDS,
         debug=DEBUG,
         retry_on_phone_limit=RETRY_ON_PHONE_LIMIT,

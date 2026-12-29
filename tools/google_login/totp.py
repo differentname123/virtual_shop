@@ -12,8 +12,8 @@ _DIRECT_6_DIGIT_RE = re.compile(r"\d{6}")
 
 
 def normalize_totp_secret(secret: str) -> str:
-    """规范化 Base32 密钥（去空格/横杠、转大写、补齐长度并校验合法性）。"""
-    cleaned = str(secret or "").strip().replace(" ", "").replace("-", "").upper()
+    """规范化 Base32 密钥（去除全部空白字符含不间断空格/横杠、转大写、补齐长度并校验合法性）。"""
+    cleaned = re.sub(r"[\s\-]+", "", str(secret or "")).upper()
     if not cleaned:
         raise ValueError("2FA 密钥不能为空")
 

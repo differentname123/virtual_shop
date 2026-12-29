@@ -98,12 +98,14 @@ def _default_probe_profile(
     save_error_screenshot: bool,
     timeout_sec: float,
     stop_on_face_option: bool = False,
+    refresh_token: str = "",
 ) -> Dict[str, Any]:
     """Delegate directly to the proven ``tools.antigravity_verify_link`` baseline."""
     from tools.antigravity_verify_link import get_antigravity_verify_link
 
     return get_antigravity_verify_link(
         profile_dir,
+        refresh_token=refresh_token,
         proxy=proxy,
         headless=headless,
         fetch_qr_link=True,
@@ -238,6 +240,7 @@ def _build_parse_failed_result(
 def fetch_and_parse_from_profile(
     profile_dir: str | Path,
     *,
+    refresh_token: str = "",
     proxy: Optional[str] = DEFAULT_US_PROXY_URL,
     headless: bool = True,
     device: str = "iphone",
@@ -271,6 +274,8 @@ def fetch_and_parse_from_profile(
         }
         if stop_on_face_option:
             probe_kwargs["stop_on_face_option"] = True
+        if str(refresh_token or "").strip():
+            probe_kwargs["refresh_token"] = str(refresh_token).strip()
         probe = active_probe(profile_path, **probe_kwargs)
     except Exception as exc:
         return ProfileSmsResult(
@@ -303,6 +308,7 @@ def fetch_and_parse_from_profile(
 async def fetch_and_parse_from_profile_async(
     profile_dir: str | Path,
     *,
+    refresh_token: str = "",
     proxy: Optional[str] = DEFAULT_US_PROXY_URL,
     headless: bool = True,
     device: str = "iphone",
@@ -336,6 +342,8 @@ async def fetch_and_parse_from_profile_async(
         }
         if stop_on_face_option:
             probe_kwargs["stop_on_face_option"] = True
+        if str(refresh_token or "").strip():
+            probe_kwargs["refresh_token"] = str(refresh_token).strip()
         probe = await asyncio.to_thread(
             active_probe,
             profile_path,

@@ -45,6 +45,7 @@ _NON_RETRYABLE_STATUSES = frozenset(
     {
         "forbidden",
         "not_logged_in",
+        "rt_invalid",
         "oauth_2fa_required",
         "oauth_reauth_required",
     }
@@ -220,6 +221,7 @@ class AutoVerifyWorker:
                 email = str(order.get("bound_email") or "").strip()
                 profile_dir = str(order.get("profile_dir") or "").strip()
                 totp_secret = str(order.get("totp_secret") or "").strip()
+                antigravity_rt = str(order.get("antigravity_rt") or "").strip()
                 prev_attempts = int(order.get("auto_attempts") or 0)
                 prev_new_cards = int(order.get("auto_new_cards") or 0)
                 next_attempt = prev_attempts + 1
@@ -240,13 +242,15 @@ class AutoVerifyWorker:
 
                 checkin_audit_logger.info(
                     f"[AutoVerify/开始] key={access_key} | email={email} | executor={self.executor} "
-                    f"| attempt={next_attempt}/{self.max_attempts_per_order} "
+                    f"| has_rt={bool(antigravity_rt)} | attempt={next_attempt}/{self.max_attempts_per_order} "
                     f"| remaining_paid_units={remaining_cards}"
                 )
                 try:
                     ok, rec = self._run_once_fn(
                         profile_dir=str(valid_dir),
                         totp_secret=totp_secret,
+                        refresh_token=antigravity_rt,
+                        on_refresh_token=lambda new_rt, k=access_key: self.store.save_antigravity_rt(k, new_rt),
                         executor=self.executor,
                         proxy=self.proxy,
                         send_sms=True,
@@ -259,7 +263,6 @@ class AutoVerifyWorker:
                         show_browser=self.show_browser,
                         capture_success_screenshot=True,
                         keep_success_window_open=False,
-                        keep_desktop_open=True,
                         finish_hold_seconds=0,
                         debug=False,
                     )

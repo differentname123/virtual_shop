@@ -5900,6 +5900,764 @@ class TestEmailInputResilience(unittest.TestCase):
         self.assertEqual(submits_fail["n"], 2)
         self.assertEqual(len(reloads_fail), 1)
 
+    def test_post_login_oauth_transitions_from_logged_in_handles_totp_and_consent(self):
+        """登录后在同一会话无缝触发 post_login_oauth：
+        1. 已登录老目录直接切入 OAuth -> 遇 TOTP 弹窗由用户实时输入 6 位码 -> 自动点同意 -> 捕获回调；
+        2. OAuth 阶段遇扫码页（qr_verify）不误触发正常登录接码兜底，直接干净返回 qr_verify。
+        """
+        email = "oauth_user@gmail.com"
+
+        class _FakeOAuthSession:
+            def __init__(self) -> None:
+                self.auth_url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=test&prompt=consent"
+                self.callback_url_pattern = "http://127.0.0.1:19999/oauth-callback*"
+                self.recorded_url = ""
+
+            def record_callback_url(self, url: str) -> bool:
+                if "127.0.0.1:19999/oauth-callback" in str(url or ""):
+                    self.recorded_url = str(url)
+                    return True
+                return False
+
+            def is_done(self) -> bool:
+                return bool(self.recorded_url)
+
+        # 场景 1：已有登录态 -> 自动进 OAuth -> 遇 TOTP 用户填码 -> 同意页自动点继续 -> 回调成功
+        ctx1 = _FakeContext()
+        ctx1.cookie_list = [
+            {"name": "SID", "value": "sid"},
+            {"name": "SAPISID", "value": "sapisid"},
+            {"name": "__Secure-1PSID", "value": "1psid"},
+        ]
+        oauth1 = _FakeOAuthSession()
+        ctrl1 = LoginInteractionController(email, heartbeat_timeout_sec=30.0)
+        totp_pushed = {"done": False}
+
+        def handler1(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "myaccount.google.com" in str(target):
+                    p.url = str(target)
+                    p.body_text = f"Personal info {email}"
+                    p.visible_selectors = set()
+                elif "/o/oauth2/v2/auth" in str(target):
+                    p.url = "https://accounts.google.com/v3/signin/challenge/totp?TL=OAUTH1"
+                    p.body_text = "2-Step Verification"
+                    p.visible_selectors = {"input#totpPin", "#totpNext button"}
+            elif event == "click" and target == "#totpNext button":
+                p.url = "https://accounts.google.com/signin/oauth/consent?authuser=0"
+                p.body_text = "Antigravity wants access to your Google Account"
+                p.visible_selectors = {'button:has-text("Continue")'}
+            elif event == "click" and target == 'button:has-text("Continue")':
+                p.url = "http://127.0.0.1:19999/oauth-callback?state=ok&code=AUTH_CODE_1"
+                p.visible_selectors = set()
+
+        def on_ctrl_event(_kind: str) -> None:
+            if not totp_pushed["done"] and ctrl1.snapshot().get("state") == "need_totp":
+                totp_pushed["done"] = True
+                ctrl1.push_input("need_totp", "totp_code", "654321")
+
+        ctrl1.add_listener(on_ctrl_event)
+        page1 = _FakePage(ctx1, step_handler=handler1)
+        page1.route = lambda *_a, **_kw: None
+
+        @contextmanager
+        def fake_open1(*_a, **_kw):
+            yield ctx1, page1
+
+        def fast_wait(pg, c, em, from_kind, **kwargs):
+            k, pl = _classify_page(pg, c, em)
+            return k, pl, ""
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", fake_open1), \
+             patch.object(_login_mod, "_wait_state_change", fast_wait), \
+             patch.object(_login_mod, "_capture_screenshot_bytes", return_value=b""), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            res1 = login_google_account(
+                email,
+                "pw123",
+                profile_base_dir=tmp,
+                proxy="",
+                controller=ctrl1,
+                post_login_oauth=oauth1,
+            )
+
+        self.assertTrue(res1.success)
+        self.assertTrue(oauth1.is_done())
+        self.assertIn("AUTH_CODE_1", oauth1.recorded_url)
+        self.assertTrue(totp_pushed["done"])
+
+        # 场景 2：OAuth 阶段触发扫码页 -> 绝不误触正常登录接码 provider，直接返回 qr_verify
+        ctx2 = _FakeContext()
+        ctx2.cookie_list = list(ctx1.cookie_list)
+        oauth2 = _FakeOAuthSession()
+        sms_fallback_called = {"n": 0}
+
+        class _NeverCallSmsProvider:
+            def acquire_next_number(self, *_a, **_kw):
+                sms_fallback_called["n"] += 1
+                raise AssertionError("qr_sms_fallback_provider must not run during OAuth phase")
+
+        def handler2(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "myaccount.google.com" in str(target):
+                    p.url = str(target)
+                    p.body_text = f"Personal info {email}"
+                    p.visible_selectors = set()
+                elif "/o/oauth2/v2/auth" in str(target):
+                    p.url = "https://accounts.google.com/v3/signin/challenge/iap/qrcode"
+                    p.body_text = "Scan QR code g.co/verify/OauthQr"
+                    p.visible_selectors = set()
+
+        page2 = _FakePage(ctx2, step_handler=handler2)
+        page2.route = lambda *_a, **_kw: None
+
+        @contextmanager
+        def fake_open2(*_a, **_kw):
+            yield ctx2, page2
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", fake_open2), \
+             patch.object(_login_mod, "_save_screenshot", return_value="oauth_qr.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            res2 = login_google_account(
+                email,
+                "pw123",
+                profile_base_dir=tmp,
+                proxy="",
+                qr_sms_fallback_provider=_NeverCallSmsProvider(),
+                post_login_oauth=oauth2,
+            )
+
+        self.assertFalse(res2.success)
+        self.assertEqual(res2.error_tag, "oauth_qr_verify")
+        self.assertFalse(oauth2.is_done())
+        self.assertEqual(sms_fallback_called["n"], 0)
+
+    def test_require_full_totp_secret_rejects_6_digit_and_reuses_captured_secret_through_verify_probe(self):
+        """Verify:
+        1. With require_full_totp_secret=True, submitting a 6-digit code in live need_totp is rejected in-place
+           without hitting Google; submitting a valid Base32 secret succeeds, triggers on_totp_secret_captured,
+           and is reused automatically in Phase 2 OAuth & Phase 3 verify-probe without re-prompting.
+        2. Phase 3 verify-probe reaches face_ready, emits milestone evidence, and completes cleanly.
+        """
+        email = "strict2fa@gmail.com"
+        valid_secret = "JBSWY3DPEHPK3PXP"
+        captured_secrets: list[str] = []
+        captured_evidence: list[tuple[str, str, str]] = []
+        probe_outcomes: list[tuple[str, str, str]] = []
+
+        class _FakeProbeOAuthSession:
+            def __init__(self) -> None:
+                self.auth_url = "https://accounts.google.com/o/oauth2/v2/auth?prompt=consent"
+                self.callback_url_pattern = "http://127.0.0.1:19991/oauth-callback*"
+                self.recorded_url = ""
+
+            def record_callback_url(self, url: str) -> bool:
+                if "127.0.0.1:19991/oauth-callback" in str(url or ""):
+                    self.recorded_url = str(url)
+                    return True
+                return False
+
+            def is_done(self) -> bool:
+                return bool(self.recorded_url)
+
+            def resolve_next_probe_url(self) -> str:
+                return "https://accounts.google.com/v3/signin/continue?probe=1"
+
+            def inspect_verify_probe_page(self, pg):
+                if "/uplevelingstep/selection" in str(pg.url or ""):
+                    return "face_ready", "Take a selfie | Scan QR"
+                return "continue", ""
+
+            def record_verify_probe_outcome(self, st: str, detail: str, shot: str) -> None:
+                probe_outcomes.append((st, detail, shot))
+
+        ctx = _FakeContext()
+        ctrl = LoginInteractionController(email, heartbeat_timeout_sec=30.0)
+        oauth_sess = _FakeProbeOAuthSession()
+        totp_clicks = {"n": 0}
+        prompt_pushes = {"step": 0}
+
+        def handler(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "ServiceLogin" in str(target):
+                    p.url = "https://accounts.google.com/v3/signin/challenge/totp?TL=LOGIN"
+                    p.body_text = "2-Step Verification"
+                    p.visible_selectors = {"input#totpPin", "#totpNext button"}
+                elif "/o/oauth2/v2/auth" in str(target):
+                    p.url = "http://127.0.0.1:19991/oauth-callback?state=ok&code=C_STRICT"
+                    p.visible_selectors = set()
+                elif "continue?probe=1" in str(target):
+                    p.url = "https://accounts.google.com/v3/signin/challenge/totp?TL=PROBE"
+                    p.body_text = "2-Step Verification"
+                    p.visible_selectors = {"input#totpPin", "#totpNext button"}
+            elif event == "click" and target == "#totpNext button":
+                totp_clicks["n"] += 1
+                if "TL=LOGIN" in p.url:
+                    ctx.cookie_list = [
+                        {"name": "SID", "value": "sid"},
+                        {"name": "SAPISID", "value": "sapisid"},
+                        {"name": "__Secure-1PSID", "value": "1psid"},
+                    ]
+                    p.url = "https://myaccount.google.com/personal-info"
+                    p.body_text = f"Personal info {email}"
+                    p.visible_selectors = set()
+                elif "TL=PROBE" in p.url:
+                    p.url = "https://accounts.google.com/uplevelingstep/selection"
+                    p.body_text = "Take a selfie\nScan QR code"
+                    p.visible_selectors = set()
+
+        def on_ctrl_event(_kind: str) -> None:
+            snap = ctrl.snapshot()
+            if snap.get("state") == "need_totp":
+                if prompt_pushes["step"] == 0:
+                    prompt_pushes["step"] = 1
+                    ctrl.push_input("need_totp", "totp_code", "123456")
+                elif prompt_pushes["step"] == 1 and "不能填 6 位" in str(snap.get("message") or ""):
+                    prompt_pushes["step"] = 2
+                    ctrl.push_input("need_totp", "totp_code", valid_secret)
+
+        ctrl.add_listener(on_ctrl_event)
+        page = _FakePage(ctx, step_handler=handler)
+        page.route = lambda *_a, **_kw: None
+
+        @contextmanager
+        def fake_open(*_a, **_kw):
+            yield ctx, page
+
+        def fast_wait(pg, c, em, from_kind, **kwargs):
+            k, pl = _classify_page(pg, c, em)
+            return k, pl, ""
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", fake_open), \
+             patch.object(_login_mod, "_wait_state_change", fast_wait), \
+             patch.object(_login_mod, "_capture_screenshot_bytes", return_value=b""), \
+             patch.object(_login_mod, "_save_screenshot", side_effect=lambda _p, _e, tag, **_k: f"{tag}.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            res = login_google_account(
+                email,
+                "pw123",
+                "",
+                profile_base_dir=tmp,
+                proxy="",
+                controller=ctrl,
+                require_full_totp_secret=True,
+                on_totp_secret_captured=lambda sec: captured_secrets.append(sec),
+                on_evidence_screenshot=lambda st, lb, sp: captured_evidence.append((st, lb, sp)),
+                post_login_oauth=oauth_sess,
+            )
+
+        self.assertTrue(res.success)
+        self.assertEqual(prompt_pushes["step"], 2)
+        # Click #1 = login TOTP (after rejecting 123456 without clicking), Click #2 = auto-reused secret in Phase 3 probe!
+        self.assertEqual(totp_clicks["n"], 2)
+        self.assertEqual(captured_secrets, [valid_secret])
+        self.assertEqual(len(probe_outcomes), 1)
+        self.assertEqual(probe_outcomes[0][0], "face_ready")
+        self.assertTrue(any(st == "ag_face_ready" for st, _lb, _sp in captured_evidence))
+
+    def test_frontend_wait_auto_sms_captures_proof_before_oauth_and_bg_detach_skips_oauth(self):
+        """Regression test for Severe Bug #1 + frontend-wait unified auto-SMS (both QR & free phone_input):
+        1. Customer stays online on free phone_input -> auto-SMS succeeds -> captures myaccount email proof BEFORE
+           navigating to OAuth -> seamlessly completes OAuth!
+        2. Customer disconnects / legacy bg handoff on QR -> auto-SMS succeeds -> captures email proof and
+           NEVER enters OAuth!
+        """
+        # Case A: Frontend-wait on free phone_input -> proof BEFORE OAuth -> OAuth completes
+        email_a = "frontwait@gmail.com"
+        events_a: list[str] = []
+        ev_shots_a: list[tuple[str, str, str]] = []
+        sms_reports_a: list[dict] = []
+        ctx_a = _FakeContext()
+        ctrl_a = LoginInteractionController(email_a, heartbeat_timeout_sec=30.0)
+
+        class _FakeOAuthA:
+            auth_url = "https://accounts.google.com/o/oauth2/v2/auth?prompt=consent"
+            callback_url_pattern = "http://127.0.0.1:19992/oauth-callback*"
+            done = False
+
+            def record_callback_url(self, url: str) -> bool:
+                if "127.0.0.1:19992/oauth-callback" in str(url or ""):
+                    self.done = True
+                    return True
+                return False
+
+            def is_done(self) -> bool:
+                return self.done
+
+        oauth_a = _FakeOAuthA()
+
+        def handler_a(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "ServiceLogin" in str(target):
+                    p.url = "https://accounts.google.com/v3/signin/challenge/iap"
+                    p.body_text = "Enter a phone number to get a text message"
+                    p.visible_selectors = {"input#phoneNumberId"}
+                elif "/o/oauth2/v2/auth" in str(target):
+                    events_a.append("oauth_goto")
+                    p.url = "http://127.0.0.1:19992/oauth-callback?state=ok&code=C_FRONT"
+                    p.visible_selectors = set()
+
+        page_a = _FakePage(ctx_a, step_handler=handler_a)
+        page_a.route = lambda *_a, **_kw: None
+
+        @contextmanager
+        def fake_open_a(*_a, **_kw):
+            yield ctx_a, page_a
+
+        def fake_auto_sms_a(pg, ctx, em, provider, **kw):
+            self.assertTrue(kw.get("from_phone_input"))
+            ctx.cookie_list = [
+                {"name": "SID", "value": "sid"},
+                {"name": "SAPISID", "value": "sapisid"},
+                {"name": "__Secure-1PSID", "value": "1psid"},
+            ]
+            pg.url = "https://myaccount.google.com/personal-info"
+            pg.body_text = f"Personal info {em}"
+            pg.visible_selectors = set()
+            return "progressed", {"attempts_used": 1, "max_attempts": 5, "redeem_code_mask": "HS-1", "phone_tail": "尾号1111", "detail": "ok"}
+
+        def fake_proof_a(pg, em, **_kw):
+            events_a.append(f"proof_on:{pg.url}")
+            return "proof_a.png", True
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", fake_open_a), \
+             patch.object(_login_mod, "_try_qr_to_sms_fallback", fake_auto_sms_a), \
+             patch.object(_login_mod, "_capture_email_proof_screenshot", fake_proof_a), \
+             patch.object(_login_mod, "_save_screenshot", side_effect=lambda _p, _e, tag, **_k: f"{tag}.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            res_a = login_google_account(
+                email_a,
+                "pw",
+                profile_base_dir=tmp,
+                proxy="",
+                controller=ctrl_a,
+                qr_sms_fallback_provider=object(),
+                wait_frontend_during_qr_sms=True,
+                on_evidence_screenshot=lambda st, lb, sp: ev_shots_a.append((st, lb, sp)),
+                on_qr_sms_complete=lambda out: sms_reports_a.append(out),
+                post_login_oauth=oauth_a,
+            )
+
+        self.assertTrue(res_a.success)
+        self.assertTrue(oauth_a.is_done())
+        self.assertEqual(events_a, ["proof_on:https://myaccount.google.com/personal-info", "oauth_goto"])
+        self.assertEqual(len(sms_reports_a), 1)
+        self.assertTrue(sms_reports_a[0]["ok"])
+        self.assertTrue(any(st == "login_phone_verify" for st, _lb, _sp in ev_shots_a))
+        self.assertTrue(any(st == "login_sms_verified" for st, _lb, _sp in ev_shots_a))
+
+        # Case B: Detached to background (Severe Bug #1 fix) -> MUST NOT enter OAuth after auto-SMS succeeds!
+        email_b = "bgdetach@gmail.com"
+        oauth_b_entered = {"n": 0}
+        ctx_b = _FakeContext()
+
+        class _NeverEnterOAuth:
+            auth_url = "https://accounts.google.com/o/oauth2/v2/auth?prompt=consent"
+            callback_url_pattern = "http://127.0.0.1:19993/oauth-callback*"
+
+            def record_callback_url(self, _u: str) -> bool:
+                return False
+
+            def is_done(self) -> bool:
+                return False
+
+        def handler_b(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "ServiceLogin" in str(target):
+                    p.url = "https://accounts.google.com/v3/signin/challenge/iap/qrcode"
+                    p.body_text = "Scan QR g.co/verify/BgCase"
+                    p.visible_selectors = set()
+                elif "/o/oauth2/v2/auth" in str(target):
+                    oauth_b_entered["n"] += 1
+
+        page_b = _FakePage(ctx_b, step_handler=handler_b)
+        page_b.route = lambda *_a, **_kw: None
+
+        @contextmanager
+        def fake_open_b(*_a, **_kw):
+            yield ctx_b, page_b
+
+        def fake_auto_sms_b(pg, ctx, em, provider, **kw):
+            ctx.cookie_list = [
+                {"name": "SID", "value": "sid"},
+                {"name": "SAPISID", "value": "sapisid"},
+                {"name": "__Secure-1PSID", "value": "1psid"},
+            ]
+            pg.url = "https://myaccount.google.com/personal-info"
+            pg.body_text = f"Personal info {em}"
+            pg.visible_selectors = set()
+            return "progressed", {"attempts_used": 1, "max_attempts": 5, "redeem_code_mask": "HS-2", "phone_tail": "尾号2222", "detail": "ok"}
+
+        sms_reports_b: list[dict] = []
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", fake_open_b), \
+             patch.object(_login_mod, "_try_qr_to_sms_fallback", fake_auto_sms_b), \
+             patch.object(_login_mod, "_capture_email_proof_screenshot", return_value=("proof_b.png", True)), \
+             patch.object(_login_mod, "_save_screenshot", side_effect=lambda _p, _e, tag, **_k: f"{tag}.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            res_b = login_google_account(
+                email_b,
+                "pw",
+                profile_base_dir=tmp,
+                proxy="",
+                qr_sms_fallback_provider=object(),
+                wait_frontend_during_qr_sms=False,
+                on_qr_sms_complete=lambda out: sms_reports_b.append(out),
+                post_login_oauth=_NeverEnterOAuth(),
+            )
+
+        self.assertTrue(res_b.success)
+        self.assertEqual(oauth_b_entered["n"], 0)
+        self.assertEqual(len(sms_reports_b), 1)
+        self.assertTrue(sms_reports_b[0]["ok"])
+
+    def test_verify_probe_forbids_phone_input_survives_cancel_and_settles_totp_to_success_url(self):
+        """Regression tests for P0 #2 & P0 #3:
+        1. In Phase 3 verify-probe, hitting phone_input NEVER opens need_phone; it stops cleanly as probe_blocked
+           with res.success=True so Login+RT are preserved.
+        2. In Phase 3 verify-probe, client cancel() preserves res.success=True (probe_blocked) instead of failing!
+        3. In Phase 3 verify-probe, live TOTP jumping straight to auth_success_gemini (unrecognized by _classify_page)
+           exits immediately via done_check, saves the customer's Base32 2FA secret, and records already_verified!
+        """
+        valid_secret = "JBSWY3DPEHPK3PXP"
+
+        # Case 1: verify-probe hits phone_input -> NEVER asks user for phone, stops cleanly with success=True
+        email1 = "probephone@gmail.com"
+        probe_res1: list[tuple[str, str, str]] = []
+        ctx1 = _FakeContext()
+        ctx1.cookie_list = [{"name": "SID", "value": "s"}, {"name": "SAPISID", "value": "p"}, {"name": "__Secure-1PSID", "value": "1"}]
+        ctrl1 = LoginInteractionController(email1, heartbeat_timeout_sec=30.0)
+        saw_need_phone = {"v": False}
+        ctrl1.add_listener(lambda _k: saw_need_phone.__setitem__("v", saw_need_phone["v"] or ctrl1.snapshot().get("state") == "need_phone"))
+
+        class _OAuthProbe1:
+            auth_url = "https://accounts.google.com/o/oauth2/v2/auth?prompt=consent"
+            callback_url_pattern = "http://127.0.0.1:19994/oauth-callback*"
+            done = False
+
+            def record_callback_url(self, u: str) -> bool:
+                if "127.0.0.1:19994/oauth-callback" in str(u or ""):
+                    self.done = True
+                    return True
+                return False
+
+            def is_done(self) -> bool:
+                return self.done
+
+            def resolve_next_probe_url(self, **_kw) -> str:
+                return "https://accounts.google.com/v3/signin/continue?probe_phone=1"
+
+            def inspect_verify_probe_page(self, _pg):
+                return "continue", ""
+
+            def record_verify_probe_outcome(self, st: str, dtl: str, shot: str) -> None:
+                probe_res1.append((st, dtl, shot))
+
+        def handler1(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "myaccount" in str(target):
+                    p.url = str(target)
+                    p.body_text = f"Personal info {email1}"
+                elif "/o/oauth2" in str(target):
+                    p.url = "http://127.0.0.1:19994/oauth-callback?code=c1"
+                elif "probe_phone=1" in str(target):
+                    p.url = "https://accounts.google.com/v3/signin/challenge/iap"
+                    p.body_text = "Enter a phone number"
+                    p.visible_selectors = {"input#phoneNumberId"}
+
+        p1 = _FakePage(ctx1, step_handler=handler1)
+        p1.route = lambda *_a, **_kw: None
+
+        @contextmanager
+        def open1(*_a, **_kw):
+            yield ctx1, p1
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", open1), \
+             patch.object(_login_mod, "_save_screenshot", return_value="probe_phone.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            r1 = login_google_account(
+                email1, "pw", profile_base_dir=tmp, proxy="", controller=ctrl1, post_login_oauth=_OAuthProbe1()
+            )
+        self.assertTrue(r1.success)
+        self.assertFalse(saw_need_phone["v"])
+        self.assertEqual(probe_res1[0][0], "probe_blocked")
+
+        # Case 2: verify-probe TOTP jumps straight to auth_success_gemini -> done_check settles immediately & saves 2FA!
+        email2 = "probetotp@gmail.com"
+        probe_res2: list[tuple[str, str, str]] = []
+        saved_sec2: list[str] = []
+        ctx2 = _FakeContext()
+        ctx2.cookie_list = list(ctx1.cookie_list)
+        ctrl2 = LoginInteractionController(email2, heartbeat_timeout_sec=30.0)
+        pushed2 = {"v": False}
+
+        def on_ev2(_k):
+            if not pushed2["v"] and ctrl2.snapshot().get("state") == "need_totp":
+                pushed2["v"] = True
+                ctrl2.push_input("need_totp", "totp_code", valid_secret)
+
+        ctrl2.add_listener(on_ev2)
+
+        class _OAuthProbe2:
+            auth_url = "https://accounts.google.com/o/oauth2/v2/auth?prompt=consent"
+            callback_url_pattern = "http://127.0.0.1:19995/oauth-callback*"
+            done = False
+
+            def record_callback_url(self, u: str) -> bool:
+                if "127.0.0.1:19995/oauth-callback" in str(u or ""):
+                    self.done = True
+                    return True
+                return False
+
+            def is_done(self) -> bool:
+                return self.done
+
+            def resolve_next_probe_url(self, **_kw) -> str:
+                return "https://accounts.google.com/v3/signin/continue?probe_totp=1"
+
+            def inspect_verify_probe_page(self, pg):
+                if "auth_success_gemini" in str(pg.url or ""):
+                    return "already_verified", "direct success"
+                return "continue", ""
+
+            def record_verify_probe_outcome(self, st: str, dtl: str, shot: str) -> None:
+                probe_res2.append((st, dtl, shot))
+
+        def handler2(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "myaccount" in str(target):
+                    p.url = str(target)
+                    p.body_text = f"Personal info {email2}"
+                elif "/o/oauth2" in str(target):
+                    p.url = "http://127.0.0.1:19995/oauth-callback?code=c2"
+                elif "probe_totp=1" in str(target):
+                    p.url = "https://accounts.google.com/v3/signin/challenge/totp"
+                    p.body_text = "2-Step Verification"
+                    p.visible_selectors = {"input#totpPin", "#totpNext button"}
+            elif event == "click" and target == "#totpNext button":
+                # auth_success_gemini is NOT recognized by _classify_page (returns "loading"),
+                # so ONLY done_check can settle _interact_totp_input immediately & save the 2FA secret!
+                p.url = "https://developers.google.com/gemini-code-assist/auth_success_gemini"
+                p.body_text = "Identity verification successful"
+                p.visible_selectors = set()
+
+        p2 = _FakePage(ctx2, step_handler=handler2)
+        p2.route = lambda *_a, **_kw: None
+
+        @contextmanager
+        def open2(*_a, **_kw):
+            yield ctx2, p2
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", open2), \
+             patch.object(_login_mod, "_capture_screenshot_bytes", return_value=b""), \
+             patch.object(_login_mod, "_save_screenshot", return_value="probe_ok.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            r2 = login_google_account(
+                email2,
+                "pw",
+                profile_base_dir=tmp,
+                proxy="",
+                controller=ctrl2,
+                require_full_totp_secret=True,
+                on_totp_secret_captured=lambda s: saved_sec2.append(s),
+                post_login_oauth=_OAuthProbe2(),
+            )
+        self.assertTrue(r2.success)
+        self.assertEqual(saved_sec2, [valid_secret])
+        self.assertEqual(probe_res2[0][0], "already_verified")
+
+        # Case 3: client cancels during verify-probe -> STILL returns success=True (probe_blocked) preserving Login+RT!
+        email3 = "probecancel@gmail.com"
+        probe_res3: list[tuple[str, str, str]] = []
+        ctx3 = _FakeContext()
+        ctx3.cookie_list = list(ctx1.cookie_list)
+        ctrl3 = LoginInteractionController(email3, heartbeat_timeout_sec=30.0)
+
+        class _OAuthProbe3(_OAuthProbe1):
+            callback_url_pattern = "http://127.0.0.1:19996/oauth-callback*"
+
+            def record_callback_url(self, u: str) -> bool:
+                if "127.0.0.1:19996/oauth-callback" in str(u or ""):
+                    self.done = True
+                    return True
+                return False
+
+            def record_verify_probe_outcome(self, st: str, dtl: str, shot: str) -> None:
+                probe_res3.append((st, dtl, shot))
+
+        def handler3(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "myaccount" in str(target):
+                    p.url = str(target)
+                    p.body_text = f"Personal info {email3}"
+                elif "/o/oauth2" in str(target):
+                    p.url = "http://127.0.0.1:19996/oauth-callback?code=c3"
+                elif "probe_phone=1" in str(target):
+                    p.url = "https://accounts.google.com/v3/signin/continue?loading=1"
+                    p.body_text = "Loading..."
+                    ctrl3.cancel()
+
+        p3 = _FakePage(ctx3, step_handler=handler3)
+        p3.route = lambda *_a, **_kw: None
+
+        @contextmanager
+        def open3(*_a, **_kw):
+            yield ctx3, p3
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", open3), \
+             patch.object(_login_mod, "_save_screenshot", return_value="probe_cancel.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            r3 = login_google_account(
+                email3, "pw", profile_base_dir=tmp, proxy="", controller=ctrl3, post_login_oauth=_OAuthProbe3()
+            )
+        self.assertTrue(r3.success)
+        self.assertEqual(probe_res3[0][0], "probe_blocked")
+
+    def test_oauth_cancel_after_auto_sms_does_not_retrigger_bg_handoff_and_probe_device_prompt_uses_done_check(self):
+        """Regression tests for round-2 review catches:
+        1. After login auto-SMS succeeds & enters OAuth phase, cancelling in OAuth MUST return cancelled cleanly
+           and MUST NOT call on_qr_handoff or hang in background!
+        2. In Phase 3 verify-probe, device_prompt jumping straight to auth_success_gemini exits immediately via done_check!
+        """
+        # Case 1: Auto-SMS succeeds -> enters OAuth -> client cancels -> clean cancelled, ZERO on_qr_handoff!
+        email1 = "sms_then_oauth_cancel@gmail.com"
+        handoff_calls = {"n": 0}
+        ctx1 = _FakeContext()
+        ctrl1 = LoginInteractionController(email1, heartbeat_timeout_sec=30.0)
+
+        class _OAuthCancel:
+            auth_url = "https://accounts.google.com/o/oauth2/v2/auth?prompt=consent"
+            callback_url_pattern = "http://127.0.0.1:19997/oauth-callback*"
+
+            def record_callback_url(self, _u: str) -> bool:
+                return False
+
+            def is_done(self) -> bool:
+                return False
+
+        def handler1(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "ServiceLogin" in str(target):
+                    p.url = "https://accounts.google.com/v3/signin/challenge/iap"
+                    p.body_text = "Enter a phone number"
+                    p.visible_selectors = {"input#phoneNumberId"}
+                elif "/o/oauth2" in str(target):
+                    p.url = "https://accounts.google.com/signin/oauth/consent"
+                    p.body_text = "Antigravity wants access"
+                    p.visible_selectors = {'button:has-text("Continue")'}
+                    ctrl1.cancel()
+
+        p1 = _FakePage(ctx1, step_handler=handler1)
+        p1.route = lambda *_a, **_kw: None
+
+        @contextmanager
+        def open1(*_a, **_kw):
+            yield ctx1, p1
+
+        def fake_sms1(pg, ctx, em, _prov, **_kw):
+            ctx.cookie_list = [{"name": "SID", "value": "s"}, {"name": "SAPISID", "value": "p"}, {"name": "__Secure-1PSID", "value": "1"}]
+            pg.url = "https://myaccount.google.com/personal-info"
+            pg.body_text = f"Personal info {em}"
+            pg.visible_selectors = set()
+            return "progressed", {"attempts_used": 1, "max_attempts": 5, "redeem_code_mask": "HS-1", "phone_tail": "尾号1111", "detail": "ok"}
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", open1), \
+             patch.object(_login_mod, "_try_qr_to_sms_fallback", fake_sms1), \
+             patch.object(_login_mod, "_capture_email_proof_screenshot", return_value=("p1.png", True)), \
+             patch.object(_login_mod, "_save_screenshot", return_value="cancel.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            r1 = login_google_account(
+                email1,
+                "pw",
+                profile_base_dir=tmp,
+                proxy="",
+                controller=ctrl1,
+                qr_sms_fallback_provider=object(),
+                wait_frontend_during_qr_sms=True,
+                on_qr_handoff=lambda *_a: handoff_calls.__setitem__("n", handoff_calls["n"] + 1),
+                on_qr_sms_complete=lambda _out: None,
+                post_login_oauth=_OAuthCancel(),
+            )
+        self.assertFalse(r1.success)
+        self.assertEqual(r1.error_tag, "cancelled")
+        self.assertEqual(handoff_calls["n"], 0)
+
+        # Case 2: Phase 3 verify-probe device_prompt jumps to auth_success_gemini -> exits immediately via done_check!
+        email2 = "probedp@gmail.com"
+        probe_res2: list[tuple[str, str, str]] = []
+        ctx2 = _FakeContext()
+        ctx2.cookie_list = [{"name": "SID", "value": "s"}, {"name": "SAPISID", "value": "p"}, {"name": "__Secure-1PSID", "value": "1"}]
+        ctrl2 = LoginInteractionController(email2, heartbeat_timeout_sec=30.0)
+
+        class _OAuthDp:
+            auth_url = "https://accounts.google.com/o/oauth2/v2/auth?prompt=consent"
+            callback_url_pattern = "http://127.0.0.1:19998/oauth-callback*"
+            done = False
+
+            def record_callback_url(self, u: str) -> bool:
+                if "127.0.0.1:19998/oauth-callback" in str(u or ""):
+                    self.done = True
+                    return True
+                return False
+
+            def is_done(self) -> bool:
+                return self.done
+
+            def resolve_next_probe_url(self, **_kw) -> str:
+                return "https://accounts.google.com/v3/signin/continue?dp=1"
+
+            def inspect_verify_probe_page(self, pg):
+                if "auth_success_gemini" in str(pg.url or ""):
+                    return "already_verified", "dp direct success"
+                return "continue", ""
+
+            def record_verify_probe_outcome(self, st: str, dtl: str, shot: str) -> None:
+                probe_res2.append((st, dtl, shot))
+
+        def handler2(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "myaccount" in str(target):
+                    p.url = str(target)
+                    p.body_text = f"Personal info {email2}"
+                elif "/o/oauth2" in str(target):
+                    p.url = "http://127.0.0.1:19998/oauth-callback?code=c2"
+                elif "dp=1" in str(target):
+                    p.url = "https://accounts.google.com/v3/signin/challenge/dp"
+                    p.body_text = "Check your Pixel phone and tap Yes on the prompt"
+
+        p2 = _FakePage(ctx2, step_handler=handler2)
+        p2.route = lambda *_a, **_kw: None
+
+        def on_dp_event(_k):
+            if ctrl2.snapshot().get("state") == "need_device_prompt":
+                p2.url = "https://developers.google.com/gemini-code-assist/auth_success_gemini"
+                p2.body_text = "Identity verification successful"
+
+        ctrl2.add_listener(on_dp_event)
+
+        @contextmanager
+        def open2(*_a, **_kw):
+            yield ctx2, p2
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", open2), \
+             patch.object(_login_mod, "_capture_screenshot_bytes", return_value=b""), \
+             patch.object(_login_mod, "_save_screenshot", return_value="dp_ok.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            r2 = login_google_account(
+                email2, "pw", profile_base_dir=tmp, proxy="", controller=ctrl2, post_login_oauth=_OAuthDp()
+            )
+        self.assertTrue(r2.success)
+        self.assertEqual(probe_res2[0][0], "already_verified")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,7 @@ import base64
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
+import inspect
 import os
 from pathlib import Path
 import queue
@@ -37,7 +38,7 @@ from core.paths import (
     resolve_cross_platform_path,
 )
 from tools._browser_lock import USER_DATA_LOCK_TIMEOUT_SEC, _user_data_dir_lock
-from tools.google_login.totp import extract_direct_totp_code, resolve_totp_code
+from tools.google_login.totp import extract_direct_totp_code, normalize_totp_secret, resolve_totp_code
 
 _LOGIN_LOG_APP_NAME = os.environ.get("GOOGLE_LOGIN_LOG_NAME", "").strip() or "google_login"
 logger = setup_logger(app_name=_LOGIN_LOG_APP_NAME)
@@ -84,6 +85,22 @@ _PHONE_BIND_SELECTION_RE = re.compile(
 _DISMISS_RE = re.compile(
     r"^\s*(以后再说|暂不|稍后再说|跳过|跳过此步|取消|不了|不需要|not now|skip|skip for now|cancel|no thanks|no, thanks|remind me later|later|don't save)\s*$",
     re.IGNORECASE,
+)
+_OAUTH_APPROVE_SELECTORS = (
+    'button:has-text("Sign in")',
+    'button:has-text("Continue")',
+    'button:has-text("Allow")',
+    'button:has-text("登录")',
+    'button:has-text("继续")',
+    'button:has-text("允许")',
+    'button:has-text("登入")',
+    'button:has-text("繼續")',
+    'button:has-text("允許")',
+    'button:has-text("ログイン")',
+    'button:has-text("続行")',
+    'button:has-text("許可")',
+    "#submit_approve_access button",
+    "#submit_approve_access",
 )
 _GDS_CONFIRM_FALLBACK_RE = re.compile(
     r"^\s*(确认|完成|confirm|done)\s*$",
@@ -319,7 +336,6 @@ _GENERIC_NOTICE_PREFIXES = (
 )
 _MAX_PHONE_ATTEMPTS = 5
 _MAX_CODE_ATTEMPTS = 3
-_MAX_LIVE_CHALLENGE_ROUNDS = 4
 DEFAULT_MAX_TASK_DURATION_SEC = 300.0
 HARD_KILL_GRACE_SEC = 3.0
 CAPTCHA_FRAME_JPEG_QUALITY = 82
@@ -1332,7 +1348,7 @@ def _is_safe_live_challenge_url(url: str) -> bool:
     path = parsed.path or ""
     if "/challenge/" not in path:
         return False
-    if "/challenge/pwd" in path:
+    if "/challenge/pwd" in path or "/challenge/iap/error" in path:
         return False
     return True
 
@@ -1692,6 +1708,11 @@ def _classify_page(
     low_url = url.lower()
     parsed = urlparse(low_url)
     host = parsed.netloc
+    path = parsed.path or ""
+
+    if (parsed.hostname or "") in ("127.0.0.1", "localhost") and path == "/oauth-callback":
+        return "oauth_callback", None
+
     body_text = _body_text(page)
     low_body = _normalize_text(body_text)
 
@@ -1839,11 +1860,27 @@ def _classify_page(
         if email_loc is not None:
             return "email_input", email_loc
 
-    if "/accountchooser" in low_url or _first_visible(page, ("[data-identifier]",)) is not None:
+    is_oauth_consent_path = (
+        host == "accounts.google.com"
+        and ("/signin/oauth" in path or "/o/oauth2" in path)
+        and "/challenge/" not in path
+        and "chooseaccount" not in low_url
+    )
+
+    if (
+        "/accountchooser" in low_url
+        or "oauthchooseaccount" in low_url
+        or (not is_oauth_consent_path and _first_visible(page, ("[data-identifier]",)) is not None)
+    ):
         return "account_chooser", None
 
     if host == "accounts.google.com" and "/confirmidentifier" in low_url:
         return "confirm_identifier", None
+
+    if is_oauth_consent_path:
+        approve_btn = _first_visible(page, _OAUTH_APPROVE_SELECTORS)
+        if approve_btn is not None:
+            return "oauth_consent", approve_btn
 
     if auth_tile is not None:
         return "totp_selection", auth_tile
@@ -2152,6 +2189,7 @@ def _wait_state_change(
     controller: Optional[LoginInteractionController] = None,
     task_deadline: Optional[float] = None,
     ignore_alerts: Optional[Set[str]] = None,
+    done_check: Optional[Callable[[], bool]] = None,
 ) -> Tuple[str, Any, str]:
     """提交后等待页面离开当前状态或出现明确错误提示。返回 `(new_kind, payload, err_text)`。"""
     start = time.monotonic()
@@ -2163,6 +2201,12 @@ def _wait_state_change(
             return "task_timeout", None, ""
         if controller is not None and controller.is_cancelled():
             return "cancelled", None, ""
+        if done_check is not None:
+            try:
+                if done_check():
+                    return "external_done", None, ""
+            except Exception:
+                pass
         kind, payload = _classify_page(page, context, email)
         if kind != from_kind and kind not in ("loading", "phone_unknown"):
             return kind, payload, ""
@@ -2305,6 +2349,7 @@ def _interact_live_challenge(
     task_deadline: Optional[float] = None,
     timeout_msg: str = "本次验证已超过 5 分钟总时限，已自动停止",
     last_frame_out: Optional[List[bytes]] = None,
+    done_check: Optional[Callable[[], bool]] = None,
 ) -> Optional[Tuple[str, str]]:
     """
     受控实时点击交互引擎（单一真源）：通过 CDP Screencast 推流并中继点击，直到页面离开 `stay_kinds`。
@@ -2448,6 +2493,13 @@ def _interact_live_challenge(
                 last_url = cur_url
                 next_dom_check_mono = now_mono + CAPTCHA_DOM_CHECK_INTERVAL_SEC
 
+                if done_check is not None:
+                    try:
+                        if done_check():
+                            controller.set_state("running", done_prompt)
+                            return None
+                    except Exception:
+                        pass
                 kind, _payload = _classify_page(page, context, email)
                 if kind in ("logged_in", "logged_in_osid_only"):
                     controller.set_state("running", done_prompt)
@@ -2493,6 +2545,7 @@ def _interact_captcha(
     *,
     task_deadline: Optional[float] = None,
     timeout_msg: str = "本次验证已超过 5 分钟总时限，已自动停止",
+    done_check: Optional[Callable[[], bool]] = None,
 ) -> Optional[Tuple[str, str]]:
     """白名单 1：通过 CDP Screencast 推流人机验证画面并中继用户点击，直到脱离人机验证页。"""
     return _interact_live_challenge(
@@ -2509,6 +2562,7 @@ def _interact_captcha(
         timeout_sec=timeout_sec,
         task_deadline=task_deadline,
         timeout_msg=timeout_msg,
+        done_check=done_check,
     )
 
 
@@ -2855,6 +2909,7 @@ def _interact_code_input(
     timeout_sec: float = 300.0,
     task_deadline: Optional[float] = None,
     timeout_msg: str = "本次验证已超过 5 分钟总时限，已自动停止",
+    done_check: Optional[Callable[[], bool]] = None,
 ) -> Optional[Tuple[str, str]]:
     """白名单 3：输入短信/邮箱/备用码/安全码/辅助邮箱确认（支持对应参考截图展示及“换其他验证方式”）。"""
     mode = code_mode or (
@@ -3013,6 +3068,7 @@ def _interact_code_input(
             controller=controller,
             task_deadline=task_deadline,
             ignore_alerts=pre_alerts,
+            done_check=done_check,
         )
         if new_kind == "task_timeout":
             return "task_timeout", timeout_msg
@@ -3200,7 +3256,10 @@ def _capture_email_proof_screenshot(
                     break
                 _human_pause(300, 450, page=page)
 
-    shot = _save_screenshot(page, email, "qr_sms_verified")
+    shot = _save_screenshot(page, email, "qr_sms_verified", timeout_ms=15000)
+    if not shot:
+        _human_pause(800, 1200, page=page)
+        shot = _save_screenshot(page, email, "qr_sms_verified", timeout_ms=15000)
     return shot, email_visible
 
 
@@ -3233,21 +3292,28 @@ def _try_qr_to_sms_fallback(
     max_attempts: int = _MAX_PHONE_ATTEMPTS,
     sms_wait_timeout_sec: float = 60.0,
     task_deadline: Optional[float] = None,
+    from_phone_input: bool = False,
+    controller: Optional[LoginInteractionController] = None,
+    on_client_disconnected: Optional[Callable[[], None]] = None,
+    get_deadline: Optional[Callable[[], Optional[float]]] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """
-    在扫码验证页不关闭浏览器的前提下，运行独立于首阶段登录计时的自动手机号收码流程（按真实页面 DOM 实证版）：
-    1. 点击「试试其他方式 / Try another way」，等待 SPA 过渡完成并记录当前 `/challenge/iap` 输号页 URL；
+    在扫码验证页或自由输手机号页不关闭浏览器的前提下，执行统一的自动手机号收码流程（按真实页面 DOM 实证版）：
+    1. 若来自扫码页（`from_phone_input=False`），先排除锁死原尾号的 `/challenge/ipp/`，点击「试试其他方式 / Try another way」进入自由输号页；
+       若原本就在自由输号页（`from_phone_input=True`），直接复用同一套 5 次自动换号接码主循环；
     2. 最多统一尝试 `max_attempts` 次（默认 5 次）：每次从本地池取 1 张新卡密，直接填入 `+区号+号码` 提交；
        - 若触发 Google 限额锁定（`#assistiveActionOutOfQuota` / `/challenge/iap/error` / 提交按钮置灰），立刻止损不再烧卡；
        - 若 Google 仅拒收当前号码且输入框仍可用，不等 2 分钟直接换下一张新卡密重试；
     3. 若进入 `/challenge/iap/verify`（实测输入框 `input#idvAnyPhonePin` / `name="pin"`），等待最多 `sms_wait_timeout_sec`（默认 60 秒）收码并提交；
        - 若 60 秒未收到短信或校验未通过且未达上限，**绝不点击 `/verify` 页的「试试其他方式」**（实测会直接锁死会话跳 `/error`），
-         而是直接 `goto(saved_phone_input_url)` 回到输号页继续换新卡密重试，直至成功、限额锁定或用满 5 次。
+         而是直接 `goto(saved_phone_input_url)` 回到输号页继续换新卡密重试，直至成功、限额锁定或用满 5 次；
+    4. 若前台等待期间客户提前关闭页面（`controller.is_cancelled()`），通过 `on_client_disconnected` 无缝转入后台静默跑完，绝不中断正在进行的接码。
 
     返回 `(status, meta)`：`status` 为 `"progressed"` / `"no_phone_input"` / `"failed"` / `"task_timeout"`。
     """
     limit = max(1, int(max_attempts or _MAX_PHONE_ATTEMPTS))
     wait_cap = max(10.0, float(sms_wait_timeout_sec or 60.0))
+    detached_flag = {"done": False}
 
     def _audit(tag: str, msg: str) -> None:
         logger.info(f"[GoogleLogin/QR->SMS] {tag} | email={email} | {msg}")
@@ -3260,78 +3326,96 @@ def _try_qr_to_sms_fallback(
             except Exception as exc:
                 logger.warning(f"[GoogleLogin/QR->SMS] 记录卡密结果异常: {exc}")
 
+    def _check_disconnect_and_deadline() -> Optional[float]:
+        if (
+            not detached_flag["done"]
+            and controller is not None
+            and controller.is_cancelled()
+            and callable(on_client_disconnected)
+        ):
+            detached_flag["done"] = True
+            try:
+                on_client_disconnected()
+            except Exception as exc:
+                logger.warning(f"[GoogleLogin/QR->SMS] 前端离场转后台交接异常: {exc}")
+        if callable(get_deadline):
+            return get_deadline()
+        return task_deadline
+
     def _should_stop() -> bool:
-        return _is_deadline_exceeded(task_deadline)
+        return _is_deadline_exceeded(_check_disconnect_and_deadline())
 
-    _audit("qr_sms_fallback_start", f"开始独立后台尝试从扫码验证页切手机号收码（最多 {limit} 次，单次等码 {wait_cap:.0f}s）")
+    start_scene = "自由输手机号页" if from_phone_input else "扫码验证页切手机号"
+    _audit("qr_sms_fallback_start", f"开始自动手机号收码（来源={start_scene}，最多 {limit} 次，单次等码 {wait_cap:.0f}s）")
 
-    # 0. 实测纠偏（2026-12-29）：/challenge/ipp/qrcode（IdvPreregisteredPhone）锁死原绑定手机号尾号，
-    # 点「试试其他方式」只会在 /ipp/qrcode 与 /ipp/consent（给原绑尾号发短信）之间循环，绝无新手机号输入框，直接 0 耗卡退出。
-    cur_qr_url = str(getattr(page, "url", "") or "").lower()
-    qr_locked_tail = _extract_masked_phone_tail(_body_text(page))
-    if "/challenge/ipp/" in cur_qr_url or qr_locked_tail:
-        tail_desc = f"尾号 {qr_locked_tail}" if qr_locked_tail else "原绑定手机号"
-        reason = f"扫码页为 /challenge/ipp（锁死{tail_desc}，仅支持原绑手机扫码或收码），无法改绑新接码号码"
-        _audit("qr_sms_ipp_locked", reason)
-        return "no_phone_input", {"attempts_used": 0, "max_attempts": limit, "detail": reason, "screenshot_path": ""}
+    if not from_phone_input:
+        # 0. 实测纠偏（2026-12-29）：/challenge/ipp/qrcode（IdvPreregisteredPhone）锁死原绑定手机号尾号，
+        # 点「试试其他方式」只会在 /ipp/qrcode 与 /ipp/consent（给原绑尾号发短信）之间循环，绝无新手机号输入框，直接 0 耗卡退出。
+        cur_qr_url = str(getattr(page, "url", "") or "").lower()
+        qr_locked_tail = _extract_masked_phone_tail(_body_text(page))
+        if "/challenge/ipp/" in cur_qr_url or qr_locked_tail:
+            tail_desc = f"尾号 {qr_locked_tail}" if qr_locked_tail else "原绑定手机号"
+            reason = f"扫码页为 /challenge/ipp（锁死{tail_desc}，仅支持原绑手机扫码或收码），无法改绑新接码号码"
+            _audit("qr_sms_ipp_locked", reason)
+            return "no_phone_input", {"attempts_used": 0, "max_attempts": limit, "detail": reason, "screenshot_path": ""}
 
-    # 实测扫码页底部可能存在圆形「向下滚动 / Scroll down」浮层遮挡「试试其他方式」，先点开再点切换按钮
-    scroll_down_btn = _first_visible(
-        page,
-        ('button[aria-label*="向下滚动"]', 'button[aria-label*="Scroll down" i]'),
-        timeout_ms=250,
-    )
-    if scroll_down_btn is not None:
-        if _safe_click(page, scroll_down_btn, desc="qr_scroll_down"):
-            _human_pause(600, 900, page=page)
+        # 实测扫码页底部可能存在圆形「向下滚动 / Scroll down」浮层遮挡「试试其他方式」，先点开再点切换按钮
+        scroll_down_btn = _first_visible(
+            page,
+            ('button[aria-label*="向下滚动"]', 'button[aria-label*="Scroll down" i]'),
+            timeout_ms=250,
+        )
+        if scroll_down_btn is not None:
+            if _safe_click(page, scroll_down_btn, desc="qr_scroll_down"):
+                _human_pause(600, 900, page=page)
 
-    # 1. 不关闭当前页面，点击“试试其他方式 / Try another way”（实测 SPA 过渡约 2.5~4s）
-    switched_kind, _np, _sw_err = _click_try_another_way(
-        page,
-        context,
-        email,
-        "qr_verify",
-        controller=None,
-        task_deadline=task_deadline,
-        timeout_sec=12.0,
-    )
-    if switched_kind == "not_found":
-        more_btn = _visible_button(page, _QR_MORE_WAYS_RE)
-        if more_btn is not None:
-            pre_alerts = _snapshot_alert_texts(page)
-            if _safe_click(page, more_btn, desc="qr_more_ways"):
-                switched_kind, _np, _sw_err = _wait_state_change(
-                    page,
-                    context,
-                    email,
-                    "qr_verify",
-                    timeout_sec=12.0,
-                    controller=None,
-                    task_deadline=task_deadline,
-                    ignore_alerts=pre_alerts,
-                )
+        # 1. 不关闭当前页面，点击“试试其他方式 / Try another way”（实测 SPA 过渡约 2.5~4s）
+        switched_kind, _np, _sw_err = _click_try_another_way(
+            page,
+            context,
+            email,
+            "qr_verify",
+            controller=None,
+            task_deadline=_check_disconnect_and_deadline(),
+            timeout_sec=12.0,
+        )
+        if switched_kind == "not_found":
+            more_btn = _visible_button(page, _QR_MORE_WAYS_RE)
+            if more_btn is not None:
+                pre_alerts = _snapshot_alert_texts(page)
+                if _safe_click(page, more_btn, desc="qr_more_ways"):
+                    switched_kind, _np, _sw_err = _wait_state_change(
+                        page,
+                        context,
+                        email,
+                        "qr_verify",
+                        timeout_sec=12.0,
+                        controller=None,
+                        task_deadline=_check_disconnect_and_deadline(),
+                        ignore_alerts=pre_alerts,
+                    )
 
-    if switched_kind == "task_timeout":
-        return "task_timeout", {"attempts_used": 0, "max_attempts": limit, "detail": "切换更多验证方式超时", "screenshot_path": ""}
+        if switched_kind == "task_timeout":
+            return "task_timeout", {"attempts_used": 0, "max_attempts": limit, "detail": "切换更多验证方式超时", "screenshot_path": ""}
 
-    # 若跳转到了验证方式列表页，点选未锁死固定尾号的短信/手机号选项
-    if switched_kind in ("challenge_selection", "phone_send_choice"):
-        bind_choice = _find_bindable_phone_selection_choice(page)
-        if bind_choice is not None:
-            pre_alerts = _snapshot_alert_texts(page)
-            if _safe_click(page, bind_choice, desc="qr_sms_bind_choice"):
-                switched_kind, _np, _sw_err = _wait_state_change(
-                    page,
-                    context,
-                    email,
-                    switched_kind,
-                    timeout_sec=12.0,
-                    controller=None,
-                    task_deadline=task_deadline,
-                    ignore_alerts=pre_alerts,
-                )
-                if switched_kind == "task_timeout":
-                    return "task_timeout", {"attempts_used": 0, "max_attempts": limit, "detail": "点击手机号选项超时", "screenshot_path": ""}
+        # 若跳转到了验证方式列表页，点选未锁死固定尾号的短信/手机号选项
+        if switched_kind in ("challenge_selection", "phone_send_choice"):
+            bind_choice = _find_bindable_phone_selection_choice(page)
+            if bind_choice is not None:
+                pre_alerts = _snapshot_alert_texts(page)
+                if _safe_click(page, bind_choice, desc="qr_sms_bind_choice"):
+                    switched_kind, _np, _sw_err = _wait_state_change(
+                        page,
+                        context,
+                        email,
+                        switched_kind,
+                        timeout_sec=12.0,
+                        controller=None,
+                        task_deadline=_check_disconnect_and_deadline(),
+                        ignore_alerts=pre_alerts,
+                    )
+                    if switched_kind == "task_timeout":
+                        return "task_timeout", {"attempts_used": 0, "max_attempts": limit, "detail": "点击手机号选项超时", "screenshot_path": ""}
 
     # 2. 确认是否出现可绑定新手机号的输入框（排除锁死原绑定尾号页面及已限额锁定页）
     phone_loc = _first_visible(page, _PHONE_SELECTORS, timeout_ms=3500)
@@ -3340,7 +3424,7 @@ def _try_qr_to_sms_fallback(
         if cur_kind in ("logged_in", "logged_in_osid_only", "interstitial_dismiss", "interstitial_speedbump"):
             _audit("qr_sms_fallback_ok", f"切换方式后页面已直接推进至 {cur_kind}")
             return "progressed", {"attempts_used": 0, "max_attempts": limit, "redeem_code_mask": "-", "phone_tail": "-", "detail": f"切换方式后直接推进至 {cur_kind}"}
-        reason = f"点击更多方式后未出现手机号输入框（当前状态={cur_kind}）"
+        reason = f"未出现可输入新手机号的输入框（当前状态={cur_kind}）"
         _audit("qr_sms_no_phone", reason)
         return "no_phone_input", {"attempts_used": 0, "max_attempts": limit, "detail": reason, "screenshot_path": ""}
 
@@ -3370,7 +3454,8 @@ def _try_qr_to_sms_fallback(
         ):
             return False, "未保存可返回的 /challenge/iap 手机号输入页地址"
         try:
-            nav_ms = int(min(20.0, max(5.0, _remaining_budget(task_deadline, 20.0))) * 1000)
+            cur_dl = _check_disconnect_and_deadline()
+            nav_ms = int(min(20.0, max(5.0, _remaining_budget(cur_dl, 20.0))) * 1000)
             page.goto(phone_input_url, wait_until="domcontentloaded", timeout=nav_ms)
             _human_pause(900, 1300, page=page)
         except Exception as exc:
@@ -3460,7 +3545,7 @@ def _try_qr_to_sms_fallback(
             "phone_input",
             timeout_sec=15.0,
             controller=None,
-            task_deadline=task_deadline,
+            task_deadline=_check_disconnect_and_deadline(),
             ignore_alerts=pre_alerts,
         )
         if new_kind == "task_timeout":
@@ -3479,7 +3564,7 @@ def _try_qr_to_sms_fallback(
                         "phone_send_choice",
                         timeout_sec=12.0,
                         controller=None,
-                        task_deadline=task_deadline,
+                        task_deadline=_check_disconnect_and_deadline(),
                         ignore_alerts=pre_choice_alerts,
                     )
                     if new_kind == "task_timeout":
@@ -3513,12 +3598,13 @@ def _try_qr_to_sms_fallback(
             break
 
         # 4. 已进入短信验证码输入页：等待最多 60 秒接收短信
-        wait_budget = min(wait_cap, _remaining_budget(task_deadline, wait_cap))
+        cur_wait_dl = _check_disconnect_and_deadline()
+        wait_budget = min(wait_cap, _remaining_budget(cur_wait_dl, wait_cap))
         try:
             sms_code = provider.wait_for_sms_code(
                 sms_num,
                 timeout_sec=wait_budget,
-                deadline_mono=task_deadline,
+                deadline_mono=cur_wait_dl,
                 should_stop=_should_stop,
                 context_label=email,
             )
@@ -3579,7 +3665,7 @@ def _try_qr_to_sms_fallback(
             "sms_code_input",
             timeout_sec=15.0,
             controller=None,
-            task_deadline=task_deadline,
+            task_deadline=_check_disconnect_and_deadline(),
             ignore_alerts=pre_code_alerts,
         )
         if after_kind == "task_timeout":
@@ -3636,15 +3722,23 @@ def _interact_totp_input(
     email: str,
     controller: LoginInteractionController,
     *,
-    initial_prompt: str = "当前账号需要两步验证，请输入验证器当前显示的 6 位验证码（或 2FA 密钥）",
+    initial_prompt: str = "",
     had_prior_error: bool = False,
+    require_full_totp_secret: bool = False,
+    on_secret_accepted: Optional[Callable[[str], None]] = None,
     timeout_sec: float = 300.0,
     task_deadline: Optional[float] = None,
     timeout_msg: str = "本次验证已超过 5 分钟总时限，已自动停止",
     prior_err_grace_sec: float = 2.5,
+    done_check: Optional[Callable[[], bool]] = None,
 ) -> Optional[Tuple[str, str]]:
-    """白名单 4：到达 2FA 页时实时弹窗让用户输入最新 6 位动态码（或密钥），支持有限次原地重输。"""
-    prompt_msg = initial_prompt
+    """白名单 4：到达 2FA 页时实时弹窗让用户输入两步验证凭据（支持严格要求完整 Base32 密钥模式）。"""
+    if initial_prompt:
+        prompt_msg = initial_prompt
+    elif require_full_totp_secret:
+        prompt_msg = "检测到账号开启了 2FA，必须输入完整的 2FA 密钥（16~32 位字母数字，不能填 6 位验证码），没有请加售后客服"
+    else:
+        prompt_msg = "当前账号需要两步验证，请输入验证器当前显示的 6 位验证码（或 2FA 密钥）"
     stage_deadline = time.monotonic() + timeout_sec
     if task_deadline is not None:
         stage_deadline = min(stage_deadline, float(task_deadline))
@@ -3688,11 +3782,28 @@ def _interact_totp_input(
                 return None
             return "totp_timeout", "等待输入两步验证码超时"
 
-        try:
-            code, is_direct = resolve_totp_code(raw_totp)
-        except ValueError as exc:
-            prompt_msg = f"{exc}，请直接输入验证器当前 6 位数字或有效的 Base32 密钥"
-            continue
+        accepted_secret = ""
+        if require_full_totp_secret:
+            if extract_direct_totp_code(raw_totp):
+                prompt_msg = "不能填 6 位验证码！必须输入完整的 2FA 密钥（16~32 位字母数字），没有完整密钥请加售后客服"
+                continue
+            try:
+                norm_sec = normalize_totp_secret(raw_totp)
+                if len(base64.b32decode(norm_sec, casefold=True)) < 8:
+                    raise ValueError("长度不足")
+                code, is_direct = resolve_totp_code(norm_sec)
+                accepted_secret = re.sub(r"[\s\-]+", "", str(raw_totp or "").strip()).upper()
+            except ValueError:
+                prompt_msg = "2FA 密钥格式有误！请输入完整的 Base32 2FA 密钥（不能填 6 位验证码），没有请加售后客服"
+                continue
+        else:
+            try:
+                code, is_direct = resolve_totp_code(raw_totp)
+                if not is_direct:
+                    accepted_secret = re.sub(r"[\s\-]+", "", str(raw_totp or "").strip()).upper()
+            except ValueError as exc:
+                prompt_msg = f"{exc}，请直接输入验证器当前 6 位数字或有效的 Base32 密钥"
+                continue
 
         # 等待用户输入期间页面可能已完成向手机页或主页的 SPA 跳转，输入前重查当前输入框
         totp_loc = _first_visible(page, ("input#totpPin", 'input[name="totpPin"]'), timeout_ms=1000)
@@ -3723,6 +3834,13 @@ def _interact_totp_input(
                 return "task_timeout", timeout_msg
             if controller.is_cancelled():
                 return "cancelled", "页面已关闭或已取消验证"
+            if done_check is not None:
+                try:
+                    if done_check():
+                        settled_next = True
+                        break
+                except Exception:
+                    pass
 
             cur_kind, _cur_payload = _classify_page(page, context, email)
             last_kind = cur_kind
@@ -3752,6 +3870,11 @@ def _interact_totp_input(
             _human_pause(150, 240, page=page)
 
         if settled_next:
+            if accepted_secret and callable(on_secret_accepted):
+                try:
+                    on_secret_accepted(accepted_secret)
+                except Exception as exc:
+                    logger.warning(f"[GoogleLogin] 保存实时 2FA 密钥回调异常: {exc}")
             return None
         if controller.is_timed_out() or _is_deadline_exceeded(task_deadline):
             return "task_timeout", timeout_msg
@@ -3763,13 +3886,21 @@ def _interact_totp_input(
             and _first_visible(page, ("input#totpPin", 'input[name="totpPin"]'), timeout_ms=400) is not None
         )
         if can_retry:
-            prompt_msg = "两步验证码有误或已过期，请重新获取并输入最新的 6 位验证码"
+            prompt_msg = (
+                "该 2FA 密钥校验未通过，请核对后重新输入完整的 2FA 密钥（不能填 6 位验证码），没有请加售后客服"
+                if require_full_totp_secret
+                else "两步验证码有误或已过期，请重新获取并输入最新的 6 位验证码"
+            )
             controller.record_audit("totp_rejected", f"第{attempts_used}次2FA被拒: {err_txt or last_kind}")
             continue
 
-        return "invalid_totp", err_txt or "两步验证码有误或已过期，请核对 2FA 密钥或重新获取 6 位验证码后重试"
+        return "invalid_totp", err_txt or (
+            "填写的 2FA 密钥校验未通过，请核对完整密钥后重试或联系售后客服"
+            if require_full_totp_secret
+            else "两步验证码有误或已过期，请核对 2FA 密钥或重新获取 6 位验证码后重试"
+        )
 
-    return "invalid_totp", "多次输入两步验证码均未通过，请查看下方截图"
+    return "invalid_totp", "多次输入两步验证凭据均未通过，请查看下方截图"
 
 
 def _format_device_prompt_message(device: str, number: str) -> str:
@@ -3788,6 +3919,7 @@ def _interact_device_prompt(
     timeout_sec: float = 120.0,
     task_deadline: Optional[float] = None,
     timeout_msg: str = "本次验证已超过 5 分钟总时限，已自动停止",
+    done_check: Optional[Callable[[], bool]] = None,
 ) -> Optional[Tuple[str, str]]:
     """白名单 5：手机端点击 Google 通知确认（点按是/匹配数字），支持实时等待确认或切其他方式。"""
     prompt_timeout = min(float(timeout_sec or 120.0), 120.0)
@@ -3814,6 +3946,14 @@ def _interact_device_prompt(
                 return "switch_method", ""
         except queue.Empty:
             pass
+
+        if done_check is not None:
+            try:
+                if done_check():
+                    controller.set_state("running", "手机端已确认，正在继续...")
+                    return None
+            except Exception:
+                pass
 
         cur_kind, _ = _classify_page(page, context, email)
         if cur_kind not in ("device_prompt", "loading"):
@@ -3854,9 +3994,13 @@ def login_google_account(
     qr_sms_fallback_provider: Optional[Any] = None,
     qr_sms_max_attempts: int = _MAX_PHONE_ATTEMPTS,
     qr_sms_wait_timeout_sec: float = 60.0,
+    wait_frontend_during_qr_sms: bool = False,
+    require_full_totp_secret: bool = False,
+    on_totp_secret_captured: Optional[Callable[[str], None]] = None,
+    on_evidence_screenshot: Optional[Callable[[str, str, str], None]] = None,
     on_qr_handoff: Optional[Callable[[str, str], None]] = None,
     on_qr_sms_complete: Optional[Callable[[Dict[str, Any]], None]] = None,
-    on_qr_hold_handler: Optional[Callable[[Any, Any, str, str, str], Optional[Dict[str, Any]]]] = None,
+    post_login_oauth: Optional[Any] = None,
     _hard_kill_grace_sec: float = HARD_KILL_GRACE_SEC,
 ) -> GoogleLoginResult:
     """
@@ -3938,14 +4082,29 @@ def login_google_account(
     )
 
     current_page: Any = None
+    active_totp_secret = str(totp_secret or "").strip()
     osid_verified_once = False
     osid_upgrade_started = False
+    in_oauth_phase = False
+    in_verify_probe_phase = False
     in_post_qr_background = False
+    qr_sms_fallback_attempted = False
+    qr_sms_source_tag = "qr_verify"
     post_qr_sms_progressed = False
     post_qr_sms_meta: Dict[str, Any] = {}
     post_qr_reported = False
+    post_qr_proof_shot = ""
+    post_qr_init_shot = ""
     post_qr_done_event = threading.Event()
     post_qr_watchdog: Optional[threading.Thread] = None
+
+    def _emit_evidence(stage: str, label: str, shot_path: str) -> None:
+        if not shot_path or on_evidence_screenshot is None:
+            return
+        try:
+            on_evidence_screenshot(str(stage or ""), str(label or ""), str(shot_path))
+        except Exception as exc:
+            logger.warning(f"[GoogleLogin] 记录关键节点截图回调异常 ({stage}): {exc}")
 
     def _report_post_qr_once(
         *,
@@ -3956,7 +4115,7 @@ def login_google_account(
         screenshot_has_email: bool = False,
     ) -> None:
         nonlocal post_qr_reported
-        if not in_post_qr_background or post_qr_reported or on_qr_sms_complete is None:
+        if not (in_post_qr_background or qr_sms_fallback_attempted) or post_qr_reported or on_qr_sms_complete is None:
             return
         post_qr_reported = True
         payload_out = {
@@ -3975,30 +4134,64 @@ def login_google_account(
         except Exception as exc:
             logger.warning(f"[GoogleLogin/QR->SMS] 回调后台结果回写异常: {exc}")
 
-    def _succeed_login(local_msg: str = "登录成功，会话已保存到指定目录") -> GoogleLoginResult:
+    def _ensure_post_qr_proof_reported(local_msg: str = "自动接码登录成功") -> None:
+        """自动接码登录成功后、离开 myaccount 页面之前立即拍下露出邮箱的干净凭证图并回写。"""
+        nonlocal post_qr_proof_shot
+        if not post_qr_sms_progressed or post_qr_reported:
+            return
+        proof_shot, has_email = _capture_email_proof_screenshot(
+            current_page,
+            clean_email,
+            task_deadline=task_deadline,
+        )
+        post_qr_proof_shot = proof_shot
+        if proof_shot:
+            _emit_evidence(
+                "login_sms_verified",
+                "接码登录成功(含邮箱)" if has_email else "接码登录成功",
+                proof_shot,
+            )
+        _report_post_qr_once(
+            ok=True,
+            status="verified",
+            detail=str(post_qr_sms_meta.get("detail") or local_msg),
+            screenshot_path=proof_shot,
+            screenshot_has_email=has_email,
+        )
+        logger.info(
+            f"[GoogleLogin/QR->SMS] 自动接码登录成功并已留证 | email={clean_email} "
+            f"| has_email_shot={has_email} | bg={in_post_qr_background} | 截图={proof_shot}"
+        )
+
+    def _finish_verify_probe_blocked(reason: str, shot: str = "", *, skip_shot: bool = False) -> GoogleLoginResult:
+        """验证页预检阶段（登录与 RT 已成功）遇阻时，保留已成功登录与 RT，记录预检受阻截图并正常收尾。"""
+        final_shot = shot
+        if not skip_shot and not final_shot and not force_killed.is_set() and current_page is not None:
+            final_shot = _save_screenshot(current_page, clean_email, "ag_probe_blocked", timeout_ms=8000)
+        if final_shot:
+            _emit_evidence("ag_probe_blocked", "反重力验证页受阻", final_shot)
+        rec_fn = getattr(post_login_oauth, "record_verify_probe_outcome", None)
+        if callable(rec_fn):
+            try:
+                rec_fn("probe_blocked", reason, final_shot)
+            except Exception as exc:
+                logger.warning(f"[GoogleLogin] 记录验证页预检受阻回调异常: {exc}")
+        _notify_controller(controller, "success", "验证已通过，现在您可以自行登录该账号了")
+        logger.info(f"[GoogleLogin] 登录与授权已完成，验证页预检受阻留痕 ({reason}) | email={clean_email} | 截图={final_shot}")
+        return GoogleLoginResult(True, "登录与授权已完成，验证页预检未到达终点", profile_dir, final_shot)
+
+    def _succeed_login(local_msg: str = "登录成功，会话已保存到指定目录", shot_path: str = "") -> GoogleLoginResult:
+        _ensure_post_qr_proof_reported(local_msg)
+        final_shot = shot_path or post_qr_proof_shot
         if in_post_qr_background:
-            proof_shot, has_email = _capture_email_proof_screenshot(
-                current_page,
-                clean_email,
-                task_deadline=task_deadline,
-            )
-            _report_post_qr_once(
-                ok=True,
-                status="verified",
-                detail=str(post_qr_sms_meta.get("detail") or local_msg),
-                screenshot_path=proof_shot,
-                screenshot_has_email=has_email,
-            )
-            logger.info(
-                f"[GoogleLogin/QR->SMS] 后台自动接码登录成功 | email={clean_email} "
-                f"| has_email_shot={has_email} | 截图={proof_shot}"
-            )
-            return GoogleLoginResult(True, local_msg, profile_dir, proof_shot)
+            return GoogleLoginResult(True, local_msg, profile_dir, final_shot)
         _notify_controller(controller, "success", "验证已通过，现在您可以自行登录该账号了")
         logger.info(f"[GoogleLogin] {local_msg} | email={clean_email} | dir={profile_dir}")
-        return GoogleLoginResult(True, local_msg, profile_dir)
+        return GoogleLoginResult(True, local_msg, profile_dir, final_shot)
 
     def _finish_timeout() -> GoogleLoginResult:
+        if in_verify_probe_phase:
+            return _finish_verify_probe_blocked("验证页预检超时")
         if osid_verified_once:
             logger.info(
                 f"[GoogleLogin] 已确认 myaccount OSID 登录有效，补齐主域 Cookie 超时直接按成功返回 | email={clean_email}"
@@ -4015,13 +4208,31 @@ def login_google_account(
                 screenshot_path=shot,
                 screenshot_has_email=False,
             )
-            return GoogleLoginResult(False, "后台自动接码阶段超时", profile_dir, shot, error_tag="qr_verify")
+            return GoogleLoginResult(False, "后台自动接码阶段超时", profile_dir, shot, error_tag=qr_sms_source_tag)
         if controller is not None:
             if not controller.mark_timed_out(timeout_msg, screenshot_path=shot) and shot:
                 controller.set_state("failed", timeout_msg, screenshot_path=shot)
         return GoogleLoginResult(False, timeout_msg, profile_dir, shot, error_tag="task_timeout")
 
     def _fail_with_shot(tag: str, cn_msg: str, *, wait_render: bool = True) -> GoogleLoginResult:
+        if in_verify_probe_phase:
+            shot_p = (
+                _save_screenshot(current_page, clean_email, f"ag_probe_{tag}", timeout_ms=8000)
+                if (current_page is not None and not force_killed.is_set())
+                else ""
+            )
+            return _finish_verify_probe_blocked(cn_msg or tag, shot=shot_p)
+        if in_oauth_phase and tag in ("unsupported_challenge", "phone_input_missing"):
+            if wait_render:
+                _wait_screenshot_ready(current_page, tag, task_deadline=task_deadline)
+            _human_pause(350, 550, page=current_page)
+            oauth_shot = _save_screenshot(current_page, clean_email, f"oauth_{tag}")
+            if oauth_shot:
+                _emit_evidence("oauth_challenge_blocked", "反重力授权受阻", oauth_shot)
+            oauth_msg = f"账号已登录，但授权确认受阻：{cn_msg}"
+            if controller is not None:
+                controller.set_state("failed", oauth_msg, screenshot_path=oauth_shot)
+            return GoogleLoginResult(False, oauth_msg, profile_dir, oauth_shot, error_tag="oauth_challenge_blocked")
         if osid_verified_once and tag != "cancelled":
             logger.info(
                 f"[GoogleLogin] 已确认 myaccount OSID 登录有效，跳过退化失败 ({tag}) 直接按成功返回 | email={clean_email}"
@@ -4032,6 +4243,10 @@ def login_google_account(
                 _wait_screenshot_ready(current_page, tag, task_deadline=task_deadline)
             _human_pause(350, 550, page=current_page)
         shot = _save_screenshot(current_page, clean_email, tag)
+        if tag == "qr_verify" and shot:
+            _emit_evidence("login_qr_verify", "登录弹扫码", shot)
+        elif tag == "phone_verify" and shot:
+            _emit_evidence("login_phone_verify", "登录弹输手机号", shot)
         logger.error(f"[GoogleLogin] 核验受阻 | email={clean_email} | 原因={cn_msg} | 截图={shot}")
         if in_post_qr_background:
             _report_post_qr_once(
@@ -4041,7 +4256,7 @@ def login_google_account(
                 screenshot_path=shot,
                 screenshot_has_email=False,
             )
-            return GoogleLoginResult(False, cn_msg, profile_dir, shot, error_tag="qr_verify")
+            return GoogleLoginResult(False, cn_msg, profile_dir, shot, error_tag=qr_sms_source_tag)
         if controller is not None:
             controller.set_state("failed", cn_msg, screenshot_path=shot)
         return GoogleLoginResult(False, cn_msg, profile_dir, shot, error_tag=tag)
@@ -4076,17 +4291,309 @@ def login_google_account(
             if timeout_triggered.is_set() or _is_deadline_exceeded(task_deadline):
                 return _finish_timeout()
 
+            email_submits = 0
+            pwd_submits = 0
+            totp_submits = 0
+            used_initial_totp = False
+            chooser_clicks = 0
+            confirm_identifier_clicks = 0
+            totp_selection_clicks = 0
+            try_another_way_clicks = 0
+            phone_choice_clicks = 0
+            pending_sms_context_shot = b""
+            pending_sms_context_tail = ""
+            pending_code_notice = ""
+            interstitial_clicks = 0
+            interstitial_url_clicks: Dict[str, int] = {}
+            intro_clicks = 0
+            oauth_consent_clicks = 0
+            action_steps = 0
+            pending_since: Optional[float] = None
+            pending_kind = ""
+
+            def _on_totp_secret_accepted(new_secret: str) -> None:
+                nonlocal active_totp_secret, used_initial_totp
+                clean_sec = str(new_secret or "").strip()
+                if not clean_sec:
+                    return
+                active_totp_secret = clean_sec
+                used_initial_totp = False
+                if on_totp_secret_captured is not None:
+                    try:
+                        on_totp_secret_captured(clean_sec)
+                    except Exception as exc:
+                        logger.warning(f"[GoogleLogin] 持久化实时 2FA 密钥异常: {exc}")
+
+            def _reset_phase_counters() -> None:
+                nonlocal email_submits, pwd_submits, totp_submits, used_initial_totp
+                nonlocal chooser_clicks, confirm_identifier_clicks, totp_selection_clicks
+                nonlocal try_another_way_clicks, phone_choice_clicks, interstitial_clicks
+                nonlocal intro_clicks, oauth_consent_clicks, action_steps, pending_since, pending_kind
+                email_submits = 0
+                pwd_submits = 0
+                # 若初始填的是 6 位一次性动态码且已在登录阶段消耗过，切入新阶段绝不复用旧 6 位码；
+                # 若是可重复算码的 Base32 密钥则重置计数允许自动算新码。
+                consumed_one_time_totp = bool(used_initial_totp and extract_direct_totp_code(active_totp_secret))
+                totp_submits = 1 if consumed_one_time_totp else 0
+                used_initial_totp = consumed_one_time_totp
+                chooser_clicks = 0
+                confirm_identifier_clicks = 0
+                totp_selection_clicks = 0
+                try_another_way_clicks = 0
+                phone_choice_clicks = 0
+                interstitial_clicks = 0
+                interstitial_url_clicks.clear()
+                intro_clicks = 0
+                oauth_consent_clicks = 0
+                action_steps = 0
+                pending_since = None
+                pending_kind = ""
+
+            def _detach_qr_sms_to_background(initial_shot: str) -> None:
+                """将正在进行的自动接码切换到独立后台阶段与全新时间预算（仅触发一次）。"""
+                nonlocal controller, in_post_qr_background, task_deadline, post_qr_watchdog
+                if in_post_qr_background:
+                    return
+                done_event.set()
+                if on_qr_handoff is not None:
+                    try:
+                        sig_params = list(inspect.signature(on_qr_handoff).parameters.values())
+                        accepts_3 = (
+                            len(sig_params) >= 3
+                            or any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig_params)
+                        )
+                        if accepts_3:
+                            on_qr_handoff(profile_dir, initial_shot, qr_sms_source_tag)
+                        else:
+                            on_qr_handoff(profile_dir, initial_shot)
+                    except Exception as exc:
+                        logger.warning(f"[GoogleLogin/QR->SMS] 交接回调异常: {exc}")
+                controller = None
+                in_post_qr_background = True
+                post_qr_budget = max(
+                    120.0,
+                    float(max(1, int(qr_sms_max_attempts or _MAX_PHONE_ATTEMPTS)))
+                    * (float(qr_sms_wait_timeout_sec or 60.0) + 30.0)
+                    + 60.0,
+                )
+                task_deadline = time.monotonic() + post_qr_budget
+                timeout_triggered.clear()
+
+                def _post_qr_watchdog_fn(budget_sec: float = post_qr_budget) -> None:
+                    if post_qr_done_event.wait(timeout=budget_sec):
+                        return
+                    timeout_triggered.set()
+                    logger.warning(
+                        f"[GoogleLogin/QR->SMS] 后台自动接码达到独立时限上限 ({budget_sec:.0f}s)，触发停止 | email={clean_email}"
+                    )
+                    grace = max(0.0, float(_hard_kill_grace_sec))
+                    if post_qr_done_event.wait(timeout=grace):
+                        return
+                    force_killed.set()
+                    _force_terminate_profile_browsers(profile_dir)
+
+                post_qr_watchdog = threading.Thread(
+                    target=_post_qr_watchdog_fn,
+                    name="glogin-postqr-watchdog",
+                    daemon=True,
+                )
+                post_qr_watchdog.start()
+
+            def _run_auto_sms_flow(source_kind: str, fallback_msg: str) -> Optional[GoogleLoginResult]:
+                """统一处理登录阶段的扫码/自由输手机号自动接码；支持客户前端等待（离场自动无缝转后台）与全程关键节点截证。"""
+                nonlocal qr_sms_fallback_attempted, qr_sms_source_tag, post_qr_init_shot
+                nonlocal post_qr_sms_progressed, post_qr_sms_meta, pending_kind
+                qr_sms_fallback_attempted = True
+                from_phone = source_kind == "phone_verify"
+                qr_sms_source_tag = "phone_verify" if from_phone else "qr_verify"
+                _wait_screenshot_ready(page, qr_sms_source_tag, task_deadline=task_deadline)
+                init_shot = _save_screenshot(page, clean_email, qr_sms_source_tag)
+                post_qr_init_shot = init_shot
+                _emit_evidence(
+                    "login_phone_verify" if from_phone else "login_qr_verify",
+                    "登录弹输手机号" if from_phone else "登录弹扫码",
+                    init_shot,
+                )
+
+                stay_on_frontend = bool(
+                    wait_frontend_during_qr_sms
+                    and controller is not None
+                    and not controller.is_cancelled()
+                )
+                if stay_on_frontend:
+                    _notify_controller(
+                        controller,
+                        "running",
+                        "正在自动完成谷歌安全验证，请留在本页勿关闭（约 1~2 分钟）...",
+                    )
+                else:
+                    _detach_qr_sms_to_background(init_shot)
+
+                fb_status, fb_meta = _try_qr_to_sms_fallback(
+                    page,
+                    context,
+                    clean_email,
+                    qr_sms_fallback_provider,
+                    max_attempts=qr_sms_max_attempts,
+                    sms_wait_timeout_sec=qr_sms_wait_timeout_sec,
+                    task_deadline=task_deadline,
+                    from_phone_input=from_phone,
+                    controller=controller if stay_on_frontend else None,
+                    on_client_disconnected=(lambda: _detach_qr_sms_to_background(init_shot)) if stay_on_frontend else None,
+                    get_deadline=lambda: task_deadline,
+                )
+                post_qr_sms_meta = dict(fb_meta)
+                if fb_status == "progressed":
+                    post_qr_sms_progressed = True
+                    pending_kind = ""
+                    return None
+                final_shot = str(fb_meta.get("screenshot_path") or init_shot)
+                if final_shot and final_shot != init_shot:
+                    _emit_evidence("login_sms_failed", "登录接码未通过", final_shot)
+                fb_detail = str(fb_meta.get("detail") or fb_status)
+                _report_post_qr_once(
+                    ok=False,
+                    status=fb_status,
+                    detail=fb_detail,
+                    screenshot_path=final_shot,
+                    screenshot_has_email=False,
+                )
+                return GoogleLoginResult(
+                    False,
+                    f"{fallback_msg}（{fb_detail}）",
+                    profile_dir,
+                    final_shot,
+                    error_tag=qr_sms_source_tag,
+                )
+
+            def _enter_oauth_phase() -> Optional[GoogleLoginResult]:
+                """登录完成后在同一已登录会话内进入通用 OAuth 授权确认阶段（复完整套交互挑战能力）。"""
+                nonlocal in_oauth_phase, osid_verified_once, osid_upgrade_started
+                if post_login_oauth is None or in_oauth_phase or in_verify_probe_phase:
+                    return None
+                in_oauth_phase = True
+                osid_verified_once = False
+                osid_upgrade_started = False
+                _reset_phase_counters()
+
+                def _intercept_oauth(route: Any) -> None:
+                    req_url = str(getattr(getattr(route, "request", None), "url", "") or "")
+                    if post_login_oauth.record_callback_url(req_url):
+                        route.fulfill(
+                            status=200,
+                            content_type="text/html; charset=utf-8",
+                            body="<html><body>OK</body></html>",
+                        )
+                        return
+                    route.continue_()
+
+                route_fn = getattr(page, "route", None)
+                if callable(route_fn) and getattr(post_login_oauth, "callback_url_pattern", ""):
+                    route_fn(post_login_oauth.callback_url_pattern, _intercept_oauth)
+
+                _notify_controller(
+                    controller,
+                    "running",
+                    "账号已登录，正在进行授权确认，如弹出验证请按提示操作...",
+                )
+                logger.info(f"[GoogleLogin] 登录完成，进入同会话 OAuth 授权阶段 | email={clean_email}")
+                oauth_nav_ms = int(max(1.0, _remaining_budget(task_deadline, 60.0)) * 1000)
+                try:
+                    page.goto(post_login_oauth.auth_url, wait_until="domcontentloaded", timeout=oauth_nav_ms)
+                except Exception as exc:
+                    if post_login_oauth.is_done():
+                        return _on_oauth_complete()
+                    logger.warning(f"[GoogleLogin] 打开 OAuth 授权页失败 | email={clean_email} | err={exc}")
+                    return _fail_with_shot("oauth_goto_failed", "打开授权确认页失败，请重试")
+                _human_pause(300, 500, page=page)
+                post_login_oauth.record_callback_url(str(getattr(page, "url", "") or ""))
+                if post_login_oauth.is_done():
+                    return _on_oauth_complete()
+                return None
+
+            def _is_verify_probe_settled() -> bool:
+                if not in_verify_probe_phase or post_login_oauth is None:
+                    return False
+                inspect_fn = getattr(post_login_oauth, "inspect_verify_probe_page", None)
+                if not callable(inspect_fn):
+                    return False
+                st, _dtl = inspect_fn(page)
+                return bool(st and st != "continue")
+
+            def _enter_verify_probe_phase(probe_url: str) -> Optional[GoogleLoginResult]:
+                """拿到 RT 且接口确认需验证后，趁客户仍在线用独立短预算推开验证入口页直至直达扫脸/扫码页。"""
+                nonlocal in_oauth_phase, in_verify_probe_phase, task_deadline
+                now_m = time.monotonic()
+                # 独立短预算（最多 90s 且严格早于全局总时限至少 15s 主动收尾），确保绝不触发外层超时翻盘
+                outer_safe_cap = (float(task_deadline) - 15.0) if task_deadline is not None else (now_m + 90.0)
+                probe_deadline = min(now_m + 90.0, outer_safe_cap)
+                if probe_deadline <= now_m + 5.0:
+                    return _finish_verify_probe_blocked("剩余会话时间不足，跳过验证页预检", skip_shot=True)
+                in_oauth_phase = False
+                in_verify_probe_phase = True
+                task_deadline = probe_deadline
+                _reset_phase_counters()
+                _notify_controller(
+                    controller,
+                    "running",
+                    "授权已完成，正在确认验证环境，如弹出验证请按提示操作...",
+                )
+                logger.info(f"[GoogleLogin] 授权完成，进入同会话验证页预检阶段 | email={clean_email}")
+                probe_nav_ms = int(max(5.0, _remaining_budget(task_deadline, 45.0)) * 1000)
+                try:
+                    page.goto(probe_url, wait_until="domcontentloaded", timeout=probe_nav_ms)
+                except Exception as exc:
+                    logger.warning(f"[GoogleLogin] 打开验证预检页异常 | email={clean_email} | err={exc}")
+                    return _finish_verify_probe_blocked(f"打开验证页失败:{type(exc).__name__}")
+                _human_pause(400, 650, page=page)
+                return None
+
+            def _on_oauth_complete() -> Optional[GoogleLoginResult]:
+                """OAuth 回调完成后的统一收口：若调用方提供验证页预检入口则无缝进入预检阶段，否则直接成功。"""
+                resolve_probe_fn = getattr(post_login_oauth, "resolve_next_probe_url", None)
+                if callable(resolve_probe_fn):
+                    _notify_controller(controller, "running", "授权已完成，正在检测验证状态...")
+                    try:
+                        sig_params = list(inspect.signature(resolve_probe_fn).parameters.values())
+                        accepts_dl = any(
+                            p.name == "deadline_mono" or p.kind == inspect.Parameter.VAR_KEYWORD
+                            for p in sig_params
+                        )
+                        next_url = str(
+                            (resolve_probe_fn(deadline_mono=task_deadline) if accepts_dl else resolve_probe_fn())
+                            or ""
+                        ).strip()
+                    except Exception as exc:
+                        logger.warning(f"[GoogleLogin] 授权后预检入口解析异常: {exc}")
+                        next_url = ""
+                    if next_url:
+                        return _enter_verify_probe_phase(next_url)
+                return _succeed_login("登录并授权成功，会话已保存到指定目录")
+
+            def _on_google_login_complete(already_logged_in: bool = False) -> Optional[GoogleLoginResult]:
+                """统一收口：先在 myaccount 拍完自动接码邮箱留证图；后台静默离场单直接收尾，否则进入 OAuth。"""
+                _ensure_post_qr_proof_reported()
+                if in_post_qr_background:
+                    return _succeed_login()
+                if post_login_oauth is not None and not in_oauth_phase and not in_verify_probe_phase:
+                    return _enter_oauth_phase()
+                if already_logged_in:
+                    local_msg = "已处于登录状态，无需重复登录"
+                    _notify_controller(controller, "success", "验证已通过，现在您可以自行登录该账号了")
+                    logger.info(f"[GoogleLogin] {local_msg} | email={clean_email}")
+                    return GoogleLoginResult(True, local_msg, profile_dir)
+                return _succeed_login()
+
             _notify_controller(controller, "running", "正在打开验证页面...")
             nav_ms = int(max(1.0, _remaining_budget(task_deadline, 60.0)) * 1000)
             if _has_auth_cookies(context):
                 page.goto(GOOGLE_VERIFY_URL, wait_until="domcontentloaded", timeout=nav_ms)
                 _human_pause(300, 500, page=page)
                 if _is_logged_in(page, context, clean_email):
-                    local_msg = "已处于登录状态，无需重复登录"
-                    _notify_controller(controller, "success", "验证已通过，现在您可以自行登录该账号了")
-                    logger.info(f"[GoogleLogin] {local_msg} | email={clean_email}")
-                    return GoogleLoginResult(True, local_msg, profile_dir)
-                if "myaccount.google.com/intro" in str(page.url or "").lower():
+                    done_res = _on_google_login_complete(already_logged_in=True)
+                    if done_res is not None:
+                        return done_res
+                elif "myaccount.google.com/intro" in str(page.url or "").lower():
                     signin_link = (
                         None
                         if has_custom_login_url
@@ -4102,26 +4609,6 @@ def login_google_account(
                 # 首次无鉴权 Cookie 的账号直接进入登录页，跳过 myaccount -> intro 二次重定向节省 3~5 秒
                 page.goto(effective_login_url, wait_until="domcontentloaded", timeout=nav_ms)
                 _human_pause(300, 500, page=page)
-
-            email_submits = 0
-            pwd_submits = 0
-            totp_submits = 0
-            used_initial_totp = False
-            chooser_clicks = 0
-            confirm_identifier_clicks = 0
-            totp_selection_clicks = 0
-            try_another_way_clicks = 0
-            qr_sms_fallback_attempted = False
-            phone_choice_clicks = 0
-            live_challenge_rounds = 0
-            pending_sms_context_shot = b""
-            pending_sms_context_tail = ""
-            pending_code_notice = ""
-            interstitial_clicks = 0
-            interstitial_url_clicks: Dict[str, int] = {}
-            intro_clicks = 0
-            pending_since: Optional[float] = None
-            pending_kind = ""
 
             def _try_switch_challenge(from_kind: str, running_tip: str = "") -> Tuple[str, Optional[GoogleLoginResult]]:
                 """统一封装“试试其他方式”切换，避免在多个挑战分支里重复抄写超时/取消与状态判断。"""
@@ -4154,15 +4641,13 @@ def login_google_account(
                 timeout_error: str,
                 save_sms_context: bool = False,
             ) -> Tuple[bool, Optional[GoogleLoginResult]]:
-                """在安全的 Google /challenge/ 页受控开启实时点击交互；统一限轮次、超限与上下文截图留存。"""
-                nonlocal live_challenge_rounds, pending_sms_context_shot, pending_sms_context_tail, pending_kind
+                """在安全的 Google /challenge/ 页受控开启实时点击交互（受全局总时限与心跳回收保护）。"""
+                nonlocal pending_sms_context_shot, pending_sms_context_tail, pending_kind
                 if (
                     controller is None
-                    or live_challenge_rounds >= _MAX_LIVE_CHALLENGE_ROUNDS
                     or not _is_safe_live_challenge_url(str(getattr(page, "url", "") or ""))
                 ):
                     return False, None
-                live_challenge_rounds += 1
                 sel_tail = _extract_masked_phone_tail(_body_text(page)) if save_sms_context else ""
                 initial_shot = _capture_screenshot_bytes(page) if save_sms_context else b""
                 captured_frames: List[bytes] = []
@@ -4181,6 +4666,7 @@ def login_google_account(
                     task_deadline=task_deadline,
                     timeout_msg=timeout_msg,
                     last_frame_out=captured_frames if save_sms_context else None,
+                    done_check=_is_verify_probe_settled if in_verify_probe_phase else None,
                 )
                 if resolved is None:
                     if save_sms_context:
@@ -4239,19 +4725,82 @@ def login_google_account(
                 pending_kind = ""
                 return None
 
-            action_steps = 0
             # 单次核验最多执行 50 步有效状态动作（不含纯 loading 轮询，loading 由 15s pending_since 超时独立兜底），
             # 外层 400 次总循环上限防止异常页面在 loading 与其他状态间高频抖动导致无限循环。
             for _loop in range(400):
                 if timeout_triggered.is_set() or _is_deadline_exceeded(task_deadline):
                     return _finish_timeout()
                 if controller is not None and controller.is_cancelled():
+                    if in_verify_probe_phase:
+                        return _finish_verify_probe_blocked("验证页预检期间页面已关闭")
+                    if post_qr_sms_progressed and not in_post_qr_background and not in_oauth_phase and not post_qr_reported:
+                        # 自动接码已提交通过、尚未完成 myaccount 截证前客户关页绝不丢单，无缝转后台完成截证与收尾
+                        _detach_qr_sms_to_background(post_qr_init_shot)
+                        continue
                     return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
+
+                if in_verify_probe_phase and post_login_oauth is not None:
+                    inspect_fn = getattr(post_login_oauth, "inspect_verify_probe_page", None)
+                    if callable(inspect_fn):
+                        probe_status, probe_detail = inspect_fn(page)
+                        if probe_status and probe_status != "continue":
+                            probe_labels = {
+                                "face_ready": "反重力已达扫脸页",
+                                "qr_ready": "反重力已达扫码页",
+                                "already_verified": "反重力验证已通过",
+                                "disabled": "反重力验证页账号停用",
+                            }
+                            probe_shot = _save_screenshot(page, clean_email, f"ag_{probe_status}", timeout_ms=15000)
+                            if probe_shot:
+                                _emit_evidence(
+                                    f"ag_{probe_status}",
+                                    probe_labels.get(probe_status, f"反重力预检({probe_status})"),
+                                    probe_shot,
+                                )
+                            rec_fn = getattr(post_login_oauth, "record_verify_probe_outcome", None)
+                            if callable(rec_fn):
+                                try:
+                                    rec_fn(probe_status, str(probe_detail or ""), probe_shot)
+                                except Exception as exc:
+                                    logger.warning(f"[GoogleLogin] 记录验证页预检结果异常: {exc}")
+                            return _succeed_login("登录、授权与验证预检已完成", shot_path=probe_shot)
+
+                if in_oauth_phase and post_login_oauth is not None:
+                    post_login_oauth.record_callback_url(str(getattr(page, "url", "") or ""))
+                    if post_login_oauth.is_done():
+                        done_oauth = _on_oauth_complete()
+                        if done_oauth is not None:
+                            return done_oauth
+                        continue
 
                 kind, payload = _classify_page(page, context, clean_email)
 
+                if kind == "oauth_callback" and in_oauth_phase and post_login_oauth is not None:
+                    post_login_oauth.record_callback_url(str(getattr(page, "url", "") or ""))
+                    if post_login_oauth.is_done():
+                        done_oauth = _on_oauth_complete()
+                        if done_oauth is not None:
+                            return done_oauth
+                        continue
+                    _human_pause(150, 240, page=page)
+                    continue
+
+                if kind in ("logged_in", "logged_in_osid_only") and (in_oauth_phase or in_verify_probe_phase):
+                    if pending_kind != kind:
+                        pending_kind = kind
+                        pending_since = time.monotonic()
+                    if pending_since is not None and (time.monotonic() - pending_since) >= 12.0:
+                        if in_verify_probe_phase:
+                            return _finish_verify_probe_blocked("验证页预检意外回落到账号主页超时")
+                        return _fail_with_shot("oauth_goto_failed", "授权页未正常跳转，请重试")
+                    _human_pause(220, 350, page=page)
+                    continue
+
                 if kind == "logged_in":
-                    return _succeed_login()
+                    done_res = _on_google_login_complete()
+                    if done_res is not None:
+                        return done_res
+                    continue
 
                 if kind == "logged_in_osid_only":
                     osid_verified_once = True
@@ -4282,11 +4831,17 @@ def login_google_account(
                             logger.warning(
                                 f"[GoogleLogin] OSID 静默补齐主域 Cookie 导航异常，直接按已登录成功返回 | email={clean_email} | err={exc}"
                             )
-                            return _succeed_login()
-                    return _succeed_login()
+                            done_res = _on_google_login_complete()
+                            if done_res is not None:
+                                return done_res
+                            continue
+                    done_res = _on_google_login_complete()
+                    if done_res is not None:
+                        return done_res
+                    continue
 
                 # 一旦已在 myaccount 确认 OSID 有效登录，静默补 Cookie 阶段仅允许无交互步骤继续；
-                # 若遇任何交互挑战或异常状态，绝不打扰/降级已通过核验的用户，直接返回成功。
+                # 若遇任何交互挑战或异常状态，绝不打扰/降级已通过核验的用户，直接返回成功（或进入 OAuth 阶段）。
                 _OSID_UPGRADE_SILENT_KINDS = (
                     "loading",
                     "intro_unauth",
@@ -4297,16 +4852,72 @@ def login_google_account(
                     "interstitial_dismiss",
                     "interstitial_speedbump",
                 )
-                if osid_verified_once and kind not in _OSID_UPGRADE_SILENT_KINDS:
+                if osid_verified_once and not in_oauth_phase and not in_verify_probe_phase and kind not in _OSID_UPGRADE_SILENT_KINDS:
                     logger.info(
                         f"[GoogleLogin] OSID 静默补 Cookie 遇到非静默状态 ({kind})，直接按已登录成功返回 | email={clean_email}"
                     )
-                    return _succeed_login()
+                    done_res = _on_google_login_complete()
+                    if done_res is not None:
+                        return done_res
+                    continue
 
                 if kind != "loading":
                     action_steps += 1
                     if action_steps > 50:
                         break
+
+                if kind == "oauth_consent" and in_oauth_phase:
+                    if oauth_consent_clicks < 2:
+                        _notify_controller(controller, "running", "正在自动确认授权...")
+                        clicked_ok = _safe_click(page, payload, desc="oauth_consent_approve")
+                        oauth_consent_clicks += 1
+                        if clicked_ok:
+                            new_kind, _np, _err = _wait_state_change(
+                                page,
+                                context,
+                                clean_email,
+                                "oauth_consent",
+                                timeout_sec=10.0,
+                                controller=controller,
+                                task_deadline=task_deadline,
+                            )
+                            if new_kind == "task_timeout":
+                                return _finish_timeout()
+                            if new_kind == "cancelled":
+                                return _fail_with_shot("cancelled", "页面已关闭或已取消验证")
+                            pending_kind = ""
+                            continue
+                        _human_pause(300, 500, page=page)
+                        continue
+                    cur_oauth_parsed = urlparse(str(getattr(page, "url", "") or "").lower())
+                    if (
+                        controller is not None
+                        and cur_oauth_parsed.netloc == "accounts.google.com"
+                        and ("/signin/oauth" in (cur_oauth_parsed.path or "") or "/o/oauth2" in (cur_oauth_parsed.path or ""))
+                    ):
+                        resolved = _interact_live_challenge(
+                            page,
+                            context,
+                            clean_email,
+                            controller,
+                            stay_kinds=("oauth_consent", "loading"),
+                            initial_prompt="请在下方画面中点击「继续 / 允许」完成授权确认",
+                            done_prompt="已点击授权确认，正在完成登记...",
+                            timeout_tag="oauth_consent_timeout",
+                            timeout_error="等待授权确认超时，请重试",
+                            require_challenge_path=False,
+                            timeout_sec=interaction_timeout_sec,
+                            task_deadline=task_deadline,
+                            timeout_msg=timeout_msg,
+                        )
+                        if resolved is None:
+                            pending_kind = ""
+                            continue
+                        r_tag, r_msg = resolved
+                        if r_tag == "task_timeout":
+                            return _finish_timeout()
+                        return _fail_with_shot(r_tag, r_msg)
+                    return _fail_with_shot("oauth_consent_timeout", "授权确认页面未响应，请重试")
 
                 if kind == "invalid_totp" and controller is not None:
                     if _first_visible(page, ("input#totpPin", 'input[name="totpPin"]'), timeout_ms=400) is not None:
@@ -4315,11 +4926,18 @@ def login_google_account(
                             context,
                             clean_email,
                             controller,
-                            initial_prompt="两步验证码有误或已过期，请输入验证器当前最新的 6 位验证码",
+                            initial_prompt=(
+                                "2FA 密钥校验未通过，请输入完整的 2FA 密钥（16~32 位字母数字，不能填 6 位验证码），没有请加售后客服"
+                                if require_full_totp_secret
+                                else "两步验证码有误或已过期，请输入验证器当前最新的 6 位验证码"
+                            ),
                             had_prior_error=True,
+                            require_full_totp_secret=require_full_totp_secret,
+                            on_secret_accepted=_on_totp_secret_accepted,
                             timeout_sec=interaction_timeout_sec,
                             task_deadline=task_deadline,
                             timeout_msg=timeout_msg,
+                            done_check=_is_verify_probe_settled if in_verify_probe_phase else None,
                         )
                         if resolved is None:
                             pending_kind = ""
@@ -4350,94 +4968,46 @@ def login_google_account(
                         if not stayed_qr:
                             pending_kind = ""
                             continue
-                    if on_qr_hold_handler is not None and not qr_sms_fallback_attempted:
-                        qr_sms_fallback_attempted = True
-                        _wait_screenshot_ready(page, "qr_verify", task_deadline=task_deadline)
-                        qr_shot = _save_screenshot(page, clean_email, "qr_verify")
-                        # 实号现场联调保活模式：立即结束首阶段 5 分钟计时与前台结单，原地保活当前浏览器页面直至显式释放
-                        done_event.set()
-                        if on_qr_handoff is not None:
+                    if in_verify_probe_phase:
+                        probe_shot = _save_screenshot(page, clean_email, "ag_qr_ready", timeout_ms=15000)
+                        if probe_shot:
+                            _emit_evidence("ag_qr_ready", "反重力已达扫码页", probe_shot)
+                        rec_fn = getattr(post_login_oauth, "record_verify_probe_outcome", None)
+                        if callable(rec_fn):
                             try:
-                                on_qr_handoff(profile_dir, qr_shot)
+                                rec_fn("qr_ready", "验证页已直达扫码二维码页", probe_shot)
                             except Exception as exc:
-                                logger.warning(f"[GoogleLogin/LiveHold] 首阶段交接回调异常: {exc}")
-                        controller = None
-                        in_post_qr_background = True
-                        on_qr_hold_handler(page, context, clean_email, profile_dir, qr_shot)
-                        return GoogleLoginResult(False, str(payload), profile_dir, qr_shot, error_tag="qr_verify")
+                                logger.warning(f"[GoogleLogin] 记录验证页预检结果异常: {exc}")
+                        return _succeed_login("登录、授权与验证预检已完成", shot_path=probe_shot)
+                    if in_oauth_phase:
+                        _wait_screenshot_ready(page, "oauth_qr_verify", task_deadline=task_deadline)
+                        oauth_qr_shot = _save_screenshot(page, clean_email, "oauth_qr_verify")
+                        if oauth_qr_shot:
+                            _emit_evidence("oauth_qr_blocked", "反重力授权弹扫码", oauth_qr_shot)
+                        oauth_qr_msg = "账号已登录，但授权确认触发扫码验证"
+                        if controller is not None:
+                            controller.set_state("failed", oauth_qr_msg, screenshot_path=oauth_qr_shot)
+                        return GoogleLoginResult(False, oauth_qr_msg, profile_dir, oauth_qr_shot, error_tag="oauth_qr_verify")
                     if qr_sms_fallback_provider is not None and not qr_sms_fallback_attempted:
-                        qr_sms_fallback_attempted = True
-                        _wait_screenshot_ready(page, "qr_verify", task_deadline=task_deadline)
-                        qr_shot = _save_screenshot(page, clean_email, "qr_verify")
-                        # 首阶段（用户登录至扫码界面）已结束：立即停止首阶段 5 分钟看门狗并通知前台受理入队，
-                        # 后续自动切手机号接码进入独立后台阶段与全新时间预算，不再受前台关闭页面或 5 分钟登录计时影响。
-                        done_event.set()
-                        if on_qr_handoff is not None:
-                            try:
-                                on_qr_handoff(profile_dir, qr_shot)
-                            except Exception as exc:
-                                logger.warning(f"[GoogleLogin/QR->SMS] 首阶段交接回调异常: {exc}")
-                        controller = None
-                        in_post_qr_background = True
-                        post_qr_budget = max(
-                            120.0,
-                            float(max(1, int(qr_sms_max_attempts or _MAX_PHONE_ATTEMPTS)))
-                            * (float(qr_sms_wait_timeout_sec or 60.0) + 30.0)
-                            + 60.0,
-                        )
-                        task_deadline = time.monotonic() + post_qr_budget
-                        timeout_triggered.clear()
+                        auto_sms_res = _run_auto_sms_flow("qr_verify", str(payload))
+                        if auto_sms_res is not None:
+                            return auto_sms_res
+                        continue
 
-                        def _post_qr_watchdog_fn(budget_sec: float = post_qr_budget) -> None:
-                            if post_qr_done_event.wait(timeout=budget_sec):
-                                return
-                            timeout_triggered.set()
-                            logger.warning(
-                                f"[GoogleLogin/QR->SMS] 后台自动接码达到独立时限上限 ({budget_sec:.0f}s)，触发停止 | email={clean_email}"
-                            )
-                            grace = max(0.0, float(_hard_kill_grace_sec))
-                            if post_qr_done_event.wait(timeout=grace):
-                                return
-                            force_killed.set()
-                            _force_terminate_profile_browsers(profile_dir)
-
-                        post_qr_watchdog = threading.Thread(
-                            target=_post_qr_watchdog_fn,
-                            name="glogin-postqr-watchdog",
-                            daemon=True,
-                        )
-                        post_qr_watchdog.start()
-
-                        fb_status, fb_meta = _try_qr_to_sms_fallback(
-                            page,
-                            context,
-                            clean_email,
-                            qr_sms_fallback_provider,
-                            max_attempts=qr_sms_max_attempts,
-                            sms_wait_timeout_sec=qr_sms_wait_timeout_sec,
-                            task_deadline=task_deadline,
-                        )
-                        post_qr_sms_meta = dict(fb_meta)
-                        if fb_status == "progressed":
-                            post_qr_sms_progressed = True
-                            pending_kind = ""
-                            continue
-                        final_shot = str(fb_meta.get("screenshot_path") or qr_shot)
-                        fb_detail = str(fb_meta.get("detail") or fb_status)
-                        _report_post_qr_once(
-                            ok=False,
-                            status=fb_status,
-                            detail=fb_detail,
-                            screenshot_path=final_shot,
-                            screenshot_has_email=False,
-                        )
-                        return GoogleLoginResult(False, f"{payload}（{fb_detail}）", profile_dir, final_shot, error_tag="qr_verify")
-
-                if kind == "account_disabled" and in_post_qr_background and post_qr_sms_progressed:
+                if kind == "account_disabled" and post_qr_sms_progressed:
                     _wait_screenshot_ready(current_page, "account_disabled", task_deadline=task_deadline)
                     _human_pause(350, 550, page=current_page)
                     has_email = _is_email_visually_shown(current_page, clean_email)
-                    shot = _save_screenshot(current_page, clean_email, "qr_sms_verified_disabled")
+                    shot = _save_screenshot(current_page, clean_email, "qr_sms_verified_disabled", timeout_ms=15000)
+                    if not shot:
+                        _human_pause(800, 1200, page=current_page)
+                        shot = _save_screenshot(current_page, clean_email, "qr_sms_verified_disabled", timeout_ms=15000)
+                    if shot:
+                        _emit_evidence(
+                            "login_sms_disabled",
+                            "接码通过·账号已停用(含邮箱)" if has_email else "接码通过·账号已停用",
+                            shot,
+                        )
                     _report_post_qr_once(
                         ok=True,
                         status="verified_disabled",
@@ -4446,7 +5016,7 @@ def login_google_account(
                         screenshot_has_email=has_email,
                     )
                     logger.info(
-                        f"[GoogleLogin/QR->SMS] 后台自动接码验证已通过，但账号已被 Google 停用/锁定 | email={clean_email} "
+                        f"[GoogleLogin/QR->SMS] 自动接码验证已通过，但账号已被 Google 停用/锁定 | email={clean_email} "
                         f"| has_email_shot={has_email} | 截图={shot}"
                     )
                     return GoogleLoginResult(False, str(payload), profile_dir, shot, error_tag="account_disabled")
@@ -4771,6 +5341,7 @@ def login_google_account(
                         controller=controller,
                         task_deadline=task_deadline,
                         ignore_alerts=pre_alerts,
+                        done_check=_is_verify_probe_settled if in_verify_probe_phase else None,
                     )
                     if new_kind == "task_timeout":
                         return _finish_timeout()
@@ -4791,7 +5362,7 @@ def login_google_account(
                 if kind == "totp_selection":
                     if (
                         controller is not None
-                        and not str(totp_secret or "").strip()
+                        and not str(active_totp_secret or "").strip()
                         and _has_usable_selection_choice(page, exclude_totp=True)
                     ):
                         handled_live, live_res = _enter_live_challenge(
@@ -4806,8 +5377,8 @@ def login_google_account(
                             return live_res
                         if handled_live:
                             continue
-                    if not str(totp_secret or "").strip() and controller is None:
-                        return _fail_with_shot("missing_totp", "该账号需要两步验证，请填写 2FA 密钥或 6 位验证码后重试")
+                    if not str(active_totp_secret or "").strip() and controller is None:
+                        return _fail_with_shot("missing_totp", "该账号需要两步验证，请填写完整的 2FA 密钥后重试")
                     if totp_selection_clicks >= 3:
                         return _fail_with_shot("confirm_timeout", "验证结果确认超时，请重试")
                     _notify_controller(controller, "running", "正在进入两步验证...")
@@ -4833,17 +5404,24 @@ def login_google_account(
                     continue
 
                 if kind == "totp_input":
-                    if not str(totp_secret or "").strip():
+                    need_interactive_totp = (
+                        not str(active_totp_secret or "").strip()
+                        or (require_full_totp_secret and bool(extract_direct_totp_code(active_totp_secret)))
+                    )
+                    if need_interactive_totp:
                         if controller is None:
-                            return _fail_with_shot("missing_totp", "该账号需要两步验证，请填写 2FA 密钥或 6 位验证码后重试")
+                            return _fail_with_shot("missing_totp", "该账号需要两步验证，请填写完整的 2FA 密钥后重试")
                         resolved = _interact_totp_input(
                             page,
                             context,
                             clean_email,
                             controller,
+                            require_full_totp_secret=require_full_totp_secret,
+                            on_secret_accepted=_on_totp_secret_accepted,
                             timeout_sec=interaction_timeout_sec,
                             task_deadline=task_deadline,
                             timeout_msg=timeout_msg,
+                            done_check=_is_verify_probe_settled if in_verify_probe_phase else None,
                         )
                         if resolved is None:
                             pending_kind = ""
@@ -4860,9 +5438,12 @@ def login_google_account(
                             clean_email,
                             controller,
                             had_prior_error=True,
+                            require_full_totp_secret=require_full_totp_secret,
+                            on_secret_accepted=_on_totp_secret_accepted,
                             timeout_sec=interaction_timeout_sec,
                             task_deadline=task_deadline,
                             timeout_msg=timeout_msg,
+                            done_check=_is_verify_probe_settled if in_verify_probe_phase else None,
                         )
                         if resolved is None:
                             pending_kind = ""
@@ -4872,7 +5453,7 @@ def login_google_account(
                             return _finish_timeout()
                         return _fail_with_shot(r_tag, r_msg)
 
-                    is_direct_totp = bool(extract_direct_totp_code(totp_secret))
+                    is_direct_totp = bool(extract_direct_totp_code(active_totp_secret))
                     if totp_submits >= (1 if is_direct_totp else 2):
                         err_hint = (
                             "6 位两步验证码有误或已过期，请获取最新 6 位验证码后重试"
@@ -4881,7 +5462,7 @@ def login_google_account(
                         )
                         return _fail_with_shot("invalid_totp", err_hint)
                     try:
-                        code, is_direct_totp = resolve_totp_code(totp_secret)
+                        code, is_direct_totp = resolve_totp_code(active_totp_secret)
                     except ValueError as exc:
                         if controller is not None:
                             used_initial_totp = True
@@ -4890,10 +5471,17 @@ def login_google_account(
                                 context,
                                 clean_email,
                                 controller,
-                                initial_prompt="填写的 2FA 密钥格式有误，请直接输入验证器当前 6 位数字（或正确密钥）",
+                                initial_prompt=(
+                                    "填写的 2FA 密钥格式有误，请输入完整的 Base32 2FA 密钥（不能填 6 位验证码），没有请加售后客服"
+                                    if require_full_totp_secret
+                                    else "填写的 2FA 密钥格式有误，请直接输入验证器当前 6 位数字（或正确密钥）"
+                                ),
+                                require_full_totp_secret=require_full_totp_secret,
+                                on_secret_accepted=_on_totp_secret_accepted,
                                 timeout_sec=interaction_timeout_sec,
                                 task_deadline=task_deadline,
                                 timeout_msg=timeout_msg,
+                                done_check=_is_verify_probe_settled if in_verify_probe_phase else None,
                             )
                             if resolved is None:
                                 pending_kind = ""
@@ -4923,6 +5511,7 @@ def login_google_account(
                         controller=controller,
                         task_deadline=task_deadline,
                         ignore_alerts=pre_alerts,
+                        done_check=_is_verify_probe_settled if in_verify_probe_phase else None,
                     )
                     if new_kind == "task_timeout":
                         return _finish_timeout()
@@ -4935,11 +5524,18 @@ def login_google_account(
                                 context,
                                 clean_email,
                                 controller,
-                                initial_prompt="之前填写的两步验证码已过期或有误，请输入验证器当前最新的 6 位验证码",
+                                initial_prompt=(
+                                    "之前填写的 2FA 密钥校验未通过，请核对后重新输入完整的 2FA 密钥（不能填 6 位验证码），没有请加售后客服"
+                                    if require_full_totp_secret
+                                    else "之前填写的两步验证码已过期或有误，请输入验证器当前最新的 6 位验证码"
+                                ),
                                 had_prior_error=True,
+                                require_full_totp_secret=require_full_totp_secret,
+                                on_secret_accepted=_on_totp_secret_accepted,
                                 timeout_sec=interaction_timeout_sec,
                                 task_deadline=task_deadline,
                                 timeout_msg=timeout_msg,
+                                done_check=_is_verify_probe_settled if in_verify_probe_phase else None,
                             )
                             if resolved is None:
                                 pending_kind = ""
@@ -4984,6 +5580,7 @@ def login_google_account(
                         timeout_sec=interaction_timeout_sec,
                         task_deadline=task_deadline,
                         timeout_msg=timeout_msg,
+                        done_check=_is_verify_probe_settled if in_verify_probe_phase else None,
                     )
                     if resolved is None:
                         pending_kind = ""
@@ -5025,6 +5622,8 @@ def login_google_account(
                     return _fail_with_shot("unsupported_challenge", "当前账号触发暂不支持的验证方式，请查看下方截图或联系售后协助")
 
                 if kind == "phone_send_choice":
+                    if in_verify_probe_phase:
+                        return _finish_verify_probe_blocked("验证页触发手机/短信选择，已停止（未发短信）")
                     if phone_choice_clicks < 2:
                         click_res = _click_phone_send_target(payload)
                         if click_res is not None:
@@ -5033,6 +5632,18 @@ def login_google_account(
                     return _fail_with_shot("phone_input_missing", "当前页面需要手机或身份验证，请查看下方截图")
 
                 if kind == "phone_input":
+                    if in_verify_probe_phase:
+                        return _finish_verify_probe_blocked("验证页触发手机号输入，已停止（未发短信）")
+                    if (
+                        not in_oauth_phase
+                        and qr_sms_fallback_provider is not None
+                        and not qr_sms_fallback_attempted
+                        and not _extract_masked_phone_tail(_body_text(page))
+                    ):
+                        auto_sms_res = _run_auto_sms_flow("phone_verify", "当前页面需要手机短信验证")
+                        if auto_sms_res is not None:
+                            return auto_sms_res
+                        continue
                     if controller is None:
                         if keep_open_on_captcha:
                             shot = _save_screenshot(page, clean_email, "phone_verify")
@@ -5071,9 +5682,11 @@ def login_google_account(
                     "device_security_code",
                     "web_security_code",
                 ):
+                    if in_verify_probe_phase and kind == "sms_code_input":
+                        return _finish_verify_probe_blocked("验证页触发短信验证码输入，已停止（未发短信）")
                     should_auto_switch = try_another_way_clicks < 1 and (
                         kind == "web_security_code"
-                        or (kind == "device_security_code" and bool(str(totp_secret or "").strip()))
+                        or (kind == "device_security_code" and bool(str(active_totp_secret or "").strip()))
                     )
                     if should_auto_switch:
                         sw_status, sw_res = _try_switch_challenge(
@@ -5122,6 +5735,7 @@ def login_google_account(
                         timeout_sec=interaction_timeout_sec,
                         task_deadline=task_deadline,
                         timeout_msg=timeout_msg,
+                        done_check=_is_verify_probe_settled if in_verify_probe_phase else None,
                     )
                     pending_sms_context_shot = b""
                     pending_sms_context_tail = ""
@@ -5144,7 +5758,7 @@ def login_google_account(
                     return _fail_with_shot(r_tag, r_msg)
 
                 if kind == "device_prompt":
-                    if str(totp_secret or "").strip() and try_another_way_clicks < 1:
+                    if str(active_totp_secret or "").strip() and try_another_way_clicks < 1:
                         sw_status, sw_res = _try_switch_challenge("device_prompt", "正在切换至两步验证...")
                         if sw_res is not None:
                             return sw_res
@@ -5173,6 +5787,7 @@ def login_google_account(
                         timeout_sec=min(float(interaction_timeout_sec or 120.0), 120.0),
                         task_deadline=task_deadline,
                         timeout_msg=timeout_msg,
+                        done_check=_is_verify_probe_settled if in_verify_probe_phase else None,
                     )
                     if resolved is None:
                         pending_kind = ""
@@ -5191,7 +5806,7 @@ def login_google_account(
                     return _fail_with_shot(r_tag, r_msg)
 
                 if kind in ("other_challenge", "phone_unknown"):
-                    if kind == "other_challenge" and str(totp_secret or "").strip() and try_another_way_clicks < 1:
+                    if kind == "other_challenge" and str(active_totp_secret or "").strip() and try_another_way_clicks < 1:
                         sw_status, sw_res = _try_switch_challenge("other_challenge", "正在切换其他验证方式...")
                         if sw_res is not None:
                             return sw_res
@@ -5205,7 +5820,6 @@ def login_google_account(
                     if (
                         controller is not None
                         and elapsed_pending >= settle_sec
-                        and live_challenge_rounds < _MAX_LIVE_CHALLENGE_ROUNDS
                         and _is_safe_live_challenge_url(str(getattr(page, "url", "") or ""))
                     ):
                         handled_live, live_res = _enter_live_challenge(
@@ -5229,6 +5843,11 @@ def login_google_account(
 
             return _fail_with_shot("max_rounds", "多次尝试后仍未完成验证，请查看下方截图")
     except Exception as exc:
+        if in_verify_probe_phase:
+            logger.warning(
+                f"[GoogleLogin] 验证页预检阶段发生异常，保留已登录与 RT 正常收尾 | email={clean_email} | err={exc}"
+            )
+            return _finish_verify_probe_blocked(f"验证页预检异常:{type(exc).__name__}", shot=exception_shot)
         if osid_verified_once:
             logger.warning(
                 f"[GoogleLogin] 已确认 myaccount OSID 登录有效，忽略补 Cookie 阶段异常并按成功返回 | email={clean_email} | err={exc}"
@@ -5446,7 +6065,7 @@ if __name__ == "__main__":
     # 仅保留最高会员等级（Google AI Ultra）的 9 个已登录账号（前 8 个已完成 3×3 免费 API Key，末位 1 个免费 API 受限 403）
     # 修改 SELECTED_INDEX（0 起）或设为 None 在控制台交互选择即可直接打开
     SAVED_PROFILE_DIRS =  [
-    r"W:\temp\google_checkin_accounts\kate_bergeron_usa_com"
+    r"W:\temp\google_checkin_accounts\demicauleyido_gmail_com"
     r"",  # 本人付费共享中 (3人组, Jan 20)
     # r"W:\temp\google_accounts\gintytenneyogi_gmail_com",       # 家庭组管理员 (4人组, Jan 18)
     # r"W:\temp\google_accounts\brynnebedford_gmail_com",         # 共享成员 (3人组, Shakera共享)

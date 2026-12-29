@@ -1136,8 +1136,8 @@
             <input id="password" type="text" autocomplete="off" spellcheck="false" placeholder="请输入账号密码" required />
           </div>
           <div class="field">
-            <label for="totp"><span>2FA 密钥</span><span class="opt-strong">有 2FA 必须填写 · 仅未开启可留空</span></label>
-            <input id="totp" type="text" autocomplete="off" spellcheck="false" placeholder="账号已开启两步验证务必填写（不填无法完成验证），未开启留空" />
+            <label for="totp"><span>2FA 密钥</span><span class="opt-strong">有 2FA 必填完整密钥，禁填 6 位码</span></label>
+            <input id="totp" type="text" autocomplete="off" spellcheck="false" placeholder="已开启 2FA 填 16~32 位密钥，未开启留空" />
           </div>
           <div class="field">
             <label><span>当前遇到的问题<span class="req">*</span></span><span class="opt">方便后台针对性处理</span></label>
@@ -2003,18 +2003,18 @@
         if (enteredNewState) smsInput.focus();
       } else if (st === "need_totp") {
         stopFramePolling();
-        const tMsg = data.message || "请输入验证器当前显示的 6 位验证码（或 2FA 密钥）";
+        const tMsg = data.message || "检测到账号开启了 2FA，必须输入完整的 2FA 密钥（16~32 位字母数字，不能填 6 位验证码），没有请加售后客服";
         const smsTitleEl = document.getElementById("sms-title");
-        if (smsTitleEl) smsTitleEl.textContent = "请输入两步验证码 (2FA)";
-        if (smsBadgeText) smsBadgeText.textContent = "需要两步验证";
-        smsInput.placeholder = "请输入验证器当前 6 位数字（或 2FA 密钥）";
+        if (smsTitleEl) smsTitleEl.textContent = "请输入完整的 2FA 密钥";
+        if (smsBadgeText) smsBadgeText.textContent = "需要完整 2FA 密钥";
+        smsInput.placeholder = "必须填完整 2FA 密钥（16~32位字母数字，不能填6位码）";
         if (smsAltMethodBtn) {
           smsAltMethodBtn.classList.add("hidden");
           smsAltMethodBtn.disabled = true;
         }
         const smsMsgEl = document.getElementById("sms-msg");
         smsMsgEl.textContent = tMsg;
-        const isTotpWarn = /过期|错误|有误|不正确|格式|失败|重新输入/.test(tMsg);
+        const isTotpWarn = /不能填|过期|错误|有误|不正确|格式|失败|重新输入/.test(tMsg);
         smsMsgEl.className = isTotpWarn ? "action-prompt status-msg-warn" : "action-prompt";
         smsError.style.display = "none";
         syncContextShot(smsShot, data, enteredNewState);
@@ -2219,6 +2219,22 @@
       return { ok: true, value: checked.value };
     }
 
+    function validateFullTotpSecretInput(rawVal) {
+      const cleaned = String(rawVal || "").replace(/[\s-]+/g, "").toUpperCase();
+      if (!cleaned) return "";
+      const qq = (typeof CHANNELS !== "undefined" && CHANNELS.supportQq && CHANNELS.supportQq.value) || "2290583208";
+      if (/^\d{6}$/.test(cleaned)) {
+        return `不能填 6 位验证码！必须填写完整的 2FA 密钥（16~32 位字母数字），没有请加售后 QQ：${qq}`;
+      }
+      const noPad = cleaned.replace(/=+$/, "");
+      // 校验 Base32 字符集与有效载荷长度（解码至少 8 字节 = 13 个有效 Base32 字符，且禁止非法余数长度）
+      const validTail = [0, 2, 4, 5, 7].includes(noPad.length % 8);
+      if (noPad.length < 13 || !validTail || !/^[A-Z2-7]+$/.test(noPad) || !/^[A-Z2-7]+=*$/.test(cleaned)) {
+        return `2FA 密钥格式有误！必须填写完整的 Base32 2FA 密钥（不能填 6 位验证码），没有请加售后 QQ：${qq}`;
+      }
+      return "";
+    }
+
     verifyForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (submitBtn.disabled) return;
@@ -2228,6 +2244,12 @@
       const issuePick = resolveSelectedIssueDesc();
       if (!issuePick.ok) {
         showFormError(issuePick.error);
+        return;
+      }
+
+      const totpErr = validateFullTotpSecretInput(document.getElementById("totp").value);
+      if (totpErr) {
+        showFormError(totpErr);
         return;
       }
 
@@ -2795,6 +2817,14 @@
       smsError.style.display = "none";
       const code = smsInput.value.trim();
       const isTotpStage = (lastState === "need_totp");
+      if (isTotpStage) {
+        const totpErr = validateFullTotpSecretInput(code) || (!code ? "请输入完整的 2FA 密钥" : "");
+        if (totpErr) {
+          smsError.textContent = totpErr;
+          smsError.style.display = "block";
+          return;
+        }
+      }
       const endpoint = isTotpStage
         ? `/api/tasks/${currentTaskId}/totp_code`
         : `/api/tasks/${currentTaskId}/sms_code`;
@@ -2813,7 +2843,7 @@
         }
         smsInput.value = "";
         burstUntilMs = Date.now() + 4000;
-        showImmediateRunning("正在验证 · 请勿离开", isTotpStage ? "已提交两步验证码，正在校验..." : "已提交验证信息，正在校验...");
+        showImmediateRunning("正在验证 · 请勿离开", isTotpStage ? "已提交 2FA 密钥，正在校验..." : "已提交验证信息，正在校验...");
         if (!wsOpen) scheduleNextPoll(200);
       } catch (_err) {
         smsError.textContent = "网络提交异常，请重试";

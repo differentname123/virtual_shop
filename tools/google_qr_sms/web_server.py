@@ -16,6 +16,7 @@ import atexit
 import base64
 import binascii
 from collections import deque
+from contextlib import ExitStack
 import copy
 from datetime import datetime
 import inspect
@@ -41,6 +42,11 @@ from pydantic import BaseModel
 import uvicorn
 
 from core.config_loader import get_proxy_url
+from tools.antigravity_verify_link import (
+    AntigravityOAuthSession,
+    check_cloudcode_status_by_access_token,
+    inspect_antigravity_verify_page,
+)
 from tools.google_login.key_store import KeyRejectedError, TZ_CN
 from tools.google_login.login import (
     DEFAULT_MAX_TASK_DURATION_SEC,
@@ -78,7 +84,6 @@ from tools.google_qr_sms.key_store import (
     checkin_audit_logger,
     format_queue_message,
 )
-from tools.google_qr_sms.live_qr_hold import LiveQrSessionRegistry
 from tools.google_qr_sms.online_sms_client import (
     DEFAULT_ONLINE_SMS_BASE_URL,
     DEFAULT_ONLINE_SMS_CODES_PATH,
@@ -101,8 +106,9 @@ ADMIN_PORT = 8090
 MAX_CONCURRENT_BROWSERS = 4
 MAX_QUEUED_TASKS = 10
 BACKGROUND_HEADLESS = True
-MAX_TASK_DURATION_SEC = DEFAULT_MAX_TASK_DURATION_SEC
-INTERACTION_TIMEOUT_SEC = 300.0
+# 单次登记核验总时限 10 分钟（覆盖完整长链路），单步发呆交互上限 3 分钟（防 4 个发呆用户堵死整站槽位）
+MAX_TASK_DURATION_SEC = 600.0
+INTERACTION_TIMEOUT_SEC = 180.0
 HEARTBEAT_TIMEOUT_SEC = 45.0
 SUPPORT_CONTACT = f"售后 QQ：{SUPPORT_QQ}"
 
@@ -114,22 +120,19 @@ AUTO_VERIFY_INTERVAL_SEC = DEFAULT_AUTO_VERIFY_INTERVAL_SEC    # 每 60 秒扫�
 AUTO_VERIFY_MAX_ATTEMPTS = DEFAULT_AUTO_VERIFY_MAX_ATTEMPTS    # 每账号最多自动尝试 2 次
 AUTO_VERIFY_MAX_NEW_CARDS = DEFAULT_AUTO_VERIFY_MAX_NEW_CARDS  # 每账号累计最多付费 1 次（aipax 扣次 / textverified 租卡）
 
-# 正常谷歌登录触发扫码验证时，是否原地点击「试试其他方式」并调用线上接码服务自动绑定手机号收码
-# 仅在用户明确选择「正常谷歌登录弹验证」时触发，不影响反重力与既有扫码流程
+# 登录成功后自动触发同会话反重力 OAuth 授权并把长期凭证（RT）绑定保存到当前卡密：
+# 若授权阶段触发 2FA/弹窗/确认，直接复用当前前端交互通道让用户当场完成，彻底消除后台二次授权拦截
+ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED = True
+
+# 登录阶段遇到扫码（可切手机）或自由输手机号页时，对所有订单统一调用线上接码服务自动过掉登录验证
 AUTO_LOGIN_SMS_FALLBACK_ENABLED = True
-# 正常谷歌登录自动接码观察期开关：
-# False（当前观察期）：照常全自动切手机号接码、保存露出客户邮箱的成功/被封截图并把截图名与详情写入后台备注，
-# 但绝不自动修改前台订单状态（保持「处理中」），也不向前台客户展示凭证图；
-# 次日抽检确认实跑效果稳定后，仅需把本开关改为 True 即可自动改前台状态（approved / verified_disabled）并附带截图。
+# 登录阶段自动接码观察期开关：
+# False（默认）：只记录备注与关键节点相册截图，绝不碰后台定时过验状态或提前改动前台通过状态。
 AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS = False
-# 实号现场联调保活开关（默认关闭 False，正式自动运行期间必须保持关闭，确保自动接码结束后及时释放浏览器）
-QR_LIVE_TAKEOVER_HOLD_ENABLED = False
 ONLINE_SMS_SERVICE_BASE_URL = DEFAULT_ONLINE_SMS_BASE_URL
 ONLINE_SMS_CODES_PATH = DEFAULT_ONLINE_SMS_CODES_PATH
 ONLINE_SMS_MAX_ATTEMPTS = 5
 ONLINE_SMS_WAIT_TIMEOUT_SEC = DEFAULT_SMS_WAIT_TIMEOUT_SEC
-
-LIVE_QR_REGISTRY = LiveQrSessionRegistry()
 
 # 单 IP 滑动窗口防刷保护（去掉该限制的可验证风险：单 IP 恶意并发刷写接口耗尽 SQLite 锁、浏览器槽位或带宽）
 IP_RATE_LIMIT_WINDOW_SEC = 60.0
@@ -193,24 +196,6 @@ class AdminRevokeKeyRequest(BaseModel):
     access_key: str
     reason: str = "售后退款作废"
     admin_note: str = ""
-
-
-class AdminLiveQrActionRequest(BaseModel):
-    session_id: str = ""
-    action: str = "inspect"
-    text: str = ""
-    exact: bool = False
-    selector: str = ""
-    index: int = 0
-    value: str = ""
-    press_enter: bool = False
-    key: str = "Enter"
-    url: str = ""
-    wait_ms: int = 1500
-    save_screenshot: bool = True
-    max_attempts: int = ONLINE_SMS_MAX_ATTEMPTS
-    wait_timeout_sec: float = ONLINE_SMS_WAIT_TIMEOUT_SEC
-    command_timeout_sec: float = 180.0
 
 
 class _IpRateLimiter:
@@ -366,19 +351,6 @@ class VerifyIntakeController(LoginInteractionController):
         return snap
 
 
-def is_normal_login_issue(issue_desc: str) -> bool:
-    """严格判定用户选择的是「正常谷歌登录弹验证」场景（Fail-Closed：反重力或未明确说明登录验证均返回 False）。"""
-    text = str(issue_desc or "").strip()
-    if not text:
-        return False
-    low = text.lower()
-    if "反重力" in low or "antigravity" in low:
-        return False
-    return text == "正常谷歌登录弹验证" or (
-        "登录" in text and ("弹验证" in text or "验证码" in text or "扫码" in text)
-    )
-
-
 def _runner_accepts_param(fn: Callable[..., Any], name: str, *, allow_var_keyword: bool = True) -> bool:
     try:
         for param in inspect.signature(fn).parameters.values():
@@ -391,25 +363,203 @@ def _runner_accepts_param(fn: Callable[..., Any], name: str, *, allow_var_keywor
     return False
 
 
+class _CheckinOAuthProbeSession:
+    """薄适配层：把 `AntigravityOAuthSession`、RT 重试换码、1 秒接口体检与验证页预检解耦组合，供登录引擎透明调用。"""
+
+    def __init__(
+        self,
+        oauth_sess: Any,
+        *,
+        store: CheckinKeyStore,
+        access_key: str,
+        email: str,
+        proxy: Optional[str],
+        enable_verify_probe: bool = True,
+        cloudcode_checker: Callable[[str, Optional[str]], Tuple[str, str, str]] = check_cloudcode_status_by_access_token,
+        page_inspector: Callable[[Any], Tuple[str, str]] = inspect_antigravity_verify_page,
+    ) -> None:
+        self._oauth = oauth_sess
+        self._store = store
+        self._access_key = str(access_key or "").strip()
+        self._email = str(email or "").strip()
+        self._proxy = proxy
+        self._enable_verify_probe = bool(enable_verify_probe)
+        self._cloudcode_checker = cloudcode_checker
+        self._page_inspector = page_inspector
+        self.exchange_attempted = False
+        self.oauth_tok: Optional[Dict[str, Any]] = None
+        self.exchange_error: str = ""
+        self.rt_saved = False
+        self.precheck_status = ""
+
+    @property
+    def auth_url(self) -> str:
+        return str(getattr(self._oauth, "auth_url", "") or "")
+
+    @property
+    def callback_url_pattern(self) -> str:
+        return str(getattr(self._oauth, "callback_url_pattern", "") or "")
+
+    @property
+    def callback_error(self) -> str:
+        return str(getattr(self._oauth, "callback_error", "") or "")
+
+    def record_callback_url(self, url: str) -> bool:
+        return bool(self._oauth.record_callback_url(url))
+
+    def is_done(self) -> bool:
+        return bool(self._oauth.is_done())
+
+    def exchange_tokens_once(self, *, deadline_mono: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        """确保单次会话只换取一次 Token（带 3 次瞬态网络自动重试），拿到 RT 立即落库，未下发 RT 显式留痕。"""
+        if self.exchange_attempted:
+            return self.oauth_tok
+        self.exchange_attempted = True
+        ex_fn = getattr(self._oauth, "exchange_tokens", None)
+        if not callable(ex_fn):
+            return None
+        try:
+            ex_kwargs: Dict[str, Any] = {"proxy": self._proxy}
+            if _runner_accepts_param(ex_fn, "max_retries"):
+                ex_kwargs["max_retries"] = 3
+            if deadline_mono is not None and _runner_accepts_param(ex_fn, "deadline_mono"):
+                ex_kwargs["deadline_mono"] = deadline_mono
+            tok = ex_fn(**ex_kwargs)
+        except Exception as exc:
+            self.exchange_error = f"{type(exc).__name__}: {exc}"
+            checkin_audit_logger.warning(
+                f"[AntigravityOAuth/换码失败] key={self._access_key or '-'} | email={self._email} | {self.exchange_error}"
+            )
+            return None
+        self.oauth_tok = tok if isinstance(tok, dict) else None
+        if self.oauth_tok and self._access_key:
+            rt_val = str(self.oauth_tok.get("refresh_token") or "").strip()
+            if rt_val:
+                self._store.save_antigravity_rt(self._access_key, rt_val)
+                self.rt_saved = True
+            else:
+                ts = datetime.now(tz=TZ_CN).strftime("%m-%d %H:%M")
+                self.precheck_status = "oauth_no_rt"
+                self._store.save_ag_precheck_status(
+                    self._access_key,
+                    "oauth_no_rt",
+                    note_line=f"[预检 {ts}] 授权完成但 Google 未下发 RT（长期凭证），后台已标记「无RT(未下发)」。",
+                )
+                checkin_audit_logger.warning(
+                    f"[AntigravityOAuth/无RT] key={self._access_key} | email={self._email} | 授权成功但 Google 未下发 refresh_token"
+                )
+        return self.oauth_tok
+
+    def resolve_next_probe_url(self, *, deadline_mono: Optional[float] = None) -> str:
+        """OAuth 回调后由登录引擎调用：立刻换取保存 RT + 1 秒查反重力接口；仅在需验证时返回验证入口链接。"""
+        if not self.is_done() or self.callback_error:
+            return ""
+        tok = self.exchange_tokens_once(deadline_mono=deadline_mono)
+        if not tok or not self._enable_verify_probe:
+            return ""
+        access_token = str(tok.get("access_token") or "").strip()
+        if not access_token:
+            return ""
+        ts = datetime.now(tz=TZ_CN).strftime("%m-%d %H:%M")
+        try:
+            api_state, validation_url, detail = self._cloudcode_checker(access_token, self._proxy)
+        except Exception as exc:
+            self.precheck_status = "precheck_error"
+            if self._access_key:
+                self._store.save_ag_precheck_status(
+                    self._access_key,
+                    "precheck_error",
+                    note_line=f"[预检 {ts}] 反重力接口预检异常（{type(exc).__name__}），已保留登录态与 RT。",
+                )
+            checkin_audit_logger.warning(
+                f"[AntigravityPrecheck/接口异常] key={self._access_key or '-'} | email={self._email} | {type(exc).__name__}: {exc}"
+            )
+            return ""
+
+        if api_state == "ok":
+            self.precheck_status = "no_verification_needed"
+            if self._access_key:
+                self._store.save_ag_precheck_status(
+                    self._access_key,
+                    "no_verification_needed",
+                    note_line=f"[预检 {ts}] 反重力接口检测无需验证（正常可用）。",
+                )
+            return ""
+        if api_state == "forbidden":
+            self.precheck_status = "forbidden"
+            if self._access_key:
+                self._store.save_ag_precheck_status(
+                    self._access_key,
+                    "forbidden",
+                    note_line=f"[预检 {ts}] 反重力接口返回账号受限/无权：{str(detail or '')[:120]}",
+                )
+            return ""
+        if api_state == "validation_required" and str(validation_url or "").strip():
+            return str(validation_url).strip()
+        self.precheck_status = "precheck_error"
+        if self._access_key:
+            self._store.save_ag_precheck_status(
+                self._access_key,
+                "precheck_error",
+                note_line=f"[预检 {ts}] 反重力接口预检返回异常（{api_state}: {str(detail or '')[:100]}），已保留登录态与 RT。",
+            )
+        return ""
+
+    def inspect_verify_probe_page(self, page: Any) -> Tuple[str, str]:
+        return self._page_inspector(page)
+
+    def record_verify_probe_outcome(self, status: str, detail: str, shot_path: str = "") -> None:
+        clean_st = str(status or "").strip().lower()
+        if not clean_st:
+            return
+        self.precheck_status = clean_st
+        if not self._access_key:
+            return
+        ts = datetime.now(tz=TZ_CN).strftime("%m-%d %H:%M")
+        shot_name = Path(shot_path).name if str(shot_path or "").strip() else ""
+        shot_hint = f"（截图：{shot_name}）" if shot_name else ""
+        label_map = {
+            "face_ready": "已直达反重力扫脸/一验选择页（未发短信）",
+            "qr_ready": "已直达反重力扫码验证页（未发短信）",
+            "already_verified": "打开验证页后直接通过验证",
+            "disabled": "验证页显示账号/服务已停用",
+            "probe_blocked": "验证入口页预检未到达终点",
+        }
+        summary = label_map.get(clean_st, clean_st)
+        extra = f"：{str(detail or '')[:100]}" if str(detail or "").strip() else ""
+        self._store.save_ag_precheck_status(
+            self._access_key,
+            clean_st,
+            note_line=f"[预检 {ts}] {summary}{extra}{shot_hint}",
+        )
+
+
 def _build_verify_intake_runner(
     base_runner: Callable[..., Any],
     store: CheckinKeyStore,
     *,
+    antigravity_oauth_enabled: bool = ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED,
+    oauth_session_factory: Optional[Callable[..., Any]] = None,
+    antigravity_verify_probe_enabled: bool = True,
+    cloudcode_checker: Callable[[str, Optional[str]], Tuple[str, str, str]] = check_cloudcode_status_by_access_token,
+    verify_page_inspector: Callable[[Any], Tuple[str, str]] = inspect_antigravity_verify_page,
     login_sms_fallback_enabled: bool = False,
     login_sms_auto_update_status: bool = AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS,
     login_sms_provider: Optional[Any] = None,
     login_sms_max_attempts: int = ONLINE_SMS_MAX_ATTEMPTS,
     login_sms_wait_timeout_sec: float = ONLINE_SMS_WAIT_TIMEOUT_SEC,
-    qr_live_takeover_hold_enabled: bool = False,
-    live_qr_registry: Optional[LiveQrSessionRegistry] = None,
 ) -> Callable[..., Any]:
-    """业务边界适配器：把登录成功与已到达目标验证页（HANDOFF_ERROR_TAGS）统一受理为入队成功。"""
+    """业务边界适配器：统一前台登录接码、全量同会话反重力 OAuth 拿 RT、验证页直达预检与全节点留证。"""
     accepts_max_duration = _runner_accepts_param(base_runner, "max_task_duration_sec")
     accepts_issue_desc = _runner_accepts_param(base_runner, "issue_desc", allow_var_keyword=False)
     accepts_qr_sms = _runner_accepts_param(base_runner, "qr_sms_fallback_provider")
     accepts_qr_handoff = _runner_accepts_param(base_runner, "on_qr_handoff")
     accepts_qr_complete = _runner_accepts_param(base_runner, "on_qr_sms_complete")
-    accepts_qr_hold = _runner_accepts_param(base_runner, "on_qr_hold_handler")
+    accepts_wait_frontend = _runner_accepts_param(base_runner, "wait_frontend_during_qr_sms", allow_var_keyword=False)
+    accepts_require_full_totp = _runner_accepts_param(base_runner, "require_full_totp_secret", allow_var_keyword=False)
+    accepts_totp_captured = _runner_accepts_param(base_runner, "on_totp_secret_captured", allow_var_keyword=False)
+    accepts_evidence_cb = _runner_accepts_param(base_runner, "on_evidence_screenshot", allow_var_keyword=False)
+    accepts_post_login_oauth = _runner_accepts_param(base_runner, "post_login_oauth", allow_var_keyword=False)
 
     def _runner(
         *,
@@ -429,10 +579,31 @@ def _build_verify_intake_runner(
             call_kwargs["issue_desc"] = clean_issue_desc
 
         handed_off_to_bg = False
+        qr_sms_verified_disabled = False
+        recorded_evidence_stages: set[str] = set()
 
-        def _handle_qr_handoff(pdir: str, qr_shot: str) -> None:
+        def _handle_evidence_screenshot(stage: str, label: str, shot_path: str) -> None:
+            if not clean_access_key or not str(shot_path or "").strip():
+                return
+            shot_p = Path(str(shot_path).strip())
+            if not shot_p.is_file():
+                return
+            try:
+                img_bytes = shot_p.read_bytes()
+            except OSError:
+                return
+            if store.append_evidence_screenshot(
+                clean_access_key,
+                stage=stage,
+                label=label,
+                image_bytes=img_bytes,
+            ) is not None:
+                recorded_evidence_stages.add(str(stage or ""))
+
+        def _handle_qr_handoff(pdir: str, qr_shot: str, handoff_mode: str = "qr_verify") -> None:
             nonlocal handed_off_to_bg
             handed_off_to_bg = True
+            eff_mode = handoff_mode if handoff_mode in HANDOFF_ERROR_TAGS else "qr_verify"
             queue_msg = store.build_queue_message(ensure_email_included=email)
             if isinstance(ctrl, VerifyIntakeController):
                 ctrl.emit_terminal(
@@ -440,12 +611,14 @@ def _build_verify_intake_runner(
                     queue_msg,
                     profile_dir=pdir,
                     screenshot_path=qr_shot,
-                    entry_mode="qr_verify",
+                    entry_mode=eff_mode,
                 )
             if callable(on_background_handoff):
-                on_background_handoff("qr_verify", queue_msg, qr_shot)
+                on_background_handoff(eff_mode, queue_msg, qr_shot)
 
         def _handle_qr_sms_complete(outcome: Dict[str, Any]) -> None:
+            """登录自动接码记账（与后台定时过验完全解耦）：只写备注、按需升级登录态，绝不碰 auto_status / auto_attempts。"""
+            nonlocal qr_sms_verified_disabled
             if not clean_access_key:
                 return
             ts = datetime.now(tz=TZ_CN).strftime("%m-%d %H:%M")
@@ -460,147 +633,122 @@ def _build_verify_intake_runner(
             phone_tail = str(outcome.get("phone_tail") or "-")
             detail = str(outcome.get("detail") or "").strip()
 
-            internal_bytes: Optional[bytes] = None
+            shot_bytes: Optional[bytes] = None
             if shot_str:
                 shot_p = Path(shot_str)
                 if shot_p.is_file():
                     try:
-                        internal_bytes = shot_p.read_bytes()
+                        shot_bytes = shot_p.read_bytes()
                     except OSError:
-                        internal_bytes = None
-            proof_bytes: Optional[bytes] = internal_bytes if (ok_flag and has_email and internal_bytes) else None
-
+                        shot_bytes = None
+            proof_bytes: Optional[bytes] = shot_bytes if (ok_flag and has_email and shot_bytes) else None
             outcome_status = str(outcome.get("status") or "").strip()
-            if ok_flag and outcome_status == "verified_disabled" and has_email and proof_bytes:
-                if login_sms_auto_update_status:
+
+            # 若上游未通过 on_evidence_screenshot 写入该节点图，补存一份进证据相册（绝不双写）
+            sms_stage = (
+                "login_sms_disabled"
+                if (ok_flag and outcome_status == "verified_disabled")
+                else ("login_sms_verified" if ok_flag else "login_sms_failed")
+            )
+            if shot_bytes and sms_stage not in recorded_evidence_stages:
+                sms_label = (
+                    "接码通过·账号已停用"
+                    if sms_stage == "login_sms_disabled"
+                    else ("接码登录成功" if sms_stage == "login_sms_verified" else "登录接码未通过")
+                )
+                if store.append_evidence_screenshot(
+                    clean_access_key,
+                    stage=sms_stage,
+                    label=sms_label,
+                    image_bytes=shot_bytes,
+                ) is not None:
+                    recorded_evidence_stages.add(sms_stage)
+
+            # 仅在未开启后续反重力流程或账号已停用时才允许登录接码自动改前台状态（生产默认 False，防离场反重力单误标通过）
+            can_auto_approve = bool(
+                login_sms_auto_update_status
+                and proof_bytes is not None
+                and (not antigravity_oauth_enabled or outcome_status == "verified_disabled")
+            )
+
+            if ok_flag and outcome_status == "verified_disabled":
+                qr_sms_verified_disabled = True
+                if can_auto_approve:
                     note_line = (
                         f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次通过线上短信验证，登录后 Google 提示账号已停用/锁定"
                         f"（卡密 {code_mask}，{phone_tail}），已保留带客户邮箱截图{shot_hint}，"
                         "已自动更新前台状态为「验证已通过 · 账号被封」。"
                     )
-                    store.record_auto_verify_outcome(
-                        clean_access_key,
-                        auto_status="done",
-                        note_line=note_line,
-                        new_cards_rented=0,
-                        mark_approved=True,
-                        target_review_status=REVIEW_STATUS_VERIFIED_DISABLED,
-                        review_image_bytes=proof_bytes,
-                        internal_image_bytes=internal_bytes,
-                    )
-                else:
+                elif has_email and proof_bytes:
                     note_line = (
                         f"[登录自动接码 {ts}] ✅ 第 {used_cnt}/{max_cnt} 次通过线上短信验证，登录后 Google 提示账号已停用/锁定"
                         f"（卡密 {code_mask}，{phone_tail}），已保留带客户邮箱截图{shot_hint}。"
-                        "【观察期未自动改前台状态，核对截图后可标为「验证已通过 · 账号被封」】"
                     )
-                    store.record_auto_verify_outcome(
-                        clean_access_key,
-                        auto_status="done",
-                        note_line=note_line,
-                        new_cards_rented=0,
-                        mark_approved=False,
-                        internal_image_bytes=internal_bytes,
+                else:
+                    miss_desc = "但截图保存失败未能落盘" if (has_email and not proof_bytes) else f"但未能确认截图内露出客户邮箱{shot_hint}"
+                    note_line = (
+                        f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次短信验证已通过且页面提示账号已停用/锁定"
+                        f"（卡密 {code_mask}，{phone_tail}），{miss_desc}。"
                     )
-            elif ok_flag and outcome_status == "verified_disabled":
-                note_line = (
-                    f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次短信验证已通过且页面提示账号已停用/锁定"
-                    f"（卡密 {code_mask}，{phone_tail}），但未能确认截图内露出客户邮箱{shot_hint}，"
-                    "暂不自动改前台状态，请人工复核截图后标为「验证已通过 · 账号被封」。"
-                )
-                store.record_auto_verify_outcome(
+                store.record_login_sms_result(
                     clean_access_key,
-                    auto_status="paused",
                     note_line=note_line,
-                    new_cards_rented=0,
-                    mark_approved=False,
-                    internal_image_bytes=internal_bytes,
+                    upgrade_entry_mode="verified_disabled" if handed_off_to_bg else "",
+                    mark_approved=can_auto_approve,
+                    target_review_status=REVIEW_STATUS_VERIFIED_DISABLED,
+                    review_image_bytes=proof_bytes if can_auto_approve else None,
                 )
-            elif ok_flag and has_email and proof_bytes:
-                if login_sms_auto_update_status:
+            elif ok_flag:
+                if can_auto_approve:
                     note_line = (
                         f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次通过线上短信自动验证登录成功"
                         f"（卡密 {code_mask}，{phone_tail}），已确认截图露出客户邮箱{shot_hint}，"
                         "已自动更新前台状态为「验证已通过」。"
                     )
-                    store.record_auto_verify_outcome(
-                        clean_access_key,
-                        auto_status="done",
-                        note_line=note_line,
-                        new_cards_rented=0,
-                        mark_approved=True,
-                        review_image_bytes=proof_bytes,
-                        internal_image_bytes=internal_bytes,
-                    )
-                else:
+                elif has_email and proof_bytes:
                     note_line = (
                         f"[登录自动接码 {ts}] ✅ 第 {used_cnt}/{max_cnt} 次通过线上短信自动验证登录成功"
                         f"（卡密 {code_mask}，{phone_tail}），已确认截图露出客户邮箱{shot_hint}。"
-                        "【观察期未自动改前台状态，核对截图后可标为「验证已通过」】"
                     )
-                    store.record_auto_verify_outcome(
-                        clean_access_key,
-                        auto_status="done",
-                        note_line=note_line,
-                        new_cards_rented=0,
-                        mark_approved=False,
-                        internal_image_bytes=internal_bytes,
+                else:
+                    miss_desc = (
+                        "但已确认露出客户邮箱，仅截图保存超时未能落盘"
+                        if (has_email and not proof_bytes)
+                        else f"但未能确认截图内露出客户邮箱{shot_hint}"
                     )
-            elif ok_flag:
-                note_line = (
-                    f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次短信验证已登录成功"
-                    f"（卡密 {code_mask}，{phone_tail}），但未能确认截图内露出客户邮箱{shot_hint}，"
-                    "暂不自动改前台状态，请人工复核。"
-                )
-                store.record_auto_verify_outcome(
+                    note_line = (
+                        f"[登录自动接码 {ts}] 第 {used_cnt}/{max_cnt} 次短信验证已登录成功"
+                        f"（卡密 {code_mask}，{phone_tail}），{miss_desc}。"
+                    )
+                store.record_login_sms_result(
                     clean_access_key,
-                    auto_status="paused",
                     note_line=note_line,
-                    new_cards_rented=0,
-                    mark_approved=False,
-                    internal_image_bytes=internal_bytes,
+                    upgrade_entry_mode="logged_in" if handed_off_to_bg else "",
+                    mark_approved=can_auto_approve,
+                    review_image_bytes=proof_bytes if can_auto_approve else None,
                 )
             else:
                 note_line = (
                     f"[登录自动接码 {ts}] 未通过：{detail or outcome.get('status') or '失败'}"
                     f"{shot_hint}，已保留待人工处理。"
                 )
-                store.record_auto_verify_outcome(
+                store.record_login_sms_result(
                     clean_access_key,
-                    auto_status="paused",
                     note_line=note_line,
-                    new_cards_rented=0,
-                    mark_approved=False,
-                    internal_image_bytes=internal_bytes,
                 )
 
+        if accepts_require_full_totp:
+            call_kwargs["require_full_totp_secret"] = True
+        if accepts_totp_captured and clean_access_key:
+            call_kwargs["on_totp_secret_captured"] = lambda sec: store.update_totp_secret(clean_access_key, sec)
+        if accepts_evidence_cb:
+            call_kwargs["on_evidence_screenshot"] = _handle_evidence_screenshot
+
+        # 统一对所有订单启用登录阶段自动接码（不依赖客户勾选的问题类型），客户留在本页等待并在通过后继续拿 RT
         if (
-            qr_live_takeover_hold_enabled
-            and accepts_qr_hold
-            and live_qr_registry is not None
-            and is_normal_login_issue(clean_issue_desc)
-        ):
-            if accepts_qr_handoff:
-                call_kwargs["on_qr_handoff"] = _handle_qr_handoff
-
-            def _hold_handler(page_obj: Any, ctx_obj: Any, em: str, pdir: str, qr_shot: str) -> Dict[str, Any]:
-                return live_qr_registry.hold_live_page(
-                    page_obj,
-                    ctx_obj,
-                    email=em,
-                    access_key=clean_access_key,
-                    profile_dir=pdir,
-                    qr_screenshot=qr_shot,
-                    sms_provider=login_sms_provider,
-                    on_sms_complete=_handle_qr_sms_complete,
-                )
-
-            call_kwargs["on_qr_hold_handler"] = _hold_handler
-        elif (
             login_sms_fallback_enabled
             and accepts_qr_sms
             and login_sms_provider is not None
-            and is_normal_login_issue(clean_issue_desc)
         ):
             rem_fn = getattr(login_sms_provider, "count_remaining_codes", None)
             rem_codes = rem_fn() if callable(rem_fn) else 1
@@ -610,6 +758,8 @@ def _build_verify_intake_runner(
                     call_kwargs["qr_sms_max_attempts"] = max(1, int(login_sms_max_attempts))
                 if _runner_accepts_param(base_runner, "qr_sms_wait_timeout_sec"):
                     call_kwargs["qr_sms_wait_timeout_sec"] = max(10.0, float(login_sms_wait_timeout_sec))
+                if accepts_wait_frontend:
+                    call_kwargs["wait_frontend_during_qr_sms"] = True
                 if accepts_qr_handoff:
                     call_kwargs["on_qr_handoff"] = _handle_qr_handoff
                 if accepts_qr_complete:
@@ -619,10 +769,63 @@ def _build_verify_intake_runner(
                     f"[LoginSmsFallback/跳过] 本地短信卡密池为空，本次按常规扫码入队 | email={email}"
                 )
 
+        oauth_probe: Optional[_CheckinOAuthProbeSession] = None
+        oauth_fail_tag = ""
+        oauth_fail_msg = ""
+
         if isinstance(ctrl, VerifyIntakeController):
             ctrl.begin_runner_scope()
         try:
-            res = base_runner(**call_kwargs)
+            with ExitStack() as stack:
+                if antigravity_oauth_enabled and accepts_post_login_oauth:
+                    sess_factory = oauth_session_factory or AntigravityOAuthSession
+                    try:
+                        raw_oauth_sess = stack.enter_context(sess_factory(email=email, force_consent=True))
+                        oauth_probe = _CheckinOAuthProbeSession(
+                            raw_oauth_sess,
+                            store=store,
+                            access_key=clean_access_key,
+                            email=email,
+                            proxy=call_kwargs.get("proxy"),
+                            enable_verify_probe=bool(antigravity_verify_probe_enabled),
+                            cloudcode_checker=cloudcode_checker,
+                            page_inspector=verify_page_inspector,
+                        )
+                        call_kwargs["post_login_oauth"] = oauth_probe
+                    except Exception as exc:
+                        checkin_audit_logger.warning(
+                            f"[AntigravityOAuth/初始化失败] key={clean_access_key or '-'} | email={email} | {type(exc).__name__}: {exc}"
+                        )
+                        fail_msg = "授权服务凭据暂未配置或启动失败，请联系售后处理"
+                        if isinstance(ctrl, VerifyIntakeController):
+                            ctrl.emit_terminal("failed", fail_msg, error_tag="oauth_config_error")
+                        return GoogleLoginResult(False, fail_msg, "", error_tag="oauth_config_error")
+
+                res = base_runner(**call_kwargs)
+
+                # 登录成功且启用了同会话反重力 OAuth：校验授权回调并确保 RT 已换取落库（已换过则直接复用结果）
+                if (
+                    not handed_off_to_bg
+                    and isinstance(res, GoogleLoginResult)
+                    and res.success
+                    and oauth_probe is not None
+                ):
+                    cb_err = oauth_probe.callback_error.strip()
+                    if cb_err:
+                        if "access_denied" in cb_err.lower():
+                            oauth_fail_tag = "oauth_denied"
+                            oauth_fail_msg = "您取消了授权确认，请重新提交并点击「继续 / 允许」完成登记"
+                        else:
+                            oauth_fail_tag = "oauth_callback_error"
+                            oauth_fail_msg = f"授权确认未完成（{cb_err}），请重新提交重试"
+                    elif not oauth_probe.is_done():
+                        oauth_fail_tag = "oauth_incomplete"
+                        oauth_fail_msg = "账号已登录，但未能完成授权确认，请重新提交重试（无需重新输入密码）"
+                    else:
+                        tok = oauth_probe.exchange_tokens_once()
+                        if tok is None:
+                            oauth_fail_tag = "oauth_exchange_failed"
+                            oauth_fail_msg = "授权确认已完成，但换取凭证时网络波动，请重新提交重试"
         finally:
             if isinstance(ctrl, VerifyIntakeController):
                 ctrl.end_runner_scope()
@@ -636,6 +839,23 @@ def _build_verify_intake_runner(
         tag = str(getattr(res, "error_tag", "") or "").strip()
         is_timed_out = bool(ctrl and ctrl.is_timed_out())
         is_cancelled = bool(ctrl and ctrl.is_cancelled())
+
+        if oauth_fail_tag and not is_timed_out and not is_cancelled:
+            if isinstance(ctrl, VerifyIntakeController):
+                ctrl.emit_terminal(
+                    "failed",
+                    oauth_fail_msg,
+                    profile_dir=res.profile_dir,
+                    screenshot_path=res.screenshot_path,
+                    error_tag=oauth_fail_tag,
+                )
+            return GoogleLoginResult(
+                False,
+                oauth_fail_msg,
+                res.profile_dir,
+                res.screenshot_path,
+                error_tag=oauth_fail_tag,
+            )
 
         if res.success:
             queue_msg = store.build_queue_message(ensure_email_included=email)
@@ -653,6 +873,52 @@ def _build_verify_intake_runner(
                 res.profile_dir,
                 res.screenshot_path,
                 error_tag="",
+            )
+
+        # 维度分离：谷歌已登录成功，但反重力 OAuth 授权页受阻 -> 保留 logged_in 绝不覆盖，独立记录无RT(授权受阻)
+        if tag in ("oauth_qr_verify", "oauth_challenge_blocked") and not is_timed_out and not is_cancelled:
+            if clean_access_key:
+                ts = datetime.now(tz=TZ_CN).strftime("%m-%d %H:%M")
+                block_desc = "触发扫码验证" if tag == "oauth_qr_verify" else "触发暂不支持的验证方式"
+                store.save_ag_precheck_status(
+                    clean_access_key,
+                    "oauth_blocked",
+                    note_line=f"[预检 {ts}] 谷歌已登录（有本地目录），但反重力授权确认阶段{block_desc}，暂未获取到 RT。",
+                )
+            queue_msg = store.build_queue_message(ensure_email_included=email)
+            if isinstance(ctrl, VerifyIntakeController):
+                ctrl.emit_terminal(
+                    "success",
+                    queue_msg,
+                    profile_dir=res.profile_dir,
+                    screenshot_path=res.screenshot_path,
+                    entry_mode="logged_in",
+                )
+            return GoogleLoginResult(
+                True,
+                queue_msg,
+                res.profile_dir,
+                res.screenshot_path,
+                error_tag="",
+            )
+
+        # 自动接码已验证通过，但登录后 Google 提示账号已停用/锁定 -> 使用独立标签 verified_disabled 绝不冒充 logged_in
+        if tag == "account_disabled" and qr_sms_verified_disabled and not is_timed_out and not is_cancelled:
+            queue_msg = store.build_queue_message(ensure_email_included=email)
+            if isinstance(ctrl, VerifyIntakeController):
+                ctrl.emit_terminal(
+                    "success",
+                    queue_msg,
+                    profile_dir=res.profile_dir,
+                    screenshot_path=res.screenshot_path,
+                    entry_mode="verified_disabled",
+                )
+            return GoogleLoginResult(
+                True,
+                queue_msg,
+                res.profile_dir,
+                res.screenshot_path,
+                error_tag="verified_disabled",
             )
 
         if tag in HANDOFF_ERROR_TAGS and not is_timed_out and not is_cancelled:
@@ -699,18 +965,21 @@ def create_checkin_task_manager(
     heartbeat_timeout_sec: float = HEARTBEAT_TIMEOUT_SEC,
     task_runner: Optional[Callable[..., Any]] = None,
     proxy_health_checker: Optional[Callable[[], Tuple[bool, str]]] = None,
+    antigravity_oauth_enabled: bool = ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED,
+    oauth_session_factory: Optional[Callable[..., Any]] = None,
+    antigravity_verify_probe_enabled: bool = True,
+    cloudcode_checker: Callable[[str, Optional[str]], Tuple[str, str, str]] = check_cloudcode_status_by_access_token,
+    verify_page_inspector: Callable[[Any], Tuple[str, str]] = inspect_antigravity_verify_page,
     login_sms_fallback_enabled: bool = AUTO_LOGIN_SMS_FALLBACK_ENABLED,
     login_sms_auto_update_status: bool = AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS,
     login_sms_provider: Optional[Any] = None,
     login_sms_max_attempts: int = ONLINE_SMS_MAX_ATTEMPTS,
     login_sms_wait_timeout_sec: float = ONLINE_SMS_WAIT_TIMEOUT_SEC,
-    qr_live_takeover_hold_enabled: bool = False,
-    live_qr_registry: Optional[LiveQrSessionRegistry] = None,
 ) -> LoginTaskManager:
     """构建绑定 CheckinKeyStore 与验证入队适配器的任务管理器。"""
     store = key_store or CheckinKeyStore()
     effective_sms_provider = login_sms_provider
-    if (login_sms_fallback_enabled or qr_live_takeover_hold_enabled) and effective_sms_provider is None:
+    if login_sms_fallback_enabled and effective_sms_provider is None:
         effective_sms_provider = OnlineSmsPhoneProvider(
             codes_path=ONLINE_SMS_CODES_PATH,
             base_url=ONLINE_SMS_SERVICE_BASE_URL,
@@ -718,13 +987,16 @@ def create_checkin_task_manager(
     wrapped_runner = _build_verify_intake_runner(
         task_runner or login_google_account,
         store,
+        antigravity_oauth_enabled=bool(antigravity_oauth_enabled),
+        oauth_session_factory=oauth_session_factory,
+        antigravity_verify_probe_enabled=bool(antigravity_verify_probe_enabled),
+        cloudcode_checker=cloudcode_checker,
+        verify_page_inspector=verify_page_inspector,
         login_sms_fallback_enabled=bool(login_sms_fallback_enabled),
         login_sms_auto_update_status=bool(login_sms_auto_update_status),
         login_sms_provider=effective_sms_provider,
         login_sms_max_attempts=login_sms_max_attempts,
         login_sms_wait_timeout_sec=login_sms_wait_timeout_sec,
-        qr_live_takeover_hold_enabled=bool(qr_live_takeover_hold_enabled),
-        live_qr_registry=(live_qr_registry if live_qr_registry is not None else LIVE_QR_REGISTRY),
     )
     return LoginTaskManager(
         key_store=store,
@@ -929,11 +1201,9 @@ def create_local_admin_app(
     key_store: Optional[CheckinKeyStore] = None,
     *,
     allow_testclient: bool = False,
-    live_qr_registry: Optional[LiveQrSessionRegistry] = None,
 ) -> FastAPI:
     """仅本机 127.0.0.1 可访问的极简审核与凭证上传后台（与公网 8089 物理隔离，拒绝任何反代转发头）。"""
     store = key_store or CheckinKeyStore()
-    qr_reg = live_qr_registry if live_qr_registry is not None else LIVE_QR_REGISTRY
     admin_app = FastAPI(title="Google 账号验证 · 本机管理台", docs_url=None, redoc_url=None)
     allowed_peers = {"127.0.0.1", "::1"} | ({"testclient"} if allow_testclient else set())
 
@@ -1044,6 +1314,18 @@ def create_local_admin_app(
             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         )
 
+    @admin_app.get("/api/admin/orders/{access_key}/evidence/{item_id}")
+    def admin_get_evidence_item(access_key: str, item_id: str) -> Response:
+        img_pair = store.get_admin_evidence_item_bytes(access_key, item_id)
+        if img_pair is None:
+            raise HTTPException(status_code=404, detail="未找到该关键节点截图")
+        img_bytes, mime = img_pair
+        return Response(
+            content=img_bytes,
+            media_type=mime,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
     @admin_app.post("/api/admin/orders/update")
     def admin_update_order(req: AdminOrderUpdateRequest) -> Dict[str, Any]:
         img_bytes: Optional[bytes] = None
@@ -1076,50 +1358,6 @@ def create_local_admin_app(
                 "updated_at": updated.get("updated_at", ""),
             },
         }
-
-    @admin_app.get("/api/admin/live_qr/status")
-    def admin_live_qr_status() -> JSONResponse:
-        return JSONResponse(
-            content={
-                "ok": True,
-                "hold_enabled": bool(QR_LIVE_TAKEOVER_HOLD_ENABLED),
-                "sessions": qr_reg.list_sessions(),
-            },
-            headers={"Cache-Control": "no-store"},
-        )
-
-    @admin_app.post("/api/admin/live_qr/inspect")
-    def admin_live_qr_inspect(req: AdminLiveQrActionRequest) -> JSONResponse:
-        res = qr_reg.dispatch(
-            {"action": "inspect", "save_screenshot": bool(req.save_screenshot)},
-            session_id=req.session_id,
-            timeout_sec=min(60.0, max(5.0, float(req.command_timeout_sec))),
-        )
-        return JSONResponse(content=res, headers={"Cache-Control": "no-store"})
-
-    @admin_app.post("/api/admin/live_qr/action")
-    def admin_live_qr_action(req: AdminLiveQrActionRequest) -> JSONResponse:
-        cmd = {
-            "action": req.action,
-            "text": req.text,
-            "exact": req.exact,
-            "selector": req.selector,
-            "index": req.index,
-            "value": req.value,
-            "press_enter": req.press_enter,
-            "key": req.key,
-            "url": req.url,
-            "wait_ms": req.wait_ms,
-            "save_screenshot": req.save_screenshot,
-            "max_attempts": req.max_attempts,
-            "wait_timeout_sec": req.wait_timeout_sec,
-        }
-        res = qr_reg.dispatch(
-            cmd,
-            session_id=req.session_id,
-            timeout_sec=min(600.0, max(5.0, float(req.command_timeout_sec))),
-        )
-        return JSONResponse(content=res, headers={"Cache-Control": "no-store"})
 
     return admin_app
 
@@ -1167,32 +1405,37 @@ if __name__ == "__main__":
         _console_log(f"手机/局域网访问地址: http://{lan_ip}:{PORT}")
 
     login_sms_provider: Optional[OnlineSmsPhoneProvider] = None
-    if AUTO_LOGIN_SMS_FALLBACK_ENABLED or QR_LIVE_TAKEOVER_HOLD_ENABLED:
+    if AUTO_LOGIN_SMS_FALLBACK_ENABLED:
         login_sms_provider = OnlineSmsPhoneProvider(
             codes_path=ONLINE_SMS_CODES_PATH,
             base_url=ONLINE_SMS_SERVICE_BASE_URL,
         )
-    if QR_LIVE_TAKEOVER_HOLD_ENABLED:
-        _console_log(
-            f"[LiveQrTakeover] 已开启现场测试保活模式（QR_LIVE_TAKEOVER_HOLD_ENABLED = True）："
-            f"「正常谷歌登录弹验证」到达扫码页时不关浏览器，原地保活供本机 http://{ADMIN_HOST}:{ADMIN_PORT}/api/admin/live_qr/status 接管 "
-            f"| 线上接码卡池剩余 {login_sms_provider.count_remaining_codes() if login_sms_provider else 0} 张"
-        )
-    elif AUTO_LOGIN_SMS_FALLBACK_ENABLED:
+    _console_log(
+        f"[AntigravityOAuth] 登记登录后自动同会话授权获取 RT: {'已开启' if ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED else '已关闭'}"
+    )
+    if ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED:
+        try:
+            from tools.antigravity_verify_link import _load_oauth_client_credentials
+
+            _load_oauth_client_credentials()
+            _console_log("[AntigravityOAuth] OAuth 凭据自检通过")
+        except Exception as exc:
+            _console_log(f"[AntigravityOAuth/警告] {exc}")
+    if AUTO_LOGIN_SMS_FALLBACK_ENABLED:
         status_mode_txt = (
             "自动改前台状态=开启"
             if AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS
             else "自动改前台状态=关闭（观察期：正常保存截图与写备注，不改前台状态）"
         )
         _console_log(
-            f"[LoginSmsFallback] 已开启：正常登录扫码自动切手机收码 | {status_mode_txt} | 服务={ONLINE_SMS_SERVICE_BASE_URL} "
+            f"[LoginSmsFallback] 已开启：全量订单登录弹扫码/自由输手机号自动接码 | {status_mode_txt} | 服务={ONLINE_SMS_SERVICE_BASE_URL} "
             f"| 卡密池={ONLINE_SMS_CODES_PATH}（剩余 {login_sms_provider.count_remaining_codes() if login_sms_provider else 0} 张）"
             f" | 最多尝试 {ONLINE_SMS_MAX_ATTEMPTS} 次 | 单次等码 {ONLINE_SMS_WAIT_TIMEOUT_SEC:.0f}s"
         )
     else:
         _console_log(
             "[LoginSmsFallback] 默认关闭（AUTO_LOGIN_SMS_FALLBACK_ENABLED = False），"
-            "正常登录弹扫码维持原入队流程"
+            "登录弹扫码维持原入队流程"
         )
 
     if PROXY is not None:
@@ -1208,31 +1451,29 @@ if __name__ == "__main__":
         task_manager = create_checkin_task_manager(
             proxy=PROXY,
             proxy_health_checker=make_cached_proxy_checker(PROXY),
+            antigravity_oauth_enabled=ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED,
             login_sms_fallback_enabled=AUTO_LOGIN_SMS_FALLBACK_ENABLED,
             login_sms_auto_update_status=AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS,
             login_sms_provider=login_sms_provider,
             login_sms_max_attempts=ONLINE_SMS_MAX_ATTEMPTS,
             login_sms_wait_timeout_sec=ONLINE_SMS_WAIT_TIMEOUT_SEC,
-            qr_live_takeover_hold_enabled=QR_LIVE_TAKEOVER_HOLD_ENABLED,
-            live_qr_registry=LIVE_QR_REGISTRY,
         )
     else:
         fallback_proxy = get_proxy_url()
         task_manager = create_checkin_task_manager(
             proxy=None,
             proxy_health_checker=make_cached_proxy_checker(fallback_proxy),
+            antigravity_oauth_enabled=ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED,
             login_sms_fallback_enabled=AUTO_LOGIN_SMS_FALLBACK_ENABLED,
             login_sms_auto_update_status=AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS,
             login_sms_provider=login_sms_provider,
             login_sms_max_attempts=ONLINE_SMS_MAX_ATTEMPTS,
             login_sms_wait_timeout_sec=ONLINE_SMS_WAIT_TIMEOUT_SEC,
-            qr_live_takeover_hold_enabled=QR_LIVE_TAKEOVER_HOLD_ENABLED,
-            live_qr_registry=LIVE_QR_REGISTRY,
         )
 
     run_app = create_checkin_app(task_manager)
     admin_store = task_manager.key_store if isinstance(task_manager.key_store, CheckinKeyStore) else CheckinKeyStore()
-    admin_app = create_local_admin_app(admin_store, live_qr_registry=LIVE_QR_REGISTRY)
+    admin_app = create_local_admin_app(admin_store)
     admin_server = uvicorn.Server(
         uvicorn.Config(
             admin_app,
@@ -1290,7 +1531,6 @@ if __name__ == "__main__":
             log_config=_build_timestamped_uvicorn_log_config(),
         )
     finally:
-        LIVE_QR_REGISTRY.release_all()
         if auto_worker is not None:
             auto_worker.stop(timeout=3.0)
         if login_sms_provider is not None:

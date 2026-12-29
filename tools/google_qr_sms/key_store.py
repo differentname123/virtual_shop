@@ -10,6 +10,7 @@ Google 账号验证与处理进度台账 (`tools/google_qr_sms/key_store.py`)。
 from __future__ import annotations
 
 import argparse
+import base64
 from datetime import datetime
 import json
 import logging
@@ -27,6 +28,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from core.logging_utils import setup_logger
 from core.paths import DEFAULT_LOG_DIR
+from tools.antigravity_verify_link import check_antigravity_status_by_rt, mask_refresh_token
 from tools.google_login.key_store import (
     DEFAULT_MAX_ATTEMPTS,
     TZ_CN,
@@ -50,11 +52,38 @@ SUPPORT_QQ = "2290583208"
 QUEUE_DISPLAY_BASE = 23
 # 单张审核凭证截图大小上限（10 MB，防止异常大文件撑爆本机磁盘或内存）
 MAX_REVIEW_IMAGE_BYTES = 10 * 1024 * 1024
+# 单笔订单最多保留的关键节点留痕截图数量（去掉该上限的可验证风险：单笔高频重试导致证据目录与 JSON 字段无界膨胀）
+MAX_EVIDENCE_GALLERY_ITEMS = 8
 
 # 第一性原理：客户已通过账密/2FA/人机校验、真正抵达 Google 强制扫码或网页不可继续的验证拦截页时，
 # 业务实质是“已交齐信息进入后台代过验证队列”，而非“验证失败”。
-HANDOFF_ERROR_TAGS = frozenset({"qr_verify", "unsupported_challenge", "phone_input_missing"})
+HANDOFF_ERROR_TAGS = frozenset({"qr_verify", "phone_verify", "verified_disabled", "unsupported_challenge", "phone_input_missing"})
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def validate_full_totp_secret_or_empty(raw_totp: str, *, support_qq: str = SUPPORT_QQ) -> str:
+    """
+    单一真源：严格校验提交的 2FA 密钥（留空允许，填写则必须是完整的 Base32 密钥，绝不接受 6 位一次性验证码）。
+    """
+    text = str(raw_totp or "").strip()
+    if not text:
+        return ""
+    if extract_direct_totp_code(text):
+        raise KeyRejectedError(
+            400,
+            f"不能填写 6 位动态验证码！有 2FA 必须填写完整的 2FA 密钥（16~32 位字母数字），没有完整密钥请加售后 QQ：{support_qq}",
+        )
+    try:
+        padded = normalize_totp_secret(text)
+        decoded = base64.b32decode(padded, casefold=True)
+        if len(decoded) < 8:
+            raise ValueError("密钥长度不足")
+    except ValueError as exc:
+        raise KeyRejectedError(
+            400,
+            f"2FA 密钥格式有误！必须填写完整的 Base32 2FA 密钥（16~32 位字母数字，不能填 6 位验证码），没有请加售后 QQ：{support_qq}",
+        ) from exc
+    return re.sub(r"[\s\-]+", "", text).upper()
 
 
 def sanitize_contact_qq(raw: str) -> str:
@@ -140,7 +169,68 @@ def format_entry_mode_label(entry_mode: str, *, key_status: str = "succeeded") -
         return "已登录(有目录)"
     if mode == "qr_verify":
         return "登录即扫码(需账密)"
+    if mode == "phone_verify":
+        return "登录需手机验证(需账密)"
+    if mode == "verified_disabled":
+        return "接码已过·账号被封"
     return f"卡验证页({mode})"
+
+
+AG_PRECHECK_DETAIL_LABELS: Dict[str, str] = {
+    "no_verification_needed": "无需验证",
+    "qr_ready": "已达扫码页",
+    "face_ready": "已达扫脸页",
+    "already_verified": "验证已通过",
+    "forbidden": "账号受限",
+    "disabled": "账号停用",
+    "probe_blocked": "验证页受阻",
+    "precheck_error": "预检接口波动",
+}
+
+
+def format_ag_precheck_label(ag_status: str, *, has_rt: bool = False) -> str:
+    """维度二展示标签：严格按真实 RT 持有情况与预检状态拼接，绝不谎标「已存RT」，绝不覆盖维度一（谷歌登录态）。"""
+    clean = str(ag_status or "").strip().lower()
+    if clean == "oauth_blocked":
+        return "无RT(授权受阻)"
+    if clean == "oauth_no_rt":
+        return "无RT(未下发)"
+    if clean in AG_PRECHECK_DETAIL_LABELS:
+        prefix = "已存RT" if has_rt else "无RT"
+        return f"{prefix} · {AG_PRECHECK_DETAIL_LABELS[clean]}"
+    if has_rt:
+        return "已存RT"
+    return ""
+
+
+def _parse_evidence_gallery(raw_json: str) -> List[Dict[str, str]]:
+    text = str(raw_json or "").strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out: List[Dict[str, str]] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        item_id = str(item.get("id") or "").strip()
+        filename = str(item.get("filename") or "").strip()
+        if not item_id or not filename:
+            continue
+        out.append(
+            {
+                "id": item_id,
+                "stage": str(item.get("stage") or "").strip(),
+                "label": str(item.get("label") or "").strip() or "关键节点",
+                "filename": filename,
+                "created_at": str(item.get("created_at") or "").strip(),
+            }
+        )
+    return out
 
 
 # 唯一权威订单处理状态枚举（前台展示、本机管理台、CLI 与未来全自动化脚本共用同一契约）
@@ -332,6 +422,10 @@ class CheckinKeyStore(KeyStore):
                     ("auto_attempts", "INTEGER NOT NULL DEFAULT 0"),
                     ("auto_new_cards", "INTEGER NOT NULL DEFAULT 0"),
                     ("auto_status", "TEXT NOT NULL DEFAULT ''"),
+                    ("antigravity_rt", "TEXT NOT NULL DEFAULT ''"),
+                    ("antigravity_rt_updated_at", "TEXT NOT NULL DEFAULT ''"),
+                    ("ag_precheck_status", "TEXT NOT NULL DEFAULT ''"),
+                    ("evidence_gallery", "TEXT NOT NULL DEFAULT ''"),
                 ):
                     if col_name not in existing_cols:
                         conn.execute(
@@ -385,6 +479,7 @@ class CheckinKeyStore(KeyStore):
     ) -> int:
         clean_qq = sanitize_contact_qq(contact_qq)
         clean_issue = sanitize_issue_desc(issue_desc)
+        clean_totp = validate_full_totp_secret_or_empty(totp_secret)
         try:
             attempt_no = super().acquire_for_task(
                 access_key,
@@ -392,7 +487,7 @@ class CheckinKeyStore(KeyStore):
                 task_id,
                 client_ip=client_ip,
                 password=password,
-                totp_secret=totp_secret,
+                totp_secret=clean_totp,
                 contact_qq=clean_qq,
                 issue_desc=clean_issue,
             )
@@ -671,17 +766,7 @@ class CheckinKeyStore(KeyStore):
 
         sync_totp_secret = ""
         if clean_type == "totp_secret":
-            if extract_direct_totp_code(clean_val):
-                raise KeyRejectedError(
-                    400,
-                    "6 位动态验证码 30 秒就会过期，后台来不及使用；请填写验证器里的原始字母数字密钥，或改选「8 位备用验证码」/ 添加售后 QQ 实时配合。",
-                )
-            try:
-                normalize_totp_secret(clean_val)
-                sync_totp_secret = clean_val
-            except ValueError:
-                # 兼容非标准格式文字说明，仍允许保存进 supplement_info 供人工核对，只是不覆盖 totp_secret
-                sync_totp_secret = ""
+            sync_totp_secret = validate_full_totp_secret_or_empty(clean_val)
 
         label = SUPPLEMENT_TYPE_LABELS[clean_type]
         now_dt = datetime.now(tz=TZ_CN)
@@ -812,11 +897,363 @@ class CheckinKeyStore(KeyStore):
         path = self.evidence_dir / clean
         return path if path.is_file() else None
 
+    def save_antigravity_rt(self, access_key: str, refresh_token: str) -> bool:
+        """原子绑定/更新该密钥对应的 Antigravity 长期凭证（RT）；日志严格脱敏绝不落盘明文 RT。"""
+        clean_key = str(access_key or "").strip()
+        clean_rt = str(refresh_token or "").strip()
+        if not clean_key or not clean_rt:
+            return False
+        now = _now_iso()
+        changed = False
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    cur = conn.execute(
+                        """
+                        UPDATE access_keys
+                        SET antigravity_rt = ?, antigravity_rt_updated_at = ?, updated_at = ?
+                        WHERE access_key = ?
+                        """,
+                        (clean_rt, now, now, clean_key),
+                    )
+                    conn.execute("COMMIT")
+                    changed = cur.rowcount > 0
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+        if changed:
+            self._audit_logger.info(
+                f"[Audit/保存RT] key={clean_key} | rt={mask_refresh_token(clean_rt)}"
+            )
+        return changed
+
+    def get_antigravity_rt(self, access_key: str) -> str:
+        """读取指定密钥已绑定的 Antigravity 长期凭证（RT）；不存在返回空串。"""
+        clean_key = str(access_key or "").strip()
+        if not clean_key:
+            return ""
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT antigravity_rt FROM access_keys WHERE access_key = ?",
+                    (clean_key,),
+                ).fetchone()
+        return str(row["antigravity_rt"] or "").strip() if row is not None else ""
+
+    def save_ag_precheck_status(
+        self,
+        access_key: str,
+        ag_status: str,
+        *,
+        note_line: str = "",
+    ) -> bool:
+        """独立记录反重力预检与凭证状态（维度二），可选追加后台内部备注，绝不覆盖谷歌登录态。"""
+        clean_key = str(access_key or "").strip()
+        clean_st = str(ag_status or "").strip().lower()[:40]
+        clean_line = sanitize_admin_note(note_line)
+        if not clean_key or (not clean_st and not clean_line):
+            return False
+        now = _now_iso()
+        changed = False
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(
+                        "SELECT ag_precheck_status, admin_note FROM access_keys WHERE access_key = ?",
+                        (clean_key,),
+                    ).fetchone()
+                    if row is None:
+                        conn.execute("ROLLBACK")
+                        return False
+                    next_st = clean_st or str(row["ag_precheck_status"] or "").strip()
+                    existing_note = str(row["admin_note"] or "").strip()
+                    if clean_line:
+                        combined = f"{existing_note}\n{clean_line}" if existing_note else clean_line
+                        if len(combined) > 1000:
+                            combined = combined[-1000:].lstrip()
+                        next_note = sanitize_admin_note(combined)
+                    else:
+                        next_note = existing_note
+                    cur = conn.execute(
+                        """
+                        UPDATE access_keys
+                        SET ag_precheck_status = ?, admin_note = ?, updated_at = ?
+                        WHERE access_key = ?
+                        """,
+                        (next_st, next_note, now, clean_key),
+                    )
+                    conn.execute("COMMIT")
+                    changed = cur.rowcount > 0
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+        if changed:
+            self._audit_logger.info(
+                f"[Audit/反重力预检] key={clean_key} | ag_precheck_status={clean_st or '-'}"
+            )
+        return changed
+
+    def update_totp_secret(self, access_key: str, totp_secret: str) -> bool:
+        """持久化实时交互期间捕获的完整 Base32 2FA 密钥（仅同步最新任务日志，绝不篡改只追加原始提交流水）。"""
+        clean_key = str(access_key or "").strip()
+        if not clean_key:
+            return False
+        clean_sec = validate_full_totp_secret_or_empty(totp_secret)
+        if not clean_sec:
+            return False
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    latest_log = conn.execute(
+                        "SELECT task_id FROM verify_logs WHERE access_key = ? ORDER BY created_at DESC LIMIT 1",
+                        (clean_key,),
+                    ).fetchone()
+                    if latest_log is not None:
+                        conn.execute(
+                            "UPDATE verify_logs SET totp_secret = ? WHERE task_id = ?",
+                            (clean_sec, latest_log["task_id"]),
+                        )
+                    conn.execute("COMMIT")
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+        self._audit_logger.info(f"[Audit/补录2FA密钥] key={clean_key} | updated=True")
+        return True
+
+    def record_login_sms_result(
+        self,
+        access_key: str,
+        *,
+        note_line: str = "",
+        upgrade_entry_mode: str = "",
+        mark_approved: bool = False,
+        target_review_status: str = REVIEW_STATUS_APPROVED,
+        review_image_bytes: Optional[bytes] = None,
+    ) -> bool:
+        """记录登录阶段自动接码结果：只写备注、按需升级登录态，绝不污染后台定时过验的 auto_status / auto_attempts。"""
+        clean_key = str(access_key or "").strip()
+        if not clean_key:
+            return False
+        clean_line = sanitize_admin_note(note_line)
+        clean_entry = str(upgrade_entry_mode or "").strip()
+        now = _now_iso()
+        resolved_review_status = (
+            REVIEW_STATUS_VERIFIED_DISABLED
+            if normalize_review_status(target_review_status) == REVIEW_STATUS_VERIFIED_DISABLED
+            else REVIEW_STATUS_APPROVED
+        )
+
+        validated_img: Optional[Tuple[bytes, str]] = None
+        if mark_approved and review_image_bytes and len(review_image_bytes) <= MAX_REVIEW_IMAGE_BYTES:
+            ext, _mime = detect_image_format(review_image_bytes)
+            if ext:
+                validated_img = (review_image_bytes, ext)
+
+        written_path: Optional[Path] = None
+        try:
+            with self._lock:
+                with self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        row = conn.execute(
+                            "SELECT review_status, review_image, admin_note, entry_mode FROM access_keys WHERE access_key = ?",
+                            (clean_key,),
+                        ).fetchone()
+                        if row is None:
+                            conn.execute("ROLLBACK")
+                            return False
+
+                        cur_review = normalize_review_status(str(row["review_status"] or ""))
+                        still_processing = cur_review == REVIEW_STATUS_PROCESSING
+                        existing_note = str(row["admin_note"] or "").strip()
+                        if clean_line:
+                            combined = f"{existing_note}\n{clean_line}" if existing_note else clean_line
+                            if len(combined) > 1000:
+                                combined = combined[-1000:].lstrip()
+                            next_note = sanitize_admin_note(combined)
+                        else:
+                            next_note = existing_note
+
+                        next_entry = clean_entry or str(row["entry_mode"] or "").strip()
+                        if mark_approved and still_processing:
+                            next_image = str(row["review_image"] or "").strip()
+                            if not next_image and validated_img is not None:
+                                img_bytes, ext = validated_img
+                                safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", clean_key)[:48] or "order"
+                                new_filename = f"{safe_prefix}_{int(time.time() * 1000)}_{secrets.token_hex(4)}.{ext}"
+                                self.evidence_dir.mkdir(parents=True, exist_ok=True)
+                                rv_path = self.evidence_dir / new_filename
+                                tmp_path = self.evidence_dir / f".{new_filename}.tmp"
+                                tmp_path.write_bytes(img_bytes)
+                                os.replace(str(tmp_path), str(rv_path))
+                                written_path = rv_path
+                                next_image = new_filename
+                            conn.execute(
+                                """
+                                UPDATE access_keys
+                                SET review_status = ?, review_image = ?, admin_note = ?, entry_mode = ?,
+                                    reviewed_at = ?, updated_at = ?
+                                WHERE access_key = ?
+                                """,
+                                (resolved_review_status, next_image, next_note, next_entry, now, now, clean_key),
+                            )
+                        else:
+                            conn.execute(
+                                """
+                                UPDATE access_keys
+                                SET admin_note = ?, entry_mode = ?, updated_at = ?
+                                WHERE access_key = ?
+                                """,
+                                (next_note, next_entry, now, clean_key),
+                            )
+                        conn.execute("COMMIT")
+                    except Exception:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                        raise
+        except Exception:
+            if written_path is not None:
+                try:
+                    written_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+        return True
+
+    def append_evidence_screenshot(
+        self,
+        access_key: str,
+        *,
+        stage: str,
+        label: str,
+        image_bytes: bytes,
+    ) -> Optional[Dict[str, str]]:
+        """追加一张仅本机后台可见的关键节点留痕截图到订单证据相册（有界最多保留 8 张，绝不互相覆盖）。"""
+        clean_key = str(access_key or "").strip()
+        if not clean_key or not image_bytes or len(image_bytes) > MAX_REVIEW_IMAGE_BYTES:
+            return None
+        ext, _mime = detect_image_format(image_bytes)
+        if not ext:
+            return None
+        clean_stage = re.sub(r"[^A-Za-z0-9_-]+", "_", str(stage or "").strip())[:32] or "milestone"
+        clean_label = sanitize_issue_desc(label)[:40] or clean_stage
+        now = _now_iso()
+        item_id = f"{clean_stage}_{secrets.token_hex(4)}"
+        safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", clean_key)[:36] or "order"
+        filename = f"ev_{safe_prefix}_{int(time.time() * 1000)}_{secrets.token_hex(4)}.{ext}"
+
+        self.evidence_dir.mkdir(parents=True, exist_ok=True)
+        dst_path = self.evidence_dir / filename
+        tmp_path = self.evidence_dir / f".{filename}.tmp"
+        evicted_files: List[str] = []
+        new_item = {
+            "id": item_id,
+            "stage": clean_stage,
+            "label": clean_label,
+            "filename": filename,
+            "created_at": now,
+        }
+        try:
+            tmp_path.write_bytes(image_bytes)
+            os.replace(str(tmp_path), str(dst_path))
+            with self._lock:
+                with self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        row = conn.execute(
+                            "SELECT evidence_gallery FROM access_keys WHERE access_key = ?",
+                            (clean_key,),
+                        ).fetchone()
+                        if row is None:
+                            conn.execute("ROLLBACK")
+                            dst_path.unlink(missing_ok=True)
+                            return None
+                        gallery = _parse_evidence_gallery(str(row["evidence_gallery"] or ""))
+                        gallery.append(new_item)
+                        while len(gallery) > MAX_EVIDENCE_GALLERY_ITEMS:
+                            dropped = gallery.pop(0)
+                            if dropped.get("filename"):
+                                evicted_files.append(str(dropped["filename"]))
+                        conn.execute(
+                            "UPDATE access_keys SET evidence_gallery = ?, updated_at = ? WHERE access_key = ?",
+                            (json.dumps(gallery, ensure_ascii=False), now, clean_key),
+                        )
+                        conn.execute("COMMIT")
+                    except Exception:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                        raise
+        except Exception:
+            for p in (tmp_path, dst_path):
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
+        for old_f in evicted_files:
+            old_path = self._resolve_evidence_file(old_f)
+            if old_path is not None:
+                try:
+                    old_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        self._audit_logger.info(
+            f"[Audit/节点留证] key={clean_key} | stage={clean_stage} | label={clean_label}"
+        )
+        return {
+            "id": item_id,
+            "stage": clean_stage,
+            "label": clean_label,
+            "created_at": now,
+        }
+
+    def get_admin_evidence_item_bytes(
+        self,
+        access_key: str,
+        item_id: str,
+    ) -> Optional[Tuple[bytes, str]]:
+        """供本机 127.0.0.1 后台按节点 ID 读取关键节点留痕截图（严禁路径穿越，绝不暴露给公网接口）。"""
+        clean_key = str(access_key or "").strip()
+        clean_id = str(item_id or "").strip()
+        if not clean_key or not clean_id:
+            return None
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT evidence_gallery FROM access_keys WHERE access_key = ?",
+                    (clean_key,),
+                ).fetchone()
+        if row is None:
+            return None
+        gallery = _parse_evidence_gallery(str(row["evidence_gallery"] or ""))
+        target = next((it for it in gallery if it["id"] == clean_id), None)
+        if target is None:
+            return None
+        img_path = self._resolve_evidence_file(target["filename"])
+        if img_path is None:
+            return None
+        data = img_path.read_bytes()
+        _ext, mime = detect_image_format(data)
+        return (data, mime) if mime else None
+
     def reset_key(self, access_key: str, *, reason: str = "manual_reset") -> Optional[Dict[str, Any]]:
         clean_key = str(access_key or "").strip()
         old_info = self.inspect_key(clean_key)
         old_img = str((old_info or {}).get("review_image") or "")
         old_internal_img = str((old_info or {}).get("internal_image") or "")
+        old_gallery_files = [
+            it["filename"]
+            for it in _parse_evidence_gallery(str((old_info or {}).get("evidence_gallery") or ""))
+            if it.get("filename")
+        ]
         res = super().reset_key(access_key, reason=reason)
         if res is None:
             return None
@@ -832,6 +1269,8 @@ class CheckinKeyStore(KeyStore):
                             SET review_status = '', review_message = '', review_image = '', internal_image = '', admin_note = '',
                                 registered_at = '', reviewed_at = '', contact_qq = '', entry_mode = '',
                                 issue_desc = '', supplement_info = '', auto_attempts = 0, auto_new_cards = 0, auto_status = '',
+                                antigravity_rt = '', antigravity_rt_updated_at = '',
+                                ag_precheck_status = '', evidence_gallery = '',
                                 updated_at = ?
                             WHERE access_key = ?
                             """,
@@ -841,7 +1280,7 @@ class CheckinKeyStore(KeyStore):
                     except Exception:
                         conn.execute("ROLLBACK")
                         raise
-            for old_f in (old_img, old_internal_img):
+            for old_f in (old_img, old_internal_img, *old_gallery_files):
                 old_path = self._resolve_evidence_file(old_f)
                 if old_path is not None:
                     try:
@@ -1236,8 +1675,30 @@ class CheckinKeyStore(KeyStore):
         return self._read_order_image_column(access_key, "review_image")
 
     def get_admin_internal_image_bytes(self, access_key: str) -> Optional[Tuple[bytes, str]]:
-        """供本机 127.0.0.1 后台预览仅内部可见的自动运行留痕截图（绝不暴露给公网客户查图接口）。"""
-        return self._read_order_image_column(access_key, "internal_image")
+        """供本机 127.0.0.1 后台预览内部留痕截图（兼容旧 internal_image 字段，无旧图时回退取相册最新一张）。"""
+        legacy = self._read_order_image_column(access_key, "internal_image")
+        if legacy is not None:
+            return legacy
+        clean_key = str(access_key or "").strip()
+        if not clean_key:
+            return None
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT evidence_gallery FROM access_keys WHERE access_key = ?",
+                    (clean_key,),
+                ).fetchone()
+        if row is None:
+            return None
+        gallery = _parse_evidence_gallery(str(row["evidence_gallery"] or ""))
+        for item in reversed(gallery):
+            img_path = self._resolve_evidence_file(item["filename"])
+            if img_path is not None:
+                data = img_path.read_bytes()
+                _ext, mime = detect_image_format(data)
+                if mime:
+                    return data, mime
+        return None
 
     def _read_order_image_column(self, access_key: str, col_name: str) -> Optional[Tuple[bytes, str]]:
         if col_name not in ("review_image", "internal_image"):
@@ -1272,18 +1733,23 @@ class CheckinKeyStore(KeyStore):
                 )
 
         max_rows = max(1, int(limit))
+        select_cols = (
+            "access_key, bound_email, status, review_status, review_message, "
+            "review_image, internal_image, admin_note, contact_qq, entry_mode, issue_desc, "
+            "supplement_info, note, last_error, "
+            "auto_attempts, auto_new_cards, auto_status, "
+            "antigravity_rt, antigravity_rt_updated_at, "
+            "ag_precheck_status, evidence_gallery, "
+            "registered_at, updated_at, used_attempts, max_attempts, "
+            "last_screenshot_path"
+        )
         with self._lock:
             with self._connect() as conn:
                 if filter_canon == REVIEW_STATUS_PROCESSING:
                     # “仅未处理”涵盖处理中与需联系客服待配合订单，避免等客户回复 QQ 的未完结单从待办视图消失
                     rows = conn.execute(
-                        """
-                        SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, internal_image, admin_note, contact_qq, entry_mode, issue_desc,
-                               supplement_info, note, last_error,
-                               auto_attempts, auto_new_cards, auto_status,
-                               registered_at, updated_at, used_attempts, max_attempts,
-                               last_screenshot_path
+                        f"""
+                        SELECT {select_cols}
                         FROM access_keys
                         WHERE bound_email != ''
                           AND status = 'succeeded'
@@ -1295,13 +1761,8 @@ class CheckinKeyStore(KeyStore):
                     ).fetchall()
                 elif filter_canon:
                     rows = conn.execute(
-                        """
-                        SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, internal_image, admin_note, contact_qq, entry_mode, issue_desc,
-                               supplement_info, note, last_error,
-                               auto_attempts, auto_new_cards, auto_status,
-                               registered_at, updated_at, used_attempts, max_attempts,
-                               last_screenshot_path
+                        f"""
+                        SELECT {select_cols}
                         FROM access_keys
                         WHERE bound_email != ''
                         ORDER BY CASE WHEN registered_at != '' THEN registered_at ELSE updated_at END DESC, updated_at DESC
@@ -1309,13 +1770,8 @@ class CheckinKeyStore(KeyStore):
                     ).fetchall()
                 else:
                     rows = conn.execute(
-                        """
-                        SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, internal_image, admin_note, contact_qq, entry_mode, issue_desc,
-                               supplement_info, note, last_error,
-                               auto_attempts, auto_new_cards, auto_status,
-                               registered_at, updated_at, used_attempts, max_attempts,
-                               last_screenshot_path
+                        f"""
+                        SELECT {select_cols}
                         FROM access_keys
                         WHERE bound_email != ''
                         ORDER BY CASE WHEN registered_at != '' THEN registered_at ELSE updated_at END DESC, updated_at DESC
@@ -1357,6 +1813,24 @@ class CheckinKeyStore(KeyStore):
                     )
                     d["has_review_image"] = self._resolve_evidence_file(str(d.get("review_image") or "")) is not None
                     d["has_internal_image"] = self._resolve_evidence_file(str(d.get("internal_image") or "")) is not None
+                    rt_val = str(d.get("antigravity_rt") or "").strip()
+                    d["has_antigravity_rt"] = bool(rt_val)
+                    d["antigravity_rt"] = rt_val
+                    ag_pre = str(d.get("ag_precheck_status") or "").strip().lower()
+                    d["ag_precheck_status"] = ag_pre
+                    d["ag_precheck_label"] = format_ag_precheck_label(ag_pre, has_rt=bool(rt_val))
+                    gallery_items = [
+                        {
+                            "id": it["id"],
+                            "stage": it["stage"],
+                            "label": it["label"],
+                            "created_at": it["created_at"],
+                        }
+                        for it in _parse_evidence_gallery(str(d.get("evidence_gallery") or ""))
+                        if self._resolve_evidence_file(it["filename"]) is not None
+                    ]
+                    d["evidence_gallery"] = gallery_items
+                    d["evidence_count"] = len(gallery_items)
                     d.pop("review_image", None)
                     d.pop("internal_image", None)
                     out.append(d)
@@ -1498,7 +1972,9 @@ class CheckinKeyStore(KeyStore):
                 rows = conn.execute(
                     f"""
                     SELECT access_key, bound_email, entry_mode, issue_desc, admin_note,
-                           auto_attempts, auto_new_cards, auto_status, registered_at, updated_at
+                           auto_attempts, auto_new_cards, auto_status,
+                           antigravity_rt, antigravity_rt_updated_at,
+                           registered_at, updated_at
                     FROM access_keys
                     WHERE bound_email != ''
                       AND status = 'succeeded'
@@ -1832,6 +2308,7 @@ if __name__ == "__main__":
     parser.add_argument("--admin-note", type=str, default=None, help="可选：仅后台可见的内部处理备注")
     parser.add_argument("--image", type=str, default="", help="可选：附带上传本机凭证截图文件路径")
     parser.add_argument("--key", type=str, default="", help="按访问密钥查询详细留痕")
+    parser.add_argument("--check-rt", type=str, default="", help="凭指定密钥已绑定的 RT 零浏览器纯接口查询反重力状态")
     parser.add_argument("--email", type=str, default="", help="按 Google 账号邮箱反查提交凭据与历史记录")
     parser.add_argument("--open", type=str, default="", help="以可见浏览器打开已保存账号目录")
     parser.add_argument("--recent", type=int, default=0, help="查看最近 N 条提交明细")
@@ -1916,9 +2393,31 @@ if __name__ == "__main__":
             profile_base_dir=DEFAULT_CHECKIN_PROFILE_BASE_DIR,
             proxy=DEFAULT_PROXY_URL,
         )
+    elif cli_args.check_rt:
+        rt_val = store.get_antigravity_rt(cli_args.check_rt)
+        if not rt_val:
+            print(f"未找到密钥 {cli_args.check_rt} 已绑定的 Antigravity RT")
+            raise SystemExit(1)
+        info = store.inspect_key(cli_args.check_rt) or {}
+        rt_res = check_antigravity_status_by_rt(
+            rt_val,
+            proxy=DEFAULT_PROXY_URL,
+            email=str(info.get("bound_email") or ""),
+        )
+        rotated = str(rt_res.get("refresh_token") or "").strip()
+        if rotated and rotated != rt_val:
+            store.save_antigravity_rt(cli_args.check_rt, rotated)
+        safe_rt_res = {**rt_res, "refresh_token": mask_refresh_token(rotated or rt_val)}
+        print(json.dumps(safe_rt_res, ensure_ascii=False, indent=2))
     elif cli_args.key:
         info = store.inspect_key(cli_args.key)
-        print(json.dumps(info, ensure_ascii=False, indent=2) if info else f"未找到密钥: {cli_args.key}")
+        if info:
+            safe_info = dict(info)
+            if safe_info.get("antigravity_rt"):
+                safe_info["antigravity_rt"] = mask_refresh_token(str(safe_info["antigravity_rt"]))
+            print(json.dumps(safe_info, ensure_ascii=False, indent=2))
+        else:
+            print(f"未找到密钥: {cli_args.key}")
     elif cli_args.email:
         rows = store.inspect_email(cli_args.email)
         print(json.dumps(rows, ensure_ascii=False, indent=2) if rows else f"未找到账号记录: {cli_args.email}")

@@ -1,28 +1,29 @@
 # -*- coding: utf-8 -*-
 """
-Google Antigravity 账号验证状态检查与手机短链提取模块 (`tools/antigravity_verify_link.py`)。
+Google Antigravity 账号验证状态检查、RT 长期凭证与手机短链提取模块 (`tools/antigravity_verify_link.py`)。
 
-极简外部调用接口：传入 Chrome 登录目录 `profile_dir`，返回精简 10 字段字典 `dict`：
+单一真源（SSOT）：
+- 统一管理 Antigravity OAuth 授权链接、回环回调会话（`AntigravityOAuthSession`）、`refresh_token`（RT）刷新与纯接口 Cloud Code 状态查询；
+- 传入已保存的 `refresh_token` 时优先走 **零浏览器纯接口通道**（`check_antigravity_status_by_rt` / `get_antigravity_verify_link(..., refresh_token=...)`）：
+  无需验证 / 封禁 / 仅查状态时 0 浏览器启动直接返回；仅当确需扫码提取短链时才打开已登录 Chrome 直达验证页（彻底跳过浏览器 OAuth 重复授权与 2FA 拦截）。
+
+对外精简 11 字段返回字典 `dict`：
     {
         "ok": bool,                 # True=拿到短链，或确认账号正常无需验证/已通过；False=被拦截或出错
         "status": str,              # qr_ready | face_verify_available | no_verification_needed | already_verified |
-                                    # phone_limit_exceeded | desktop_iap_error |
-                                    # not_logged_in | oauth_2fa_required | oauth_reauth_required |
+                                    # validation_required | phone_limit_exceeded | desktop_iap_error |
+                                    # rt_invalid | not_logged_in | oauth_2fa_required | oauth_reauth_required |
                                     # forbidden | qr_failed | error
-        "logged_in": bool | None,   # 真实 Google 登录态：True=在线未掉线 / False=未登录或已掉线 / None=未检测
+        "logged_in": bool | None,   # 真实 Google 网页登录态：True=在线未掉线 / False=未登录或已掉线 / None=未检测（如纯 RT 接口通道）
         "email": str,               # 账号邮箱
         "short_url": str,           # 手机验证短链（如 https://g.co/verify/xxxxxxxx）
         "qr_url": str,              # 二维码解码直达链接
         "validation_url": str,      # Antigravity 验证入口链接
         "qr_image": str,            # 二维码 PNG 路径
-        "screenshot": str,          # 任何异常/卡住/未登录/2FA 时的现场截图 PNG 路径
+        "screenshot": str,          # 任何异常/卡住/未登录/2FA 或成功留证时的现场截图 PNG 路径
+        "refresh_token": str,       # Antigravity OAuth 长期凭证（RT）；仅内部调用方安全落盘，严禁明文打印到控制台/日志
         "message": str,             # 简明中文结论与故障说明
     }
-
-调用示例：
-    from tools.antigravity_verify_link import get_antigravity_verify_link
-
-    res = get_antigravity_verify_link(r"W:\\temp\\google_checkin_accounts\\simmondszaleski_gmail_com")
 """
 from __future__ import annotations
 
@@ -53,10 +54,18 @@ from tools._browser_lock import UserDataDirLockTimeoutError, _user_data_dir_lock
 from tools.google_login.totp import extract_direct_totp_code, get_totp_code
 
 __all__ = [
+    "AntigravityOAuthSession",
     "DEFAULT_QR_DIR",
     "DEFAULT_SCREENSHOT_DIR",
+    "build_antigravity_oauth_url",
+    "check_antigravity_status_by_rt",
+    "check_cloudcode_status_by_access_token",
+    "exchange_antigravity_oauth_code",
     "get_antigravity_verify_link",
     "get_antigravity_verify_link_from_context",
+    "inspect_antigravity_verify_page",
+    "mask_refresh_token",
+    "refresh_antigravity_access_token",
 ]
 
 # ==============================================================================
@@ -311,19 +320,30 @@ def _classify_selection_page(
 
 
 # ==============================================================================
-# 精简 10 字段返回契约与内部异常
+# 精简 11 字段返回契约与内部异常
 # ==============================================================================
+def mask_refresh_token(rt: str) -> str:
+    """脱敏长期凭证（RT）用于日志/控制台展示，严禁在明文日志中打印完整 RT。"""
+    clean = str(rt or "").strip()
+    if not clean:
+        return ""
+    if len(clean) <= 12:
+        return f"{clean[:3]}****"
+    return f"{clean[:8]}...{clean[-4:]}"
+
+
 def _new_result(email: str = "") -> Dict[str, Any]:
     return {
         "ok": False,
-        "status": "error",       # qr_ready | no_verification_needed | already_verified | not_logged_in | oauth_2fa_required | oauth_reauth_required | forbidden | qr_failed | error
+        "status": "error",       # qr_ready | face_verify_available | no_verification_needed | already_verified | validation_required | rt_invalid | not_logged_in | oauth_2fa_required | oauth_reauth_required | forbidden | qr_failed | error
         "logged_in": None,       # True=已登录未掉线 / False=未登录或已掉线 / None=未检测
         "email": email,
         "short_url": "",         # 手机验证短链 https://g.co/verify/xxxxxxxx
         "qr_url": "",            # 二维码解码直达链接
         "validation_url": "",    # Antigravity 验证入口链接
         "qr_image": "",          # 二维码 PNG 路径
-        "screenshot": "",        # 异常/拦截时的现场截图 PNG 路径
+        "screenshot": "",        # 异常/拦截/成功时的现场截图 PNG 路径
+        "refresh_token": "",     # Antigravity OAuth 长期凭证（RT）
         "message": "",
     }
 
@@ -638,6 +658,130 @@ def _load_oauth_client_credentials() -> Tuple[str, str]:
     )
 
 
+def build_antigravity_oauth_url(
+    redirect_uri: str,
+    state: str,
+    *,
+    email: str = "",
+    force_consent: bool = False,
+) -> str:
+    """构造 Antigravity OAuth 2.0 授权地址；`force_consent=True` 强制 Google 下发新鲜 `refresh_token`（RT）。"""
+    client_id, _ = _load_oauth_client_credentials()
+    params: Dict[str, str] = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": " ".join(_OAUTH_SCOPES),
+        "access_type": "offline",
+        "include_granted_scopes": "true",
+        "state": state,
+    }
+    if force_consent:
+        params["prompt"] = "consent"
+    if str(email or "").strip():
+        params["login_hint"] = str(email).strip()
+    return f"{_OAUTH_AUTH_URL}?{urllib.parse.urlencode(params)}"
+
+
+class AntigravityOAuthSession:
+    """可复用的 Antigravity OAuth 本地回环会话（单一真源，同时服务登录登记页交互授权与离线探测）。"""
+
+    def __init__(self, *, email: str = "", force_consent: bool = True) -> None:
+        self.email = str(email or "").strip()
+        self.force_consent = bool(force_consent)
+        self.state: str = ""
+        self.auth_url: str = ""
+        self.redirect_uri: str = ""
+        self.callback_url_pattern: str = ""
+        self._cb: Optional[_LoopbackOAuthServer] = None
+
+    def __enter__(self) -> "AntigravityOAuthSession":
+        # 先验证凭据存在，再绑定本地端口，避免缺失凭据时留下悬空监听
+        _load_oauth_client_credentials()
+        cb = _LoopbackOAuthServer()
+        cb.__enter__()
+        try:
+            self.state = secrets.token_urlsafe(16)
+            self.redirect_uri = cb.redirect_uri
+            self.callback_url_pattern = f"http://127.0.0.1:{cb.port}/oauth-callback*"
+            self.auth_url = build_antigravity_oauth_url(
+                cb.redirect_uri,
+                self.state,
+                email=self.email,
+                force_consent=self.force_consent,
+            )
+            self._cb = cb
+        except Exception:
+            cb.__exit__(None, None, None)
+            raise
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        if self._cb is not None:
+            self._cb.__exit__(*args)
+            self._cb = None
+
+    def record_callback_url(self, url: str) -> bool:
+        """拦截浏览器跳往本地回环回调的 URL，匹配成功即记录授权码并返回 True。"""
+        if self._cb is None:
+            return False
+        try:
+            parsed = urllib.parse.urlparse(str(url or ""))
+        except Exception:
+            return False
+        if parsed.path != "/oauth-callback":
+            return False
+        if (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost"):
+            return False
+        self._cb.record_query(parsed.query)
+        return True
+
+    def is_done(self) -> bool:
+        return bool(self._cb is not None and self._cb.event.is_set())
+
+    @property
+    def callback_error(self) -> str:
+        if self._cb is None or not self._cb.event.is_set():
+            return ""
+        err = str(self._cb.result.get("error") or "").strip()
+        if err:
+            return err
+        if self._cb.result.get("state") != self.state:
+            return "state_mismatch"
+        if not str(self._cb.result.get("code") or "").strip():
+            return "missing_code"
+        return ""
+
+    @property
+    def code(self) -> str:
+        if self._cb is None or not self._cb.event.is_set() or self.callback_error:
+            return ""
+        return str(self._cb.result.get("code") or "").strip()
+
+    def exchange_tokens(
+        self,
+        proxy: Optional[str] = None,
+        *,
+        max_retries: int = 3,
+        deadline_mono: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """用本次捕获的授权码向 Google 换取 Token 包（含 `access_token` 与 `refresh_token`），支持瞬态网络自动重试。"""
+        if not self.is_done():
+            raise _StageError(status="error", logged_in=True, message="尚未收到 Google OAuth 授权回调。")
+        err = self.callback_error
+        if err:
+            raise _StageError(status="error", logged_in=True, message=f"OAuth 授权回调异常：{err}")
+        if int(max_retries) == 3 and deadline_mono is None:
+            return _exchange_code(self.code, self.redirect_uri, _resolve_proxy(proxy))
+        return _exchange_code(
+            self.code,
+            self.redirect_uri,
+            _resolve_proxy(proxy),
+            max_retries=max_retries,
+            deadline_mono=deadline_mono,
+        )
+
+
 def _has_reusable_totp_secret(raw_secret: str) -> bool:
     """判定入参是否为可重复算码的 Base32 2FA 密钥（明确排除空白与一次性 6 位数字码）。"""
     clean = str(raw_secret or "").strip()
@@ -736,31 +880,15 @@ def _obtain_oauth_code(
     save_error_screenshot: bool,
     screenshot_dir: Path,
     totp_secret: str = "",
+    force_consent: bool = False,
     on_event: Optional[Callable[[str], None]] = None,
     start_mono: Optional[float] = None,
 ) -> Tuple[str, str]:
-    client_id, _ = _load_oauth_client_credentials()
-    state = secrets.token_urlsafe(16)
-    with _LoopbackOAuthServer() as cb:
-        params: Dict[str, str] = {
-            "client_id": client_id,
-            "redirect_uri": cb.redirect_uri,
-            "response_type": "code",
-            "scope": " ".join(_OAUTH_SCOPES),
-            "access_type": "offline",
-            "include_granted_scopes": "true",
-            "state": state,
-        }
-        if email:
-            params["login_hint"] = email
-        auth_url = f"{_OAUTH_AUTH_URL}?{urllib.parse.urlencode(params)}"
-
+    with AntigravityOAuthSession(email=email, force_consent=force_consent) as sess:
         page = context.new_page()
 
         def _intercept(route: Any) -> None:
-            parsed = urllib.parse.urlparse(route.request.url)
-            if parsed.path == "/oauth-callback":
-                cb.record_query(parsed.query)
+            if sess.record_callback_url(route.request.url):
                 route.fulfill(
                     status=200,
                     content_type="text/html; charset=utf-8",
@@ -769,12 +897,12 @@ def _obtain_oauth_code(
                 return
             route.continue_()
 
-        page.route(f"http://127.0.0.1:{cb.port}/oauth-callback*", _intercept)
+        page.route(sess.callback_url_pattern, _intercept)
 
         try:
             try:
                 page.goto(
-                    auth_url,
+                    sess.auth_url,
                     wait_until="domcontentloaded",
                     timeout=int(max(10.0, timeout_sec) * 1000),
                 )
@@ -795,7 +923,7 @@ def _obtain_oauth_code(
             selection_totp_clicked = False
             ev_mono = start_mono if start_mono is not None else time.monotonic()
 
-            while not cb.event.is_set() and time.time() < deadline:
+            while not sess.is_done() and time.time() < deadline:
                 cur_url = str(page.url or "")
                 low_url = cur_url.lower()
 
@@ -913,7 +1041,7 @@ def _obtain_oauth_code(
 
                 page.wait_for_timeout(250)
 
-            if not cb.event.is_set():
+            if not sess.is_done():
                 shot = _save_screenshot(
                     page, label=label, tag="oauth_timeout", enabled=save_error_screenshot, screenshot_dir=screenshot_dir
                 )
@@ -929,16 +1057,17 @@ def _obtain_oauth_code(
                     screenshot=shot,
                 )
 
-            if cb.result.get("state") != state or cb.result.get("error") or not cb.result.get("code"):
+            cb_err = sess.callback_error
+            if cb_err or not sess.code:
                 shot = _save_screenshot(
                     page, label=label, tag="oauth_err", enabled=save_error_screenshot, screenshot_dir=screenshot_dir
                 )
                 raise _StageError(
                     status="error",
-                    message=f"OAuth 授权回调异常：{cb.result.get('error') or '缺少 code / state 不匹配'}",
+                    message=f"OAuth 授权回调异常：{cb_err or '缺少 code / state 不匹配'}",
                     screenshot=shot,
                 )
-            return str(cb.result["code"]), cb.redirect_uri
+            return sess.code, sess.redirect_uri
         finally:
             try:
                 page.close()
@@ -949,7 +1078,14 @@ def _obtain_oauth_code(
 # ==============================================================================
 # 阶段 2 & 3：Token 换取 + Cloud Code 验证状态探测
 # ==============================================================================
-def _exchange_code(code: str, redirect_uri: str, proxy: Optional[str]) -> Dict[str, Any]:
+def _exchange_code(
+    code: str,
+    redirect_uri: str,
+    proxy: Optional[str],
+    *,
+    max_retries: int = 3,
+    deadline_mono: Optional[float] = None,
+) -> Dict[str, Any]:
     client_id, client_secret = _load_oauth_client_credentials()
     opener = _build_opener(proxy)
     payload = urllib.parse.urlencode(
@@ -967,21 +1103,34 @@ def _exchange_code(code: str, redirect_uri: str, proxy: Optional[str]) -> Dict[s
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         method="POST",
     )
-    # 仅在瞬态代理/网络故障（URLError/TimeoutError/OSError，排除 HTTPError 业务报错）时轻量重试 1 次，
-    # 避免晚高峰代理偶发断流白白耗掉自动过验尝试次数
+    # 仅在瞬态代理/网络故障（URLError/TimeoutError/OSError 或 HTTP 5xx）时退避重试，
+    # 确定性 4xx 业务报错立即中止，并严格受可选 deadline_mono 约束不超长阻塞。
+    total_attempts = max(1, int(max_retries or 1))
     last_exc: Optional[BaseException] = None
-    for attempt in range(2):
+    for attempt in range(total_attempts):
+        req_timeout = 20.0
+        if deadline_mono is not None:
+            rem = float(deadline_mono) - time.monotonic()
+            if rem <= 1.0:
+                last_exc = TimeoutError("OAuth 换码前已接近会话总时限")
+                break
+            req_timeout = min(20.0, rem)
         try:
-            with opener.open(req, timeout=20) as resp:
+            with opener.open(req, timeout=req_timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             last_exc = exc
+            if 500 <= int(getattr(exc, "code", 0) or 0) < 600 and attempt + 1 < total_attempts:
+                if deadline_mono is None or (float(deadline_mono) - time.monotonic()) > 3.0:
+                    time.sleep(2.0)
+                    continue
             break
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last_exc = exc
-            if attempt == 0:
-                time.sleep(2.0)
-                continue
+            if attempt + 1 < total_attempts:
+                if deadline_mono is None or (float(deadline_mono) - time.monotonic()) > 3.0:
+                    time.sleep(2.0)
+                    continue
             break
         except Exception as exc:
             last_exc = exc
@@ -991,6 +1140,147 @@ def _exchange_code(code: str, redirect_uri: str, proxy: Optional[str]) -> Dict[s
         logged_in=True,
         message=f"OAuth 换取 access_token 失败（请检查代理/网络）：{type(last_exc).__name__}",
     ) from last_exc
+
+
+exchange_antigravity_oauth_code = _exchange_code
+
+
+def refresh_antigravity_access_token(
+    refresh_token: str,
+    proxy: Optional[str] = None,
+) -> Tuple[str, str]:
+    """用长期凭证（RT）静默换取新的短期 `access_token`（纯 HTTP，零浏览器）。
+
+    返回 `(access_token, effective_refresh_token)`（若 Google 轮换了下发新 RT 则优先返回新 RT）。
+    区分确定性失效（`status="rt_invalid"`，如 `invalid_grant` / HTTP 400/401）与瞬态网络故障（`status="error"`）。
+    """
+    clean_rt = str(refresh_token or "").strip()
+    if not clean_rt:
+        raise _StageError(status="rt_invalid", message="未提供有效的 Antigravity 长期凭证（RT）。")
+
+    client_id, client_secret = _load_oauth_client_credentials()
+    opener = _build_opener(_resolve_proxy(proxy))
+    payload = urllib.parse.urlencode(
+        {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "refresh_token": clean_rt,
+            "grant_type": "refresh_token",
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        _OAUTH_TOKEN_URL,
+        data=payload,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    last_exc: Optional[BaseException] = None
+    for attempt in range(2):
+        try:
+            with opener.open(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                access_token = str(data.get("access_token") or "").strip()
+                if not access_token:
+                    raise _StageError(status="error", message="RT 刷新成功但未返回有效 access_token。")
+                rotated_rt = str(data.get("refresh_token") or "").strip() or clean_rt
+                return access_token, rotated_rt
+        except urllib.error.HTTPError as exc:
+            raw_body = ""
+            try:
+                raw_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            low = raw_body.lower()
+            if exc.code in (400, 401) or "invalid_grant" in low:
+                raise _StageError(
+                    status="rt_invalid",
+                    message="Antigravity 长期凭证（RT）已失效或被撤销，需重新授权。",
+                ) from exc
+            last_exc = exc
+            break
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(2.0)
+                continue
+            break
+        except _StageError:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            break
+
+    raise _StageError(
+        status="error",
+        message=f"RT 刷新 access_token 失败（请检查代理/网络）：{type(last_exc).__name__}",
+    ) from last_exc
+
+
+def _apply_cloudcode_terminal_result(
+    result: Dict[str, Any],
+    *,
+    api_state: str,
+    validation_url: str,
+    detail: str,
+    fetch_qr_link: bool,
+    via_rt: bool = False,
+) -> bool:
+    """根据 Cloud Code 初检结果填充终态字段；返回 True 表示已终结可直接返回，False 表示需进入阶段 4 抓短链。"""
+    result["validation_url"] = validation_url
+    prefix = "通过 RT 校验" if via_rt else "账号已登录"
+    if api_state == "ok":
+        result["ok"] = True
+        result["status"] = "no_verification_needed"
+        result["message"] = f"{prefix}，Antigravity 状态正常，无需验证。"
+        return True
+    if api_state == "forbidden":
+        result["ok"] = False
+        result["status"] = "forbidden"
+        result["message"] = f"{prefix}，但无权访问 Antigravity（非验证拦截）：{detail}"
+        return True
+    if api_state != "validation_required" or not validation_url:
+        result["ok"] = False
+        result["status"] = "error"
+        result["message"] = f"{prefix}，但查询 Antigravity 验证状态失败：{detail}"
+        return True
+    if not fetch_qr_link:
+        result["ok"] = True
+        result["status"] = "validation_required"
+        result["message"] = f"{prefix}且需要验证，已获取验证入口链接。"
+        return True
+    return False
+
+
+def check_antigravity_status_by_rt(
+    refresh_token: str,
+    *,
+    proxy: Optional[str] = None,
+    email: str = "",
+) -> Dict[str, Any]:
+    """零浏览器纯接口检查 Antigravity 验证状态：直接使用 RT 刷新令牌并查询 Cloud Code。"""
+    result = _new_result(email=str(email or "").strip())
+    resolved_proxy = _resolve_proxy(proxy)
+    try:
+        access_token, effective_rt = refresh_antigravity_access_token(refresh_token, resolved_proxy)
+        result["refresh_token"] = effective_rt
+        if not result["email"]:
+            result["email"] = _fetch_email(access_token, resolved_proxy)
+        api_state, validation_url, detail = _check_cloudcode_status(access_token, resolved_proxy)
+        _apply_cloudcode_terminal_result(
+            result,
+            api_state=api_state,
+            validation_url=validation_url,
+            detail=detail,
+            fetch_qr_link=False,
+            via_rt=True,
+        )
+    except _StageError as exc:
+        result["status"] = exc.status
+        result["message"] = exc.message
+    except Exception as exc:
+        result["status"] = "error"
+        result["message"] = f"RT 状态检查异常：{type(exc).__name__}: {exc}"
+    return result
 
 
 def _fetch_email(access_token: str, proxy: Optional[str]) -> str:
@@ -1044,6 +1334,73 @@ def _parse_cloudcode_error(raw_body: str) -> Dict[str, Any]:
             if m:
                 out["validation_url"] = m.group(0)
     return out
+
+
+def check_cloudcode_status_by_access_token(
+    access_token: str,
+    proxy: Optional[str] = None,
+) -> Tuple[str, str, str]:
+    """公共入口：凭已有短期 `access_token` 纯接口秒查 Cloud Code 状态（不发短信、零浏览器）。"""
+    return _check_cloudcode_status(str(access_token or "").strip(), _resolve_proxy(proxy))
+
+
+def inspect_antigravity_verify_page(page: Any) -> Tuple[str, str]:
+    """
+    单一真源：判定已打开的反重力验证入口页当前是否已直达目标终态（零点击、不发短信）。
+
+    返回 `(status, detail)`：
+    - `"already_verified"`：验证页直接跳转成功；
+    - `"disabled"`：账号/服务停用或封禁；
+    - `"face_ready"`：已到达含人脸自拍/多选项的一验选择页；
+    - `"qr_ready"`：已到达纯扫码选择页或二维码/短链页；
+    - `"continue"`：尚在加载或处于 Google 二次验证/密码门禁页（交由登录交互引擎继续配合完成）。
+    """
+    cur_url = str(getattr(page, "url", "") or "")
+    cur_path = _url_path(cur_url)
+    if _is_verified_success_url(cur_url):
+        return "already_verified", "验证入口页直接跳转通过"
+
+    try:
+        body_text = str(page.inner_text("body") or "")
+    except Exception:
+        body_text = ""
+
+    if _is_account_disabled_page(cur_url, body_text):
+        return "disabled", "验证页显示账号或服务已被官方停用/封禁"
+
+    if "/uplevelingstep/selection" in cur_path:
+        sel_info = _classify_selection_page(body_text, _extract_selection_options_from_page(page))
+        if sel_info["has_face_option"]:
+            opts = " / ".join(str(x)[:30] for x in (sel_info["options"] or [])[:3])
+            detail = f"已到达扫脸/一验选择页（{opts}）" if opts else "已到达扫脸/一验选择页"
+            return "face_ready", detail
+        if sel_info["reason"] == "qr_only":
+            # 防止人脸自拍选项渲染略慢被抢先判为纯扫码，短暂复核 0.5s 再定性
+            try:
+                wait_fn = getattr(page, "wait_for_timeout", None)
+                if callable(wait_fn):
+                    wait_fn(500)
+                body_re = str(page.inner_text("body") or "")
+            except Exception:
+                body_re = body_text
+            sel_re = _classify_selection_page(body_re, _extract_selection_options_from_page(page))
+            if sel_re["has_face_option"]:
+                opts = " / ".join(str(x)[:30] for x in (sel_re["options"] or [])[:3])
+                detail = f"已到达扫脸/一验选择页（{opts}）" if opts else "已到达扫脸/一验选择页"
+                return "face_ready", detail
+            return "qr_ready", "验证选择页仅含扫码选项"
+        return "continue", ""
+
+    if "/qrcode" in cur_path:
+        return "qr_ready", "已直达反重力扫码二维码页"
+
+    if any(seg in cur_path for seg in ("/signin/continue", "/uplevelingstep/")) and re.search(
+        r"(?:https?://)?g\.co/verify/[A-Za-z0-9_-]+",
+        body_text,
+    ):
+        return "qr_ready", "已直达反重力扫码短链页"
+
+    return "continue", ""
 
 
 def _check_cloudcode_status(access_token: str, proxy: Optional[str]) -> Tuple[str, str, str]:
@@ -1857,74 +2214,131 @@ def _run_pipeline_with_context(
     hold_on_success_until_closed: bool = False,
     stop_on_face_option: bool = False,
     totp_secret: str = "",
+    refresh_token: str = "",
+    force_consent: bool = False,
+    pre_access_token: str = "",
+    pre_validation_url: str = "",
 ) -> Dict[str, Any]:
     start_mono = time.monotonic()
-    _emit_event(on_event, start_mono, f"[桌面] 开始检查账号 ({result['email'] or label})，正在执行 OAuth 授权...")
-    # 1. OAuth 获取授权码（通过即确证已登录）
-    code, redirect_uri = _obtain_oauth_code(
-        context=context,
-        email=result["email"],
-        label=label,
-        timeout_sec=timeout_sec,
-        interactive_wait=not headless,
-        save_error_screenshot=save_error_screenshot,
-        screenshot_dir=screenshot_dir,
-        totp_secret=totp_secret,
-        on_event=on_event,
-        start_mono=start_mono,
-    )
-    result["logged_in"] = True
+    access_token = str(pre_access_token or "").strip()
+    validation_url = str(pre_validation_url or "").strip()
+    active_rt = str(refresh_token or result.get("refresh_token") or "").strip()
 
-    # 2. 换取 access_token
-    tok = _exchange_code(code, redirect_uri, proxy)
-    access_token = str(tok.get("access_token") or "")
-    if not access_token:
-        raise _StageError(
-            status="error",
-            logged_in=True,
-            message="OAuth 未返回有效的 access_token。",
+    if access_token and validation_url:
+        # 已在外层通过 RT 纯接口拿到了 access_token 与 validation_url，彻底跳过浏览器 OAuth 阶段
+        result["validation_url"] = validation_url
+        if active_rt:
+            result["refresh_token"] = active_rt
+        _emit_event(
+            on_event,
+            start_mono,
+            f"[桌面] 已凭 RT 跳过 OAuth 授权 ({result['email'] or label})，直接进入验证页...",
         )
-    if not result["email"]:
-        result["email"] = _fetch_email(access_token, proxy)
-    _emit_event(on_event, start_mono, f"[桌面] OAuth 完成 ({result['email'] or label})，正在查询 Cloud Code 状态...")
+    else:
+        used_rt = False
+        if active_rt:
+            _emit_event(
+                on_event,
+                start_mono,
+                f"[RT] 正在用已保存 RT 检查账号 ({result['email'] or label})...",
+            )
+            try:
+                access_token, effective_rt = refresh_antigravity_access_token(active_rt, proxy)
+                active_rt = effective_rt
+                result["refresh_token"] = effective_rt
+                if not result["email"]:
+                    result["email"] = _fetch_email(access_token, proxy)
+                used_rt = True
+            except _StageError as exc:
+                if exc.status != "rt_invalid":
+                    raise
+                _emit_event(
+                    on_event,
+                    start_mono,
+                    "[RT] 已保存 RT 已失效，自动回退浏览器重新授权获取新 RT...",
+                )
+                active_rt = ""
+                force_consent = True
 
-    # 3. 检查 Cloud Code 验证状态
-    api_state, validation_url, detail = _check_cloudcode_status(access_token, proxy)
-    result["validation_url"] = validation_url
-    _emit_event(on_event, start_mono, f"[桌面] Cloud Code 初检结果: api_state={api_state}")
+        if not used_rt:
+            _emit_event(
+                on_event,
+                start_mono,
+                f"[桌面] 开始检查账号 ({result['email'] or label})，正在执行 OAuth 授权...",
+            )
+            # 1. OAuth 获取授权码（通过即确证已登录）
+            code, redirect_uri = _obtain_oauth_code(
+                context=context,
+                email=result["email"],
+                label=label,
+                timeout_sec=timeout_sec,
+                interactive_wait=not headless,
+                save_error_screenshot=save_error_screenshot,
+                screenshot_dir=screenshot_dir,
+                totp_secret=totp_secret,
+                force_consent=force_consent,
+                on_event=on_event,
+                start_mono=start_mono,
+            )
+            result["logged_in"] = True
 
-    if api_state == "ok":
-        result["ok"] = True
-        result["status"] = "no_verification_needed"
-        result["message"] = "账号已登录，Antigravity 状态正常，无需验证。"
-        return result
+            # 2. 换取 access_token（并保留可能下发的长期凭证 RT）
+            tok = _exchange_code(code, redirect_uri, proxy)
+            access_token = str(tok.get("access_token") or "")
+            new_rt = str(tok.get("refresh_token") or "").strip()
+            if new_rt:
+                active_rt = new_rt
+                result["refresh_token"] = new_rt
+            if not access_token:
+                raise _StageError(
+                    status="error",
+                    logged_in=True,
+                    message="OAuth 未返回有效的 access_token。",
+                )
+            if not result["email"]:
+                result["email"] = _fetch_email(access_token, proxy)
+            _emit_event(
+                on_event,
+                start_mono,
+                f"[桌面] OAuth 完成 ({result['email'] or label})，正在查询 Cloud Code 状态...",
+            )
 
-    if api_state == "forbidden":
-        result["ok"] = False
-        result["status"] = "forbidden"
-        result["message"] = f"账号已登录，但无权访问 Antigravity（非验证拦截）：{detail}"
-        return result
+        # 3. 检查 Cloud Code 验证状态
+        api_state, validation_url, detail = _check_cloudcode_status(access_token, proxy)
+        _emit_event(on_event, start_mono, f"[桌面] Cloud Code 初检结果: api_state={api_state}")
 
-    if api_state != "validation_required" or not validation_url:
-        result["ok"] = False
-        result["status"] = "error"
-        result["message"] = f"账号已登录，但查询 Antigravity 验证状态失败：{detail}"
-        return result
-
-    if not fetch_qr_link:
-        result["ok"] = True
-        result["status"] = "validation_required"
-        result["message"] = "账号已登录且需要验证，已获取验证入口链接。"
-        return result
+        if _apply_cloudcode_terminal_result(
+            result,
+            api_state=api_state,
+            validation_url=validation_url,
+            detail=detail,
+            fetch_qr_link=fetch_qr_link,
+            via_rt=used_rt,
+        ):
+            return result
 
     # 4. 打开验证页提取手机短链与二维码链接（传入 on_qr_ready 时全程保活桌面二维码页直到完成跳转）
     post_check_cache: Dict[str, Any] = {}
+    token_box: Dict[str, str] = {"access_token": access_token, "rt": active_rt}
+
+    def _query_cloudcode_with_refresh() -> Tuple[str, str, str]:
+        st, vurl, dtl = _check_cloudcode_status(token_box["access_token"], proxy)
+        if st == "error" and "401" in str(dtl or "") and token_box["rt"]:
+            try:
+                new_at, new_rt = refresh_antigravity_access_token(token_box["rt"], proxy)
+                token_box["access_token"] = new_at
+                token_box["rt"] = new_rt
+                result["refresh_token"] = new_rt
+                st, vurl, dtl = _check_cloudcode_status(new_at, proxy)
+            except _StageError:
+                pass
+        return st, vurl, dtl
 
     def _run_cloudcode_post_check(desktop_verified: bool) -> Tuple[str, str, str]:
         if "result" in post_check_cache:
             return post_check_cache["result"]
         post_checks = trace_out.setdefault("post_checks", []) if trace_out is not None else None
-        post_state, post_val_url, post_detail = _check_cloudcode_status(access_token, proxy)
+        post_state, post_val_url, post_detail = _query_cloudcode_with_refresh()
         _emit_event(on_event, start_mono, f"[复核] Cloud Code 第 1 次复核: api_state={post_state}")
         if post_checks is not None:
             post_checks.append(
@@ -1939,7 +2353,7 @@ def _run_pipeline_with_context(
         if post_state == "validation_required" and desktop_verified:
             # Google auth_success_gemini 落态到 Cloud Code 偶有几秒传播延迟，等待 4s 后复测一次确认真值
             time.sleep(4.0)
-            post_state, post_val_url, post_detail = _check_cloudcode_status(access_token, proxy)
+            post_state, post_val_url, post_detail = _query_cloudcode_with_refresh()
             _emit_event(on_event, start_mono, f"[复核] Cloud Code 第 2 次复核: api_state={post_state}")
             if post_checks is not None:
                 post_checks.append(
@@ -2084,8 +2498,10 @@ def _run_pipeline_with_context(
 # 对外主入口函数
 # ==============================================================================
 def get_antigravity_verify_link(
-    profile_dir: str | Path,
+    profile_dir: str | Path = "",
     *,
+    refresh_token: str = "",
+    force_consent: bool = False,
     proxy: Optional[str] = None,
     headless: bool = True,
     fetch_qr_link: bool = True,
@@ -2106,32 +2522,85 @@ def get_antigravity_verify_link(
     totp_secret: str = "",
 ) -> Dict[str, Any]:
     """
-    给定 Chrome 登录目录路径，区分登录态与反重力验证状态，并返回精简 10 字段字典。
+    检查 Antigravity 验证状态并在需要时提取手机短链，返回精简 11 字段字典。
 
-    必填参数：
-        profile_dir: Chrome 登录目录（user-data-dir）路径。
-
-    常用可选参数：
-        proxy: 代理地址（None=自动读取 settings.py/环境变量；"" 或 "direct"=直连）。
-        headless: 默认 True（静默运行）。
-        fetch_qr_link: 默认 True（自动提取手机短链 `short_url` 与二维码直达链 `qr_url`）。
-        save_qr_image / qr_dir: 是否保存二维码 PNG 及目录。
-        save_error_screenshot / screenshot_dir: 出现任何问题是否自动保存现场截图及目录。
-        wait_for_verify_sec: >0 时保持电脑扫码页等待验证完成（默认 0）。
-        stop_on_face_option: 默认 False；设为 True 时若在 `/uplevelingstep/selection` 检测到人脸/自拍验证选项（或多项可选验证）则立即暂停并截证返回 `face_verify_available`，不点扫码也不触发 `on_qr_ready`。
+    优先通道（RT-first）：
+    - 传入 `refresh_token` 时先走纯 HTTP 刷新令牌 + Cloud Code 状态查询（零浏览器）：
+      若无需验证 / 无权 / 仅查状态则立即返回；仅当确需扫码抓短链（`fetch_qr_link=True`）时才打开
+      `profile_dir` 直达验证页，彻底跳过浏览器 OAuth 授权。
+    - 若传入的 `refresh_token` 已失效（`rt_invalid`），当提供了有效 `profile_dir` 时自动回退浏览器重新授权获取新 RT。
     """
-    pdir = Path(profile_dir)
+    raw_dir = str(profile_dir or "").strip()
+    pdir = Path(raw_dir) if raw_dir else None
+    clean_rt = str(refresh_token or "").strip()
     result = _new_result()
-
-    if not pdir.is_dir():
-        result["status"] = "error"
-        result["message"] = f"Chrome 登录目录不存在：{pdir}"
-        return result
-
-    result["email"] = _detect_profile_email(pdir)
     resolved_proxy = _resolve_proxy(proxy)
     resolved_shot_dir = Path(screenshot_dir) if screenshot_dir else DEFAULT_SCREENSHOT_DIR
     resolved_qr_dir = Path(qr_dir) if qr_dir else DEFAULT_QR_DIR
+
+    if pdir is not None and pdir.is_dir():
+        result["email"] = _detect_profile_email(pdir)
+
+    pre_access_token = ""
+    pre_validation_url = ""
+    effective_force_consent = bool(force_consent)
+    rt_start_mono = time.monotonic()
+
+    # RT 优先纯接口探测：0 浏览器即可完成 no_verification_needed / forbidden / validation_required(仅查状态)
+    if clean_rt:
+        _emit_event(
+            on_event,
+            rt_start_mono,
+            f"[RT] 正在用已保存 RT 纯接口查询 Antigravity 状态 ({result['email'] or (pdir.name if pdir else 'RT')})...",
+        )
+        try:
+            pre_access_token, effective_rt = refresh_antigravity_access_token(clean_rt, resolved_proxy)
+            result["refresh_token"] = effective_rt
+            if not result["email"]:
+                result["email"] = _fetch_email(pre_access_token, resolved_proxy)
+            api_state, pre_validation_url, detail = _check_cloudcode_status(pre_access_token, resolved_proxy)
+            _emit_event(on_event, rt_start_mono, f"[RT] Cloud Code 纯接口结果: api_state={api_state}")
+            if _apply_cloudcode_terminal_result(
+                result,
+                api_state=api_state,
+                validation_url=pre_validation_url,
+                detail=detail,
+                fetch_qr_link=fetch_qr_link,
+                via_rt=True,
+            ):
+                return result
+        except _StageError as exc:
+            if exc.status == "rt_invalid":
+                if pdir is None or not pdir.is_dir():
+                    result["status"] = "rt_invalid"
+                    result["message"] = exc.message
+                    return result
+                _emit_event(
+                    on_event,
+                    rt_start_mono,
+                    "[RT] 已保存 RT 已失效，将回退浏览器登录目录重新授权获取新 RT...",
+                )
+                pre_access_token = ""
+                pre_validation_url = ""
+                clean_rt = ""
+                effective_force_consent = True
+            else:
+                result["status"] = exc.status
+                result["message"] = exc.message
+                return result
+        except Exception as exc:
+            result["status"] = "error"
+            result["message"] = f"RT 状态检查异常：{type(exc).__name__}: {exc}"
+            return result
+
+    if pdir is None or not pdir.is_dir():
+        result["status"] = "error"
+        result["message"] = (
+            f"Chrome 登录目录不存在：{pdir}"
+            if pdir is not None
+            else "需要打开验证页提取短链，但未提供有效的 Chrome 登录目录。"
+        )
+        return result
 
     try:
         from playwright.sync_api import sync_playwright
@@ -2183,6 +2652,10 @@ def get_antigravity_verify_link(
                         hold_on_success_until_closed=hold_on_success_until_closed,
                         stop_on_face_option=stop_on_face_option,
                         totp_secret=totp_secret,
+                        refresh_token=result["refresh_token"] or clean_rt,
+                        force_consent=effective_force_consent,
+                        pre_access_token=pre_access_token,
+                        pre_validation_url=pre_validation_url,
                     )
                 finally:
                     try:
@@ -2211,6 +2684,8 @@ def get_antigravity_verify_link_from_context(
     *,
     email: str = "",
     label: str = "context_account",
+    refresh_token: str = "",
+    force_consent: bool = False,
     proxy: Optional[str] = None,
     headless: bool = True,
     fetch_qr_link: bool = True,
@@ -2229,7 +2704,7 @@ def get_antigravity_verify_link_from_context(
     stop_on_face_option: bool = False,
     totp_secret: str = "",
 ) -> Dict[str, Any]:
-    """复用外部已打开的 Playwright 同步 BrowserContext（不关闭外部 context），返回同样的 10 字段字典。"""
+    """复用外部已打开的 Playwright 同步 BrowserContext（不关闭外部 context），返回同样的 11 字段字典。"""
     result = _new_result(email=str(email or "").strip())
     resolved_proxy = _resolve_proxy(proxy)
     resolved_shot_dir = Path(screenshot_dir) if screenshot_dir else DEFAULT_SCREENSHOT_DIR
@@ -2257,6 +2732,8 @@ def get_antigravity_verify_link_from_context(
             hold_on_success_until_closed=hold_on_success_until_closed,
             stop_on_face_option=stop_on_face_option,
             totp_secret=totp_secret,
+            refresh_token=str(refresh_token or "").strip(),
+            force_consent=bool(force_consent),
         )
     except _StageError as exc:
         result["status"] = exc.status
@@ -2275,4 +2752,5 @@ def get_antigravity_verify_link_from_context(
 if __name__ == "__main__":
     TEST_PROFILE_DIR = r"W:\temp\google_checkin_accounts\simmondszaleski_gmail_com"
     res = get_antigravity_verify_link(TEST_PROFILE_DIR)
-    print(json.dumps(res, ensure_ascii=False, indent=2))
+    safe_view = {**res, "refresh_token": mask_refresh_token(res.get("refresh_token", ""))}
+    print(json.dumps(safe_view, ensure_ascii=False, indent=2))

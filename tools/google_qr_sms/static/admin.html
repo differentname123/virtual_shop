@@ -241,6 +241,71 @@
     .tag-img { background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc; margin-left: 4px; }
     .tag-internal-img { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; margin-left: 4px; }
     .tag-supp { background: #dcfce7; color: #166534; border: 1px solid #86efac; margin-left: 4px; }
+    .tag-rt { background: #ede9fe; color: #5b21b6; border: 1px solid #c4b5fd; margin-left: 4px; }
+    .tag-ag-qr { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; margin-left: 4px; }
+    .tag-ag-face { background: #ffedd5; color: #c2410c; border: 1px solid #fdba74; margin-left: 4px; }
+    .tag-ag-ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; margin-left: 4px; }
+    .tag-ag-warn { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; margin-left: 4px; }
+    .evidence-gallery-card {
+      margin-bottom: 14px;
+      padding: 11px 12px;
+      border-radius: 11px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+    }
+    .evidence-gallery-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .evidence-gallery-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .evidence-strip {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+    }
+    .evidence-item {
+      flex: 0 0 164px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      background: #ffffff;
+      padding: 6px;
+      text-decoration: none;
+      color: inherit;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .evidence-item:hover {
+      border-color: var(--primary);
+      box-shadow: 0 3px 10px rgba(29, 78, 216, 0.12);
+    }
+    .evidence-item img {
+      display: block;
+      width: 100%;
+      height: 102px;
+      object-fit: cover;
+      border-radius: 5px;
+      background: #f1f5f9;
+      margin-bottom: 5px;
+    }
+    .evidence-item-label {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #1e293b;
+      line-height: 1.3;
+      word-break: break-word;
+    }
+    .evidence-item-time {
+      font-size: 10.5px;
+      color: #64748b;
+      margin-top: 2px;
+    }
     .internal-shot-card {
       margin-bottom: 14px;
       padding: 11px 12px;
@@ -441,9 +506,17 @@
           <div id="detail-submeta" class="detail-submeta"></div>
         </div>
 
+        <div id="evidence-gallery-card" class="evidence-gallery-card hidden">
+          <div class="evidence-gallery-head">
+            <span id="evidence-gallery-title" class="evidence-gallery-title">关键节点留痕证据（仅本机后台可见）</span>
+            <span style="font-size:11.5px;color:#64748b;">点击任意截图看大图</span>
+          </div>
+          <div id="evidence-strip" class="evidence-strip"></div>
+        </div>
+
         <div id="internal-shot-card" class="internal-shot-card hidden">
           <div class="internal-shot-head">
-            <span class="internal-shot-title">内部留痕截图（仅本机后台可见，客户看不到）</span>
+            <span class="internal-shot-title">后台自动过验最新截图（仅本机后台可见，客户看不到）</span>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <a id="internal-shot-open" href="#" target="_blank" rel="noopener" class="copy-mini" style="text-decoration:none;">新窗口看大图</a>
               <button id="promote-internal-shot-btn" type="button" class="copy-mini">填入下方客户凭证图</button>
@@ -530,6 +603,9 @@
     const internalShotCard = document.getElementById("internal-shot-card");
     const internalShotImg = document.getElementById("internal-shot-img");
     const internalShotOpen = document.getElementById("internal-shot-open");
+    const evidenceGalleryCard = document.getElementById("evidence-gallery-card");
+    const evidenceGalleryTitle = document.getElementById("evidence-gallery-title");
+    const evidenceStrip = document.getElementById("evidence-strip");
     const promoteInternalShotBtn = document.getElementById("promote-internal-shot-btn");
     const updateForm = document.getElementById("update-form");
     const fKey = document.getElementById("f-key");
@@ -563,6 +639,23 @@
       if (st === "verified_disabled") return `<span class="tag tag-disabled">已过验·账号被封</span>`;
       if (st === "rejected") return `<span class="tag tag-rejected">无法办理</span>`;
       return `<span class="tag tag-other">${escapeHtml(order.badge || st || "-")}</span>`;
+    }
+
+    function agPrecheckTagHtml(order) {
+      const label = String(order.ag_precheck_label || "").trim();
+      if (!label) return "";
+      const st = String(order.ag_precheck_status || "").trim().toLowerCase();
+      let cls = "tag-rt";
+      if (!order.has_antigravity_rt || st === "forbidden" || st === "disabled" || st === "oauth_blocked" || st === "oauth_no_rt" || st === "probe_blocked" || st === "precheck_error") {
+        cls = "tag-ag-warn";
+      } else if (st === "qr_ready") {
+        cls = "tag-ag-qr";
+      } else if (st === "face_ready") {
+        cls = "tag-ag-face";
+      } else if (st === "no_verification_needed" || st === "already_verified") {
+        cls = "tag-ag-ok";
+      }
+      return `<span class="tag ${cls}">${escapeHtml(label)}</span>`;
     }
 
     function escapeHtml(s) {
@@ -611,6 +704,7 @@
         { label: "账号密码", value: order.password || "" },
         { label: "2FA 密钥", value: order.totp_secret || "" },
         { label: "访问密钥", value: order.access_key || "" },
+        { label: "反重力 RT", value: order.antigravity_rt || "" },
         { label: "联系 QQ", value: order.contact_qq || "" },
         {
           label: "本地目录",
@@ -664,7 +758,8 @@
       });
       const timeStr = (order.registered_at || order.updated_at || "").replace("T", " ").slice(0, 19);
       const parts = [
-        `入队方式：${order.entry_mode_label || "-"}`,
+        `谷歌登录态：${order.entry_mode_label || "-"}`,
+        `反重力状态：${order.ag_precheck_label || "未预检"}`,
         `问题类型：${order.issue_desc || "-"}`,
         `批次：${order.note || "-"}`,
         `受理时间：${timeStr || "-"}`,
@@ -688,6 +783,8 @@
           o.profile_dir,
           o.last_error,
           o.review_status_canon,
+          o.ag_precheck_status,
+          o.ag_precheck_label,
           o.badge,
         ].some((v) => String(v || "").toLowerCase().includes(q));
       });
@@ -699,8 +796,12 @@
       orderListEl.innerHTML = filtered.map((o) => {
         const activeCls = o.access_key === selectedKey ? " is-active" : "";
         const imgTag = o.has_review_image ? `<span class="tag tag-img">客户图</span>` : "";
-        const internalImgTag = o.has_internal_image ? `<span class="tag tag-internal-img">内图</span>` : "";
+        const evCnt = Number(o.evidence_count || 0);
+        const internalImgTag = evCnt > 0
+          ? `<span class="tag tag-internal-img">留证×${evCnt}</span>`
+          : (o.has_internal_image ? `<span class="tag tag-internal-img">内图</span>` : "");
         const suppTag = o.supplement_info ? `<span class="tag tag-supp">已补资料</span>` : "";
+        const agTag = agPrecheckTagHtml(o);
         const qq = o.contact_qq ? `QQ: ${escapeHtml(o.contact_qq)}` : "QQ: 未填";
         const issue = o.issue_desc ? ` | 问题: ${escapeHtml(o.issue_desc)}` : "";
         const timeStr = escapeHtml((o.registered_at || o.updated_at || "").replace("T", " ").slice(0, 16));
@@ -713,7 +814,7 @@
           <div class="order-item${activeCls}" data-key="${escapeHtml(o.access_key)}">
             <div class="order-row-top">
               <span class="order-email">${escapeHtml(o.bound_email)}</span>
-              <span>${statusTagHtml(o)}${suppTag}${imgTag}${internalImgTag}</span>
+              <span>${statusTagHtml(o)}${agTag}${suppTag}${imgTag}${internalImgTag}</span>
             </div>
             <div class="order-key">${escapeHtml(o.access_key)} · ${escapeHtml(o.note || "")}</div>
             <div class="order-meta">${qq}${issue} | ${escapeHtml(o.entry_mode_label || "")} | ${timeStr}</div>
@@ -742,6 +843,30 @@
       fFile.value = "";
       if (!keepStatus) {
         saveStatus.classList.add("hidden");
+      }
+
+      const evItems = Array.isArray(order.evidence_gallery) ? order.evidence_gallery : [];
+      if (evItems.length > 0) {
+        const tsNow = Date.now();
+        evidenceGalleryTitle.textContent = `关键节点留痕证据（共 ${evItems.length} 张 · 仅本机后台可见）`;
+        evidenceStrip.innerHTML = evItems.map((it) => {
+          const url = `/api/admin/orders/${encodeURIComponent(order.access_key)}/evidence/${encodeURIComponent(it.id)}?t=${tsNow}`;
+          const t = String(it.created_at || "").replace("T", " ").slice(5, 19);
+          return `
+            <div class="evidence-item">
+              <a href="${url}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit;display:block;">
+                <img src="${url}" alt="${escapeHtml(it.label)}" />
+                <div class="evidence-item-label">${escapeHtml(it.label)}</div>
+                <div class="evidence-item-time">${escapeHtml(t)}</div>
+              </a>
+              <button type="button" class="copy-mini ev-promote-btn" data-url="${escapeHtml(url)}" style="margin-top:6px;width:100%;">设为客户图</button>
+            </div>
+          `;
+        }).join("");
+        evidenceGalleryCard.classList.remove("hidden");
+      } else {
+        evidenceGalleryCard.classList.add("hidden");
+        evidenceStrip.innerHTML = "";
       }
 
       if (order.has_internal_image) {
@@ -843,25 +968,38 @@
       copyText(lines.join("\n"), copyBundleBtn);
     });
 
-    promoteInternalShotBtn.addEventListener("click", async () => {
-      if (!selectedOrder || !selectedOrder.has_internal_image) return;
-      promoteInternalShotBtn.disabled = true;
+    async function promoteUrlToClientImage(imgUrl, triggerBtn) {
+      if (!imgUrl) return;
+      if (triggerBtn) triggerBtn.disabled = true;
       try {
-        const resp = await fetch(`/api/admin/orders/${encodeURIComponent(selectedOrder.access_key)}/internal-image?t=${Date.now()}`, { cache: "no-store" });
+        const resp = await fetch(imgUrl, { cache: "no-store" });
         if (!resp.ok) {
           showSaveStatus("读取内部截图失败", true);
           return;
         }
         const blob = await resp.blob();
         const ext = (blob.type || "").includes("jpeg") ? "jpg" : ((blob.type || "").includes("webp") ? "webp" : "png");
-        const file = new File([blob], `internal_copy.${ext}`, { type: blob.type || "image/png" });
+        const file = new File([blob], `evidence_copy.${ext}`, { type: blob.type || "image/png" });
         attachImageFile(file);
         showSaveStatus("已填入下方客户凭证图预览，核对无误后点击「保存更新」才会展示给客户", false);
       } catch (_err) {
         showSaveStatus("读取内部截图异常", true);
       } finally {
-        promoteInternalShotBtn.disabled = false;
+        if (triggerBtn) triggerBtn.disabled = false;
       }
+    }
+
+    promoteInternalShotBtn.addEventListener("click", async () => {
+      if (!selectedOrder || !selectedOrder.has_internal_image) return;
+      const url = `/api/admin/orders/${encodeURIComponent(selectedOrder.access_key)}/internal-image?t=${Date.now()}`;
+      await promoteUrlToClientImage(url, promoteInternalShotBtn);
+    });
+
+    evidenceStrip.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".ev-promote-btn");
+      if (!btn) return;
+      e.preventDefault();
+      await promoteUrlToClientImage(btn.getAttribute("data-url") || "", btn);
     });
 
     filterProcessingBtn.addEventListener("click", () => {

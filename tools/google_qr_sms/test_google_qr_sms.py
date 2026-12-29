@@ -777,64 +777,7 @@ def test_structured_jsonl_audit_logs_for_sms_sender_and_run_once(tmp_path: Path)
     assert "desktop_spinner" in r_ok["timings_sec"] and "sms_sent" in r_ok["timings_sec"]
     assert r_fail["mode"] == "short_url" and r_fail["error_code"] == "insufficient_balance" and len(r_fail["card_attempts"]) == 1
 
-    # 3) Control experiment mode: keep_desktop_open=False + show_browser=True propagates headless=False & logs desktop_kept_alive=False
-    ctrl_log = tmp_path / "ctrl_runs.jsonl"
-    seen_probe_args: list[dict] = []
-    seen_extract_args: list[dict] = []
-
-    def ctrl_probe(pdir, **kw):
-        seen_probe_args.append(kw)
-        if kw.get("fetch_qr_link"):
-            return {
-                "ok": True,
-                "status": "qr_ready",
-                "logged_in": True,
-                "email": "ctrl@gmail.com",
-                "short_url": "https://g.co/verify/Ctrl01",
-                "qr_url": "",
-                "validation_url": "",
-                "qr_image": "",
-                "screenshot": "",
-                "message": "qr",
-            }
-        return {
-            "ok": True,
-            "status": "no_verification_needed",
-            "logged_in": True,
-            "email": "ctrl@gmail.com",
-            "short_url": "",
-            "qr_url": "",
-            "validation_url": "",
-            "qr_image": "",
-            "screenshot": "",
-            "message": "done",
-        }
-
-    def ctrl_extract(url, **kw):
-        seen_extract_args.append(kw)
-        return fake_extract(url, **kw)
-
-    ok_ctrl, rec_ctrl = run_once(
-        profile_dir=str(tmp_path / "prof"),
-        executor="textverified",
-        proxy="http://127.0.0.1:7891",
-        send_sms=True,
-        show_browser=True,
-        keep_desktop_open=False,
-        finish_hold_seconds=3,
-        run_log_path=ctrl_log,
-        _probe_fn=ctrl_probe,
-        _extract_fn=ctrl_extract,
-        _send_fn=fake_send,
-    )
-    assert ok_ctrl is True
-    assert seen_probe_args[0]["headless"] is False and seen_probe_args[0]["wait_for_verify_sec"] == 0
-    assert seen_probe_args[1]["fetch_qr_link"] is False
-    assert seen_extract_args[0]["headless"] is False and seen_extract_args[0]["finish_hold_seconds"] == 3
-    assert rec_ctrl["desktop_kept_alive"] is False and rec_ctrl["show_browser"] is True
-    assert rec_ctrl["post_checks"][0]["api_state"] == "ok"
-
-    # 4) Bounded rotation test on append_jsonl_record
+    # 3) Bounded rotation test on append_jsonl_record
     rot_log = tmp_path / "rot.jsonl"
     assert append_jsonl_record(rot_log, {"i": 1, "pad": "x" * 120}, max_bytes=100, respect_disable_env=False) is True
     assert append_jsonl_record(rot_log, {"i": 2}, max_bytes=100, respect_disable_env=False) is True
@@ -1134,7 +1077,7 @@ def test_checkin_web_login_progress_contact_qq_and_html_guard(tmp_path: Path):
     assert "required" not in qq_line
     totp_line = next(line for line in html.splitlines() if 'id="totp"' in line)
     assert "required" not in totp_line
-    assert "有 2FA 必须填写" in html
+    assert "有 2FA 必填完整密钥" in html
     assert "正常谷歌登录弹验证" in html
     assert "反重力弹扫码验证" in html
     assert 'id="issue-custom"' in html
@@ -1525,7 +1468,7 @@ def test_local_admin_isolation_evidence_upload_and_customer_image_delivery(tmp_p
 
     u1_prof = profiles_dir / "user1_gmail_com"
     u1_prof.mkdir(parents=True, exist_ok=True)
-    store.acquire_for_task(k1, "user1@gmail.com", "t1", password="p1", totp_secret="TOTP1111", contact_qq="10001")
+    store.acquire_for_task(k1, "user1@gmail.com", "t1", password="p1", totp_secret="JBSWY3DPEHPK3PXP", contact_qq="10001")
     store.finish_task(k1, "t1", success=True, message="ok", profile_dir=str(u1_prof))
     store.acquire_for_task(k2, "user2@gmail.com", "t2", password="p2", contact_qq="10002")
     store.finish_task(k2, "t2", success=True, message="ok", error_tag="qr_verify")
@@ -1620,7 +1563,7 @@ def test_local_admin_isolation_evidence_upload_and_customer_image_delivery(tmp_p
         assert all("review_image" not in o for o in orders)
         by_key = {o["access_key"]: o for o in orders}
         assert by_key[k1]["password"] == "p1"
-        assert by_key[k1]["totp_secret"] == "TOTP1111"
+        assert by_key[k1]["totp_secret"] == "JBSWY3DPEHPK3PXP"
         assert by_key[k1]["profile_dir"] == str(u1_prof)
         assert by_key[k1]["profile_dir_exists"] is True
         # Even qr_verify order without logged-in profile_dir still derives its exact local profile_dir path
@@ -2698,7 +2641,7 @@ def test_run_once_stops_on_face_option_by_default_without_sending_sms(tmp_path: 
         send_calls[0] += 1
         raise AssertionError("send_sms should never be called when paused on face option")
 
-    # 1. Standard keep_desktop_open=True path
+    # 1. Standard desktop keep-alive path honors STOP_ON_FACE_OPTION=True
     ok, rec = run_once(
         profile_dir=str(tmp_path / "face_prof"),
         send_sms=True,
@@ -2722,28 +2665,10 @@ def test_run_once_stops_on_face_option_by_default_without_sending_sms(tmp_path: 
     assert rec["sms_sent"] is False
     assert rec["screenshot"].endswith("faceuser_face_verify_option.png")
 
-    # 2. Control mode keep_desktop_open=False path also honors STOP_ON_FACE_OPTION
-    ok2, rec2 = run_once(
-        profile_dir=str(tmp_path / "face_prof"),
-        send_sms=True,
-        show_browser=False,
-        keep_desktop_open=False,
-        run_log_path=run_log,
-        rejected_cards_path=rej_file,
-        _probe_fn=fake_probe_face,
-        _extract_fn=forbidden_extract,
-        _send_fn=forbidden_send,
-    )
-    assert ok2 is False
-    assert probe_kwargs_seen[-1]["stop_on_face_option"] is True
-    assert rec2["final_status"] == "face_verify_available"
-    assert rec2["has_face_option"] is True
-    assert extract_calls[0] == 0 and send_calls[0] == 0
-
     # Verify JSONL persistence
     logged = [json.loads(line) for line in run_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-    assert len(logged) == 2
-    assert all(row["final_status"] == "face_verify_available" and row["has_face_option"] is True for row in logged)
+    assert len(logged) == 1
+    assert logged[0]["final_status"] == "face_verify_available" and logged[0]["has_face_option"] is True
 
     # 3. Explicit stop_on_face_option=False passes False through to probe
     def fake_probe_pass(pdir, **kw):
@@ -3683,7 +3608,7 @@ def test_customer_supplement_info_flow_privacy_and_totp_sync(tmp_path: Path) -> 
             },
         )
         assert r_6digit.status_code == 400
-        assert "30 秒" in r_6digit.json()["detail"]
+        assert "不能填写 6 位" in r_6digit.json()["detail"]
 
         # Valid Base32 totp_secret -> 200, flips need_contact -> processing, syncs verify_logs.totp_secret
         r_ok1 = pub_client.post(
@@ -3722,7 +3647,7 @@ def test_customer_supplement_info_flow_privacy_and_totp_sync(tmp_path: Path) -> 
         adm_orders = adm_client.get("/api/admin/orders?status=processing").json()["orders"]
         assert len(adm_orders) == 1
         o = adm_orders[0]
-        assert o["totp_secret"] == "JBSW Y3DP EHPK 3PXP"
+        assert o["totp_secret"] == "JBSWY3DPEHPK3PXP"
         assert "2FA 验证器密钥：JBSW Y3DP EHPK 3PXP" in o["supplement_info"]
         assert "8 位备用验证码：88991122 33445566" in o["supplement_info"]
         assert "客户补料" in o["admin_note"]
@@ -4142,6 +4067,7 @@ def test_qr_handoff_independent_budget_and_auto_approve_with_email_proof(tmp_pat
         proxy="",
         max_task_duration_sec=0.25,  # Short Phase 1 budget to prove Phase 2 is independent!
         task_runner=fake_login_with_handoff,
+        antigravity_oauth_enabled=False,
         login_sms_fallback_enabled=True,
         login_sms_auto_update_status=True,
         login_sms_provider=DummyProvider(),
@@ -4228,25 +4154,16 @@ def test_normal_login_sms_fallback_switch_default_off_and_issue_gating(tmp_path:
 
     from tools.google_login.web_server import CreateTaskRequest
     from tools.google_qr_sms.web_server import (
+        ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED,
         AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS,
         AUTO_LOGIN_SMS_FALLBACK_ENABLED,
-        QR_LIVE_TAKEOVER_HOLD_ENABLED,
-        is_normal_login_issue,
         create_checkin_task_manager,
     )
 
-    # 1. Production rollout switches: automatic QR->SMS ON in observation mode (no auto status mutation, no live hold)
+    # 1. Production rollout switches: automatic QR->SMS ON in observation mode, Antigravity OAuth on login ON
     assert AUTO_LOGIN_SMS_FALLBACK_ENABLED is True
     assert AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS is False
-    assert QR_LIVE_TAKEOVER_HOLD_ENABLED is False
-
-    # 2. Strict Fail-Closed issue predicate
-    assert is_normal_login_issue("正常谷歌登录弹验证") is True
-    assert is_normal_login_issue("登录时弹扫码验证") is True
-    assert is_normal_login_issue("反重力弹扫码验证") is False
-    assert is_normal_login_issue("Antigravity 登录扫码") is False
-    assert is_normal_login_issue("") is False
-    assert is_normal_login_issue("其他账号异常") is False
+    assert ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED is True
 
     store = CheckinKeyStore(db_path=tmp_path / "checkin_switch.db", audit_log=_null_logger("switch_test"))
     keys = store.create_keys(count=4, max_attempts=5)
@@ -4338,7 +4255,7 @@ def test_normal_login_sms_fallback_switch_default_off_and_issue_gating(tmp_path:
     assert captured_calls[-1]["provider"] is dummy
     assert captured_calls[-1]["max_attempts"] == 5
 
-    # 5. Switch ON + "反重力弹扫码验证" -> MUST NOT inject provider!
+    # 5. Switch ON + "反重力弹扫码验证" -> ALSO injects provider (unified auto-SMS for all orders regardless of issue_desc!)
     _run_and_wait(
         mgr_on,
         CreateTaskRequest(
@@ -4348,7 +4265,7 @@ def test_normal_login_sms_fallback_switch_default_off_and_issue_gating(tmp_path:
             issue_desc="反重力弹扫码验证",
         ),
     )
-    assert captured_calls[-1]["provider"] is None
+    assert captured_calls[-1]["provider"] is dummy
 
     # 6. Switch ON + empty pool (0 codes left) -> gracefully skips injection (provider=None)
     dummy.remaining = 0
@@ -4885,24 +4802,23 @@ def test_qr_handoff_post_sms_verified_disabled_auto_attaches_screenshot(tmp_path
         info_o = store.inspect_key(keys_obs[idx_obs])
         assert info_o is not None
         assert info_o["review_status"] == "processing"  # Strictly NOT mutated in observation mode!
-        assert info_o["auto_status"] == "done"
-        assert "观察期未自动改前台状态" in info_o["admin_note"]
-        assert expect_label in info_o["admin_note"]
+        # 登录接码绝不污染后台定时过验状态（auto_status 保持空）
+        assert info_o["auto_status"] == ""
+        assert info_o["entry_mode"] == ("verified_disabled" if st_name == "verified_disabled" else "logged_in")
         assert "disabled_with_email.png" in info_o["admin_note"]
         assert store.get_review_image_bytes(keys_obs[idx_obs], em_obs) is None
-        # 观察期不展示给客户，但内部留痕截图已落库供后台查看
+        # 观察期不展示给客户，但关键节点截图已落证据相册且兼容后台读取
         int_pair = store.get_admin_internal_image_bytes(keys_obs[idx_obs])
         assert int_pair is not None and int_pair[0] == valid_png
 
 
 def test_run_once_default_aipax_executor_monitors_desktop_and_retries_free_failure(tmp_path: Path) -> None:
-    """Verify run_once defaults to executor='aipax', never invokes TextVerified/extractor,
+    """Verify run_once with executor='aipax' never invokes TextVerified/extractor,
     automatically retries a free (unbilled) failure with a fresh QR code, monitors desktop redirect,
     captures email-verified screenshot, and persists full structured audit record."""
     from tools.google_qr_sms.aipax_qr_verify import AipaxVerifyResult
-    from tools.google_qr_sms.run import QR_EXECUTOR, run_once
+    from tools.google_qr_sms.run import run_once
 
-    assert QR_EXECUTOR == "aipax"
     run_log = tmp_path / "aipax_default.jsonl"
     shot_ok = tmp_path / "aipax_ok_shot.png"
     shot_ok.write_bytes(b"\x89PNG\r\n\x1a\n" + b"ok_aipax")
@@ -4980,6 +4896,7 @@ def test_run_once_default_aipax_executor_monitors_desktop_and_retries_free_failu
 
     ok, rec = run_once(
         profile_dir=str(tmp_path / "aipax_prof"),
+        executor="aipax",
         show_browser=False,
         run_log_path=run_log,
         _probe_fn=fake_probe,
@@ -5020,6 +4937,7 @@ def test_run_once_aipax_stops_on_face_global_blocker_and_paid_cap(tmp_path: Path
 
     ok1, rec1 = run_once(
         profile_dir=str(tmp_path / "p_blk"),
+        executor="aipax",
         show_browser=False,
         run_log_path=tmp_path / "blk.jsonl",
         _probe_fn=probe_qr,
@@ -5045,6 +4963,7 @@ def test_run_once_aipax_stops_on_face_global_blocker_and_paid_cap(tmp_path: Path
 
     ok2, rec2 = run_once(
         profile_dir=str(tmp_path / "p_lim"),
+        executor="aipax",
         show_browser=False,
         max_new_cards_per_run=1,
         run_log_path=tmp_path / "lim.jsonl",
@@ -5061,6 +4980,7 @@ def test_run_once_aipax_stops_on_face_global_blocker_and_paid_cap(tmp_path: Path
     aipax_hit = [0]
     ok3, rec3 = run_once(
         profile_dir=str(tmp_path / "p_zero"),
+        executor="aipax",
         show_browser=False,
         max_new_cards_per_run=0,
         run_log_path=tmp_path / "zero.jsonl",
@@ -5134,7 +5054,7 @@ def test_auto_worker_default_aipax_and_internal_screenshot_admin_only_isolation(
             "aipax_billed_count": 0,
         }
 
-    worker = AutoVerifyWorker(store, run_once_fn=fake_run)
+    worker = AutoVerifyWorker(store, executor="aipax", run_once_fn=fake_run)
     assert worker.executor == "aipax"
     processed = worker.process_one_cycle()
     # k_after MUST be skipped because k_blk hit global blocker card_unusable
@@ -5201,6 +5121,630 @@ def test_auto_worker_default_aipax_and_internal_screenshot_admin_only_isolation(
     assert "/internal-image" in admin_html
     assert "内部留痕截图" in admin_html
     assert "promote-internal-shot-btn" in admin_html
+
+
+def test_registration_oauth_binds_rt_to_key_and_propagates_to_worker_without_leaking(tmp_path: Path) -> None:
+    """End-to-end verification of the RT-first registration & verification pipeline:
+    1. Successful login on checkin web_server triggers post_login_oauth -> exchanges RT -> binds to access_key.
+    2. Denied/incomplete OAuth fails closed as retryable (never prematurely marks queued).
+    3. Public /api/progress & audit logs NEVER leak raw RT; local admin exposes has_antigravity_rt & antigravity_rt.
+    4. AutoVerifyWorker passes bound RT into run_once -> probe_fn, backfills rotated RT via on_refresh_token,
+       and google_qr_sms_runs.jsonl NEVER contains raw RT.
+    5. reset_key clears bound RT on retryable keys.
+    """
+    import logging
+    from fastapi.testclient import TestClient
+    from tools.google_login.login import GoogleLoginResult
+    from tools.google_login.web_server import CreateTaskRequest
+    from tools.google_qr_sms.auto_worker import AutoVerifyWorker
+    from tools.google_qr_sms.run import run_once
+    from tools.google_qr_sms.web_server import (
+        create_checkin_app,
+        create_checkin_task_manager,
+        create_local_admin_app,
+    )
+
+    audit_records: list[str] = []
+
+    class _MemHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            audit_records.append(self.format(record))
+
+    mem_log = logging.getLogger(f"rt_test_audit_{tmp_path.name}")
+    mem_log.handlers.clear()
+    mem_log.addHandler(_MemHandler())
+    mem_log.setLevel(logging.INFO)
+    mem_log.propagate = False
+
+    store = CheckinKeyStore(
+        db_path=tmp_path / "rt_e2e.db",
+        audit_log=mem_log,
+        evidence_dir=tmp_path / "ev",
+        profile_base_dir=str(tmp_path / "profiles"),
+    )
+    k_ok, k_deny, k_qr = store.create_keys(count=3, max_attempts=5)
+    raw_rt_1 = "1//04SUPER_SECRET_RT_VALUE_99887766"
+    raw_rt_2 = "1//04ROTATED_SECRET_RT_VALUE_11223344"
+
+    class _MockOAuthSession:
+        def __init__(self, *, email: str = "", force_consent: bool = True, deny: bool = False) -> None:
+            self.email = email
+            self.force_consent = force_consent
+            self.auth_url = "https://accounts.google.com/o/oauth2/v2/auth?prompt=consent"
+            self.callback_url_pattern = "http://127.0.0.1:18888/oauth-callback*"
+            self._done = False
+            self._err = ""
+            self._deny = deny
+
+        def __enter__(self) -> "_MockOAuthSession":
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def record_callback_url(self, _url: str) -> bool:
+            self._done = True
+            if self._deny:
+                self._err = "access_denied"
+            return True
+
+        def is_done(self) -> bool:
+            return self._done
+
+        @property
+        def callback_error(self) -> str:
+            return self._err
+
+        def exchange_tokens(self, proxy: Optional[str] = None) -> dict[str, Any]:
+            return {"access_token": "at-reg", "refresh_token": raw_rt_1}
+
+    def fake_login_with_oauth(
+        email: str,
+        password: str,
+        totp_secret: str = "",
+        *,
+        profile_base_dir: str = "",
+        proxy: Optional[str] = None,
+        headless: bool = True,
+        interaction_timeout_sec: float = 300.0,
+        max_task_duration_sec: float = 300.0,
+        controller: Any = None,
+        post_login_oauth: Any = None,
+    ) -> GoogleLoginResult:
+        pdir = Path(profile_base_dir) / email.replace("@", "_").replace(".", "_")
+        (pdir / "Default").mkdir(parents=True, exist_ok=True)
+        if email.startswith("qr_only"):
+            return GoogleLoginResult(False, "触发扫码", str(pdir), error_tag="qr_verify")
+        assert post_login_oauth is not None
+        post_login_oauth.record_callback_url("http://127.0.0.1:18888/oauth-callback?code=c1")
+        return GoogleLoginResult(True, "登录并授权成功", str(pdir))
+
+    def _run_sync_task(mgr: Any, req: CreateTaskRequest) -> dict[str, Any]:
+        tid = mgr.create_task(req, client_ip="1.2.3.4")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            snap = mgr.get_task_snapshot(tid)
+            if snap["state"] in ("success", "failed"):
+                return snap
+            time.sleep(0.02)
+        raise AssertionError("task timed out")
+
+    # 1) Normal registration -> succeeds and binds RT to access_key
+    mgr_ok = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_login_with_oauth,
+        antigravity_oauth_enabled=True,
+        oauth_session_factory=lambda **kw: _MockOAuthSession(**kw, deny=False),
+        login_sms_fallback_enabled=False,
+    )
+    snap_ok = _run_sync_task(
+        mgr_ok,
+        CreateTaskRequest(
+            access_key=k_ok,
+            email="ag_rt@gmail.com",
+            password="pw1",
+            issue_desc="反重力弹扫码验证",
+        ),
+    )
+    assert snap_ok["state"] == "success"
+    assert store.get_antigravity_rt(k_ok) == raw_rt_1
+
+    # 2) User denies OAuth consent -> fails closed (retryable), no RT stored, reset_key clears cleanly
+    mgr_deny = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_login_with_oauth,
+        antigravity_oauth_enabled=True,
+        oauth_session_factory=lambda **kw: _MockOAuthSession(**kw, deny=True),
+        login_sms_fallback_enabled=False,
+    )
+    snap_deny = _run_sync_task(
+        mgr_deny,
+        CreateTaskRequest(
+            access_key=k_deny,
+            email="deny_rt@gmail.com",
+            password="pw2",
+            issue_desc="反重力弹扫码验证",
+        ),
+    )
+    assert snap_deny["state"] == "failed"
+    assert snap_deny.get("error_tag") == "oauth_denied"
+    assert store.get_antigravity_rt(k_deny) == ""
+    assert store.inspect_key(k_deny)["status"] == "retryable"
+    # Verify save + reset_key clears RT on non-succeeded key
+    store.save_antigravity_rt(k_deny, "1//04TEMP_RT_TO_CLEAR")
+    assert store.get_antigravity_rt(k_deny) == "1//04TEMP_RT_TO_CLEAR"
+    store.reset_key(k_deny)
+    assert store.get_antigravity_rt(k_deny) == ""
+
+    # 3) Initial login blocked by qr_verify -> still hands off cleanly without failing on OAuth
+    snap_qr = _run_sync_task(
+        mgr_ok,
+        CreateTaskRequest(
+            access_key=k_qr,
+            email="qr_only@gmail.com",
+            password="pw3",
+            issue_desc="正常谷歌登录弹验证",
+        ),
+    )
+    assert snap_qr["state"] == "success"
+    assert store.get_antigravity_rt(k_qr) == ""
+
+    # 4) Privacy & audit isolation: raw RT NEVER appears in audit log or customer /api/progress
+    assert all(raw_rt_1 not in line for line in audit_records)
+    assert any("保存RT" in line and "1//04SUP" in line for line in audit_records)
+
+    pub_client = TestClient(create_checkin_app(mgr_ok, rate_limit_enabled=False))
+    admin_client = TestClient(create_local_admin_app(store, allow_testclient=True))
+    prog = pub_client.post("/api/progress", json={"access_key": k_ok, "email": "ag_rt@gmail.com"}).json()
+    assert raw_rt_1 not in json.dumps(prog, ensure_ascii=False)
+    assert "antigravity_rt" not in prog and "has_antigravity_rt" not in prog
+
+    orders = admin_client.get("/api/admin/orders?limit=20").json()["orders"]
+    ok_order = next(o for o in orders if o["access_key"] == k_ok)
+    assert ok_order["has_antigravity_rt"] is True
+    assert ok_order["antigravity_rt"] == raw_rt_1
+    assert ok_order["ag_precheck_label"] == "已存RT"
+    assert "agPrecheckTagHtml" in admin_client.get("/").text
+
+    # 5) AutoVerifyWorker + run_once: propagates RT -> probe_fn, saves rotated RT, NEVER logs raw RT to JSONL
+    run_log = tmp_path / "rt_worker_runs.jsonl"
+    seen_probe_rts: list[str] = []
+
+    def fake_probe_rt(pdir: str, **kw: Any) -> dict[str, Any]:
+        seen_probe_rts.append(str(kw.get("refresh_token") or ""))
+        return {
+            "ok": True,
+            "status": "already_verified",
+            "logged_in": True,
+            "email": "ag_rt@gmail.com",
+            "short_url": "",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": "",
+            "refresh_token": raw_rt_2,
+            "message": "done",
+        }
+
+    def wrapped_run_once(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        return run_once(**kw, run_log_path=run_log, _probe_fn=fake_probe_rt)
+
+    worker = AutoVerifyWorker(store, executor="textverified", run_once_fn=wrapped_run_once)
+    assert worker.process_one_cycle() == 1
+    assert seen_probe_rts == [raw_rt_1]
+    assert store.get_antigravity_rt(k_ok) == raw_rt_2
+    assert store.inspect_key(k_ok)["review_status"] == "approved"
+
+    jsonl_text = run_log.read_text(encoding="utf-8")
+    assert raw_rt_1 not in jsonl_text
+    assert raw_rt_2 not in jsonl_text
+    rec_logged = json.loads(jsonl_text.strip())
+    assert rec_logged["used_refresh_token"] is True
+    assert rec_logged["refresh_token_preview"].startswith("1//04ROT")
+
+
+def test_strict_2fa_10min_budget_2d_status_and_evidence_gallery_e2e(tmp_path: Path):
+    """End-to-end verification of the unified intake upgrade:
+    1. Default task & interaction timeouts are 600s (10 minutes).
+    2. Submitting 6-digit TOTP or malformed Base32 is hard-rejected (HTTP 400) with ZERO attempts consumed;
+       empty or valid Base32 secret is accepted.
+    3. Orthogonal 2D state: oauth_qr_verify preserves entry_mode='logged_in' while recording ag_precheck_status='oauth_blocked';
+       verify-probe reaching face_ready / qr_ready / no_verification_needed records orthogonal labels accurately.
+    4. Bounded multi-milestone evidence gallery (max 8 items): preserves multiple milestone PNGs without overwriting,
+       serves strictly via localhost admin endpoint, never leaks to public /api/progress, and cleans up on reset_key.
+    """
+    from fastapi.testclient import TestClient
+    from tools.google_login.key_store import KeyRejectedError
+    from tools.google_login.web_server import CreateTaskRequest
+    from tools.google_qr_sms.key_store import MAX_EVIDENCE_GALLERY_ITEMS
+    from tools.google_qr_sms.web_server import (
+        INTERACTION_TIMEOUT_SEC,
+        MAX_TASK_DURATION_SEC,
+        create_checkin_app,
+        create_checkin_task_manager,
+        create_local_admin_app,
+    )
+
+    assert MAX_TASK_DURATION_SEC == 600.0
+    assert INTERACTION_TIMEOUT_SEC == 180.0
+
+    valid_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    store = CheckinKeyStore(
+        db_path=tmp_path / "upgrade_e2e.db",
+        audit_log=_null_logger("upgrade_e2e"),
+        evidence_dir=tmp_path / "ev",
+        profile_base_dir=str(tmp_path / "profiles"),
+    )
+    k_oauth_qr, k_face, k_noverify = store.create_keys(count=3, max_attempts=5)
+
+    # 1) Strict 2FA validation rejects 6-digit code & malformed secret WITHOUT consuming attempts
+    with pytest.raises(KeyRejectedError) as e_6d:
+        store.acquire_for_task(k_oauth_qr, "u@gmail.com", "t_bad1", password="pw", totp_secret="123456")
+    assert e_6d.value.status_code == 400
+    assert "不能填写 6 位" in e_6d.value.detail
+    assert store.inspect_key(k_oauth_qr)["used_attempts"] == 0
+
+    with pytest.raises(KeyRejectedError) as e_bad:
+        store.acquire_for_task(k_oauth_qr, "u@gmail.com", "t_bad2", password="pw", totp_secret="SHORT")
+    assert e_bad.value.status_code == 400
+    assert store.inspect_key(k_oauth_qr)["used_attempts"] == 0
+
+    # 2) Mock OAuth + Cloud Code precheck + verify-probe + milestone evidence
+    shot_qr = tmp_path / "s_oauth_qr.png"
+    shot_qr.write_bytes(valid_png)
+    shot_face = tmp_path / "s_face.png"
+    shot_face.write_bytes(valid_png)
+    shot_login_qr = tmp_path / "s_login_qr.png"
+    shot_login_qr.write_bytes(valid_png)
+
+    class _FakeOAuthSess:
+        def __init__(self, *, email: str = "", force_consent: bool = True) -> None:
+            self.auth_url = "https://accounts.google.com/o/oauth2/v2/auth?prompt=consent"
+            self.callback_url_pattern = "http://127.0.0.1:19999/oauth-callback*"
+            self._done = False
+
+        def __enter__(self) -> "_FakeOAuthSess":
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def record_callback_url(self, _u: str) -> bool:
+            self._done = True
+            return True
+
+        def is_done(self) -> bool:
+            return self._done
+
+        @property
+        def callback_error(self) -> str:
+            return ""
+
+        def exchange_tokens(self, proxy: Optional[str] = None, *, max_retries: int = 3) -> dict[str, Any]:
+            return {"access_token": "at_pre", "refresh_token": "1//04E2E_RT_TOKEN"}
+
+    def fake_runner(
+        email: str,
+        password: str,
+        totp_secret: str = "",
+        *,
+        profile_base_dir: str = "",
+        proxy: Optional[str] = None,
+        headless: bool = True,
+        interaction_timeout_sec: float = 600.0,
+        max_task_duration_sec: float = 600.0,
+        controller: Any = None,
+        require_full_totp_secret: bool = False,
+        on_totp_secret_captured: Any = None,
+        on_evidence_screenshot: Any = None,
+        post_login_oauth: Any = None,
+    ) -> GoogleLoginResult:
+        assert require_full_totp_secret is True
+        pdir = Path(profile_base_dir) / email.replace("@", "_").replace(".", "_")
+        (pdir / "Default").mkdir(parents=True, exist_ok=True)
+        if email.startswith("oauthqr"):
+            on_evidence_screenshot("oauth_qr_blocked", "反重力授权弹扫码", str(shot_qr))
+            return GoogleLoginResult(False, "账号已登录，但授权确认触发扫码验证", str(pdir), str(shot_qr), error_tag="oauth_qr_verify")
+        if email.startswith("facecase"):
+            on_evidence_screenshot("login_qr_verify", "登录弹扫码", str(shot_login_qr))
+            on_totp_secret_captured("JBSWY3DPEHPK3PXP")
+            post_login_oauth.record_callback_url("http://127.0.0.1:19999/oauth-callback?code=c_face")
+            probe_url = post_login_oauth.resolve_next_probe_url()
+            assert probe_url == "https://accounts.google.com/v3/signin/continue?v=1"
+            on_evidence_screenshot("ag_face_ready", "反重力已达扫脸页", str(shot_face))
+            post_login_oauth.record_verify_probe_outcome("face_ready", "Take a selfie | Scan QR", str(shot_face))
+            return GoogleLoginResult(True, "ok", str(pdir), str(shot_face))
+        post_login_oauth.record_callback_url("http://127.0.0.1:19999/oauth-callback?code=c_ok")
+        assert post_login_oauth.resolve_next_probe_url() == ""
+        return GoogleLoginResult(True, "ok", str(pdir))
+
+    def fake_cc_checker(at: str, _proxy: Optional[str]) -> tuple[str, str, str]:
+        if cc_mode["v"] == "validation_required":
+            return "validation_required", "https://accounts.google.com/v3/signin/continue?v=1", ""
+        return "ok", "", ""
+
+    cc_mode = {"v": "validation_required"}
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_runner,
+        antigravity_oauth_enabled=True,
+        oauth_session_factory=_FakeOAuthSess,
+        cloudcode_checker=fake_cc_checker,
+        login_sms_fallback_enabled=False,
+    )
+
+    def _wait(req: CreateTaskRequest) -> dict[str, Any]:
+        tid = mgr.create_task(req, client_ip="127.0.0.1")
+        dl = time.monotonic() + 5.0
+        while time.monotonic() < dl:
+            snap = mgr.get_task_snapshot(tid)
+            if snap["state"] in ("success", "failed"):
+                info = store.inspect_key(req.access_key) or {}
+                if info.get("status") != "in_progress":
+                    return snap
+            time.sleep(0.02)
+        raise AssertionError("timeout")
+
+    # 2a) OAuth QR blocked -> preserves entry_mode='logged_in' + ag_precheck_status='oauth_blocked' + evidence!
+    snap_oqr = _wait(CreateTaskRequest(access_key=k_oauth_qr, email="oauthqr@gmail.com", password="pw"))
+    assert snap_oqr["state"] == "success"
+    info_oqr = store.inspect_key(k_oauth_qr)
+    assert info_oqr["entry_mode"] == "logged_in"
+    assert info_oqr["ag_precheck_status"] == "oauth_blocked"
+    assert store.get_antigravity_rt(k_oauth_qr) == ""
+
+    # 2b) Face-ready probe -> preserves 2 milestone PNGs + live captured 2FA secret + RT + ag_precheck_status='face_ready'
+    cc_mode["v"] = "validation_required"
+    snap_face = _wait(CreateTaskRequest(access_key=k_face, email="facecase@gmail.com", password="pw"))
+    assert snap_face["state"] == "success"
+    assert store.get_antigravity_rt(k_face) == "1//04E2E_RT_TOKEN"
+
+    # 2c) No verification needed -> ag_precheck_status='no_verification_needed'
+    cc_mode["v"] = "ok"
+    snap_nv = _wait(CreateTaskRequest(access_key=k_noverify, email="noverify@gmail.com", password="pw"))
+    assert snap_nv["state"] == "success"
+
+    # 3) Verify localhost admin API & gallery serving + public isolation
+    pub_client = TestClient(create_checkin_app(mgr, rate_limit_enabled=False))
+    admin_client = TestClient(create_local_admin_app(store, allow_testclient=True))
+
+    orders = admin_client.get("/api/admin/orders?limit=20").json()["orders"]
+    by_k = {o["access_key"]: o for o in orders}
+    assert by_k[k_oauth_qr]["entry_mode_label"] == "已登录(有目录)"
+    assert by_k[k_oauth_qr]["ag_precheck_label"] == "无RT(授权受阻)"
+    assert by_k[k_oauth_qr]["evidence_count"] == 1
+
+    assert by_k[k_face]["entry_mode_label"] == "已登录(有目录)"
+    assert by_k[k_face]["ag_precheck_label"] == "已存RT · 已达扫脸页"
+    assert by_k[k_face]["totp_secret"] == "JBSWY3DPEHPK3PXP"
+    assert by_k[k_face]["evidence_count"] == 2
+    labels_face = [it["label"] for it in by_k[k_face]["evidence_gallery"]]
+    assert labels_face == ["登录弹扫码", "反重力已达扫脸页"]
+
+    first_id = by_k[k_face]["evidence_gallery"][0]["id"]
+    ev_resp = admin_client.get(f"/api/admin/orders/{k_face}/evidence/{first_id}")
+    assert ev_resp.status_code == 200 and ev_resp.content == valid_png
+
+    assert by_k[k_noverify]["ag_precheck_label"] == "已存RT · 无需验证"
+
+    # Public /api/progress MUST NOT leak evidence_gallery or ag_precheck_status
+    prog_face = pub_client.post("/api/progress", json={"access_key": k_face, "email": "facecase@gmail.com"}).json()
+    assert "evidence_gallery" not in prog_face
+    assert "ag_precheck_status" not in prog_face
+
+    # 4) Gallery bounding (max 8 items) + disk cleanup on overflow & reset_key
+    for i in range(MAX_EVIDENCE_GALLERY_ITEMS + 3):
+        store.append_evidence_screenshot(k_noverify, stage=f"s{i}", label=f"阶段{i}", image_bytes=valid_png)
+    orders_after = {o["access_key"]: o for o in admin_client.get("/api/admin/orders?limit=20").json()["orders"]}
+    assert orders_after[k_noverify]["evidence_count"] == MAX_EVIDENCE_GALLERY_ITEMS
+    assert orders_after[k_noverify]["evidence_gallery"][-1]["label"] == f"阶段{MAX_EVIDENCE_GALLERY_ITEMS + 2}"
+    # Verify reset_key removes all gallery files & clears ag_precheck_status (use a fresh retryable key)
+    k_reset = store.create_keys(count=1, max_attempts=3)[0]
+    store.acquire_for_task(k_reset, "reset@gmail.com", "tr1", password="pw")
+    store.finish_task(k_reset, "tr1", success=False, message="fail")
+    ev_added = store.append_evidence_screenshot(k_reset, stage="test", label="测试图", image_bytes=valid_png)
+    assert ev_added is not None
+    store.save_ag_precheck_status(k_reset, "oauth_blocked")
+    store.reset_key(k_reset)
+    info_r = store.inspect_key(k_reset)
+    assert info_r["ag_precheck_status"] == ""
+    assert info_r["evidence_gallery"] == ""
+    assert store.get_admin_evidence_item_bytes(k_reset, ev_added["id"]) is None
+
+
+def test_p0_fixes_sms_auto_worker_isolation_no_fake_rt_label_and_bg_entry_upgrade(tmp_path: Path):
+    """Verify all P0 review fixes:
+    1. Login auto-SMS NEVER touches auto_status / auto_attempts -> AutoVerifyWorker still picks up Antigravity order!
+    2. Background-detached auto-SMS succeeding upgrades entry_mode from qr_verify/phone_verify -> logged_in!
+    3. format_ag_precheck_label NEVER claims '已存RT' when has_rt=False; missing RT marks oauth_no_rt ('无RT(未下发)').
+    4. Non-breaking spaces (WeChat/QQ copy-paste) in Base32 2FA secret pass normalize_totp_secret & validation cleanly.
+    5. oauth_challenge_blocked keeps entry_mode='logged_in' + ag_precheck_status='oauth_blocked'.
+    """
+    from tools.google_login.web_server import CreateTaskRequest
+    from tools.google_qr_sms.key_store import (
+        format_ag_precheck_label,
+        format_entry_mode_label,
+        validate_full_totp_secret_or_empty,
+    )
+    from tools.google_qr_sms.web_server import create_checkin_task_manager
+
+    # Non-breaking space + tabs in Base32 secret pass cleanly
+    assert validate_full_totp_secret_or_empty("JBSW\u00a0Y3DP\tEHPK-3PXP") == "JBSWY3DPEHPK3PXP"
+
+    # Never lie '已存RT' when has_rt=False
+    assert format_ag_precheck_label("qr_ready", has_rt=False) == "无RT · 已达扫码页"
+    assert format_ag_precheck_label("qr_ready", has_rt=True) == "已存RT · 已达扫码页"
+    assert format_ag_precheck_label("oauth_no_rt", has_rt=False) == "无RT(未下发)"
+    assert format_entry_mode_label("verified_disabled") == "接码已过·账号被封"
+
+    store = CheckinKeyStore(
+        db_path=tmp_path / "p0_fixes.db",
+        audit_log=_null_logger("p0_fixes"),
+        evidence_dir=tmp_path / "ev",
+        profile_base_dir=str(tmp_path / "profiles"),
+    )
+    k_ag_sms, k_bg_up, k_no_rt, k_och = store.create_keys(count=4, max_attempts=5)
+
+    valid_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    proof_p = tmp_path / "proof.png"
+    proof_p.write_bytes(valid_png)
+
+    class _NoRtOAuth:
+        def __init__(self, *, email: str = "", force_consent: bool = True) -> None:
+            self.auth_url = "https://accounts.google.com/o/oauth2/v2/auth?prompt=consent"
+            self.callback_url_pattern = "http://127.0.0.1:19998/oauth-callback*"
+            self._done = False
+            self._email = email
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return None
+
+        def record_callback_url(self, _u: str) -> bool:
+            self._done = True
+            return True
+
+        def is_done(self) -> bool:
+            return self._done
+
+        @property
+        def callback_error(self) -> str:
+            return ""
+
+        def exchange_tokens(self, proxy=None, *, max_retries=3, deadline_mono=None):
+            if self._email.startswith("nort"):
+                return {"access_token": "at_only", "refresh_token": ""}
+            return {"access_token": "at_ok", "refresh_token": "1//04VALID_RT"}
+
+    class _DummySms:
+        def count_remaining_codes(self) -> int:
+            return 10
+
+    def fake_runner(
+        email: str,
+        password: str,
+        totp_secret: str = "",
+        *,
+        profile_base_dir: str = "",
+        proxy=None,
+        headless: bool = True,
+        interaction_timeout_sec: float = 180.0,
+        max_task_duration_sec: float = 600.0,
+        controller=None,
+        qr_sms_fallback_provider=None,
+        on_qr_handoff=None,
+        on_qr_sms_complete=None,
+        post_login_oauth=None,
+    ) -> GoogleLoginResult:
+        pdir = Path(profile_base_dir) / email.replace("@", "_").replace(".", "_")
+        (pdir / "Default").mkdir(parents=True, exist_ok=True)
+        if email.startswith("agsms"):
+            # Antigravity order hits login auto-SMS -> succeeds -> continues to OAuth RT!
+            on_qr_sms_complete(
+                {
+                    "ok": True,
+                    "status": "verified",
+                    "attempts_used": 1,
+                    "max_attempts": 5,
+                    "redeem_code_mask": "HS-1",
+                    "phone_tail": "尾号1111",
+                    "detail": "ok",
+                    "screenshot_path": str(proof_p),
+                    "screenshot_has_email": True,
+                }
+            )
+            post_login_oauth.record_callback_url("http://127.0.0.1:19998/oauth-callback?code=c1")
+            post_login_oauth.resolve_next_probe_url()
+            return GoogleLoginResult(True, "ok", str(pdir))
+        if email.startswith("bgup"):
+            # Detached to background with phone_verify -> succeeds -> entry_mode MUST upgrade to logged_in!
+            on_qr_handoff(str(pdir), str(proof_p), "phone_verify")
+            on_qr_sms_complete(
+                {
+                    "ok": True,
+                    "status": "verified",
+                    "attempts_used": 1,
+                    "max_attempts": 5,
+                    "redeem_code_mask": "HS-2",
+                    "phone_tail": "尾号2222",
+                    "detail": "ok",
+                    "screenshot_path": str(proof_p),
+                    "screenshot_has_email": True,
+                }
+            )
+            return GoogleLoginResult(True, "ok", str(pdir))
+        if email.startswith("nort"):
+            post_login_oauth.record_callback_url("http://127.0.0.1:19998/oauth-callback?code=c2")
+            return GoogleLoginResult(True, "ok", str(pdir))
+        return GoogleLoginResult(False, "授权受阻", str(pdir), str(proof_p), error_tag="oauth_challenge_blocked")
+
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_runner,
+        antigravity_oauth_enabled=True,
+        oauth_session_factory=_NoRtOAuth,
+        cloudcode_checker=lambda _at, _px: ("validation_required", "https://accounts.google.com/v3/signin/continue", ""),
+        login_sms_fallback_enabled=True,
+        login_sms_auto_update_status=False,
+        login_sms_provider=_DummySms(),
+    )
+
+    def _wait_settled(req: CreateTaskRequest) -> None:
+        tid = mgr.create_task(req, client_ip="127.0.0.1")
+        dl = time.monotonic() + 5.0
+        while time.monotonic() < dl:
+            snap = mgr.get_task_snapshot(tid)
+            if snap["state"] in ("success", "failed"):
+                info = store.inspect_key(req.access_key) or {}
+                if info.get("status") != "in_progress":
+                    return
+            time.sleep(0.02)
+        raise AssertionError("timeout")
+
+    # 1) Antigravity order that went through login auto-SMS MUST remain eligible for AutoVerifyWorker!
+    _wait_settled(CreateTaskRequest(access_key=k_ag_sms, email="agsms@gmail.com", password="pw", issue_desc="反重力弹扫码验证"))
+    info_ag = store.inspect_key(k_ag_sms)
+    assert info_ag["auto_status"] == ""
+    assert info_ag["auto_attempts"] == 0
+    assert info_ag["entry_mode"] == "logged_in"
+    cands = store.list_auto_verify_candidates(antigravity_only=True)
+    assert any(c["access_key"] == k_ag_sms for c in cands)
+
+    # 2) Detached background SMS succeeding upgrades entry_mode -> logged_in!
+    _wait_settled(CreateTaskRequest(access_key=k_bg_up, email="bgup@gmail.com", password="pw", issue_desc="反重力弹扫码验证"))
+    time.sleep(0.05)
+    info_bg = store.inspect_key(k_bg_up)
+    assert info_bg["entry_mode"] == "logged_in"
+    assert info_bg["auto_status"] == ""
+
+    # 3) OAuth with no refresh_token records oauth_no_rt (never fakes '已存RT')
+    _wait_settled(CreateTaskRequest(access_key=k_no_rt, email="nort@gmail.com", password="pw", issue_desc="反重力弹扫码验证"))
+    info_nort = store.inspect_key(k_no_rt)
+    assert info_nort["ag_precheck_status"] == "oauth_no_rt"
+    assert store.get_antigravity_rt(k_no_rt) == ""
+
+    # 4) oauth_challenge_blocked preserves entry_mode='logged_in' + ag_precheck_status='oauth_blocked'
+    _wait_settled(CreateTaskRequest(access_key=k_och, email="och@gmail.com", password="pw", issue_desc="反重力弹扫码验证"))
+    info_och = store.inspect_key(k_och)
+    assert info_och["entry_mode"] == "logged_in"
+    assert info_och["ag_precheck_status"] == "oauth_blocked"
+
+
+
 
 
 

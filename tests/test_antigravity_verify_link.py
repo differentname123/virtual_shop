@@ -22,6 +22,7 @@ EXPECTED_KEYS = {
     "validation_url",
     "qr_image",
     "screenshot",
+    "refresh_token",
     "message",
 }
 
@@ -992,6 +993,7 @@ def test_exchange_code_retries_once_on_transient_urlerror_and_skips_http_error(
     import urllib.error
 
     monkeypatch.setattr(mod, "_load_oauth_client_credentials", lambda: ("cid", "csec"))
+    import urllib.error
     sleeps: list[float] = []
     monkeypatch.setattr(mod.time, "sleep", lambda sec: sleeps.append(float(sec)))
 
@@ -1340,6 +1342,289 @@ def test_oauth_totp_auto_fills_with_base32_secret_and_rejects_one_time_6digit(
     assert res3["ok"] is False
     assert res3["status"] == "oauth_2fa_required"
     assert len(p3.filled_codes) == 2
+
+
+def test_build_oauth_url_and_mask_refresh_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mod, "_load_oauth_client_credentials", lambda: ("cid-123", "csec-456"))
+    u_default = mod.build_antigravity_oauth_url("http://127.0.0.1:9/oauth-callback", "st1", email="a@gmail.com")
+    assert "access_type=offline" in u_default
+    assert "prompt=consent" not in u_default
+    assert "login_hint=a%40gmail.com" in u_default
+
+    u_consent = mod.build_antigravity_oauth_url(
+        "http://127.0.0.1:9/oauth-callback", "st2", email="a@gmail.com", force_consent=True
+    )
+    assert "prompt=consent" in u_consent
+    assert mod.mask_refresh_token("") == ""
+    assert mod.mask_refresh_token("1//04abcdef1234567890wxyz") == "1//04abc...wxyz"
+    assert "1234567890" not in mod.mask_refresh_token("1//04abcdef1234567890wxyz")
+
+
+def test_refresh_antigravity_access_token_success_rotation_and_invalid_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.error
+
+    monkeypatch.setattr(mod, "_load_oauth_client_credentials", lambda: ("cid", "csec"))
+    monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+
+    class _Resp:
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        def __enter__(self) -> "_Resp":
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return self._body
+
+    # 1) Success with rotated refresh_token
+    class _OpenerOk:
+        def open(self, req: Any, timeout: float = 20) -> Any:
+            assert b"grant_type=refresh_token" in req.data
+            return _Resp(b'{"access_token": "at-new", "refresh_token": "1//04ROTATED_RT"}')
+
+    monkeypatch.setattr(mod, "_build_opener", lambda _p: _OpenerOk())
+    at, rt = mod.refresh_antigravity_access_token("1//04OLD_RT", proxy="")
+    assert at == "at-new"
+    assert rt == "1//04ROTATED_RT"
+
+    # 2) HTTP 400 invalid_grant -> rt_invalid (no retry)
+    calls = [0]
+
+    class _OpenerInvalid:
+        def open(self, req: Any, timeout: float = 20) -> Any:
+            calls[0] += 1
+            raise urllib.error.HTTPError(
+                url=mod._OAUTH_TOKEN_URL,
+                code=400,
+                msg="Bad Request",
+                hdrs=None,  # type: ignore[arg-type]
+                fp=io.BytesIO(b'{"error": "invalid_grant"}'),
+            )
+
+    monkeypatch.setattr(mod, "_build_opener", lambda _p: _OpenerInvalid())
+    with pytest.raises(mod._StageError) as exc_info:
+        mod.refresh_antigravity_access_token("1//04REVOKED_RT", proxy="")
+    assert exc_info.value.status == "rt_invalid"
+    assert calls[0] == 1
+
+
+def test_rt_first_fast_path_skips_browser_for_status_and_skips_oauth_for_qr(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When refresh_token is supplied:
+    1. check_antigravity_status_by_rt and get_antigravity_verify_link(..., no_verification_needed)
+       NEVER launch Chrome/Playwright.
+    2. When validation_required + fetch_qr_link=True, Chrome skips _obtain_oauth_code and opens
+       validation_url directly.
+    3. When RT is invalid (rt_invalid) and profile_dir exists, falls back to browser OAuth with
+       force_consent=True and returns the newly obtained RT.
+    """
+    monkeypatch.setattr(mod, "_load_oauth_client_credentials", lambda: ("cid", "csec"))
+    monkeypatch.setattr(mod, "refresh_antigravity_access_token", lambda rt, _p: ("at-rt", rt))
+    monkeypatch.setattr(mod, "_fetch_email", lambda _at, _p: "rtuser@gmail.com")
+    monkeypatch.setattr(mod, "_check_cloudcode_status", lambda _at, _p: ("ok", "", ""))
+
+    # 1) Pure RT check without any profile_dir
+    res_pure = mod.check_antigravity_status_by_rt("1//04VALID_RT", proxy="")
+    assert set(res_pure.keys()) == EXPECTED_KEYS
+    assert res_pure["ok"] is True
+    assert res_pure["status"] == "no_verification_needed"
+    assert res_pure["email"] == "rtuser@gmail.com"
+    assert res_pure["refresh_token"] == "1//04VALID_RT"
+
+    # 2) get_antigravity_verify_link with valid RT + ok status -> returns BEFORE launching browser
+    prof = tmp_path / "rt_prof"
+    prof.mkdir()
+    res_fast = mod.get_antigravity_verify_link(prof, refresh_token="1//04VALID_RT", proxy="")
+    assert res_fast["ok"] is True
+    assert res_fast["status"] == "no_verification_needed"
+    assert res_fast["refresh_token"] == "1//04VALID_RT"
+
+    # 3) From-context RT path with validation_required -> NEVER calls _obtain_oauth_code, goes straight to QR page
+    oauth_called = [0]
+
+    def _forbid_oauth(*_a: Any, **_kw: Any) -> tuple[str, str]:
+        oauth_called[0] += 1
+        raise AssertionError("_obtain_oauth_code must be skipped when valid RT is provided")
+
+    monkeypatch.setattr(mod, "_obtain_oauth_code", _forbid_oauth)
+    monkeypatch.setattr(
+        mod,
+        "_check_cloudcode_status",
+        lambda _at, _p: ("validation_required", "https://accounts.google.com/v3/signin/continue?plt=RTQR", ""),
+    )
+    monkeypatch.setattr(
+        mod,
+        "_extract_qr_link_on_page",
+        lambda *a, **kw: {
+            "short_url": "https://g.co/verify/RtSkip01",
+            "qr_url": "",
+            "qr_image": "",
+            "verified": False,
+            "disabled": False,
+            "desktop_error_kind": "",
+            "desktop_error_text": "",
+            "desktop_waited": False,
+            "desktop_final_url": "",
+            "screenshot": "",
+            "success_screenshot_has_email": False,
+            "error_status": "",
+            "message": "",
+        },
+    )
+    res_qr = mod.get_antigravity_verify_link_from_context(
+        _FakeContext(_FakePage("about:blank")),
+        email="rtuser@gmail.com",
+        refresh_token="1//04VALID_RT",
+        proxy="",
+    )
+    assert res_qr["ok"] is True
+    assert res_qr["status"] == "qr_ready"
+    assert res_qr["short_url"] == "https://g.co/verify/RtSkip01"
+    assert res_qr["refresh_token"] == "1//04VALID_RT"
+    assert oauth_called[0] == 0
+
+    # 4) Invalid RT falls back to browser OAuth with force_consent=True and captures new RT
+    seen_force_consent: list[bool] = []
+
+    def _fail_rt(_rt: str, _p: Any) -> tuple[str, str]:
+        raise mod._StageError(status="rt_invalid", message="revoked")
+
+    def _fallback_oauth(*_a: Any, **kw: Any) -> tuple[str, str]:
+        seen_force_consent.append(bool(kw.get("force_consent")))
+        return "fresh-code", "http://127.0.0.1:9/oauth-callback"
+
+    monkeypatch.setattr(mod, "refresh_antigravity_access_token", _fail_rt)
+    monkeypatch.setattr(mod, "_obtain_oauth_code", _fallback_oauth)
+    monkeypatch.setattr(mod, "_exchange_code", lambda *_a, **_kw: {"access_token": "at2", "refresh_token": "1//04NEW_RT"})
+    monkeypatch.setattr(mod, "_check_cloudcode_status", lambda *_a, **_kw: ("ok", "", ""))
+
+    res_fb = mod.get_antigravity_verify_link_from_context(
+        _FakeContext(_FakePage("about:blank")),
+        email="rtuser@gmail.com",
+        refresh_token="1//04STALE_RT",
+        proxy="",
+    )
+    assert res_fb["ok"] is True
+    assert res_fb["status"] == "no_verification_needed"
+    assert res_fb["refresh_token"] == "1//04NEW_RT"
+    assert seen_force_consent == [True]
+
+
+def test_antigravity_oauth_session_captures_callback_and_exchanges(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mod, "_load_oauth_client_credentials", lambda: ("cid", "csec"))
+    monkeypatch.setattr(
+        mod,
+        "_exchange_code",
+        lambda code, redirect_uri, proxy: {"access_token": f"at-{code}", "refresh_token": "1//04SESSION_RT"},
+    )
+    with mod.AntigravityOAuthSession(email="sess@gmail.com", force_consent=True) as sess:
+        assert "prompt=consent" in sess.auth_url
+        assert sess.is_done() is False
+        assert sess.record_callback_url("https://accounts.google.com/signin") is False
+        cb_url = f"{sess.redirect_uri}?state={sess.state}&code=CODE999"
+        assert sess.record_callback_url(cb_url) is True
+        assert sess.is_done() is True
+        assert sess.callback_error == ""
+        tok = sess.exchange_tokens(proxy="")
+        assert tok["refresh_token"] == "1//04SESSION_RT"
+        assert tok["access_token"] == "at-CODE999"
+
+
+def test_exchange_code_retries_three_attempts_on_5xx_and_inspect_verify_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify:
+    1. `_exchange_code` retries transient HTTP 503 + URLError up to 3 total attempts and succeeds on #3.
+    2. `inspect_antigravity_verify_page` cleanly classifies face_ready (including delayed face render),
+       qr_ready, already_verified, disabled, and continue (on 2FA/password auth gate).
+    """
+    import urllib.error
+    sleeps: list[float] = []
+    monkeypatch.setattr(mod, "_load_oauth_client_credentials", lambda: ("cid", "csec"))
+    monkeypatch.setattr(mod.time, "sleep", lambda sec: sleeps.append(float(sec)))
+
+    class _OkResp:
+        def __enter__(self) -> "_OkResp":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b'{"access_token": "at3", "refresh_token": "rt3"}'
+
+    calls = [0]
+
+    class _OpenerThirdOk:
+        def open(self, req: Any, timeout: float = 20) -> Any:
+            calls[0] += 1
+            if calls[0] == 1:
+                raise urllib.error.HTTPError(
+                    url=mod._OAUTH_TOKEN_URL,
+                    code=503,
+                    msg="Service Unavailable",
+                    hdrs=None,  # type: ignore[arg-type]
+                    fp=io.BytesIO(b"busy"),
+                )
+            if calls[0] == 2:
+                raise urllib.error.URLError("eof")
+            return _OkResp()
+
+    monkeypatch.setattr(mod, "_build_opener", lambda _proxy: _OpenerThirdOk())
+    tok = mod._exchange_code("c3", "http://127.0.0.1:9/oauth-callback", "")
+    assert tok["refresh_token"] == "rt3"
+    assert calls[0] == 3
+    assert sleeps == [2.0, 2.0]
+
+    class _FakeProbePage:
+        def __init__(self, url: str, body: str, opts: list[str] | None = None, after_wait_body: str = "") -> None:
+            self.url = url
+            self._body = body
+            self._after_wait_body = after_wait_body
+            self._opts = list(opts or [])
+
+        def inner_text(self, _sel: str) -> str:
+            return self._body
+
+        def wait_for_timeout(self, _ms: int) -> None:
+            if self._after_wait_body:
+                self._body = self._after_wait_body
+
+    monkeypatch.setattr(mod, "_extract_selection_options_from_page", lambda p: list(getattr(p, "_opts", [])))
+
+    assert mod.inspect_antigravity_verify_page(
+        _FakeProbePage("https://developers.google.com/gemini-code-assist/auth_success_gemini", "OK")
+    )[0] == "already_verified"
+    assert mod.inspect_antigravity_verify_page(
+        _FakeProbePage("https://accounts.google.com/v3/signin/challenge/totp", "2-Step Verification")
+    )[0] == "continue"
+    assert mod.inspect_antigravity_verify_page(
+        _FakeProbePage("https://accounts.google.com/v3/signin/challenge/iap/qrcode", "Scan QR g.co/verify/AbC123")
+    )[0] == "qr_ready"
+    assert mod.inspect_antigravity_verify_page(
+        _FakeProbePage(
+            "https://accounts.google.com/uplevelingstep/selection",
+            "Scan QR code",
+            opts=["Scan QR code"],
+            after_wait_body="Scan QR code\nTake a selfie",
+        )
+    )[0] == "face_ready"
+    assert mod.inspect_antigravity_verify_page(
+        _FakeProbePage(
+            "https://accounts.google.com/uplevelingstep/selection",
+            "Scan QR code",
+            opts=["Scan QR code"],
+        )
+    )[0] == "qr_ready"
+    assert mod.inspect_antigravity_verify_page(
+        _FakeProbePage("https://accounts.google.com/v3/signin/disabled", "Your account has been disabled")
+    )[0] == "disabled"
+
+
 
 
 
