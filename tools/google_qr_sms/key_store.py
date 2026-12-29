@@ -47,6 +47,18 @@ DEFAULT_CHECKIN_EVIDENCE_DIR = DEFAULT_LOG_DIR / "google_checkin_evidence"
 DEFAULT_CHECKIN_KEY_PREFIX = "GM"
 DEFAULT_CHECKIN_PROFILE_BASE_DIR = r"W:\temp\google_checkin_accounts"
 DEFAULT_PROXY_URL = "http://127.0.0.1:7891"
+# 香港专用副端口（自由猫单客户端双端口方案：7891 归界面选定美国节点，7892 固定走香港自动故障转移组）
+DEFAULT_HK_PROXY_URL = "http://127.0.0.1:7892"
+# 前台预检已确定终态且无需后台再开浏览器复跑的状态（SSOT，供 SQL 筛选与 AutoVerifyWorker 共用）
+AUTO_VERIFY_SKIP_PRECHECK_STATUSES = (
+    "face_ready",
+    "no_verification_needed",
+    "forbidden",
+    "disabled",
+    "already_verified",
+    "oauth_blocked",
+    "oauth_no_rt",
+)
 SUPPORT_QQ = "2290583208"
 # 排队展示基数：真实未处理排单数叠加基数，稳定用户等待预期并为后台处理留出缓冲时间
 QUEUE_DISPLAY_BASE = 23
@@ -1958,12 +1970,19 @@ class CheckinKeyStore(KeyStore):
 
         仅返回：已入队且仍为 processing、已登录有会话（entry_mode 为空或 logged_in）、
         未达到自动尝试上限、且未被标记为 done/skipped_face/paused 的订单；
-        设置 ``antigravity_only=True`` 时在 SQL 层一并筛出反重力单，避免被大量非反重力单挤占分页配额。
+        设置 ``antigravity_only=True`` 时不再迷信客户勾选的问题类型：凡已拿到长期凭证（RT）
+        或历史反重力订单，且前台预检未处于已确认终态（扫脸/无需验证/封禁/受阻）的订单均纳入自动队列。
         """
         cap = max(1, int(max_attempts))
         max_rows = max(1, int(limit))
+        skip_pre_sql = ", ".join(f"'{s}'" for s in AUTO_VERIFY_SKIP_PRECHECK_STATUSES)
         ag_clause = (
-            " AND (issue_desc LIKE '%反重力%' OR LOWER(issue_desc) LIKE '%antigravity%')"
+            " AND ("
+            "COALESCE(antigravity_rt, '') != '' "
+            "OR issue_desc LIKE '%反重力%' "
+            "OR LOWER(issue_desc) LIKE '%antigravity%'"
+            ")"
+            f" AND LOWER(COALESCE(ag_precheck_status, '')) NOT IN ({skip_pre_sql})"
             if antigravity_only
             else ""
         )
@@ -1972,7 +1991,7 @@ class CheckinKeyStore(KeyStore):
                 rows = conn.execute(
                     f"""
                     SELECT access_key, bound_email, entry_mode, issue_desc, admin_note,
-                           auto_attempts, auto_new_cards, auto_status,
+                           ag_precheck_status, auto_attempts, auto_new_cards, auto_status,
                            antigravity_rt, antigravity_rt_updated_at,
                            registered_at, updated_at
                     FROM access_keys
@@ -2044,6 +2063,7 @@ class CheckinKeyStore(KeyStore):
         auto_status: str,
         note_line: str = "",
         new_cards_rented: int = 0,
+        attempts_delta: int = 1,
         mark_approved: bool = False,
         target_review_status: str = REVIEW_STATUS_APPROVED,
         review_image_bytes: Optional[bytes] = None,
@@ -2056,6 +2076,7 @@ class CheckinKeyStore(KeyStore):
         clean_auto_status = str(auto_status or "").strip()[:32]
         clean_line = sanitize_admin_note(note_line)
         added_cards = max(0, int(new_cards_rented or 0))
+        added_attempts = max(1, int(attempts_delta or 1))
         now = _now_iso()
         resolved_review_status = (
             REVIEW_STATUS_VERIFIED_DISABLED
@@ -2105,7 +2126,7 @@ class CheckinKeyStore(KeyStore):
                         else:
                             next_note = existing_note
 
-                        next_attempts = int(row["auto_attempts"] or 0) + 1
+                        next_attempts = int(row["auto_attempts"] or 0) + added_attempts
                         next_cards = int(row["auto_new_cards"] or 0) + added_cards
 
                         # 仅本机后台可见的内部诊断/留痕截图：每次有新截图即覆盖更新为最新现场，旧图在提交后清理保持磁盘有界

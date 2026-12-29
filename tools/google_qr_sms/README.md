@@ -30,8 +30,9 @@
 ## 二、日常运维与运行命令
 
 ```powershell
-# 模块 1：启动前台网站 & 查看/处理待办队列
+# 模块 1：启动前台网站 & 查看/处理待办队列 & 次日上线效果留痕复盘
 python tools/google_qr_sms/web_server.py
+python tools/google_qr_sms/daily_audit_report.py --hours 24
 python tools/google_qr_sms/key_store.py --pending
 python tools/google_qr_sms/key_store.py --key GM-XXXX-XXXX-XXXX
 python tools/google_qr_sms/key_store.py --check-rt GM-XXXX-XXXX-XXXX
@@ -98,6 +99,12 @@ python tools/google_qr_sms/textverified_sender.py
   - **正确退回路径**：首次进入 `/challenge/iap` 时保存原始带 `TL=` 的输号页 URL；60 秒未收到短信或验码未过时直接 `page.goto(phone_input_url)` 回到输号页换新卡密重试（最多统一 5 次）；若页面出现 `#assistiveActionOutOfQuota`、`/challenge/iap/error`、限额提示文案或提交按钮被置灰禁用，立刻止损停止不再消耗剩余卡密。
   - **旧报错防早判**：退回 `/challenge/iap` 或二次试号时，上一次失败的 `[role="alert"]` 仍短暂残留在 DOM 中直至本次 RPC 返回，`_wait_state_change` 对提交前已存在的旧报错强制顺延等待（≥ 3 秒且等进度条消失），防止抢跑误判新号码被拒。
   - **待下次未锁定新号补完的最后一步**：本次因先故意测试错码并点击 `/verify` 页的「试试其他方式」触发了该测试号数小时限额锁定，后续拿未锁定测试号时可直接走「正常收码 → 填入 `idvAnyPhonePin` → 验证登录后跳转与邮箱截图留证」闭环。
+
+### 4. 美国登录 → 香港 7892 副端口降级低成本短链过验实证（2026-12-30，实号 `xavierdavid35@hotmail.com`）
+- **单客户端双端口并发方案**：利用自由猫（FlClash/Mihomo 内核）自带的覆写脚本（`scripts/880001.js`）为同一客户端新增 `127.0.0.1:7892` 香港自动故障转移端口，与界面控制的 `127.0.0.1:7891`（美国）24 小时并发运行、互不干扰。
+- **跨区零掉线 + 低成本过验实测通过**：使用美国 `7891` 登录并获取的反重力长期凭证（RT）与本地 Chrome 目录，直接切到香港 `7892` 刷新 RT、查 Cloud Code 并打开验证页——全程零掉线、零 2FA 拦截，约 10 秒生成香港短链（解析目标为非美区号 `+32`），交由 `qr.aipax.xyz` 11 秒回报 `VERIFIED`，桌面二维码页于 56 秒自动跳至 `auth_success_gemini`；且复核确认该测试号由一验双选项推进至二验。
+- **前台预检 `/signin/continue` 扫脸误判纠偏**：实测发现 Google 在 `/signin/continue` 过渡路径即已渲染「扫描二维码 + 使用您的手机自拍」双选项，`inspect_antigravity_verify_page` 与 `login.py` 已收口为在 `/signin/continue` 同步判定人脸自拍选项，防止抢跑误标为 `qr_ready`。
+- **正式后台双阶段策略与留痕**：`AutoVerifyWorker` 现按「**香港 7892 低成本 `aipax` 最多 3 次 → 美区 7891 `textverified` 租号发信最多 2 次**」自动级联，且不再依赖客户勾选的问题类型（凡已存 RT 且预检未处于扫脸/无需验证/封禁等终态的订单均自动纳入）；每次前台交互与后台尝试分别结构化留痕至 `logs/checkin_intake_audit.jsonl` 与 `logs/auto_verify_audit.jsonl`，运行 `python tools/google_qr_sms/daily_audit_report.py` 即可一键查看上线统计与异常清单。
 
 ---
 

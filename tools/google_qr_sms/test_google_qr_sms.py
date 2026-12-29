@@ -5744,6 +5744,312 @@ def test_p0_fixes_sms_auto_worker_isolation_no_fake_rt_label_and_bg_entry_upgrad
     assert info_och["ag_precheck_status"] == "oauth_blocked"
 
 
+def test_auto_worker_hk3_then_us2_cascade_rt_eligibility_and_structured_audit(tmp_path: Path) -> None:
+    """Verify full cascading HK(3)->US(2) AutoVerifyWorker + RT-based eligibility + structured JSONL audit:
+    1. Order with RT & issue_desc='正常谷歌登录弹验证' + ag_precheck_status='qr_ready' IS picked up (not gated by issue_desc).
+    2. Orders with ag_precheck_status in ('face_ready', 'no_verification_needed', 'forbidden', 'disabled') are skipped.
+    3. Cascading order gets 3 HK aipax attempts on 7892 -> then automatically falls back to US textverified on 7891
+       (with full US new-card budget=1 intact even if HK billed), succeeds on US attempt 2/2 -> approved + email shot.
+    4. HK global channel blocker (card_unusable / non_hk_ip) fast-jumps straight to US fallback without stalling queue.
+    5. Face verify / forbidden on HK stops immediately without falling back to US.
+    6. auto_verify_audit.jsonl captures every attempt with zero secrets.
+    """
+    from tools.google_qr_sms.auto_worker import AutoVerifyWorker
+
+    db_path = tmp_path / "cascade.db"
+    audit_path = tmp_path / "auto_verify_audit.jsonl"
+    store = CheckinKeyStore(db_path=db_path, evidence_dir=tmp_path / "ev", profile_base_dir=str(tmp_path / "profiles"))
+
+    # 1) Mis-selected issue_desc='正常谷歌登录弹验证' but HAS RT & precheck=qr_ready -> MUST be eligible!
+    k_main, _ = _seed_order_for_auto_worker(store, tmp_path, email="hk2us@gmail.com", issue_desc="正常谷歌登录弹验证")
+    store.save_antigravity_rt(k_main, "1//04SECRET_RT_CASCADE_1")
+    store.save_ag_precheck_status(k_main, "qr_ready")
+
+    # 2) Precheck terminal orders MUST be skipped with 0 browser runs
+    k_skip_face, _ = _seed_order_for_auto_worker(store, tmp_path, email="skipface@gmail.com", issue_desc="反重力弹扫码验证")
+    store.save_antigravity_rt(k_skip_face, "1//04SECRET_RT_FACE")
+    store.save_ag_precheck_status(k_skip_face, "face_ready")
+
+    k_skip_ok, _ = _seed_order_for_auto_worker(store, tmp_path, email="skipok@gmail.com", issue_desc="正常谷歌登录弹验证")
+    store.save_antigravity_rt(k_skip_ok, "1//04SECRET_RT_OK")
+    store.save_ag_precheck_status(k_skip_ok, "no_verification_needed")
+
+    # 3) Order that hits HK global blocker (card_unusable) -> fast-jumps to US fallback immediately next cycle
+    k_fast, _ = _seed_order_for_auto_worker(store, tmp_path, email="fastfb@gmail.com", issue_desc="反重力弹扫码验证")
+    store.save_antigravity_rt(k_fast, "1//04SECRET_RT_FAST")
+    store.save_ag_precheck_status(k_fast, "qr_ready")
+
+    # 4) Order that hits face_verify_available during HK attempt 1 -> skipped_face, NEVER falls back to US
+    k_hk_face, _ = _seed_order_for_auto_worker(store, tmp_path, email="hkface@gmail.com", issue_desc="反重力弹扫码验证")
+    store.save_antigravity_rt(k_hk_face, "1//04SECRET_RT_HKF")
+
+    ok_shot = tmp_path / "us_ok.png"
+    ok_shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"us_ok_email_shot")
+
+    calls: list[tuple[str, str, str, dict[str, Any]]] = []
+
+    def fake_run(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        name = Path(kw["profile_dir"]).name
+        ex = str(kw["executor"])
+        px = str(kw["proxy"])
+        calls.append((name, ex, px, dict(kw)))
+        if name == "hkface_gmail_com":
+            return False, {"executor": ex, "final_status": "face_verify_available", "error_code": "face_verify_available"}
+        if name == "fastfb_gmail_com":
+            if ex == "aipax":
+                return False, {"executor": "aipax", "final_status": "aipax_card_unusable", "error_code": "card_unusable", "error_message": "余额用尽"}
+            return True, {
+                "executor": "textverified",
+                "final_status": "already_verified",
+                "sender_number": "7075551111",
+                "new_cards_rented": 0,
+                "screenshot": str(ok_shot),
+                "success_screenshot_has_email": True,
+            }
+        # hk2us_gmail_com: fails 3 HK attempts (even with aipax_billed=True on attempt 1), fails US #1 (rents 1 card), passes US #2!
+        if ex == "aipax":
+            hk_n = sum(1 for c in calls if c[0] == "hk2us_gmail_com" and c[1] == "aipax")
+            return False, {
+                "executor": "aipax",
+                "final_status": "phone_limit_exceeded" if hk_n == 1 else "aipax_verify_failed",
+                "error_code": "phone_limit_exceeded" if hk_n == 1 else "verify_failed",
+                "aipax_billed": hk_n == 1,
+                "aipax_billed_count": 1 if hk_n == 1 else 0,
+                "aipax_remaining_quota": 2,
+            }
+        us_n = sum(1 for c in calls if c[0] == "hk2us_gmail_com" and c[1] == "textverified")
+        if us_n == 1:
+            return False, {
+                "executor": "textverified",
+                "final_status": "qr_failed",
+                "error_message": "临时超时",
+                "new_cards_rented": 1,
+            }
+        return True, {
+            "executor": "textverified",
+            "final_status": "already_verified",
+            "sender_number": "7075552222",
+            "new_cards_rented": 0,
+            "screenshot": str(ok_shot),
+            "success_screenshot_has_email": True,
+        }
+
+    worker = AutoVerifyWorker(
+        store,
+        executor="aipax",
+        proxy="http://127.0.0.1:7892",
+        fallback_executor="textverified",
+        fallback_proxy="http://127.0.0.1:7891",
+        primary_max_attempts=3,
+        fallback_max_attempts=2,
+        max_new_cards_per_order=1,
+        audit_log_path=audit_path,
+        run_once_fn=fake_run,
+    )
+    assert worker.max_attempts_per_order == 5
+
+    # Cycle 1: hk2us(HK 1/3), fastfb(HK 1/3 -> fast-jumps to attempt=3!), hkface(HK 1/3 -> skipped_face); skipface & skipok untouched!
+    assert worker.process_one_cycle() == 3
+    assert store.inspect_key(k_skip_face)["auto_attempts"] == 0
+    assert store.inspect_key(k_skip_ok)["auto_attempts"] == 0
+    assert store.inspect_key(k_hk_face)["auto_status"] == "skipped_face"
+    assert store.inspect_key(k_fast)["auto_attempts"] == 3
+    assert store.inspect_key(k_fast)["auto_status"] == "retry_wait"
+    assert store.inspect_key(k_main)["auto_attempts"] == 1
+    assert store.inspect_key(k_main)["auto_new_cards"] == 0  # HK billing did NOT eat US new-card budget!
+
+    # Cycle 2: hk2us(HK 2/3), fastfb(US 1/2 -> APPROVED on 7891!)
+    assert worker.process_one_cycle() == 2
+    assert store.inspect_key(k_fast)["review_status"] == "approved"
+    assert store.inspect_key(k_fast)["auto_status"] == "done"
+
+    # Cycle 3: hk2us(HK 3/3 -> transitions to US fallback!)
+    assert worker.process_one_cycle() == 1
+    assert store.inspect_key(k_main)["auto_attempts"] == 3
+    assert store.inspect_key(k_main)["auto_status"] == "retry_wait"
+    assert "自动切换美区" in store.inspect_key(k_main)["admin_note"]
+
+    # Cycle 4: hk2us(US 1/2 on 7891 with auto_rent=True, max_new_cards_per_run=1 -> rents 1 card, fails transiently)
+    assert worker.process_one_cycle() == 1
+    us1_call = [c for c in calls if c[0] == "hk2us_gmail_com" and c[1] == "textverified"][0]
+    assert us1_call[2] == "http://127.0.0.1:7891"
+    assert us1_call[3]["auto_rent"] is True and us1_call[3]["max_new_cards_per_run"] == 1
+    assert store.inspect_key(k_main)["auto_attempts"] == 4
+    assert store.inspect_key(k_main)["auto_new_cards"] == 1
+
+    # Cycle 5: hk2us(US 2/2 on 7891 with auto_rent=False, max_new_cards_per_run=0 -> APPROVED!)
+    assert worker.process_one_cycle() == 1
+    us2_call = [c for c in calls if c[0] == "hk2us_gmail_com" and c[1] == "textverified"][1]
+    assert us2_call[2] == "http://127.0.0.1:7891"
+    assert us2_call[3]["auto_rent"] is False and us2_call[3]["max_new_cards_per_run"] == 0
+    assert store.inspect_key(k_main)["review_status"] == "approved"
+    assert store.inspect_key(k_main)["auto_status"] == "done"
+
+    # Cycle 6: queue empty
+    assert worker.process_one_cycle() == 0
+
+    # Verify HK calls ALWAYS used 7892 & 1 deterministic attempt per cycle
+    hk_calls = [c for c in calls if c[1] == "aipax"]
+    assert all(c[2] == "http://127.0.0.1:7892" for c in hk_calls)
+    assert all(c[3]["max_aipax_retries"] == 0 and c[3]["retry_on_phone_limit"] is False for c in hk_calls)
+
+    # Verify structured audit ledger recorded all 8 executions with ZERO RT leakage
+    audit_text = audit_path.read_text(encoding="utf-8")
+    assert "SECRET_RT_" not in audit_text
+    audit_rows = [json.loads(ln) for ln in audit_text.splitlines() if ln.strip()]
+    assert len(audit_rows) == 8
+    assert sum(1 for r in audit_rows if r["fallback_triggered"]) == 2
+    assert sum(1 for r in audit_rows if r["mark_approved"]) == 2
+
+
+def test_checkin_intake_audit_and_daily_report_traceability(tmp_path: Path) -> None:
+    """Verify frontend customer interaction audit ledger (checkin_intake_audit.jsonl) and daily_audit_report.py:
+    1. Records interaction counts (need_totp / need_captcha), login_sms, rt_saved, precheck status, and anomalies.
+    2. NEVER leaks password, TOTP secret, or raw RT into JSONL or report text.
+    3. daily_audit_report.build_daily_audit_report aggregates intake + auto_verify + DB cleanly.
+    """
+    from datetime import datetime, timedelta
+    from tools.google_login.key_store import TZ_CN
+    from tools.google_login.login import GoogleLoginResult
+    from tools.google_login.web_server import CreateTaskRequest
+    from tools.google_qr_sms.daily_audit_report import build_daily_audit_report
+    from tools.google_qr_sms.web_server import create_checkin_task_manager
+
+    store = CheckinKeyStore(
+        db_path=tmp_path / "trace.db",
+        evidence_dir=tmp_path / "ev",
+        profile_base_dir=str(tmp_path / "profiles"),
+    )
+    k_ok, k_fail = store.create_keys(count=2, max_attempts=3)
+    intake_log = tmp_path / "checkin_intake_audit.jsonl"
+    auto_log = tmp_path / "auto_verify_audit.jsonl"
+    sms_log = tmp_path / "online_sms_codes_used.jsonl"
+
+    class _MockOAuth:
+        def __init__(self, *, email: str = "", force_consent: bool = True) -> None:
+            self.auth_url = "https://accounts.google.com/o/oauth2/v2/auth?x=1"
+            self.callback_error = ""
+            self._done = False
+
+        def __enter__(self) -> "_MockOAuth":
+            return self
+
+        def __exit__(self, *_: Any) -> None:
+            pass
+
+        def is_done(self) -> bool:
+            return self._done
+
+        def record_callback_url(self, _u: str) -> None:
+            self._done = True
+
+        def exchange_tokens(self, **_kw: Any) -> dict[str, Any]:
+            return {"access_token": "at_1", "refresh_token": "1//04SUPER_SECRET_TRACE_RT"}
+
+    def fake_runner(
+        *,
+        on_totp_secret_captured: Any = None,
+        post_login_oauth: Any = None,
+        **kw: Any,
+    ) -> GoogleLoginResult:
+        ctrl = kw["controller"]
+        email = kw["email"]
+        pdir = str(Path(kw["profile_base_dir"]) / email.replace("@", "_"))
+        Path(pdir).mkdir(parents=True, exist_ok=True)
+        if email == "oktrace@gmail.com":
+            ctrl.set_state("need_totp", "请输入完整 2FA")
+            ctrl.set_state("need_captcha", "请点击人机")
+            assert callable(on_totp_secret_captured)
+            on_totp_secret_captured("JBSWY3DPEHPK3PXP")
+            assert post_login_oauth is not None
+            post_login_oauth.record_callback_url("http://127.0.0.1/oauth-callback?code=c1")
+            post_login_oauth.resolve_next_probe_url()
+            post_login_oauth.record_verify_probe_outcome("qr_ready", "直达扫码页", "")
+            return GoogleLoginResult(True, "ok", pdir)
+        return GoogleLoginResult(False, "密码错误", pdir, error_tag="wrong_password")
+
+    mgr = create_checkin_task_manager(
+        key_store=store,
+        profile_base_dir=str(tmp_path / "profiles"),
+        proxy="",
+        task_runner=fake_runner,
+        antigravity_oauth_enabled=True,
+        oauth_session_factory=_MockOAuth,
+        cloudcode_checker=lambda _at, _px: ("validation_required", "https://accounts.google.com/v3/signin/continue", ""),
+        login_sms_fallback_enabled=False,
+        intake_audit_path=intake_log,
+    )
+
+    def _run_wait(req: CreateTaskRequest) -> None:
+        tid = mgr.create_task(req, client_ip="127.0.0.1")
+        dl = time.monotonic() + 5.0
+        while time.monotonic() < dl:
+            snap = mgr.get_task_snapshot(tid)
+            if snap["state"] in ("success", "failed"):
+                if (store.inspect_key(req.access_key) or {}).get("status") != "in_progress":
+                    return
+            time.sleep(0.02)
+        raise AssertionError("timeout")
+
+    _run_wait(CreateTaskRequest(access_key=k_ok, email="oktrace@gmail.com", password="SUPER_SECRET_PASSWORD_99", issue_desc="反重力弹扫码验证"))
+    _run_wait(CreateTaskRequest(access_key=k_fail, email="failtrace@gmail.com", password="BAD_PASSWORD_88", issue_desc="正常谷歌登录弹验证"))
+
+    raw_intake = intake_log.read_text(encoding="utf-8")
+    assert "SUPER_SECRET_PASSWORD_99" not in raw_intake
+    assert "BAD_PASSWORD_88" not in raw_intake
+    assert "JBSWY3DPEHPK3PXP" not in raw_intake
+    assert "SUPER_SECRET_TRACE_RT" not in raw_intake
+
+    rows = [json.loads(ln) for ln in raw_intake.splitlines() if ln.strip()]
+    assert len(rows) == 2
+    by_email = {r["email"]: r for r in rows}
+    assert by_email["oktrace@gmail.com"]["final_result"] == "queued_logged_in"
+    assert by_email["oktrace@gmail.com"]["rt_saved"] is True
+    assert by_email["oktrace@gmail.com"]["totp_captured_live"] is True
+    assert by_email["oktrace@gmail.com"]["ag_precheck_status"] == "qr_ready"
+    assert by_email["oktrace@gmail.com"]["interactions"]["need_totp"] == 1
+    assert by_email["oktrace@gmail.com"]["interactions"]["need_captcha"] == 1
+    assert by_email["failtrace@gmail.com"]["final_result"] == "failed"
+    assert by_email["failtrace@gmail.com"]["error_tag"] == "wrong_password"
+
+    auto_log.write_text(
+        json.dumps(
+            {
+                "ts": datetime.now(tz=TZ_CN).strftime("%Y-%m-%d %H:%M:%S"),
+                "email": "oktrace@gmail.com",
+                "stage": "hk_aipax",
+                "executor": "aipax",
+                "stage_attempt": 1,
+                "stage_max": 3,
+                "mark_approved": True,
+                "aipax_billed": True,
+                "aipax_billed_count": 1,
+                "aipax_remaining_quota": 2,
+                "auto_status_after": "done",
+                "fallback_triggered": False,
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    sms_log.write_text("", encoding="utf-8")
+
+    report = build_daily_audit_report(
+        since_dt=datetime.now(tz=TZ_CN) - timedelta(hours=1),
+        db_path=tmp_path / "trace.db",
+        intake_log_path=intake_log,
+        auto_log_path=auto_log,
+        sms_log_path=sms_log,
+    )
+    assert "前台客户提交与交互明细" in report
+    assert "香港低成本通道（7892）" in report
+    assert "自动通过 1 单（第1次:1）" in report
+    assert "failtrace@gmail.com" in report
+    assert "SUPER_SECRET" not in report
+
+
+
 
 
 

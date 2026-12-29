@@ -4969,6 +4969,40 @@ def login_google_account(
                             pending_kind = ""
                             continue
                     if in_verify_probe_phase:
+                        # 2026-12-29 实盘纠偏（xavierdavid35）：Google 常在 /signin/continue 过渡页提前渲染
+                        # 「扫描二维码 + 使用您的手机自拍」双选项；预检期绝不可绕过 inspect_verify_probe_page
+                        # 仅凭「扫描二维码」字样抢跑标成 qr_ready，必须复核权威探针或确认已到强特征扫码页。
+                        inspect_fn = getattr(post_login_oauth, "inspect_verify_probe_page", None) if post_login_oauth is not None else None
+                        p_status, p_detail = ("", "")
+                        if callable(inspect_fn):
+                            try:
+                                p_status, p_detail = inspect_fn(page)
+                            except Exception:
+                                p_status, p_detail = ("", "")
+                        if p_status and p_status != "continue":
+                            probe_labels = {
+                                "face_ready": "反重力已达扫脸页",
+                                "qr_ready": "反重力已达扫码页",
+                                "already_verified": "反重力验证已通过",
+                                "disabled": "反重力验证页账号停用",
+                            }
+                            probe_shot = _save_screenshot(page, clean_email, f"ag_{p_status}", timeout_ms=15000)
+                            if probe_shot:
+                                _emit_evidence(
+                                    f"ag_{p_status}",
+                                    probe_labels.get(p_status, f"反重力预检({p_status})"),
+                                    probe_shot,
+                                )
+                            rec_fn = getattr(post_login_oauth, "record_verify_probe_outcome", None)
+                            if callable(rec_fn):
+                                try:
+                                    rec_fn(p_status, str(p_detail or ""), probe_shot)
+                                except Exception as exc:
+                                    logger.warning(f"[GoogleLogin] 记录验证页预检结果异常: {exc}")
+                            return _succeed_login("登录、授权与验证预检已完成", shot_path=probe_shot)
+                        if not _is_strong_qr_verify_page(cur_low_url, cur_low_body):
+                            _human_pause(300, 450, page=page)
+                            continue
                         probe_shot = _save_screenshot(page, clean_email, "ag_qr_ready", timeout_ms=15000)
                         if probe_shot:
                             _emit_evidence("ag_qr_ready", "反重力已达扫码页", probe_shot)

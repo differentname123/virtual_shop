@@ -48,6 +48,7 @@
 - **纯文本转义坑**：店铺简介中 `&` 会被后端转义为 `&amp;`，一律改用 `/`、`｜` 或 `、`。
 - **商品 `verify` 状态码**（逆向 `index.ac52079d.js`）：`0` 和 `1` 均为正常可购在售状态；`-1` 审核中/系统下架；`-2` 警告下架；`-3` 强制下架。
 - **接口与风控约定**：`MyParent/searchGoodsList` 高频连刷会触发阿里云 ESA 瞬态 `403`（脚本保持 `interval >= 1.2s`）；`/merchantApi/order/list` 必传 `status: 999`；公开前台 `/shopApi/Shop/goodsList` 必传 `goods_type: "card"`。
+- **危险写接口警示**：`/merchantApi/complaint/buyerWin` 会立即主动退款并判定买家胜诉（不可逆）；所有后台接口探测必须先从源码核实只读语义再走白名单调用，严禁黑名单批量试探。
 
 ---
 

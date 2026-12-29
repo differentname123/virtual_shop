@@ -20,13 +20,14 @@ from contextlib import ExitStack
 import copy
 from datetime import datetime
 import inspect
+import json
 import math
 import os
 from pathlib import Path
 import sys
 import threading
 import time
-from typing import Any, Callable, Deque, Dict, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Tuple
 
 if __name__ == "__main__":
     os.environ.setdefault("GOOGLE_LOGIN_LOG_NAME", "google_checkin")
@@ -42,6 +43,8 @@ from pydantic import BaseModel
 import uvicorn
 
 from core.config_loader import get_proxy_url
+from core.logging_utils import is_file_logging_disabled
+from core.paths import DEFAULT_LOG_DIR
 from tools.antigravity_verify_link import (
     AntigravityOAuthSession,
     check_cloudcode_status_by_access_token,
@@ -67,13 +70,15 @@ from tools.google_login.web_server import (
     get_lan_ipv4_addresses,
 )
 from tools.google_qr_sms.auto_worker import (
+    DEFAULT_AUTO_VERIFY_HK_MAX_ATTEMPTS,
     DEFAULT_AUTO_VERIFY_INTERVAL_SEC,
-    DEFAULT_AUTO_VERIFY_MAX_ATTEMPTS,
     DEFAULT_AUTO_VERIFY_MAX_NEW_CARDS,
+    DEFAULT_AUTO_VERIFY_US_MAX_ATTEMPTS,
     AutoVerifyWorker,
 )
 from tools.google_qr_sms.key_store import (
     DEFAULT_CHECKIN_PROFILE_BASE_DIR,
+    DEFAULT_HK_PROXY_URL,
     DEFAULT_PROXY_URL,
     HANDOFF_ERROR_TAGS,
     MAX_REVIEW_IMAGE_BYTES,
@@ -114,11 +119,20 @@ SUPPORT_CONTACT = f"售后 QQ：{SUPPORT_QQ}"
 
 # 反重力已登录订单后台定时自动过验（随本服务同进程启停；检测到人脸双选项自动跳过写备注，仅实锤通过才改状态）
 AUTO_VERIFY_ENABLED = True
-# 反重力扫码下游执行器："aipax"（默认，qr.aipax.xyz 固定单卡，需香港 7891）| "textverified"（备用，美区自租卡，需美区 7891）
-AUTO_VERIFY_EXECUTOR = DEFAULT_QR_EXECUTOR
+# 双阶段自动过验策略：先走香港 7892 低成本通道最多 3 次，均未通过（或香港通道不可用）再自动切美区 7891 租号发信最多 2 次
+AUTO_VERIFY_EXECUTOR = "aipax"
+AUTO_VERIFY_HK_PROXY: Optional[str] = DEFAULT_HK_PROXY_URL     # 自由猫香港专用副端口 7892
+AUTO_VERIFY_HK_MAX_ATTEMPTS = DEFAULT_AUTO_VERIFY_HK_MAX_ATTEMPTS  # 香港低成本最多尝试 3 次
+AUTO_VERIFY_FALLBACK_EXECUTOR = "textverified"
+AUTO_VERIFY_FALLBACK_PROXY: Optional[str] = PROXY              # 美区兜底固定走自由猫 7891 美国节点
+AUTO_VERIFY_US_MAX_ATTEMPTS = DEFAULT_AUTO_VERIFY_US_MAX_ATTEMPTS  # 美区租号发信兜底最多尝试 2 次
 AUTO_VERIFY_INTERVAL_SEC = DEFAULT_AUTO_VERIFY_INTERVAL_SEC    # 每 60 秒扫描一次
-AUTO_VERIFY_MAX_ATTEMPTS = DEFAULT_AUTO_VERIFY_MAX_ATTEMPTS    # 每账号最多自动尝试 2 次
-AUTO_VERIFY_MAX_NEW_CARDS = DEFAULT_AUTO_VERIFY_MAX_NEW_CARDS  # 每账号累计最多付费 1 次（aipax 扣次 / textverified 租卡）
+AUTO_VERIFY_MAX_ATTEMPTS = AUTO_VERIFY_HK_MAX_ATTEMPTS + AUTO_VERIFY_US_MAX_ATTEMPTS
+AUTO_VERIFY_MAX_NEW_CARDS = DEFAULT_AUTO_VERIFY_MAX_NEW_CARDS  # 美区兜底单账号累计最多新租 1 张卡
+
+# 前台客户交互全链路留痕账本（每笔提交落盘 1 条脱敏结构化记录，便于次日复盘交互卡点与异常率）
+DEFAULT_CHECKIN_INTAKE_AUDIT_PATH = DEFAULT_LOG_DIR / "checkin_intake_audit.jsonl"
+_INTAKE_AUDIT_LOCK = threading.Lock()
 
 # 登录成功后自动触发同会话反重力 OAuth 授权并把长期凭证（RT）绑定保存到当前卡密：
 # 若授权阶段触发 2FA/弹窗/确认，直接复用当前前端交互通道让用户当场完成，彻底消除后台二次授权拦截
@@ -276,13 +290,16 @@ class _IpRateLimiter:
 
 
 class VerifyIntakeController(LoginInteractionController):
-    """在登录引擎执行期间暂存终态，交由业务包装器按 `error_tag` 统一产出单一终态，避免先闪红再变绿。"""
+    """在登录引擎执行期间暂存终态，交由业务包装器按 `error_tag` 统一产出单一终态，避免先闪红再变绿；同时轻量统计交互节点。"""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._defer_terminal = False
         self._entry_mode = ""
         self._error_tag = ""
+        self._interaction_counts: Dict[str, int] = {}
+        self._state_timeline: List[str] = []
+        self._last_recorded_state = ""
 
     def begin_runner_scope(self) -> None:
         with self._lock:
@@ -291,6 +308,21 @@ class VerifyIntakeController(LoginInteractionController):
     def end_runner_scope(self) -> None:
         with self._lock:
             self._defer_terminal = False
+
+    def _track_state_locked(self, state: str) -> None:
+        st = str(state or "").strip()
+        if not st:
+            return
+        if st != self._last_recorded_state:
+            self._last_recorded_state = st
+            if len(self._state_timeline) < 30:
+                self._state_timeline.append(st)
+            if st.startswith("need_"):
+                self._interaction_counts[st] = self._interaction_counts.get(st, 0) + 1
+
+    def interaction_summary(self) -> Tuple[Dict[str, int], List[str]]:
+        with self._lock:
+            return dict(self._interaction_counts), list(self._state_timeline)
 
     def set_state(
         self,
@@ -302,14 +334,14 @@ class VerifyIntakeController(LoginInteractionController):
         context_screenshot_bytes: Optional[bytes] = None,
         clear_frame: bool = True,
     ) -> None:
-        if state in ("success", "failed"):
-            with self._lock:
-                if self._defer_terminal and not self.timed_out:
-                    if profile_dir:
-                        self.profile_dir = profile_dir
-                    if screenshot_path:
-                        self.screenshot_path = screenshot_path
-                    return
+        with self._lock:
+            self._track_state_locked(state)
+            if state in ("success", "failed") and self._defer_terminal and not self.timed_out:
+                if profile_dir:
+                    self.profile_dir = profile_dir
+                if screenshot_path:
+                    self.screenshot_path = screenshot_path
+                return
         super().set_state(
             state,
             message,
@@ -534,6 +566,27 @@ class _CheckinOAuthProbeSession:
         )
 
 
+def _append_intake_audit_record(
+    path: Optional[Path],
+    record: Mapping[str, Any],
+    *,
+    is_default_path: bool = True,
+) -> None:
+    """追加 1 条脱敏的前台客户交互留痕记录（严禁含密码、2FA 密钥或 RT 原文）。"""
+    if path is None:
+        return
+    if is_default_path and is_file_logging_disabled():
+        return
+    line = json.dumps(dict(record), ensure_ascii=False) + "\n"
+    with _INTAKE_AUDIT_LOCK:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+        except OSError:
+            pass
+
+
 def _build_verify_intake_runner(
     base_runner: Callable[..., Any],
     store: CheckinKeyStore,
@@ -548,8 +601,15 @@ def _build_verify_intake_runner(
     login_sms_provider: Optional[Any] = None,
     login_sms_max_attempts: int = ONLINE_SMS_MAX_ATTEMPTS,
     login_sms_wait_timeout_sec: float = ONLINE_SMS_WAIT_TIMEOUT_SEC,
+    intake_audit_path: Optional[Path | str] = None,
 ) -> Callable[..., Any]:
     """业务边界适配器：统一前台登录接码、全量同会话反重力 OAuth 拿 RT、验证页直达预检与全节点留证。"""
+    resolved_audit_is_default = intake_audit_path is None
+    resolved_audit_path: Optional[Path] = (
+        DEFAULT_CHECKIN_INTAKE_AUDIT_PATH
+        if intake_audit_path is None
+        else (Path(intake_audit_path) if str(intake_audit_path).strip() else None)
+    )
     accepts_max_duration = _runner_accepts_param(base_runner, "max_task_duration_sec")
     accepts_issue_desc = _runner_accepts_param(base_runner, "issue_desc", allow_var_keyword=False)
     accepts_qr_sms = _runner_accepts_param(base_runner, "qr_sms_fallback_provider")
@@ -578,9 +638,20 @@ def _build_verify_intake_runner(
         if accepts_issue_desc:
             call_kwargs["issue_desc"] = clean_issue_desc
 
+        t0_intake = time.monotonic()
         handed_off_to_bg = False
+        bg_handoff_mode = ""
         qr_sms_verified_disabled = False
+        totp_captured_live = False
+        sms_audit: Dict[str, Any] = {
+            "attempted": False,
+            "ok": False,
+            "status": "",
+            "attempts_used": 0,
+            "has_email_shot": False,
+        }
         recorded_evidence_stages: set[str] = set()
+        recorded_evidence_order: List[str] = []
 
         def _handle_evidence_screenshot(stage: str, label: str, shot_path: str) -> None:
             if not clean_access_key or not str(shot_path or "").strip():
@@ -598,12 +669,16 @@ def _build_verify_intake_runner(
                 label=label,
                 image_bytes=img_bytes,
             ) is not None:
-                recorded_evidence_stages.add(str(stage or ""))
+                st_clean = str(stage or "")
+                recorded_evidence_stages.add(st_clean)
+                if st_clean and st_clean not in recorded_evidence_order:
+                    recorded_evidence_order.append(st_clean)
 
         def _handle_qr_handoff(pdir: str, qr_shot: str, handoff_mode: str = "qr_verify") -> None:
-            nonlocal handed_off_to_bg
+            nonlocal handed_off_to_bg, bg_handoff_mode
             handed_off_to_bg = True
             eff_mode = handoff_mode if handoff_mode in HANDOFF_ERROR_TAGS else "qr_verify"
+            bg_handoff_mode = eff_mode
             queue_msg = store.build_queue_message(ensure_email_included=email)
             if isinstance(ctrl, VerifyIntakeController):
                 ctrl.emit_terminal(
@@ -632,6 +707,11 @@ def _build_verify_intake_runner(
             code_mask = str(outcome.get("redeem_code_mask") or "-")
             phone_tail = str(outcome.get("phone_tail") or "-")
             detail = str(outcome.get("detail") or "").strip()
+            sms_audit["attempted"] = True
+            sms_audit["ok"] = ok_flag
+            sms_audit["status"] = str(outcome.get("status") or "").strip()
+            sms_audit["attempts_used"] = used_cnt
+            sms_audit["has_email_shot"] = has_email
 
             shot_bytes: Optional[bytes] = None
             if shot_str:
@@ -737,10 +817,16 @@ def _build_verify_intake_runner(
                     note_line=note_line,
                 )
 
+        def _handle_totp_captured(sec: str) -> None:
+            nonlocal totp_captured_live
+            totp_captured_live = True
+            if clean_access_key:
+                store.update_totp_secret(clean_access_key, sec)
+
         if accepts_require_full_totp:
             call_kwargs["require_full_totp_secret"] = True
         if accepts_totp_captured and clean_access_key:
-            call_kwargs["on_totp_secret_captured"] = lambda sec: store.update_totp_secret(clean_access_key, sec)
+            call_kwargs["on_totp_secret_captured"] = _handle_totp_captured
         if accepts_evidence_cb:
             call_kwargs["on_evidence_screenshot"] = _handle_evidence_screenshot
 
@@ -773,6 +859,65 @@ def _build_verify_intake_runner(
         oauth_fail_tag = ""
         oauth_fail_msg = ""
 
+        def _write_intake_audit(
+            *,
+            final_result: str,
+            entry_mode: str = "",
+            error_tag: str = "",
+            message: str = "",
+            shot_path: str = "",
+        ) -> None:
+            interactions, timeline = (
+                ctrl.interaction_summary()
+                if isinstance(ctrl, VerifyIntakeController)
+                else ({}, [])
+            )
+            rt_saved_flag = bool(oauth_probe and oauth_probe.rt_saved)
+            precheck_st = str(oauth_probe.precheck_status or "") if oauth_probe is not None else ""
+            anomalies: List[str] = []
+            if final_result == "timeout":
+                anomalies.append("task_timeout")
+            elif final_result == "cancelled":
+                anomalies.append("client_cancelled")
+            if handed_off_to_bg:
+                anomalies.append("detached_to_bg")
+            if entry_mode == "logged_in" and antigravity_oauth_enabled and not rt_saved_flag:
+                anomalies.append("logged_in_without_rt")
+            if precheck_st in ("oauth_no_rt", "precheck_error", "probe_blocked"):
+                anomalies.append(precheck_st)
+            if sms_audit["attempted"] and not sms_audit["ok"]:
+                anomalies.append("login_sms_failed")
+            if oauth_fail_tag:
+                anomalies.append(oauth_fail_tag)
+            _append_intake_audit_record(
+                resolved_audit_path,
+                {
+                    "ts": datetime.now(tz=TZ_CN).strftime("%Y-%m-%d %H:%M:%S"),
+                    "access_key": clean_access_key,
+                    "email": email,
+                    "issue_desc": clean_issue_desc,
+                    "had_initial_totp": bool(str(call_kwargs.get("totp_secret") or "").strip()),
+                    "totp_captured_live": bool(totp_captured_live),
+                    "final_result": final_result,
+                    "entry_mode": entry_mode,
+                    "error_tag": error_tag,
+                    "message": str(message or "")[:160],
+                    "handed_off_to_bg": bool(handed_off_to_bg),
+                    "login_sms": dict(sms_audit),
+                    "oauth_enabled": bool(antigravity_oauth_enabled),
+                    "oauth_done": bool(oauth_probe and oauth_probe.is_done()),
+                    "rt_saved": rt_saved_flag,
+                    "ag_precheck_status": precheck_st,
+                    "interactions": interactions,
+                    "state_timeline": timeline,
+                    "evidence_stages": list(recorded_evidence_order),
+                    "screenshot": Path(str(shot_path)).name if str(shot_path or "").strip() else "",
+                    "anomalies": anomalies,
+                    "duration_sec": round(max(0.0, time.monotonic() - t0_intake), 2),
+                },
+                is_default_path=resolved_audit_is_default,
+            )
+
         if isinstance(ctrl, VerifyIntakeController):
             ctrl.begin_runner_scope()
         try:
@@ -799,6 +944,11 @@ def _build_verify_intake_runner(
                         fail_msg = "授权服务凭据暂未配置或启动失败，请联系售后处理"
                         if isinstance(ctrl, VerifyIntakeController):
                             ctrl.emit_terminal("failed", fail_msg, error_tag="oauth_config_error")
+                        _write_intake_audit(
+                            final_result="failed",
+                            error_tag="oauth_config_error",
+                            message=fail_msg,
+                        )
                         return GoogleLoginResult(False, fail_msg, "", error_tag="oauth_config_error")
 
                 res = base_runner(**call_kwargs)
@@ -826,11 +976,30 @@ def _build_verify_intake_runner(
                         if tok is None:
                             oauth_fail_tag = "oauth_exchange_failed"
                             oauth_fail_msg = "授权确认已完成，但换取凭证时网络波动，请重新提交重试"
+        except Exception as exc:
+            _write_intake_audit(
+                final_result="exception",
+                error_tag=type(exc).__name__,
+                message=str(exc),
+            )
+            raise
         finally:
             if isinstance(ctrl, VerifyIntakeController):
                 ctrl.end_runner_scope()
 
         if handed_off_to_bg:
+            bg_entry = (
+                "verified_disabled"
+                if qr_sms_verified_disabled
+                else ("logged_in" if sms_audit["ok"] else (bg_handoff_mode or "qr_verify"))
+            )
+            _write_intake_audit(
+                final_result="detached_bg",
+                entry_mode=bg_entry,
+                error_tag=str(getattr(res, "error_tag", "") or ""),
+                message=str(getattr(res, "message", "") or ""),
+                shot_path=str(getattr(res, "screenshot_path", "") or ""),
+            )
             return res
 
         if not isinstance(res, GoogleLoginResult):
@@ -849,6 +1018,12 @@ def _build_verify_intake_runner(
                     screenshot_path=res.screenshot_path,
                     error_tag=oauth_fail_tag,
                 )
+            _write_intake_audit(
+                final_result="failed",
+                error_tag=oauth_fail_tag,
+                message=oauth_fail_msg,
+                shot_path=res.screenshot_path,
+            )
             return GoogleLoginResult(
                 False,
                 oauth_fail_msg,
@@ -867,6 +1042,13 @@ def _build_verify_intake_runner(
                     screenshot_path=res.screenshot_path,
                     entry_mode="logged_in",
                 )
+            _write_intake_audit(
+                final_result="timeout" if is_timed_out else "queued_logged_in",
+                entry_mode="logged_in",
+                error_tag="task_timeout" if is_timed_out else "",
+                message=queue_msg,
+                shot_path=res.screenshot_path,
+            )
             return GoogleLoginResult(
                 True,
                 queue_msg,
@@ -885,6 +1067,8 @@ def _build_verify_intake_runner(
                     "oauth_blocked",
                     note_line=f"[预检 {ts}] 谷歌已登录（有本地目录），但反重力授权确认阶段{block_desc}，暂未获取到 RT。",
                 )
+            if oauth_probe is not None and not oauth_probe.precheck_status:
+                oauth_probe.precheck_status = "oauth_blocked"
             queue_msg = store.build_queue_message(ensure_email_included=email)
             if isinstance(ctrl, VerifyIntakeController):
                 ctrl.emit_terminal(
@@ -894,6 +1078,13 @@ def _build_verify_intake_runner(
                     screenshot_path=res.screenshot_path,
                     entry_mode="logged_in",
                 )
+            _write_intake_audit(
+                final_result="queued_logged_in",
+                entry_mode="logged_in",
+                error_tag=tag,
+                message=queue_msg,
+                shot_path=res.screenshot_path,
+            )
             return GoogleLoginResult(
                 True,
                 queue_msg,
@@ -913,6 +1104,13 @@ def _build_verify_intake_runner(
                     screenshot_path=res.screenshot_path,
                     entry_mode="verified_disabled",
                 )
+            _write_intake_audit(
+                final_result="queued_verified_disabled",
+                entry_mode="verified_disabled",
+                error_tag="verified_disabled",
+                message=queue_msg,
+                shot_path=res.screenshot_path,
+            )
             return GoogleLoginResult(
                 True,
                 queue_msg,
@@ -931,6 +1129,13 @@ def _build_verify_intake_runner(
                     screenshot_path=res.screenshot_path,
                     entry_mode=tag,
                 )
+            _write_intake_audit(
+                final_result="queued_handoff",
+                entry_mode=tag,
+                error_tag=tag,
+                message=queue_msg,
+                shot_path=res.screenshot_path,
+            )
             return GoogleLoginResult(
                 True,
                 queue_msg,
@@ -947,6 +1152,12 @@ def _build_verify_intake_runner(
                 screenshot_path=res.screenshot_path,
                 error_tag=tag,
             )
+        _write_intake_audit(
+            final_result="timeout" if (is_timed_out or tag == "task_timeout") else ("cancelled" if (is_cancelled or tag == "cancelled") else "failed"),
+            error_tag="task_timeout" if is_timed_out else ("cancelled" if is_cancelled else tag),
+            message=str(res.message or ""),
+            shot_path=res.screenshot_path,
+        )
         return res
 
     return _runner
@@ -975,6 +1186,7 @@ def create_checkin_task_manager(
     login_sms_provider: Optional[Any] = None,
     login_sms_max_attempts: int = ONLINE_SMS_MAX_ATTEMPTS,
     login_sms_wait_timeout_sec: float = ONLINE_SMS_WAIT_TIMEOUT_SEC,
+    intake_audit_path: Optional[Path | str] = None,
 ) -> LoginTaskManager:
     """构建绑定 CheckinKeyStore 与验证入队适配器的任务管理器。"""
     store = key_store or CheckinKeyStore()
@@ -997,6 +1209,7 @@ def create_checkin_task_manager(
         login_sms_provider=effective_sms_provider,
         login_sms_max_attempts=login_sms_max_attempts,
         login_sms_wait_timeout_sec=login_sms_wait_timeout_sec,
+        intake_audit_path=intake_audit_path,
     )
     return LoginTaskManager(
         key_store=store,
@@ -1490,22 +1703,32 @@ if __name__ == "__main__":
 
     auto_worker: Optional[AutoVerifyWorker] = None
     if AUTO_VERIFY_ENABLED:
-        worker_proxy = PROXY if PROXY is not None else get_proxy_url()
+        worker_us_proxy = AUTO_VERIFY_FALLBACK_PROXY if AUTO_VERIFY_FALLBACK_PROXY is not None else (PROXY if PROXY is not None else get_proxy_url())
+        worker_hk_proxy = AUTO_VERIFY_HK_PROXY
+        if worker_hk_proxy:
+            hk_ok, hk_ms, hk_err = probe_proxy_connectivity(worker_hk_proxy, timeout_sec=6.0)
+            if hk_ok:
+                _console_log(f"[Proxy/HK] 香港专用端口 {worker_hk_proxy} 连通性自检通过 (Google 响应 {hk_ms}ms)")
+            else:
+                _console_log(f"[Proxy/HK 警告] 香港专用端口 {worker_hk_proxy} 暂未连通 ({hk_err})，自动过验遇阻时将自动切美区兜底")
         auto_worker = AutoVerifyWorker(
             admin_store,
             executor=AUTO_VERIFY_EXECUTOR,
-            proxy=worker_proxy,
+            proxy=worker_hk_proxy,
+            fallback_executor=AUTO_VERIFY_FALLBACK_EXECUTOR,
+            fallback_proxy=worker_us_proxy,
+            primary_max_attempts=AUTO_VERIFY_HK_MAX_ATTEMPTS,
+            fallback_max_attempts=AUTO_VERIFY_US_MAX_ATTEMPTS,
             interval_sec=AUTO_VERIFY_INTERVAL_SEC,
-            max_attempts_per_order=AUTO_VERIFY_MAX_ATTEMPTS,
             max_new_cards_per_order=AUTO_VERIFY_MAX_NEW_CARDS,
             show_browser=False,
         )
         auto_worker.start()
         _console_log(
             f"[google_qr_sms] 反重力自动过验定时任务已启动："
-            f"执行器={AUTO_VERIFY_EXECUTOR} | 每 {AUTO_VERIFY_INTERVAL_SEC:.0f}s 扫描一次 "
-            f"| 单账号最多 {AUTO_VERIFY_MAX_ATTEMPTS} 次尝试 "
-            f"| 单账号累计最多付费 {AUTO_VERIFY_MAX_NEW_CARDS} 次 | 人脸双选项自动跳过写备注并存内部截图"
+            f"香港主通道={AUTO_VERIFY_EXECUTOR}@{worker_hk_proxy}（最多 {AUTO_VERIFY_HK_MAX_ATTEMPTS} 次）"
+            f" -> 美区兜底={AUTO_VERIFY_FALLBACK_EXECUTOR}@{worker_us_proxy}（最多 {AUTO_VERIFY_US_MAX_ATTEMPTS} 次，最多新租 {AUTO_VERIFY_MAX_NEW_CARDS} 张卡）"
+            f" | 每 {AUTO_VERIFY_INTERVAL_SEC:.0f}s 扫描一次 | 人脸双选项自动跳过 | 全链路留痕落盘"
         )
 
     tunnel = TunnelSupervisor(

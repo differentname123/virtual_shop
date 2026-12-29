@@ -1623,6 +1623,15 @@ def test_exchange_code_retries_three_attempts_on_5xx_and_inspect_verify_page(mon
     assert mod.inspect_antigravity_verify_page(
         _FakeProbePage("https://accounts.google.com/v3/signin/disabled", "Your account has been disabled")
     )[0] == "disabled"
+    # 2026-12-29 实盘纠偏（xavierdavid35）：Google 在 /signin/continue 过渡路径上提前渲染
+    # 「扫描二维码 + 使用您的手机自拍」双选项，必须直接识别为 face_ready 而绝不能漏判/抢跑为 qr_ready。
+    assert mod.inspect_antigravity_verify_page(
+        _FakeProbePage(
+            "https://accounts.google.com/v3/signin/continue?plt=XYZ",
+            "验证您的信息后才能继续\n选择一种方法进行验证\n扫描二维码\n使用您的手机自拍",
+            opts=["扫描二维码", "使用您的手机自拍"],
+        )
+    )[0] == "face_ready"
 
 
 

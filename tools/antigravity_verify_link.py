@@ -1368,28 +1368,29 @@ def inspect_antigravity_verify_page(page: Any) -> Tuple[str, str]:
     if _is_account_disabled_page(cur_url, body_text):
         return "disabled", "验证页显示账号或服务已被官方停用/封禁"
 
-    if "/uplevelingstep/selection" in cur_path:
+    if "/uplevelingstep/selection" in cur_path or "/signin/continue" in cur_path:
         sel_info = _classify_selection_page(body_text, _extract_selection_options_from_page(page))
         if sel_info["has_face_option"]:
             opts = " / ".join(str(x)[:30] for x in (sel_info["options"] or [])[:3])
             detail = f"已到达扫脸/一验选择页（{opts}）" if opts else "已到达扫脸/一验选择页"
             return "face_ready", detail
-        if sel_info["reason"] == "qr_only":
-            # 防止人脸自拍选项渲染略慢被抢先判为纯扫码，短暂复核 0.5s 再定性
-            try:
-                wait_fn = getattr(page, "wait_for_timeout", None)
-                if callable(wait_fn):
-                    wait_fn(500)
-                body_re = str(page.inner_text("body") or "")
-            except Exception:
-                body_re = body_text
-            sel_re = _classify_selection_page(body_re, _extract_selection_options_from_page(page))
-            if sel_re["has_face_option"]:
-                opts = " / ".join(str(x)[:30] for x in (sel_re["options"] or [])[:3])
-                detail = f"已到达扫脸/一验选择页（{opts}）" if opts else "已到达扫脸/一验选择页"
-                return "face_ready", detail
-            return "qr_ready", "验证选择页仅含扫码选项"
-        return "continue", ""
+        if "/uplevelingstep/selection" in cur_path:
+            if sel_info["reason"] == "qr_only":
+                # 防止人脸自拍选项渲染略慢被抢先判为纯扫码，短暂复核 0.5s 再定性
+                try:
+                    wait_fn = getattr(page, "wait_for_timeout", None)
+                    if callable(wait_fn):
+                        wait_fn(500)
+                    body_re = str(page.inner_text("body") or "")
+                except Exception:
+                    body_re = body_text
+                sel_re = _classify_selection_page(body_re, _extract_selection_options_from_page(page))
+                if sel_re["has_face_option"]:
+                    opts = " / ".join(str(x)[:30] for x in (sel_re["options"] or [])[:3])
+                    detail = f"已到达扫脸/一验选择页（{opts}）" if opts else "已到达扫脸/一验选择页"
+                    return "face_ready", detail
+                return "qr_ready", "验证选择页仅含扫码选项"
+            return "continue", ""
 
     if "/qrcode" in cur_path:
         return "qr_ready", "已直达反重力扫码二维码页"
