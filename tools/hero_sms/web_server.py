@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime
-import hmac
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -37,8 +36,8 @@ STATIC_INDEX = STATIC_DIR / "index.html"
 STATIC_REVOKE = STATIC_DIR / "revoke.html"
 # 仅对无效/已废/过期卡密累计防猜码计数；正常等待冷却或上游瞬态异常绝不误计
 _BAD_CODE_ERRORS = frozenset({"INVALID_CODE", "CODE_VOIDED", "CODE_EXPIRED"})
-# 禁止使用极易被扫描器命中的固定管理路径名；同时强制单段且 >=8 位字符
-_ADMIN_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+# 禁止使用易被扫描器命中的固定管理路径名；同时强制单段且 >=12 位高熵字符（靠私密路径本身防猜解）
+_ADMIN_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{12,64}$")
 _RESERVED_ADMIN_PATHS = frozenset({"api", "static", "health", "revoke", "admin", "manage", "login", "docs", "redoc"})
 
 
@@ -360,18 +359,12 @@ def create_app(
     def swap(payload: CodeRequest, request: Request) -> dict[str, Any]:
         return _run_guarded(request, bucket="write", fn=lambda ip: svc.swap(payload.code, client_ip=ip))
 
-    # 云端私密卡密作废页（Fail-Closed：仅当 admin_path 合法且 admin_token >= 12 位时才注册路由，否则全返回 404）
+    # 云端私密卡密查询与作废页（Fail-Closed：仅当 admin_path 合法 >=12 位时才注册，未配置则全 404；不设二次口令，靠高熵私密网址直达）
     admin_slug = _sanitize_admin_path(cfg.admin_path)
-    admin_token = str(cfg.admin_token or "").strip()
-    if admin_slug and len(admin_token) >= 12:
-        def _verify_admin_token(request: Request) -> str:
+    if admin_slug:
+        def _guard_admin_request(request: Request) -> str:
             client_ip = _extract_client_ip(request)
             guard.check(client_ip, bucket="write")
-            provided = request.headers.get("x-admin-token", "").strip()
-            if not provided or not hmac.compare_digest(provided, admin_token):
-                guard.record_bad_code(client_ip, error_code="INVALID_CODE")
-                logger.warning("[管理鉴权失败] ip=%s path=%s", client_ip, request.url.path)
-                raise ServiceError("UNAUTHORIZED", "管理口令无效或未填写", http_status=401)
             return client_ip
 
         def _build_admin_key_payload(rec: RedeemCodeRecord) -> dict[str, Any]:
@@ -412,7 +405,7 @@ def create_app(
 
         @app.get(f"/{admin_slug}/api/inspect")
         def admin_inspect_code(request: Request, code: str = "") -> JSONResponse:
-            _verify_admin_token(request)
+            _guard_admin_request(request)
             clean_code = str(code or "").strip().upper()
             if not clean_code:
                 raise ServiceError("EMPTY_CODE", "请输入要查询的卡密", http_status=400)
@@ -426,7 +419,7 @@ def create_app(
 
         @app.post(f"/{admin_slug}/api/note")
         def admin_save_note(payload: AdminNoteRequest, request: Request) -> JSONResponse:
-            client_ip = _verify_admin_token(request)
+            client_ip = _guard_admin_request(request)
             clean_code = str(payload.code or "").strip().upper()
             clean_note = str(payload.admin_note or "").strip()[:500]
             if not clean_code:
@@ -449,7 +442,7 @@ def create_app(
 
         @app.post(f"/{admin_slug}/api/void")
         def admin_void_code(payload: AdminVoidRequest, request: Request) -> JSONResponse:
-            client_ip = _verify_admin_token(request)
+            client_ip = _guard_admin_request(request)
             clean_code = str(payload.code or "").strip().upper()
             if not clean_code:
                 raise ServiceError("EMPTY_CODE", "请输入要作废的卡密", http_status=400)

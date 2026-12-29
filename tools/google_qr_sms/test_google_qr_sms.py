@@ -737,6 +737,7 @@ def test_structured_jsonl_audit_logs_for_sms_sender_and_run_once(tmp_path: Path)
 
     ok1, rec1 = run_once(
         profile_dir=str(tmp_path / "prof"),
+        executor="textverified",
         proxy="http://127.0.0.1:7891",
         send_sms=True,
         auto_rent=False,
@@ -753,6 +754,7 @@ def test_structured_jsonl_audit_logs_for_sms_sender_and_run_once(tmp_path: Path)
 
     ok2, rec2 = run_once(
         short_url="https://g.co/verify/FailCase2",
+        executor="textverified",
         proxy="http://127.0.0.1:7891",
         send_sms=True,
         run_log_path=run_log,
@@ -814,6 +816,7 @@ def test_structured_jsonl_audit_logs_for_sms_sender_and_run_once(tmp_path: Path)
 
     ok_ctrl, rec_ctrl = run_once(
         profile_dir=str(tmp_path / "prof"),
+        executor="textverified",
         proxy="http://127.0.0.1:7891",
         send_sms=True,
         show_browser=True,
@@ -1815,7 +1818,13 @@ def test_local_admin_isolation_evidence_upload_and_customer_image_delivery(tmp_p
         # 8) In-process automation image_path upload + retryable verdict + reset_key cleanup
         k_retry = store.create_keys(count=1, max_attempts=3)[0]
         store.acquire_for_task(k_retry, "retry@gmail.com", "t_retry", password="p")
-        store.finish_task(k_retry, "t_retry", success=False, message="登录验证未完成")
+        store.finish_task(k_retry, "t_retry", success=False, message="未找到该 Google 账号，请核对邮箱")
+
+        # Unqueued retryable order in admin list shows plain-Chinese badge, accurate non-logged-in label & last_error
+        retry_admin_row = next(o for o in store.list_admin_orders(limit=20) if o["access_key"] == k_retry)
+        assert retry_admin_row["badge"] == "未入队·可重试"
+        assert retry_admin_row["entry_mode_label"] == "未入队(未登录)"
+        assert "未找到该 Google 账号" in retry_admin_row["last_error"]
 
         shot_file = tmp_path / "auto_capture.png"
         shot_file.write_bytes(png_bytes)
@@ -2075,6 +2084,7 @@ def test_run_once_phone_limit_auto_switches_existing_card_and_persists_24h_block
 
     ok, rec = run_once(
         profile_dir=str(tmp_path / "carlos_prof"),
+        executor="textverified",
         proxy="http://127.0.0.1:7891",
         send_sms=True,
         auto_rent=True,
@@ -2107,6 +2117,7 @@ def test_run_once_phone_limit_auto_switches_existing_card_and_persists_24h_block
     send_calls.clear()
     ok_next, rec_next = run_once(
         profile_dir=str(tmp_path / "next_prof"),
+        executor="textverified",
         proxy="http://127.0.0.1:7891",
         send_sms=True,
         show_browser=False,
@@ -2203,6 +2214,7 @@ def test_run_once_phone_limit_auto_rents_one_new_card_and_succeeds(tmp_path: Pat
 
     ok, rec = run_once(
         profile_dir=str(tmp_path / "ana_prof"),
+        executor="textverified",
         send_sms=True,
         auto_rent=True,
         show_browser=False,
@@ -2270,6 +2282,7 @@ def test_run_once_new_card_phone_limit_trips_circuit_breaker_without_blacklistin
 
     ok, rec = run_once(
         profile_dir=str(tmp_path / "iprisk_prof"),
+        executor="textverified",
         send_sms=True,
         auto_rent=True,
         show_browser=False,
@@ -2326,6 +2339,7 @@ def test_run_once_preflight_stops_on_insufficient_balance_and_unknown_iap_error_
 
     ok_a, rec_a = run_once(
         profile_dir=str(tmp_path / "bal_prof"),
+        executor="textverified",
         send_sms=True,
         auto_rent=True,
         show_browser=False,
@@ -2363,6 +2377,7 @@ def test_run_once_preflight_stops_on_insufficient_balance_and_unknown_iap_error_
 
     ok_b, rec_b = run_once(
         profile_dir=str(tmp_path / "unk_prof"),
+        executor="textverified",
         send_sms=True,
         auto_rent=True,
         show_browser=False,
@@ -2586,6 +2601,7 @@ def test_run_once_auto_continues_second_verification_on_same_card_and_caps_at_on
 
     ok, rec = run_once(
         profile_dir=str(tmp_path / "xhl_prof"),
+        executor="textverified",
         send_sms=True,
         show_browser=False,
         run_log_path=run_log,
@@ -2625,6 +2641,7 @@ def test_run_once_auto_continues_second_verification_on_same_card_and_caps_at_on
 
     ok_stuck, rec_stuck = run_once(
         profile_dir=str(tmp_path / "stuck_prof"),
+        executor="textverified",
         send_sms=True,
         show_browser=False,
         max_followup_verifies=1,
@@ -3155,6 +3172,7 @@ def test_rejected_cards_6h_cooldown_applies_to_legacy_entries_and_tries_all_3_be
 
     ok, rec = run_once(
         profile_dir=str(tmp_path / "p3"),
+        executor="textverified",
         send_sms=True,
         show_browser=False,
         run_log_path=run_log,
@@ -3489,7 +3507,13 @@ def test_auto_worker_propagates_totp_secret_from_db_without_logging_secret(tmp_p
     )
     assert worker.process_one_cycle() == 1
     assert seen_probe_totp == [secret_val]
-    assert store.inspect_key(k1)["review_status"] == "approved"
+    # 2026-12-29 Fail-Closed 纠偏：no_verification_needed 未执行过验且无截图，必须暂停写备注而非盲目标为 approved
+    info_nvn = store.inspect_key(k1)
+    assert info_nvn["review_status"] == "processing"
+    assert info_nvn["auto_status"] == "paused"
+    assert "未触发验证" in info_nvn["admin_note"]
+    # 暂停后下轮不得重复拉起
+    assert worker.process_one_cycle() == 0
     # Security hygiene: raw 2FA secret MUST NOT be written into JSONL run logs
     assert secret_val not in run_log.read_text(encoding="utf-8")
 
@@ -3790,6 +3814,7 @@ def test_force_rent_new_skips_active_cards_while_keeping_safety_gates(tmp_path: 
 
     ok, rec = run_once(
         short_url="g.co/verify/ForceNew1",
+        executor="textverified",
         send_sms=True,
         force_rent_new=True,
         show_browser=False,
@@ -4865,6 +4890,318 @@ def test_qr_handoff_post_sms_verified_disabled_auto_attaches_screenshot(tmp_path
         assert expect_label in info_o["admin_note"]
         assert "disabled_with_email.png" in info_o["admin_note"]
         assert store.get_review_image_bytes(keys_obs[idx_obs], em_obs) is None
+        # 观察期不展示给客户，但内部留痕截图已落库供后台查看
+        int_pair = store.get_admin_internal_image_bytes(keys_obs[idx_obs])
+        assert int_pair is not None and int_pair[0] == valid_png
+
+
+def test_run_once_default_aipax_executor_monitors_desktop_and_retries_free_failure(tmp_path: Path) -> None:
+    """Verify run_once defaults to executor='aipax', never invokes TextVerified/extractor,
+    automatically retries a free (unbilled) failure with a fresh QR code, monitors desktop redirect,
+    captures email-verified screenshot, and persists full structured audit record."""
+    from tools.google_qr_sms.aipax_qr_verify import AipaxVerifyResult
+    from tools.google_qr_sms.run import QR_EXECUTOR, run_once
+
+    assert QR_EXECUTOR == "aipax"
+    run_log = tmp_path / "aipax_default.jsonl"
+    shot_ok = tmp_path / "aipax_ok_shot.png"
+    shot_ok.write_bytes(b"\x89PNG\r\n\x1a\n" + b"ok_aipax")
+
+    probe_round = [0]
+    aipax_calls: list[dict[str, Any]] = []
+
+    def fake_probe(pdir: str, **kw: Any) -> dict[str, Any]:
+        probe_round[0] += 1
+        r = probe_round[0]
+        trace = kw.get("trace_out")
+        cb_ok = kw["on_qr_ready"]({"short_url": f"https://g.co/verify/AipaxR{r}"})
+        if r == 1:
+            assert cb_ok is False
+            return {
+                "ok": False,
+                "status": "qr_ready",
+                "logged_in": True,
+                "email": "aipax_user@gmail.com",
+                "short_url": "https://g.co/verify/AipaxR1",
+                "qr_url": "",
+                "validation_url": "",
+                "qr_image": "",
+                "screenshot": "",
+                "message": "round1",
+            }
+        assert cb_ok is True
+        if trace is not None:
+            trace["desktop_verified"] = True
+            trace["success_screenshot_has_email"] = True
+        return {
+            "ok": True,
+            "status": "already_verified",
+            "logged_in": True,
+            "email": "aipax_user@gmail.com",
+            "short_url": "https://g.co/verify/AipaxR2",
+            "qr_url": "",
+            "validation_url": "",
+            "qr_image": "",
+            "screenshot": str(shot_ok),
+            "message": "验证通过",
+        }
+
+    def fake_aipax(short_url: str, **kw: Any) -> AipaxVerifyResult:
+        aipax_calls.append({"short_url": short_url, **kw})
+        if len(aipax_calls) == 1:
+            return AipaxVerifyResult(
+                run_id="r_fail_1",
+                ok=False,
+                billed=False,
+                card_preview="QR-R23M-****-HE8D",
+                raw_short_input=short_url,
+                verify_link=short_url,
+                job_id="job_f1",
+                final_state="VERIFY_FAILED",
+                error_code="verify_failed",
+                message="通道超时未扣次",
+                code_after={"available": 4, "used": 1},
+            )
+        return AipaxVerifyResult(
+            run_id="r_ok_2",
+            ok=True,
+            billed=True,
+            card_preview="QR-R23M-****-HE8D",
+            raw_short_input=short_url,
+            verify_link=short_url,
+            job_id="job_ok2",
+            final_state="VERIFIED",
+            message="验证成功",
+            code_after={"available": 3, "used": 2},
+        )
+
+    def forbidden(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("TextVerified / mobile extractor must NOT be called when executor='aipax'")
+
+    ok, rec = run_once(
+        profile_dir=str(tmp_path / "aipax_prof"),
+        show_browser=False,
+        run_log_path=run_log,
+        _probe_fn=fake_probe,
+        _extract_fn=forbidden,
+        _send_fn=forbidden,
+        _aipax_fn=fake_aipax,
+    )
+    assert ok is True
+    assert probe_round[0] == 2
+    assert len(aipax_calls) == 2
+    assert rec["executor"] == "aipax"
+    assert rec["final_status"] == "already_verified"
+    assert rec["aipax_job_id"] == "job_ok2"
+    assert rec["aipax_billed"] is True
+    assert rec["aipax_billed_count"] == 1
+    assert rec["aipax_remaining_quota"] == 3
+    assert rec["success_screenshot_has_email"] is True
+    assert rec["screenshot"] == str(shot_ok)
+    assert len(rec["attempts_history"]) == 2
+    rows = [json.loads(ln) for ln in run_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(rows) == 1 and rows[0]["executor"] == "aipax" and rows[0]["aipax_job_id"] == "job_ok2"
+
+
+def test_run_once_aipax_stops_on_face_global_blocker_and_paid_cap(tmp_path: Path) -> None:
+    """Verify aipax executor respects: (1) face_verify_available stops with 0 cost;
+    (2) global blocker (card_unusable/non_hk_ip) stops without retry;
+    (3) paid cap (max_new_cards_per_run=1 on desktop error, and =0 blocks immediately)."""
+    from tools.google_qr_sms.aipax_qr_verify import AipaxVerifyResult
+    from tools.google_qr_sms.run import run_once
+
+    # 1) Global blocker card_unusable -> 1 round, no retry
+    calls_1 = [0]
+
+    def probe_qr(pdir: str, **kw: Any) -> dict[str, Any]:
+        calls_1[0] += 1
+        kw["on_qr_ready"]({"short_url": "https://g.co/verify/Blk12345"})
+        return {"ok": False, "status": "qr_ready", "email": "blk@gmail.com", "screenshot": "", "message": ""}
+
+    ok1, rec1 = run_once(
+        profile_dir=str(tmp_path / "p_blk"),
+        show_browser=False,
+        run_log_path=tmp_path / "blk.jsonl",
+        _probe_fn=probe_qr,
+        _aipax_fn=lambda u, **_k: AipaxVerifyResult(
+            run_id="r1", ok=False, billed=False, card_preview="QR-R23M-****-HE8D",
+            raw_short_input=u, verify_link=u, error_code="card_unusable", message="卡密已用完",
+        ),
+    )
+    assert ok1 is False and calls_1[0] == 1 and rec1["error_code"] == "card_unusable"
+
+    # 2) Paid cap=1: aipax bills 1 unit, desktop still reports phone_limit_exceeded -> stops after 1 billed pass
+    calls_2 = [0]
+    err_shot = tmp_path / "desktop_phone_limit.png"
+    err_shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"err")
+
+    def probe_limit(pdir: str, **kw: Any) -> dict[str, Any]:
+        calls_2[0] += 1
+        assert kw["on_qr_ready"]({"short_url": "https://g.co/verify/Lim12345"}) is True
+        return {
+            "ok": False, "status": "phone_limit_exceeded", "email": "lim@gmail.com",
+            "screenshot": str(err_shot), "message": "次数过多",
+        }
+
+    ok2, rec2 = run_once(
+        profile_dir=str(tmp_path / "p_lim"),
+        show_browser=False,
+        max_new_cards_per_run=1,
+        run_log_path=tmp_path / "lim.jsonl",
+        _probe_fn=probe_limit,
+        _aipax_fn=lambda u, **_k: AipaxVerifyResult(
+            run_id="r2", ok=True, billed=True, card_preview="QR-R23M-****-HE8D",
+            raw_short_input=u, verify_link=u, job_id="job_lim", final_state="VERIFIED",
+        ),
+    )
+    assert ok2 is False and calls_2[0] == 1 and rec2["aipax_billed_count"] == 1
+    assert rec2["error_code"] == "phone_limit_exceeded" and rec2["screenshot"] == str(err_shot)
+
+    # 3) max_new_cards_per_run=0 -> blocks BEFORE calling _aipax_fn
+    aipax_hit = [0]
+    ok3, rec3 = run_once(
+        profile_dir=str(tmp_path / "p_zero"),
+        show_browser=False,
+        max_new_cards_per_run=0,
+        run_log_path=tmp_path / "zero.jsonl",
+        _probe_fn=probe_qr,
+        _aipax_fn=lambda *_a, **_k: aipax_hit.__setitem__(0, aipax_hit[0] + 1),
+    )
+    assert ok3 is False and aipax_hit[0] == 0 and rec3["error_code"] == "paid_budget_exhausted"
+
+
+def test_auto_worker_default_aipax_and_internal_screenshot_admin_only_isolation(tmp_path: Path) -> None:
+    """Verify:
+    1. AutoVerifyWorker defaults to executor='aipax', records aipax_billed_count into auto_new_cards,
+       and stops cycle immediately on card_unusable.
+    2. Internal screenshots (face option / failure / unverified screenshot) are saved to internal_image,
+       visible ONLY via local admin API /api/admin/orders/{key}/internal-image, NEVER exposed to
+       customer /api/progress or /api/progress/image.
+    3. Updating internal_image deletes old file; reset_key cleans up internal_image; admin.html wires UI.
+    """
+    from fastapi.testclient import TestClient
+    from tools.google_qr_sms.auto_worker import AutoVerifyWorker
+    from tools.google_qr_sms.web_server import create_checkin_app, create_checkin_task_manager, create_local_admin_app
+
+    png_face = b"\x89PNG\r\n\x1a\n" + b"face_option_internal"
+    png_ok = b"\x89PNG\r\n\x1a\n" + b"verified_with_email"
+    face_shot = tmp_path / "face_shot.png"
+    ok_shot = tmp_path / "ok_shot.png"
+    face_shot.write_bytes(png_face)
+    ok_shot.write_bytes(png_ok)
+
+    ev_dir = tmp_path / "evidence"
+    store = CheckinKeyStore(
+        db_path=tmp_path / "internal_shot.db",
+        evidence_dir=ev_dir,
+        profile_base_dir=str(tmp_path / "profiles"),
+    )
+    k_face, _ = _seed_order_for_auto_worker(store, tmp_path, email="face_int@gmail.com", issue_desc="反重力弹扫码验证")
+    k_ok, _ = _seed_order_for_auto_worker(store, tmp_path, email="ok_int@gmail.com", issue_desc="反重力弹扫码验证")
+    k_blk, _ = _seed_order_for_auto_worker(store, tmp_path, email="blk_int@gmail.com", issue_desc="反重力弹扫码验证")
+    k_after, _ = _seed_order_for_auto_worker(store, tmp_path, email="after_int@gmail.com", issue_desc="反重力弹扫码验证")
+
+    seen_executors: list[str] = []
+
+    def fake_run(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        seen_executors.append(str(kw.get("executor") or ""))
+        name = Path(kw["profile_dir"]).name
+        if name == "face_int_gmail_com":
+            return False, {
+                "executor": "aipax",
+                "final_status": "face_verify_available",
+                "error_code": "face_verify_available",
+                "selection_options": ["扫描二维码", "使用您的手机自拍"],
+                "screenshot": str(face_shot),
+                "aipax_billed_count": 0,
+            }
+        if name == "ok_int_gmail_com":
+            return True, {
+                "executor": "aipax",
+                "final_status": "already_verified",
+                "aipax_job_id": "JOB_OK_99",
+                "aipax_billed": True,
+                "aipax_billed_count": 1,
+                "aipax_remaining_quota": 3,
+                "screenshot": str(ok_shot),
+                "success_screenshot_has_email": True,
+            }
+        return False, {
+            "executor": "aipax",
+            "final_status": "aipax_card_unusable",
+            "error_code": "card_unusable",
+            "error_message": "卡密余额已用完",
+            "aipax_billed_count": 0,
+        }
+
+    worker = AutoVerifyWorker(store, run_once_fn=fake_run)
+    assert worker.executor == "aipax"
+    processed = worker.process_one_cycle()
+    # k_after MUST be skipped because k_blk hit global blocker card_unusable
+    assert processed == 3
+    assert seen_executors == ["aipax", "aipax", "aipax"]
+    assert store.inspect_key(k_after)["auto_attempts"] == 0
+
+    # k_ok: approved + aipax note + auto_new_cards=1 + BOTH review_image and internal_image
+    info_ok = store.inspect_key(k_ok)
+    assert info_ok["review_status"] == "approved"
+    assert info_ok["auto_new_cards"] == 1
+    assert "渠道 aipax" in info_ok["admin_note"] and "JOB_OK_99" in info_ok["admin_note"]
+    assert info_ok["review_image"] and info_ok["internal_image"]
+
+    # k_face: still processing, NO customer review_image, YES internal_image
+    info_face = store.inspect_key(k_face)
+    assert info_face["review_status"] == "processing"
+    assert info_face["review_image"] == ""
+    assert info_face["internal_image"] != ""
+
+    # Verify HTTP API isolation: local admin sees internal-image; public customer endpoints NEVER leak it!
+    admin_client = TestClient(create_local_admin_app(store, allow_testclient=True))
+    pub_mgr = create_checkin_task_manager(key_store=store, profile_base_dir=str(tmp_path / "profiles"), proxy="")
+    pub_client = TestClient(create_checkin_app(pub_mgr, rate_limit_enabled=False))
+
+    admin_orders = admin_client.get("/api/admin/orders?limit=20").json()["orders"]
+    by_key = {o["access_key"]: o for o in admin_orders}
+    assert by_key[k_face]["has_internal_image"] is True
+    assert by_key[k_face]["has_review_image"] is False
+    assert "internal_image" not in by_key[k_face]  # never exposes raw filename
+
+    r_int = admin_client.get(f"/api/admin/orders/{k_face}/internal-image")
+    assert r_int.status_code == 200 and r_int.content == png_face
+    assert admin_client.get(f"/api/admin/orders/{k_face}/image").status_code == 404
+
+    r_pub_prog = pub_client.post("/api/progress", json={"access_key": k_face, "email": "face_int@gmail.com"})
+    assert r_pub_prog.status_code == 200
+    prog_data = r_pub_prog.json()
+    assert prog_data["has_review_image"] is False
+    assert "internal_image" not in prog_data and "has_internal_image" not in prog_data
+    r_pub_img = pub_client.post("/api/progress/image", json={"access_key": k_face, "email": "face_int@gmail.com"})
+    assert r_pub_img.status_code == 404
+
+    # Updating internal_image replaces & deletes old file; reset_key cleans up internal_image on resettable (non-succeeded) key
+    old_internal_file = ev_dir / info_face["internal_image"]
+    assert old_internal_file.is_file()
+    store.record_auto_verify_outcome(k_face, auto_status="paused", note_line="update2", internal_image_bytes=png_ok)
+    assert not old_internal_file.exists()
+    new_internal_file = ev_dir / store.inspect_key(k_face)["internal_image"]
+    assert new_internal_file.is_file()
+
+    k_reset = store.create_keys(count=1, max_attempts=3)[0]
+    store.acquire_for_task(k_reset, "reset_int@gmail.com", "t-reset-1", password="pw", issue_desc="反重力弹扫码验证")
+    store.finish_task(k_reset, "t-reset-1", success=False, message="fail")
+    store.record_auto_verify_outcome(k_reset, auto_status="paused", note_line="shot", internal_image_bytes=png_face)
+    reset_internal_file = ev_dir / store.inspect_key(k_reset)["internal_image"]
+    assert reset_internal_file.is_file()
+    store.reset_key(k_reset)
+    assert store.inspect_key(k_reset)["internal_image"] == ""
+    assert not reset_internal_file.exists()
+
+    # admin.html contains internal-image preview and 1-click promote button
+    admin_html = admin_client.get("/").text
+    assert "/internal-image" in admin_html
+    assert "内部留痕截图" in admin_html
+    assert "promote-internal-shot-btn" in admin_html
+
 
 
 

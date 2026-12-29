@@ -1,16 +1,15 @@
-"""一键串联运行入口 (`tools/google_qr_sms/run.py`) —— 薄串联 + 桌面报错自动换卡 + 全变量结构化日志留痕。
+"""一键串联运行入口 (`tools/google_qr_sms/run.py`) —— 薄串联 + 可插拔执行器 + 桌面监控截证 + 全变量日志留痕。
 
 支持两种输入方式（下方二选一，另一个留空 ""，防止误跑错账号）：
 1. 已有登录目录（如 carlosworthington524_gmail_com）：填 PROFILE_DIR，SHORT_URL 留空 ""
-   -> 打开桌面二维码原网页并全程保活 -> 子线程解析短链并发短信 -> 等待桌面自动跳转完成 -> 接口实锤复核
-   -> 若桌面报「设备或电话号码用于验证的次数过多」（/challenge/iap/error），1 秒内立刻截证、自动记入 6h 冷却清单，
-      优先零成本切下一张已有活跃卡重试；若无剩余可用卡且满足安全门禁，最多自动新租 1 张卡重试；
-      若新租卡首单依然报次数过多，立即熔断停止（疑似代理 IP/账号风控）且不拉黑新卡，严防连环烧卡。
-2. 手动拿到短链接（如 layshasyed@gmail.com）：PROFILE_DIR 留空 ""，填 SHORT_URL
-   -> 跳过目录取链 -> 直接解析出收信号码与正文 -> 在手机验证页保活期间发短信（自动跳过 6h 冷却期内已被 Google 拒收的卡）
+   -> 打开桌面二维码原网页并全程保活（遇人脸自拍双选项自动暂停省费）
+   -> 拿到短链后交给下游执行器（默认 `aipax` 走 qr.aipax.xyz 固定单卡；也可随时切回 `textverified` 自租美卡发短信）
+   -> 全程继续监控桌面跳转、保存现场/成功截图与接口复核；未扣次失败或可重试报错按上限自动换新码重试
+2. 手动拿到短链接：PROFILE_DIR 留空 ""，填 SHORT_URL
+   -> 跳过目录取链 -> 直接交给选定的下游执行器执行
 
 每次运行（无论成功或失败）均自动追加 1 条全变量结构化记录到 `logs/google_qr_sms_runs.jsonl`，
-保留桌面是否保活、目标短码、发信号码、各阶段耗时、桌面跳转轨迹、换卡重试明细与接口复核结果，供后续多变量复盘分析。
+保留执行器类型、桌面是否保活、短链任务/发信号码、各阶段耗时、桌面跳转轨迹、重试明细与接口复核结果，供后续复盘分析。
 """
 
 from __future__ import annotations
@@ -30,6 +29,11 @@ if __package__ in (None, ""):
 
 from core.logging_utils import is_file_logging_disabled
 from core.paths import DEFAULT_LOG_DIR
+from tools.google_qr_sms.aipax_qr_verify import (
+    execute_aipax_short_link,
+    is_aipax_error_retryable,
+    is_aipax_global_blocker,
+)
 from tools.google_qr_sms.extractor import ExtractResult, SmsExtractionError, extract_sms_sync
 from tools.google_qr_sms.parser import classify_sms_target
 from tools.google_qr_sms.textverified_sender import (
@@ -48,29 +52,40 @@ from tools.google_qr_sms.textverified_sender import (
 # PROFILE_DIR = r"W:\temp\google_checkin_accounts\anafernizaimoj_gmail_com"
 PROFILE_DIR = ""
 
-SHORT_URL = "g.co/verify/UjaAEySm"
+SHORT_URL = "g.co/verify/xpDMXKBw"
 # SHORT_URL = ""
 
-PROXY = "http://127.0.0.1:7891"    # 美区代理；直连改为 None
-SEND_SMS = True                    # True=解析完立刻发短信；只想测试解析不发信改为 False
-STOP_ON_FACE_OPTION = True         # True（默认省卡）=检测到「人脸自拍 + 扫码」双选项一验页时立刻暂停并保存截图，不烧短信，方便先通知客户自己过人脸一验；如确认要直接走短信强过改 False
-AUTO_RENT = True                   # True=满足确定性条件（0张可用卡或已有卡均确证失效/被Google限次）时自动花 $2.00 租 1 天卡；有疑问自动暂停
-FORCE_RENT_NEW = False             # True=跳过所有已有活跃卡，直接花 $2.00 新租 1 张新卡发信（方式 2 短链已知老卡被拒时改 True 即可直接买新卡；跑完记得改回 False！）
-RETRY_ON_PHONE_LIMIT = True        # True=方式 1 检测到桌面报“号码/设备次数过多”时自动排除该卡并换卡重拉二维码重试
-AUTO_CONTINUE_SECOND_VERIFY = True # True=刚过一验（桌面已跳成功页但接口复核仍需二验）时自动用当前可用卡再跑 1 轮过二验
-# 安全硬上限：防止代理 IP 或账号风控引发无限重试/连环烧卡；单次运行最多换卡重试 5 次（可顺次试完多张冷却到期的老卡并留出 1 轮买新卡）、最多自动补二验 1 次、最多自动新租 1 张 $2.00 卡
+# 下游短链验证执行器（二选一，随时可切）：
+# - "aipax"：调用 qr.aipax.xyz 独立短链执行器（固定单卡，成功才扣次，需香港代理 7891）
+# - "textverified"：原美区实卡方案（手机侧解析短码 + TextVerified 自租/复用美卡，需美区代理 7891）
+QR_EXECUTOR = "textverified"
+AIPAX_CARD_CODE = ""               # 留空自动读取 aipax_qr_verify.py 默认固定卡密（后续直接给该卡密充值即可）
+AIPAX_REQUIRE_HK_IP = True         # True=提交前强制确认代理出口为香港 HK，防非香港节点白提交
+MAX_AIPAX_RETRIES = 2              # aipax 未扣次失败时，单次运行最多重新拉新二维码重试次数（防无限循环）
+
+PROXY = "http://127.0.0.1:7891"    # 代理端口（aipax 需香港节点；切回 textverified 需美区节点）；直连改为 None
+SEND_SMS = True                    # True=拿到短链后立刻执行验证；只想测试取链/解析不发验证改为 False
+STOP_ON_FACE_OPTION = True         # True（默认省费）=检测到「人脸自拍 + 扫码」双选项一验页时立刻暂停并保存截图，不花钱，方便先通知客户自己过人脸一验；如确认要直接走扫码强过改 False
+AUTO_RENT = True                   # 仅 textverified 模式生效：满足确定性条件时自动花 $2.00 租 1 天卡；有疑问自动暂停
+FORCE_RENT_NEW = False              # 仅 textverified 模式生效：跳过所有已有活跃卡，直接新租 1 张新卡（跑完记得按需改回 False）
+RETRY_ON_PHONE_LIMIT = True        # True=检测到失败/号码次数过多时按上限自动重拉二维码重试
+AUTO_CONTINUE_SECOND_VERIFY = True # True=刚过一验（桌面已跳成功页但接口复核仍需二验）时自动再跑 1 轮过二验
+# 安全硬上限：防止代理 IP 或账号风控引发无限重试/连环扣费
 MAX_PHONE_LIMIT_RETRIES = 5
 MAX_FOLLOWUP_VERIFIES = 1
-MAX_NEW_CARDS_PER_RUN = 1
-EXCLUDE_CARDS: list[str] = []      # 手动额外排除的卡号或租用 ID（6h 冷却期内被 Google 限次拒收的已有卡也会自动跳过）
+MAX_NEW_CARDS_PER_RUN = 1          # 付费硬上限：textverified 最多新租 1 张卡；aipax 桌面报错后付费重试也受此上限约束
+EXCLUDE_CARDS: list[str] = []      # 仅 textverified 模式生效：手动额外排除的卡号或租用 ID
 PROBE_TIMEOUT_SEC = 60.0           # OAuth 授权与桌面验证页加载单阶段超时秒数（晚高峰代理慢时 30s 易在加载转圈中误超时，放宽至 60s）
-KEEP_ALIVE_SECONDS = 90            # 发短信后页面保活等待秒数（确认 Google 跳转完成）
-SHOW_BROWSER = True                # True=弹出可见 Chrome 窗口（桌面页 + 手机页肉眼全程可见）；稳定跑量后可改 False 静默运行
+KEEP_ALIVE_SECONDS = 90            # 发验证后页面保活等待秒数（确认 Google 跳转完成）
+SHOW_BROWSER = True                # True=弹出可见 Chrome 窗口（桌面页肉眼全程可见）；稳定跑量后可改 False 静默运行
 KEEP_SUCCESS_WINDOW_OPEN = True    # True=桌面跳到「身份验证成功」后尝试展开右上角账号并保留窗口，等你亲自核对/截图后手动关闭（仅 SHOW_BROWSER=True 生效；后续稳定可改 False 自动关）
-KEEP_DESKTOP_OPEN = True           # 方式 1 专用实验开关：True=发短信期间保持桌面二维码页打开；改 False 可做“关桌面页对照实验”
-FINISH_HOLD_SECONDS = 5            # SHOW_BROWSER=True 时，非成功页/手机窗口关闭前多停留几秒方便你看清最终页面（0=不额外停留）
+KEEP_DESKTOP_OPEN = True           # 方式 1 专用实验开关：True=验证期间保持桌面二维码页打开；改 False 可做“关桌面页对照实验”
+FINISH_HOLD_SECONDS = 5            # SHOW_BROWSER=True 时，非成功页窗口关闭前多停留几秒方便你看清最终页面（0=不额外停留）
 DEBUG = True                       # True=实时打印每一步跳转、点击、RPC 与复核日志
 # =================================================================
+
+VALID_QR_EXECUTORS = frozenset({"aipax", "textverified"})
+DEFAULT_QR_EXECUTOR = QR_EXECUTOR
 
 DEFAULT_RUN_LOG_PATH = DEFAULT_LOG_DIR / "google_qr_sms_runs.jsonl"
 DEFAULT_REJECTED_CARDS_PATH = DEFAULT_LOG_DIR / "google_rejected_cards.json"
@@ -327,6 +342,10 @@ def run_once(
     profile_dir: str = "",
     short_url: str = "",
     totp_secret: str = "",
+    executor: str = QR_EXECUTOR,
+    aipax_card_code: str = AIPAX_CARD_CODE,
+    aipax_require_hk_ip: bool = AIPAX_REQUIRE_HK_IP,
+    max_aipax_retries: int = MAX_AIPAX_RETRIES,
     proxy: Optional[str] = PROXY,
     send_sms: bool = SEND_SMS,
     stop_on_face_option: bool = STOP_ON_FACE_OPTION,
@@ -352,12 +371,17 @@ def run_once(
     _extract_fn: Any = None,
     _send_fn: Any = None,
     _preflight_fn: Any = None,
+    _aipax_fn: Any = None,
 ) -> tuple[bool, dict[str, Any]]:
     """执行单次过验流程并保证落盘 1 条完整因果分析记录；返回 `(ok, record)`。"""
     prof = str(profile_dir or "").strip().strip("\"'").strip()
     url = str(short_url or "").strip()
+    exec_name = str(executor or "").strip().lower()
+    if exec_name not in VALID_QR_EXECUTORS:
+        _log(f"[已中止] 不支持的下游执行器 executor={executor!r}（仅支持: aipax / textverified）。")
+        return False, {"error_code": "invalid_executor", "error_message": f"不支持的 executor: {executor!r}"}
 
-    # Fail-Closed：两项同时填时不猜测意图，防止误给错账号发短信
+    # Fail-Closed：两项同时填时不猜测意图，防止误给错账号发验证
     if prof and url:
         _log("[已中止] PROFILE_DIR 和 SHORT_URL 不能同时填写，请将不需要的那一项留空 \"\" 后重试。")
         return False, {"error_code": "ambiguous_input"}
@@ -371,12 +395,16 @@ def run_once(
     run_id = f"{datetime.now(tz=_TZ_CN).strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     timings: dict[str, float] = {}
 
-    persisted_rejected = load_google_rejected_cards(rejected_cards_path)
-    effective_exclude = _merge_exclude_cards(exclude_cards, persisted_rejected)
-    if persisted_rejected and send_sms:
-        nums = ", ".join(str(x.get("number") or x.get("reservation_id") or "") for x in persisted_rejected[:5])
-        suffix = "..." if len(persisted_rejected) > 5 else ""
-        _log(f"[自动跳过] 已载入 {len(persisted_rejected)} 张 6h 冷却期内被 Google 限次拒收的卡（{nums}{suffix}）。")
+    if exec_name == "textverified":
+        persisted_rejected = load_google_rejected_cards(rejected_cards_path)
+        effective_exclude = _merge_exclude_cards(exclude_cards, persisted_rejected)
+        if persisted_rejected and send_sms:
+            nums = ", ".join(str(x.get("number") or x.get("reservation_id") or "") for x in persisted_rejected[:5])
+            suffix = "..." if len(persisted_rejected) > 5 else ""
+            _log(f"[自动跳过] 已载入 {len(persisted_rejected)} 张 6h 冷却期内被 Google 限次拒收的卡（{nums}{suffix}）。")
+    else:
+        persisted_rejected = []
+        effective_exclude = []
 
     record: dict[str, Any] = {
         "run_id": run_id,
@@ -384,6 +412,7 @@ def run_once(
         "finished_at": "",
         "duration_sec": 0.0,
         "mode": mode,
+        "executor": exec_name,
         "profile_dir": prof,
         "email": "",
         "proxy": str(proxy or ""),
@@ -412,6 +441,13 @@ def run_once(
         "rented_new": False,
         "rent_reason": "",
         "new_cards_rented": 0,
+        "aipax_run_id": "",
+        "aipax_job_id": "",
+        "aipax_state": "",
+        "aipax_billed": False,
+        "aipax_billed_count": 0,
+        "aipax_card_preview": "",
+        "aipax_remaining_quota": None,
         "retry_count": 0,
         "followup_verify_count": 0,
         "google_rejected_cards_added": [],
@@ -436,7 +472,67 @@ def run_once(
 
     extract_fn = _extract_fn or extract_sms_sync
     send_fn = _send_fn or send_google_sms
+    aipax_fn = _aipax_fn or execute_aipax_short_link
     new_cards_rented = 0
+    aipax_billed_count = 0
+
+    def _run_aipax(
+        target_short_url: str,
+        *,
+        round_meta: Optional[dict[str, Any]] = None,
+        allow_paid: bool = True,
+    ) -> tuple[bool, bool, str, str]:
+        """调用独立 `aipax_qr_verify` 短链执行器；返回 `(ok, billed, error_code, error_message)`。"""
+        nonlocal aipax_billed_count
+        record["short_url"] = target_short_url
+        if round_meta is not None:
+            round_meta["short_url"] = target_short_url
+        if not send_sms:
+            return True, False, "", ""
+        if not allow_paid:
+            msg = f"本单付费额度上限已耗尽（已扣次 {aipax_billed_count}/{max(0, int(max_new_cards_per_run))}），按 Fail-Closed 已拦截提交。"
+            _log(f"[执行器:aipax] 拦截: {msg}")
+            return False, False, "paid_budget_exhausted", msg
+
+        note_hint = record["email"] or (Path(prof).name if prof else "")
+        res = aipax_fn(
+            target_short_url,
+            card_code=aipax_card_code,
+            proxy=proxy,
+            require_hk_ip=aipax_require_hk_ip,
+            run_note=note_hint,
+        )
+        timings["aipax_done"] = round(time.monotonic() - t0, 2)
+        if res.billed:
+            aipax_billed_count += 1
+        record["aipax_run_id"] = str(res.run_id or "")
+        record["aipax_job_id"] = str(res.job_id or "")
+        record["aipax_state"] = str(res.final_state or "")
+        record["aipax_billed"] = bool(res.billed)
+        record["aipax_billed_count"] = aipax_billed_count
+        record["aipax_card_preview"] = str(res.card_preview or "")
+        after_q = (res.code_after or {}).get("available") if isinstance(res.code_after, dict) else None
+        if after_q is not None:
+            record["aipax_remaining_quota"] = after_q
+        if res.ok or res.billed:
+            record["sms_sent"] = True
+        if round_meta is not None:
+            round_meta["aipax_run_id"] = record["aipax_run_id"]
+            round_meta["aipax_job_id"] = record["aipax_job_id"]
+            round_meta["aipax_state"] = record["aipax_state"]
+            round_meta["aipax_billed"] = bool(res.billed)
+            round_meta["aipax_ok"] = bool(res.ok)
+            round_meta["aipax_error_code"] = str(res.error_code or "")
+            round_meta["aipax_message"] = str(res.message or "")
+            if res.ok or res.billed:
+                round_meta["sms_sent"] = True
+        _log(
+            f"[执行器:aipax] ok={res.ok} | billed={res.billed} | job={res.job_id or '-'} "
+            f"| state={res.final_state or '-'} | err={res.error_code or '-'} "
+            f"| 剩余额度={record['aipax_remaining_quota'] if record['aipax_remaining_quota'] is not None else '-'} "
+            f"| {res.message}"
+        )
+        return bool(res.ok), bool(res.billed), str(res.error_code or ""), str(res.message or "")
 
     def _extract_and_send(
         target_short_url: str,
@@ -549,9 +645,26 @@ def run_once(
 
     ok = False
     try:
-        # 方式 2：手动拿到短链接（你本机桌面浏览器保持二维码页打开，脚本只负责手机侧解析与发短信）
+        # 方式 2：手动拿到短链接（你本机桌面浏览器保持二维码页打开，脚本交给选定的下游执行器执行）
         if url:
-            _log(f"[方式 2 · 直接短链] {url}")
+            _log(f"[方式 2 · 直接短链 | 执行器={exec_name}] {url}")
+            if exec_name == "aipax":
+                if not send_sms:
+                    ok = True
+                    record["final_status"] = "parsed_only"
+                    return ok, record
+                exec_ok, _billed, err_code, err_msg = _run_aipax(url)
+                if exec_ok:
+                    ok = True
+                    record["final_status"] = "aipax_verified"
+                    _log("[提示] aipax 已返回验证成功，请肉眼确认本机原谷歌二维码页面是否已自动跳转放行。")
+                else:
+                    ok = False
+                    record["final_status"] = f"aipax_{err_code or 'failed'}"
+                    record["error_code"] = err_code or "aipax_failed"
+                    record["error_message"] = err_msg or "aipax 短链验证未通过"
+                return ok, record
+
             try:
                 sent_ok = _extract_and_send(
                     url,
@@ -659,38 +772,50 @@ def run_once(
                 record["error_message"] = str(probe1.get("message") or "")
                 _log(f"[取链未就绪] status={st1} | {record['error_message']}")
                 return False, record
-            _log(f"获取短链（桌面窗口已关闭）: {extracted_url}")
-            try:
-                sent_ok = _extract_and_send(
-                    extracted_url,
-                    round_exclude=effective_exclude,
-                    round_auto_rent=bool(auto_rent and new_cards_rented < max_new_cards_per_run),
-                    round_force_rent_new=bool(force_rent_new and new_cards_rented < max_new_cards_per_run),
-                )
-            except SmsExtractionError as exc:
-                record["final_status"] = "extract_error"
-                record["error_code"] = exc.code
-                record["error_message"] = exc.message
-                record["mobile_final_url"] = str(exc.final_url or "")
-                _log(f"[解析失败:{exc.code}] {exc.message}")
-                return False, record
-            except TextVerifiedError as exc:
-                record["final_status"] = "sms_error"
-                record["error_code"] = exc.code
-                record["error_message"] = exc.message
-                record["card_attempts"] = [
-                    {
-                        "reservation_id": a.reservation_id,
-                        "number": a.number,
-                        "ok": a.ok,
-                        "rented_new": a.rented_new,
-                        "error_code": a.error_code,
-                        "detail": a.detail,
-                    }
-                    for a in exc.attempts
-                ]
-                _log(f"[发信未完成:{exc.code}] {exc.message}")
-                return False, record
+            _log(f"获取短链（桌面窗口已关闭 | 执行器={exec_name}）: {extracted_url}")
+            if exec_name == "aipax":
+                if not send_sms:
+                    record["final_status"] = "parsed_only"
+                    return True, record
+                exec_ok, _billed, err_code, err_msg = _run_aipax(extracted_url)
+                if not exec_ok:
+                    record["final_status"] = f"aipax_{err_code or 'failed'}"
+                    record["error_code"] = err_code or "aipax_failed"
+                    record["error_message"] = err_msg
+                    return False, record
+                sent_ok = True
+            else:
+                try:
+                    sent_ok = _extract_and_send(
+                        extracted_url,
+                        round_exclude=effective_exclude,
+                        round_auto_rent=bool(auto_rent and new_cards_rented < max_new_cards_per_run),
+                        round_force_rent_new=bool(force_rent_new and new_cards_rented < max_new_cards_per_run),
+                    )
+                except SmsExtractionError as exc:
+                    record["final_status"] = "extract_error"
+                    record["error_code"] = exc.code
+                    record["error_message"] = exc.message
+                    record["mobile_final_url"] = str(exc.final_url or "")
+                    _log(f"[解析失败:{exc.code}] {exc.message}")
+                    return False, record
+                except TextVerifiedError as exc:
+                    record["final_status"] = "sms_error"
+                    record["error_code"] = exc.code
+                    record["error_message"] = exc.message
+                    record["card_attempts"] = [
+                        {
+                            "reservation_id": a.reservation_id,
+                            "number": a.number,
+                            "ok": a.ok,
+                            "rented_new": a.rented_new,
+                            "error_code": a.error_code,
+                            "detail": a.detail,
+                        }
+                        for a in exc.attempts
+                    ]
+                    _log(f"[发信未完成:{exc.code}] {exc.message}")
+                    return False, record
             if not send_sms:
                 record["final_status"] = "parsed_only"
                 return True, record
@@ -723,23 +848,27 @@ def run_once(
             _log(f"[对照复核结果] ok={ok} | status={record['final_status']} | {record['error_message']}")
             return ok, record
 
-        # 标准方式 1：桌面二维码页全程保活 + 遇到 phone_limit_exceeded 时受控自动换卡重试
+        # 标准方式 1：桌面二维码页全程保活 + 下游可插拔执行器 + 截证复核 + 受控自动重试
         _log(
-            f"[方式 1 · 目录取链（桌面二维码页全程保活 | 窗口={'可见' if show_browser else '静默'}）] {prof}"
+            f"[方式 1 · 目录取链（桌面二维码页全程保活 | 执行器={exec_name} | 窗口={'可见' if show_browser else '静默'}）] {prof}"
         )
         phone_limit_retries = 0
+        aipax_free_retries = 0
         followup_verifies = 0
         max_limit_retries = max(0, int(max_phone_limit_retries)) if (send_sms and retry_on_phone_limit) else 0
+        max_aipax_free_retries = max(0, int(max_aipax_retries)) if (send_sms and retry_on_phone_limit) else 0
         max_followups = max(0, int(max_followup_verifies)) if (send_sms and auto_continue_second_verify) else 0
-        max_rounds = 1 + max_limit_retries + max_followups
+        max_rounds = 1 + (max_aipax_free_retries if exec_name == "aipax" else max_limit_retries) + max_followups + (1 if exec_name == "aipax" and max_limit_retries > 0 else 0)
         hard_new_card_cap = max(0, int(max_new_cards_per_run))
 
         for round_idx in range(1, max_rounds + 1):
             round_t0 = time.monotonic()
             desktop_trace = {}
             cb_failed = [False]
+            cb_aipax_fail: list[tuple[bool, str, str]] = []  # [(billed, error_code, error_message)]
             round_meta: dict[str, Any] = {
                 "round": round_idx,
+                "executor": exec_name,
                 "short_url": "",
                 "recipient_raw": "",
                 "send_to": "",
@@ -749,6 +878,13 @@ def run_once(
                 "rented_new": False,
                 "rent_reason": "",
                 "card_attempts": [],
+                "aipax_run_id": "",
+                "aipax_job_id": "",
+                "aipax_state": "",
+                "aipax_billed": False,
+                "aipax_ok": None,
+                "aipax_error_code": "",
+                "aipax_message": "",
                 "mobile_keep_alive_state": "",
                 "mobile_final_url": "",
                 "desktop_status": "",
@@ -760,10 +896,16 @@ def run_once(
             }
             if round_idx > 1:
                 record["retry_count"] = round_idx - 1
-                _log(
-                    f"[自动换卡重试 · 第 {round_idx}/{max_rounds} 轮] "
-                    f"排除项={len(effective_exclude)} | 已新租卡={new_cards_rented}/{hard_new_card_cap}"
-                )
+                if exec_name == "aipax":
+                    _log(
+                        f"[aipax 重拉新码重试 · 第 {round_idx}/{max_rounds} 轮] "
+                        f"免费重试={aipax_free_retries}/{max_aipax_free_retries} | 已扣次={aipax_billed_count}/{hard_new_card_cap}"
+                    )
+                else:
+                    _log(
+                        f"[自动换卡重试 · 第 {round_idx}/{max_rounds} 轮] "
+                        f"排除项={len(effective_exclude)} | 已新租卡={new_cards_rented}/{hard_new_card_cap}"
+                    )
 
             round_auto_rent = bool(auto_rent and new_cards_rented < hard_new_card_cap)
             round_force_rent = bool(force_rent_new and round_idx == 1 and new_cards_rented < hard_new_card_cap)
@@ -777,6 +919,23 @@ def run_once(
                     cb_failed[0] = True
                     record["final_status"] = "qr_missing"
                     return False
+
+                if exec_name == "aipax":
+                    if not send_sms:
+                        return False
+                    # 付费预算硬上限：普通轮次严守 hard_new_card_cap；人工显式开启二验续跑（followup_verifies > 0）时允许追加 1 次
+                    aipax_paid_allowed = (aipax_billed_count < hard_new_card_cap) or (followup_verifies > 0 and auto_continue_second_verify)
+                    exec_ok, billed, err_code, err_msg = _run_aipax(
+                        extracted_url,
+                        round_meta=round_meta,
+                        allow_paid=aipax_paid_allowed,
+                    )
+                    if exec_ok:
+                        _log("[桌面页保活] aipax 已回报验证成功，继续监控桌面二维码页自动跳转、截证与接口复核...")
+                        return True
+                    cb_aipax_fail.append((billed, err_code, err_msg))
+                    return False
+
                 try:
                     sent_ok = _extract_and_send(
                         extracted_url,
@@ -877,6 +1036,33 @@ def run_once(
                 ok = False
                 return ok, record
 
+            # 若 aipax 执行器自身报错（但桌面尚未确认通过），按是否全局阻断 / 是否未扣次决定立即停手还是重拉新码重试
+            if cb_aipax_fail and status not in ("no_verification_needed", "already_verified"):
+                billed_flag, aipax_err_code, aipax_err_msg = cb_aipax_fail[0]
+                record["final_status"] = f"aipax_{aipax_err_code or 'failed'}"
+                record["error_code"] = aipax_err_code or "aipax_failed"
+                record["error_message"] = aipax_err_msg or "aipax 短链验证未通过"
+                _log(
+                    f"[第 {round_idx} 轮 aipax 未通过] billed={billed_flag} | err={record['error_code']} "
+                    f"| {record['error_message']}"
+                )
+                if is_aipax_global_blocker(aipax_err_code):
+                    _log(f"[全局阻断停止] {record['error_code']}，停止重试避免无效消耗。")
+                    return False, record
+                if (
+                    retry_on_phone_limit
+                    and not billed_flag
+                    and is_aipax_error_retryable(aipax_err_code)
+                    and aipax_free_retries < max_aipax_free_retries
+                ):
+                    aipax_free_retries += 1
+                    _log(
+                        f"[aipax 未扣次可重试 · 第 {aipax_free_retries}/{max_aipax_free_retries} 次] "
+                        "本次未扣额度，重新打开桌面页生成新二维码后再试..."
+                    )
+                    continue
+                return False, record
+
             record["final_status"] = status
             record["error_message"] = str(probe.get("message") or "")
             _log(
@@ -900,8 +1086,31 @@ def run_once(
                 ok = True
                 return ok, record
 
-            # 核心闭环：桌面明确报「设备或电话号码用于验证的次数过多」
-            if status == "phone_limit_exceeded" and round_meta["sms_sent"]:
+            # aipax 执行器已发完但桌面复核报「号码/设备次数过多」或「桌面验证错误」：受控重拉新码重试（严守付费上限）
+            if exec_name == "aipax" and status in ("phone_limit_exceeded", "desktop_iap_error") and round_meta["sms_sent"]:
+                if not retry_on_phone_limit:
+                    record["error_code"] = status
+                    return False, record
+                if not round_meta.get("aipax_billed") and aipax_free_retries < max_aipax_free_retries:
+                    aipax_free_retries += 1
+                    _log(f"[aipax 桌面未通过且未扣次 · 重试 {aipax_free_retries}/{max_aipax_free_retries}] 重拉新码重试...")
+                    continue
+                if round_meta.get("aipax_billed") and aipax_billed_count < hard_new_card_cap and phone_limit_retries < max_limit_retries:
+                    phone_limit_retries += 1
+                    _log(
+                        f"[aipax 桌面报错付费重试 · {phone_limit_retries}/{max_limit_retries}] "
+                        f"已扣次 {aipax_billed_count}/{hard_new_card_cap}，重拉新码重试..."
+                    )
+                    continue
+                record["error_code"] = status
+                _log(
+                    f"[安全停止] aipax 已扣次 {aipax_billed_count}/{hard_new_card_cap} 且桌面仍报 {status}，"
+                    "已留存桌面报错截图交人工复核，不再继续扣费。"
+                )
+                return False, record
+
+            # TextVerified 核心闭环：桌面明确报「设备或电话号码用于验证的次数过多」
+            if exec_name == "textverified" and status == "phone_limit_exceeded" and round_meta["sms_sent"]:
                 used_rid = str(round_meta.get("reservation_id") or "").strip()
                 used_num = str(round_meta.get("sender_number") or "").strip()
                 used_label = used_num or used_rid or "未知卡"
@@ -1016,6 +1225,10 @@ def main() -> None:
     ok, _rec = run_once(
         profile_dir=PROFILE_DIR,
         short_url=SHORT_URL,
+        executor=QR_EXECUTOR,
+        aipax_card_code=AIPAX_CARD_CODE,
+        aipax_require_hk_ip=AIPAX_REQUIRE_HK_IP,
+        max_aipax_retries=MAX_AIPAX_RETRIES,
         proxy=PROXY,
         send_sms=SEND_SMS,
         stop_on_face_option=STOP_ON_FACE_OPTION,

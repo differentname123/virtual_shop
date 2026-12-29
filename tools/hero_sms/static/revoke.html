@@ -72,7 +72,7 @@
       margin-bottom: 6px;
     }
     .sub { font-size: 12px; font-weight: 500; color: var(--muted); }
-    input[type="text"], input[type="password"], textarea {
+    input[type="text"], textarea {
       width: 100%;
       padding: 10px 12px;
       border: 1px solid var(--border);
@@ -83,7 +83,7 @@
       outline: none;
     }
     textarea { resize: vertical; min-height: 72px; line-height: 1.5; font-family: inherit; font-size: 13.5px; }
-    input[type="text"]:focus, input[type="password"]:focus, textarea:focus {
+    input[type="text"]:focus, textarea:focus {
       background: #fff;
       border-color: var(--primary);
       box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
@@ -190,21 +190,7 @@
   <div class="wrap">
     <div class="topbar">
       <h1>卡密查询与作废管理</h1>
-      <span class="guard-pill">云端私密页 · 口令校验</span>
-    </div>
-
-    <div class="panel">
-      <div class="field">
-        <label for="token-input">
-          <span>管理口令 *</span>
-          <span class="sub">仅存在本机浏览器缓存；首次填入后下次自动记住</span>
-        </label>
-        <div class="inline-row">
-          <input id="token-input" type="password" placeholder="粘贴 config.local.json 中的 admin_token" autocomplete="off" />
-          <button id="toggle-token-btn" type="button" class="btn btn-secondary btn-xs">显示</button>
-          <button id="clear-token-btn" type="button" class="btn btn-secondary btn-xs">清除</button>
-        </div>
-      </div>
+      <span class="guard-pill">私密管理页 · 勿外泄网址</span>
     </div>
 
     <div class="panel">
@@ -260,12 +246,8 @@
   </div>
 
   <script>
-    const TOKEN_STORAGE_KEY = "hero_sms_admin_token";
     const BASE_PATH = window.location.pathname.replace(/\/+$/, "");
 
-    const tokenInput = document.getElementById("token-input");
-    const toggleTokenBtn = document.getElementById("toggle-token-btn");
-    const clearTokenBtn = document.getElementById("clear-token-btn");
     const keyInput = document.getElementById("key-input");
     const reasonInput = document.getElementById("reason-input");
     const noteInput = document.getElementById("note-input");
@@ -284,12 +266,6 @@
 
     function escapeHtml(s) {
       return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-    }
-
-    function getToken() {
-      const t = tokenInput.value.trim();
-      if (t) localStorage.setItem(TOKEN_STORAGE_KEY, t);
-      return t;
     }
 
     function statusBadge(st) {
@@ -370,12 +346,6 @@
     }
 
     async function inspectKey() {
-      const token = getToken();
-      if (!token) {
-        showBanner("请先在上方填写管理口令", true);
-        tokenInput.focus();
-        return null;
-      }
       const val = keyInput.value.trim().toUpperCase();
       if (!val) {
         showBanner("请先输入或粘贴卡密", true);
@@ -387,7 +357,6 @@
       try {
         const resp = await fetch(`${BASE_PATH}/api/inspect?code=${encodeURIComponent(val)}`, {
           cache: "no-store",
-          headers: { "X-Admin-Token": token },
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
@@ -409,12 +378,6 @@
     }
 
     async function saveNoteOnly() {
-      const token = getToken();
-      if (!token) {
-        showBanner("请先在上方填写管理口令", true);
-        tokenInput.focus();
-        return;
-      }
       const val = keyInput.value.trim().toUpperCase();
       if (!val) {
         showBanner("请先输入或粘贴卡密", true);
@@ -431,10 +394,7 @@
       try {
         const resp = await fetch(`${BASE_PATH}/api/note`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Admin-Token": token,
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ code: val, admin_note: noteVal }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -455,12 +415,6 @@
     }
 
     async function revokeKey() {
-      const token = getToken();
-      if (!token) {
-        showBanner("请先在上方填写管理口令", true);
-        tokenInput.focus();
-        return;
-      }
       const val = keyInput.value.trim().toUpperCase();
       if (!val) {
         showBanner("请先输入或粘贴要作废的卡密", true);
@@ -498,10 +452,7 @@
       try {
         const resp = await fetch(`${BASE_PATH}/api/void`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Admin-Token": token,
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             code: val,
             reason: reasonInput.value.trim() || "售后退款作废",
@@ -537,16 +488,6 @@
         reasonInput.value = btn.dataset.reason || "";
       });
     });
-    toggleTokenBtn.addEventListener("click", () => {
-      const hidden = tokenInput.type === "password";
-      tokenInput.type = hidden ? "text" : "password";
-      toggleTokenBtn.textContent = hidden ? "隐藏" : "显示";
-    });
-    clearTokenBtn.addEventListener("click", () => {
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
-      tokenInput.value = "";
-      showBanner("已清除本机缓存的管理口令", false);
-    });
     inspectBtn.addEventListener("click", inspectKey);
     saveNoteBtn.addEventListener("click", saveNoteOnly);
     revokeBtn.addEventListener("click", revokeKey);
@@ -557,17 +498,12 @@
       }
     });
 
-    const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY) || "";
-    if (savedToken) tokenInput.value = savedToken;
-
     const preset = new URLSearchParams(window.location.search).get("code") || new URLSearchParams(window.location.search).get("key");
     if (preset) {
       keyInput.value = preset.trim().toUpperCase();
-      if (savedToken) inspectKey();
-    } else if (savedToken) {
-      keyInput.focus();
+      inspectKey();
     } else {
-      tokenInput.focus();
+      keyInput.focus();
     }
   </script>
 </body>

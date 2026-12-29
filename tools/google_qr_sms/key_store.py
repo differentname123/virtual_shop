@@ -117,9 +117,25 @@ def format_queue_message(display_count: int) -> str:
     )
 
 
-def format_entry_mode_label(entry_mode: str) -> str:
-    """面向后台运维的客观入队方式标签，清晰区分「已登录存目录」与「登录即触发验证页」。"""
+_KEY_STATUS_BADGES: Dict[str, str] = {
+    "retryable": "未入队·可重试",
+    "in_progress": "提交中",
+    "revoked": "已作废",
+    "exhausted": "提交失败·次数用尽",
+    "unused": "未使用",
+}
+
+
+def format_entry_mode_label(entry_mode: str, *, key_status: str = "succeeded") -> str:
+    """面向后台运维的客观入队方式标签，清晰区分「已登录存目录」「登录即扫码」与「未入队（提交失败/作废）」。"""
+    kst = str(key_status or "").strip().lower()
     mode = str(entry_mode or "").strip().lower()
+    if kst and kst != "succeeded" and not mode:
+        if kst == "in_progress":
+            return "正在提交登录中"
+        if kst == "revoked":
+            return "已作废"
+        return "未入队(未登录)"
     if mode in ("", "logged_in"):
         return "已登录(有目录)"
     if mode == "qr_verify":
@@ -305,6 +321,7 @@ class CheckinKeyStore(KeyStore):
                     ("review_status", "TEXT NOT NULL DEFAULT ''"),
                     ("review_message", "TEXT NOT NULL DEFAULT ''"),
                     ("review_image", "TEXT NOT NULL DEFAULT ''"),
+                    ("internal_image", "TEXT NOT NULL DEFAULT ''"),
                     ("admin_note", "TEXT NOT NULL DEFAULT ''"),
                     ("registered_at", "TEXT NOT NULL DEFAULT ''"),
                     ("reviewed_at", "TEXT NOT NULL DEFAULT ''"),
@@ -799,6 +816,7 @@ class CheckinKeyStore(KeyStore):
         clean_key = str(access_key or "").strip()
         old_info = self.inspect_key(clean_key)
         old_img = str((old_info or {}).get("review_image") or "")
+        old_internal_img = str((old_info or {}).get("internal_image") or "")
         res = super().reset_key(access_key, reason=reason)
         if res is None:
             return None
@@ -811,7 +829,7 @@ class CheckinKeyStore(KeyStore):
                         conn.execute(
                             """
                             UPDATE access_keys
-                            SET review_status = '', review_message = '', review_image = '', admin_note = '',
+                            SET review_status = '', review_message = '', review_image = '', internal_image = '', admin_note = '',
                                 registered_at = '', reviewed_at = '', contact_qq = '', entry_mode = '',
                                 issue_desc = '', supplement_info = '', auto_attempts = 0, auto_new_cards = 0, auto_status = '',
                                 updated_at = ?
@@ -823,12 +841,13 @@ class CheckinKeyStore(KeyStore):
                     except Exception:
                         conn.execute("ROLLBACK")
                         raise
-            old_path = self._resolve_evidence_file(old_img)
-            if old_path is not None:
-                try:
-                    old_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            for old_f in (old_img, old_internal_img):
+                old_path = self._resolve_evidence_file(old_f)
+                if old_path is not None:
+                    try:
+                        old_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             return self.inspect_key(clean_key)
         return res
 
@@ -1213,19 +1232,28 @@ class CheckinKeyStore(KeyStore):
         return (data, mime) if mime else None
 
     def get_admin_order_image_bytes(self, access_key: str) -> Optional[Tuple[bytes, str]]:
-        """供本机 127.0.0.1 后台预览指定密钥当前已上传的凭证截图。"""
+        """供本机 127.0.0.1 后台预览指定密钥当前已上传的客户凭证截图。"""
+        return self._read_order_image_column(access_key, "review_image")
+
+    def get_admin_internal_image_bytes(self, access_key: str) -> Optional[Tuple[bytes, str]]:
+        """供本机 127.0.0.1 后台预览仅内部可见的自动运行留痕截图（绝不暴露给公网客户查图接口）。"""
+        return self._read_order_image_column(access_key, "internal_image")
+
+    def _read_order_image_column(self, access_key: str, col_name: str) -> Optional[Tuple[bytes, str]]:
+        if col_name not in ("review_image", "internal_image"):
+            return None
         clean_key = str(access_key or "").strip()
         if not clean_key:
             return None
         with self._lock:
             with self._connect() as conn:
                 row = conn.execute(
-                    "SELECT review_image FROM access_keys WHERE access_key = ?",
+                    f"SELECT {col_name} FROM access_keys WHERE access_key = ?",
                     (clean_key,),
                 ).fetchone()
         if row is None:
             return None
-        img_path = self._resolve_evidence_file(str(row["review_image"] or ""))
+        img_path = self._resolve_evidence_file(str(row[col_name] or ""))
         if img_path is None:
             return None
         data = img_path.read_bytes()
@@ -1251,8 +1279,8 @@ class CheckinKeyStore(KeyStore):
                     rows = conn.execute(
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, admin_note, contact_qq, entry_mode, issue_desc,
-                               supplement_info, note,
+                               review_image, internal_image, admin_note, contact_qq, entry_mode, issue_desc,
+                               supplement_info, note, last_error,
                                auto_attempts, auto_new_cards, auto_status,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path
@@ -1269,8 +1297,8 @@ class CheckinKeyStore(KeyStore):
                     rows = conn.execute(
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, admin_note, contact_qq, entry_mode, issue_desc,
-                               supplement_info, note,
+                               review_image, internal_image, admin_note, contact_qq, entry_mode, issue_desc,
+                               supplement_info, note, last_error,
                                auto_attempts, auto_new_cards, auto_status,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path
@@ -1283,8 +1311,8 @@ class CheckinKeyStore(KeyStore):
                     rows = conn.execute(
                         """
                         SELECT access_key, bound_email, status, review_status, review_message,
-                               review_image, admin_note, contact_qq, entry_mode, issue_desc,
-                               supplement_info, note,
+                               review_image, internal_image, admin_note, contact_qq, entry_mode, issue_desc,
+                               supplement_info, note, last_error,
                                auto_attempts, auto_new_cards, auto_status,
                                registered_at, updated_at, used_attempts, max_attempts,
                                last_screenshot_path
@@ -1300,7 +1328,8 @@ class CheckinKeyStore(KeyStore):
                 for r in rows:
                     d = dict(r)
                     raw_rev = str(d.get("review_status") or "").strip()
-                    if d.get("status") == "succeeded":
+                    key_st = str(d.get("status") or "").strip().lower()
+                    if key_st == "succeeded":
                         canon = normalize_review_status(raw_rev)
                     elif raw_rev and normalize_review_status(raw_rev) in (
                         REVIEW_STATUS_NEED_CONTACT,
@@ -1310,7 +1339,7 @@ class CheckinKeyStore(KeyStore):
                     ):
                         canon = normalize_review_status(raw_rev)
                     else:
-                        canon = str(d.get("status") or "")
+                        canon = key_st
                     if filter_canon and not (
                         canon == filter_canon
                         or (filter_canon == REVIEW_STATUS_PROCESSING and canon == REVIEW_STATUS_NEED_CONTACT)
@@ -1320,11 +1349,16 @@ class CheckinKeyStore(KeyStore):
                     d["badge"] = (
                         format_review_badge(canon, raw_fallback=raw_rev)
                         if canon in VALID_REVIEW_STATUSES
-                        else canon
+                        else _KEY_STATUS_BADGES.get(canon, canon)
                     )
-                    d["entry_mode_label"] = format_entry_mode_label(str(d.get("entry_mode") or ""))
+                    d["entry_mode_label"] = format_entry_mode_label(
+                        str(d.get("entry_mode") or ""),
+                        key_status=key_st,
+                    )
                     d["has_review_image"] = self._resolve_evidence_file(str(d.get("review_image") or "")) is not None
+                    d["has_internal_image"] = self._resolve_evidence_file(str(d.get("internal_image") or "")) is not None
                     d.pop("review_image", None)
+                    d.pop("internal_image", None)
                     out.append(d)
                     if len(out) >= max_rows:
                         break
@@ -1537,8 +1571,9 @@ class CheckinKeyStore(KeyStore):
         mark_approved: bool = False,
         target_review_status: str = REVIEW_STATUS_APPROVED,
         review_image_bytes: Optional[bytes] = None,
+        internal_image_bytes: Optional[bytes] = None,
     ) -> Optional[Dict[str, Any]]:
-        """原子回写单次自动验证结果：累计尝试/购卡次数、追加后台内部备注，且仅在明确通过且仍为 processing 时更新前台状态（approved 或 verified_disabled，可选附带留证截图）。"""
+        """原子回写单次自动验证结果：累计尝试/付费次数、追加后台内部备注、更新仅后台可见的内部留痕截图，且仅在明确通过且仍为 processing 时更新前台状态（approved 或 verified_disabled，可选附带客户可见留证截图）。"""
         clean_key = str(access_key or "").strip()
         if not clean_key:
             return None
@@ -1558,8 +1593,16 @@ class CheckinKeyStore(KeyStore):
             if ext:
                 validated_img = (review_image_bytes, ext)
 
-        written_path: Optional[Path] = None
+        validated_internal: Optional[Tuple[bytes, str]] = None
+        if internal_image_bytes and len(internal_image_bytes) <= MAX_REVIEW_IMAGE_BYTES:
+            ext_in, _mime_in = detect_image_format(internal_image_bytes)
+            if ext_in:
+                validated_internal = (internal_image_bytes, ext_in)
+
+        written_paths: List[Path] = []
+        old_internal_to_delete = ""
         attached_image = False
+        attached_internal = False
         try:
             with self._lock:
                 with self._connect() as conn:
@@ -1589,6 +1632,23 @@ class CheckinKeyStore(KeyStore):
                         next_attempts = int(row["auto_attempts"] or 0) + 1
                         next_cards = int(row["auto_new_cards"] or 0) + added_cards
 
+                        # 仅本机后台可见的内部诊断/留痕截图：每次有新截图即覆盖更新为最新现场，旧图在提交后清理保持磁盘有界
+                        old_internal_name = str(row["internal_image"] or "").strip()
+                        next_internal_image = old_internal_name
+                        if validated_internal is not None:
+                            in_bytes, in_ext = validated_internal
+                            safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", clean_key)[:40] or "order"
+                            new_internal_name = f"internal_{safe_prefix}_{int(time.time() * 1000)}_{secrets.token_hex(4)}.{in_ext}"
+                            self.evidence_dir.mkdir(parents=True, exist_ok=True)
+                            in_path = self.evidence_dir / new_internal_name
+                            in_tmp = self.evidence_dir / f".{new_internal_name}.tmp"
+                            in_tmp.write_bytes(in_bytes)
+                            os.replace(str(in_tmp), str(in_path))
+                            written_paths.append(in_path)
+                            next_internal_image = new_internal_name
+                            old_internal_to_delete = old_internal_name
+                            attached_internal = True
+
                         if mark_approved and still_processing:
                             next_image = str(row["review_image"] or "").strip()
                             # 仅在尚无人工上传截图时附带自动成功截图，绝不覆盖人工凭证
@@ -1597,17 +1657,18 @@ class CheckinKeyStore(KeyStore):
                                 safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", clean_key)[:48] or "order"
                                 new_filename = f"{safe_prefix}_{int(time.time() * 1000)}_{secrets.token_hex(4)}.{ext}"
                                 self.evidence_dir.mkdir(parents=True, exist_ok=True)
-                                written_path = self.evidence_dir / new_filename
+                                rv_path = self.evidence_dir / new_filename
                                 tmp_path = self.evidence_dir / f".{new_filename}.tmp"
                                 tmp_path.write_bytes(img_bytes)
-                                os.replace(str(tmp_path), str(written_path))
+                                os.replace(str(tmp_path), str(rv_path))
+                                written_paths.append(rv_path)
                                 next_image = new_filename
                                 attached_image = True
 
                             conn.execute(
                                 """
                                 UPDATE access_keys
-                                SET review_status = ?, review_image = ?, admin_note = ?,
+                                SET review_status = ?, review_image = ?, internal_image = ?, admin_note = ?,
                                     auto_attempts = ?, auto_new_cards = ?, auto_status = ?,
                                     reviewed_at = ?, updated_at = ?
                                 WHERE access_key = ?
@@ -1615,6 +1676,7 @@ class CheckinKeyStore(KeyStore):
                                 (
                                     resolved_review_status,
                                     next_image,
+                                    next_internal_image,
                                     next_note,
                                     next_attempts,
                                     next_cards,
@@ -1628,12 +1690,13 @@ class CheckinKeyStore(KeyStore):
                             conn.execute(
                                 """
                                 UPDATE access_keys
-                                SET admin_note = ?,
+                                SET internal_image = ?, admin_note = ?,
                                     auto_attempts = ?, auto_new_cards = ?, auto_status = ?,
                                     updated_at = ?
                                 WHERE access_key = ?
                                 """,
                                 (
+                                    next_internal_image,
                                     next_note,
                                     next_attempts,
                                     next_cards,
@@ -1648,18 +1711,27 @@ class CheckinKeyStore(KeyStore):
                             conn.execute("ROLLBACK")
                         raise
         except Exception:
-            if written_path is not None:
+            for wp in written_paths:
                 try:
-                    written_path.unlink(missing_ok=True)
+                    wp.unlink(missing_ok=True)
                 except OSError:
                     pass
             raise
+
+        if old_internal_to_delete:
+            old_in_path = self._resolve_evidence_file(old_internal_to_delete)
+            if old_in_path is not None:
+                try:
+                    old_in_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
         self._audit_logger.info(
             f"[Audit/自动过验] key={clean_key} | auto_status={clean_auto_status or '-'} "
             f"| approved={bool(mark_approved and still_processing)} "
             f"| review_status={resolved_review_status if (mark_approved and still_processing) else '-'} "
-            f"| attached_img={attached_image} | attempts={next_attempts} | new_cards={next_cards}"
+            f"| attached_img={attached_image} | attached_internal={attached_internal} "
+            f"| attempts={next_attempts} | new_cards={next_cards}"
         )
         return self.inspect_key(clean_key)
 

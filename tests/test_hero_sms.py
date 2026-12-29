@@ -1083,46 +1083,36 @@ def test_cloud_revoke_page_fail_closed_auth_and_void_flow(tmp_path: Path) -> Non
         svc = HeroSmsService(client=client, store=store, plans=_sample_plans(), now_fn=lambda: 1_700_000_010)
         svc.acquire(c_active, client_ip="203.0.113.55")
 
-        # 1. Fail-Closed：未配置或使用弱路径（如 revoke / 过短口令）时，管理路由完全不注册（全 404）
+        # 1. Fail-Closed：未配置或使用弱/短路径（如 revoke / 过短）时，管理路由完全不注册（全 404）
         for bad_cfg in (
             AppConfig(plans=_sample_plans()),
-            AppConfig(admin_path="revoke", admin_token="strong-token-123456", plans=_sample_plans()),
-            AppConfig(admin_path="ops-void-9x7k3m", admin_token="short", plans=_sample_plans()),
+            AppConfig(admin_path="revoke", plans=_sample_plans()),
+            AppConfig(admin_path="ops-short", plans=_sample_plans()),
         ):
             with TestClient(create_app(service=svc, config=bad_cfg)) as tc:
                 assert tc.get("/revoke").status_code == 404
-                assert tc.get("/ops-void-9x7k3m").status_code == 404
+                assert tc.get("/ops-short").status_code == 404
 
-        # 2. 正确配置私密路径 + 高强度口令
-        slug = "ops-void-9x7k3m"
-        token = "secret-admin-token-2026"
-        good_cfg = AppConfig(admin_path=slug, admin_token=token, plans=_sample_plans())
+        # 2. 正确配置高熵私密路径（免二次口令，打开即用）
+        slug = "ops-void-9x7k3m8a"
+        good_cfg = AppConfig(admin_path=slug, plans=_sample_plans())
         now = [1000.0]
         guard = IpGuard(write_limit=30, bad_code_limit=3, lockout_sec=120.0, now_fn=lambda: now[0])
 
         with TestClient(create_app(service=svc, config=good_cfg, ip_guard=guard)) as tc:
-            # 固定 /revoke 依然 404；私密路径返回页面且不含口令与搜索收录许可
+            # 固定 /revoke 依然 404；私密路径直开页面且禁止搜索引擎收录
             assert tc.get("/revoke").status_code == 404
             page = tc.get(f"/{slug}")
             assert page.status_code == 200
             assert "卡密查询与作废管理" in page.text
             assert "仅保存备注（不作废）" in page.text
-            assert token not in page.text
             assert slug not in page.text
             assert page.headers.get("cache-control") == "no-store"
             assert "noindex" in (page.headers.get("x-robots-tag") or "")
             assert page.headers.get("referrer-policy") == "no-referrer"
 
-            # 无口令 / 错口令返回 401，连续输错 3 次自动触发 429 锁定
-            h_bad_ip = {"X-Real-IP": "198.51.100.77"}
-            for _ in range(3):
-                unauth = tc.get(f"/{slug}/api/inspect", params={"code": c_unused}, headers={**h_bad_ip, "X-Admin-Token": "wrong"})
-                assert unauth.status_code == 401
-            locked = tc.get(f"/{slug}/api/inspect", params={"code": c_unused}, headers={**h_bad_ip, "X-Admin-Token": token})
-            assert locked.status_code == 429
-
-            # 正确口令查询 & 仅保存备注（不改变原状态！）
-            h_ok = {"X-Real-IP": "198.51.100.1", "X-Admin-Token": token}
+            # 直接查询 & 仅保存备注（不改变原状态！）
+            h_ok = {"X-Real-IP": "198.51.100.1"}
             insp = tc.get(f"/{slug}/api/inspect", params={"code": c_unused}, headers=h_ok)
             assert insp.status_code == 200 and insp.json()["key"]["status"] == "unused"
             assert insp.json()["key"]["activations"] == []
@@ -1135,9 +1125,6 @@ def test_cloud_revoke_page_fail_closed_auth_and_void_flow(tmp_path: Path) -> Non
             assert note_only.status_code == 200
             assert note_only.json()["key"]["status"] == "unused"
             assert note_only.json()["key"]["admin_note"] == "客户来问还没用，先标记观察"
-
-            # 无口令调 /api/note 返回 401
-            assert tc.post(f"/{slug}/api/note", json={"code": c_unused, "admin_note": "x"}, headers={"X-Real-IP": "198.51.100.3"}).status_code == 401
 
             void_resp = tc.post(
                 f"/{slug}/api/void",

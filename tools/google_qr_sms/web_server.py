@@ -85,6 +85,7 @@ from tools.google_qr_sms.online_sms_client import (
     DEFAULT_SMS_WAIT_TIMEOUT_SEC,
     OnlineSmsPhoneProvider,
 )
+from tools.google_qr_sms.run import DEFAULT_QR_EXECUTOR
 
 # ==============================================================================
 # 服务配置（与 tools/google_login/web_server.py :8088 物理隔离）
@@ -107,9 +108,11 @@ SUPPORT_CONTACT = f"售后 QQ：{SUPPORT_QQ}"
 
 # 反重力已登录订单后台定时自动过验（随本服务同进程启停；检测到人脸双选项自动跳过写备注，仅实锤通过才改状态）
 AUTO_VERIFY_ENABLED = True
+# 反重力扫码下游执行器："aipax"（默认，qr.aipax.xyz 固定单卡，需香港 7891）| "textverified"（备用，美区自租卡，需美区 7891）
+AUTO_VERIFY_EXECUTOR = DEFAULT_QR_EXECUTOR
 AUTO_VERIFY_INTERVAL_SEC = DEFAULT_AUTO_VERIFY_INTERVAL_SEC    # 每 60 秒扫描一次
 AUTO_VERIFY_MAX_ATTEMPTS = DEFAULT_AUTO_VERIFY_MAX_ATTEMPTS    # 每账号最多自动尝试 2 次
-AUTO_VERIFY_MAX_NEW_CARDS = DEFAULT_AUTO_VERIFY_MAX_NEW_CARDS  # 每账号累计最多新租 1 张手机号
+AUTO_VERIFY_MAX_NEW_CARDS = DEFAULT_AUTO_VERIFY_MAX_NEW_CARDS  # 每账号累计最多付费 1 次（aipax 扣次 / textverified 租卡）
 
 # 正常谷歌登录触发扫码验证时，是否原地点击「试试其他方式」并调用线上接码服务自动绑定手机号收码
 # 仅在用户明确选择「正常谷歌登录弹验证」时触发，不影响反重力与既有扫码流程
@@ -457,14 +460,15 @@ def _build_verify_intake_runner(
             phone_tail = str(outcome.get("phone_tail") or "-")
             detail = str(outcome.get("detail") or "").strip()
 
-            proof_bytes: Optional[bytes] = None
-            if ok_flag and has_email and shot_str:
+            internal_bytes: Optional[bytes] = None
+            if shot_str:
                 shot_p = Path(shot_str)
                 if shot_p.is_file():
                     try:
-                        proof_bytes = shot_p.read_bytes()
+                        internal_bytes = shot_p.read_bytes()
                     except OSError:
-                        proof_bytes = None
+                        internal_bytes = None
+            proof_bytes: Optional[bytes] = internal_bytes if (ok_flag and has_email and internal_bytes) else None
 
             outcome_status = str(outcome.get("status") or "").strip()
             if ok_flag and outcome_status == "verified_disabled" and has_email and proof_bytes:
@@ -482,6 +486,7 @@ def _build_verify_intake_runner(
                         mark_approved=True,
                         target_review_status=REVIEW_STATUS_VERIFIED_DISABLED,
                         review_image_bytes=proof_bytes,
+                        internal_image_bytes=internal_bytes,
                     )
                 else:
                     note_line = (
@@ -495,6 +500,7 @@ def _build_verify_intake_runner(
                         note_line=note_line,
                         new_cards_rented=0,
                         mark_approved=False,
+                        internal_image_bytes=internal_bytes,
                     )
             elif ok_flag and outcome_status == "verified_disabled":
                 note_line = (
@@ -508,6 +514,7 @@ def _build_verify_intake_runner(
                     note_line=note_line,
                     new_cards_rented=0,
                     mark_approved=False,
+                    internal_image_bytes=internal_bytes,
                 )
             elif ok_flag and has_email and proof_bytes:
                 if login_sms_auto_update_status:
@@ -523,6 +530,7 @@ def _build_verify_intake_runner(
                         new_cards_rented=0,
                         mark_approved=True,
                         review_image_bytes=proof_bytes,
+                        internal_image_bytes=internal_bytes,
                     )
                 else:
                     note_line = (
@@ -536,6 +544,7 @@ def _build_verify_intake_runner(
                         note_line=note_line,
                         new_cards_rented=0,
                         mark_approved=False,
+                        internal_image_bytes=internal_bytes,
                     )
             elif ok_flag:
                 note_line = (
@@ -549,6 +558,7 @@ def _build_verify_intake_runner(
                     note_line=note_line,
                     new_cards_rented=0,
                     mark_approved=False,
+                    internal_image_bytes=internal_bytes,
                 )
             else:
                 note_line = (
@@ -561,6 +571,7 @@ def _build_verify_intake_runner(
                     note_line=note_line,
                     new_cards_rented=0,
                     mark_approved=False,
+                    internal_image_bytes=internal_bytes,
                 )
 
         if (
@@ -1021,6 +1032,18 @@ def create_local_admin_app(
             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         )
 
+    @admin_app.get("/api/admin/orders/{access_key}/internal-image")
+    def admin_get_internal_image(access_key: str) -> Response:
+        img_pair = store.get_admin_internal_image_bytes(access_key)
+        if img_pair is None:
+            raise HTTPException(status_code=404, detail="暂无内部留痕截图")
+        img_bytes, mime = img_pair
+        return Response(
+            content=img_bytes,
+            media_type=mime,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
     @admin_app.post("/api/admin/orders/update")
     def admin_update_order(req: AdminOrderUpdateRequest) -> Dict[str, Any]:
         img_bytes: Optional[bytes] = None
@@ -1229,6 +1252,7 @@ if __name__ == "__main__":
         worker_proxy = PROXY if PROXY is not None else get_proxy_url()
         auto_worker = AutoVerifyWorker(
             admin_store,
+            executor=AUTO_VERIFY_EXECUTOR,
             proxy=worker_proxy,
             interval_sec=AUTO_VERIFY_INTERVAL_SEC,
             max_attempts_per_order=AUTO_VERIFY_MAX_ATTEMPTS,
@@ -1238,8 +1262,9 @@ if __name__ == "__main__":
         auto_worker.start()
         _console_log(
             f"[google_qr_sms] 反重力自动过验定时任务已启动："
-            f"每 {AUTO_VERIFY_INTERVAL_SEC:.0f}s 扫描一次 | 单账号最多 {AUTO_VERIFY_MAX_ATTEMPTS} 次尝试 "
-            f"| 单账号累计最多新租 {AUTO_VERIFY_MAX_NEW_CARDS} 张卡 | 人脸双选项自动跳过写备注"
+            f"执行器={AUTO_VERIFY_EXECUTOR} | 每 {AUTO_VERIFY_INTERVAL_SEC:.0f}s 扫描一次 "
+            f"| 单账号最多 {AUTO_VERIFY_MAX_ATTEMPTS} 次尝试 "
+            f"| 单账号累计最多付费 {AUTO_VERIFY_MAX_NEW_CARDS} 次 | 人脸双选项自动跳过写备注并存内部截图"
         )
 
     tunnel = TunnelSupervisor(

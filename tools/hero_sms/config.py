@@ -71,9 +71,8 @@ class AppConfig:
     key_prefix: str = "HS"
     site_title: str = "短信验证码自助接码平台"
     support_qq: str = "2290583208"
-    # 云端独立卡密作废页配置（Fail-Closed：两项同时配置才启用，留空则完全不注册路由返回 404）
+    # 云端独立卡密查询与作废页私密路径（Fail-Closed：未配置或过短则完全不注册路由返回 404）
     admin_path: str = ""
-    admin_token: str = ""
     # 每小时自动刷新一次实时国家优选排名（单位：秒）
     rank_refresh_sec: int = 3600
     plans: dict[str, PlanConfig] = field(default_factory=dict)
@@ -192,10 +191,6 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         os.environ.get("HERO_SMS_ADMIN_PATH")
         or str(data.get("admin_path") or "")
     ).strip().strip("/")
-    admin_token = (
-        os.environ.get("HERO_SMS_ADMIN_TOKEN")
-        or str(data.get("admin_token") or "")
-    ).strip()
 
     return AppConfig(
         api_key=api_key,
@@ -209,7 +204,6 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         site_title=str(data.get("site_title") or "短信验证码自助接码平台").strip(),
         support_qq=support_qq,
         admin_path=admin_path,
-        admin_token=admin_token,
         rank_refresh_sec=max(60, int(data.get("rank_refresh_sec") or 3600)),
         plans=plans,
     )
