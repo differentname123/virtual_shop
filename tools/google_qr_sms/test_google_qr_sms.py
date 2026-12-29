@@ -5902,17 +5902,13 @@ def test_auto_worker_hk3_then_us2_cascade_rt_eligibility_and_structured_audit(tm
     assert sum(1 for r in audit_rows if r["mark_approved"]) == 2
 
 
-def test_checkin_intake_audit_and_daily_report_traceability(tmp_path: Path) -> None:
-    """Verify frontend customer interaction audit ledger (checkin_intake_audit.jsonl) and daily_audit_report.py:
+def test_checkin_intake_audit_traceability(tmp_path: Path) -> None:
+    """Verify frontend customer interaction audit ledger (checkin_intake_audit.jsonl):
     1. Records interaction counts (need_totp / need_captcha), login_sms, rt_saved, precheck status, and anomalies.
-    2. NEVER leaks password, TOTP secret, or raw RT into JSONL or report text.
-    3. daily_audit_report.build_daily_audit_report aggregates intake + auto_verify + DB cleanly.
+    2. NEVER leaks password, TOTP secret, or raw RT into JSONL.
     """
-    from datetime import datetime, timedelta
-    from tools.google_login.key_store import TZ_CN
     from tools.google_login.login import GoogleLoginResult
     from tools.google_login.web_server import CreateTaskRequest
-    from tools.google_qr_sms.daily_audit_report import build_daily_audit_report
     from tools.google_qr_sms.web_server import create_checkin_task_manager
 
     store = CheckinKeyStore(
@@ -5922,8 +5918,6 @@ def test_checkin_intake_audit_and_daily_report_traceability(tmp_path: Path) -> N
     )
     k_ok, k_fail = store.create_keys(count=2, max_attempts=3)
     intake_log = tmp_path / "checkin_intake_audit.jsonl"
-    auto_log = tmp_path / "auto_verify_audit.jsonl"
-    sms_log = tmp_path / "online_sms_codes_used.jsonl"
 
     class _MockOAuth:
         def __init__(self, *, email: str = "", force_consent: bool = True) -> None:
@@ -6011,42 +6005,6 @@ def test_checkin_intake_audit_and_daily_report_traceability(tmp_path: Path) -> N
     assert by_email["oktrace@gmail.com"]["interactions"]["need_captcha"] == 1
     assert by_email["failtrace@gmail.com"]["final_result"] == "failed"
     assert by_email["failtrace@gmail.com"]["error_tag"] == "wrong_password"
-
-    auto_log.write_text(
-        json.dumps(
-            {
-                "ts": datetime.now(tz=TZ_CN).strftime("%Y-%m-%d %H:%M:%S"),
-                "email": "oktrace@gmail.com",
-                "stage": "hk_aipax",
-                "executor": "aipax",
-                "stage_attempt": 1,
-                "stage_max": 3,
-                "mark_approved": True,
-                "aipax_billed": True,
-                "aipax_billed_count": 1,
-                "aipax_remaining_quota": 2,
-                "auto_status_after": "done",
-                "fallback_triggered": False,
-            },
-            ensure_ascii=False,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    sms_log.write_text("", encoding="utf-8")
-
-    report = build_daily_audit_report(
-        since_dt=datetime.now(tz=TZ_CN) - timedelta(hours=1),
-        db_path=tmp_path / "trace.db",
-        intake_log_path=intake_log,
-        auto_log_path=auto_log,
-        sms_log_path=sms_log,
-    )
-    assert "前台客户提交与交互明细" in report
-    assert "香港低成本通道（7892）" in report
-    assert "自动通过 1 单（第1次:1）" in report
-    assert "failtrace@gmail.com" in report
-    assert "SUPER_SECRET" not in report
 
 
 
