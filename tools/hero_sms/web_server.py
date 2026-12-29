@@ -8,10 +8,13 @@ from __future__ import annotations
 
 from collections import deque
 from contextlib import asynccontextmanager
+from datetime import datetime
+import hmac
 import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -25,13 +28,18 @@ from .client import HeroSmsClient
 from .config import AppConfig, load_config
 from .ranker import HourlyRouteRanker
 from .service import HeroSmsService, ServiceError
-from .store import SmsStore
+from .store import ActivationRecord, RedeemCodeRecord, SmsStore
 
 logger = logging.getLogger("hero_sms.web")
 
-STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_INDEX = STATIC_DIR / "index.html"
+STATIC_REVOKE = STATIC_DIR / "revoke.html"
 # 仅对无效/已废/过期卡密累计防猜码计数；正常等待冷却或上游瞬态异常绝不误计
 _BAD_CODE_ERRORS = frozenset({"INVALID_CODE", "CODE_VOIDED", "CODE_EXPIRED"})
+# 禁止使用极易被扫描器命中的固定管理路径名；同时强制单段且 >=8 位字符
+_ADMIN_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+_RESERVED_ADMIN_PATHS = frozenset({"api", "static", "health", "revoke", "admin", "manage", "login", "docs", "redoc"})
 
 
 class IpGuard:
@@ -161,6 +169,66 @@ class CodeRequest(BaseModel):
     code: str = Field(..., min_length=1, max_length=64, description="买家卡密")
 
 
+class AdminVoidRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=64, description="要作废的卡密")
+    reason: str = Field(default="售后退款作废", max_length=120, description="作废原因")
+    admin_note: str = Field(default="", max_length=500, description="卡密备注（存入数据库）")
+    force: bool = Field(default=False, description="是否强制允许作废 active/completed 状态卡密")
+
+
+def _sanitize_admin_path(raw: str) -> str:
+    slug = str(raw or "").strip().strip("/")
+    if not slug or slug.lower() in _RESERVED_ADMIN_PATHS or not _ADMIN_PATH_RE.fullmatch(slug):
+        return ""
+    return slug
+
+
+def _fmt_epoch(epoch: int) -> str:
+    if not epoch:
+        return ""
+    return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _summarize_admin_code(
+    rec: RedeemCodeRecord,
+    act: ActivationRecord | None,
+    *,
+    plan_name: str = "",
+) -> dict[str, Any]:
+    latest_act: dict[str, Any] | None = None
+    if act is not None:
+        latest_act = {
+            "activation_id": act.activation_id,
+            "status": act.status,
+            "country_id": act.country_id,
+            "dial_code": act.dial_code,
+            "phone_local": act.phone_local,
+            "phone_full": act.phone_full,
+            "cost_usd": act.cost_usd,
+            "client_ip": act.client_ip,
+            "created_at": _fmt_epoch(act.created_at),
+            "updated_at": _fmt_epoch(act.updated_at),
+        }
+    return {
+        "code": rec.code,
+        "plan_id": rec.plan_id,
+        "plan_name": plan_name or rec.plan_id,
+        "status": rec.status,
+        "swap_count": rec.swap_count,
+        "max_swaps": rec.max_swaps,
+        "sms_code": rec.sms_code,
+        "sms_text": rec.sms_text,
+        "note": rec.note,
+        "void_reason": rec.void_reason,
+        "admin_note": rec.admin_note,
+        "created_at": _fmt_epoch(rec.created_at),
+        "first_used_at": _fmt_epoch(rec.first_used_at),
+        "completed_at": _fmt_epoch(rec.completed_at),
+        "updated_at": _fmt_epoch(rec.updated_at),
+        "latest_activation": latest_act,
+    }
+
+
 def _extract_client_ip(request: Request) -> str:
     # 若上游 Nginx 已启用 real_ip 并清除未验真的 CF-Connecting-IP，则自动回落到 Nginx 校验后的 X-Forwarded-For / X-Real-IP
     cf_ip = request.headers.get("cf-connecting-ip", "").strip()
@@ -277,6 +345,90 @@ def create_app(
     @app.post("/api/sms/swap")
     def swap(payload: CodeRequest, request: Request) -> dict[str, Any]:
         return _run_guarded(request, bucket="write", fn=lambda ip: svc.swap(payload.code, client_ip=ip))
+
+    # 云端私密卡密作废页（Fail-Closed：仅当 admin_path 合法且 admin_token >= 12 位时才注册路由，否则全返回 404）
+    admin_slug = _sanitize_admin_path(cfg.admin_path)
+    admin_token = str(cfg.admin_token or "").strip()
+    if admin_slug and len(admin_token) >= 12:
+        def _verify_admin_token(request: Request) -> str:
+            client_ip = _extract_client_ip(request)
+            guard.check(client_ip, bucket="write")
+            provided = request.headers.get("x-admin-token", "").strip()
+            if not provided or not hmac.compare_digest(provided, admin_token):
+                guard.record_bad_code(client_ip, error_code="INVALID_CODE")
+                logger.warning("[管理鉴权失败] ip=%s path=%s", client_ip, request.url.path)
+                raise ServiceError("UNAUTHORIZED", "管理口令无效或未填写", http_status=401)
+            return client_ip
+
+        @app.get(f"/{admin_slug}")
+        async def admin_revoke_page() -> FileResponse:
+            return FileResponse(
+                STATIC_REVOKE,
+                media_type="text/html; charset=utf-8",
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Robots-Tag": "noindex, nofollow",
+                    "Referrer-Policy": "no-referrer",
+                },
+            )
+
+        @app.get(f"/{admin_slug}/api/inspect")
+        def admin_inspect_code(request: Request, code: str = "") -> JSONResponse:
+            _verify_admin_token(request)
+            clean_code = str(code or "").strip().upper()
+            if not clean_code:
+                raise ServiceError("EMPTY_CODE", "请输入要查询的卡密", http_status=400)
+            rec = svc.store.get_code(clean_code)
+            if rec is None:
+                raise ServiceError("INVALID_CODE", f"未找到卡密：{clean_code}", http_status=404)
+            act = svc.store.get_latest_activation_for_code(rec.code)
+            plan = svc.plans.get(rec.plan_id)
+            return JSONResponse(
+                content={"ok": True, "key": _summarize_admin_code(rec, act, plan_name=plan.name if plan else "")},
+                headers={"Cache-Control": "no-store"},
+            )
+
+        @app.post(f"/{admin_slug}/api/void")
+        def admin_void_code(payload: AdminVoidRequest, request: Request) -> JSONResponse:
+            client_ip = _verify_admin_token(request)
+            clean_code = str(payload.code or "").strip().upper()
+            if not clean_code:
+                raise ServiceError("EMPTY_CODE", "请输入要作废的卡密", http_status=400)
+            clean_reason = str(payload.reason or "").strip()[:120] or "售后退款作废"
+            clean_note = str(payload.admin_note or "").strip()[:500]
+            with svc._lock:
+                before = svc.store.get_code(clean_code)
+                if before is None:
+                    raise ServiceError("INVALID_CODE", f"未找到卡密：{clean_code}", http_status=404)
+                already_voided = before.status == "voided"
+                try:
+                    updated = svc.store.void_code(
+                        clean_code,
+                        force=bool(payload.force),
+                        reason=clean_reason,
+                        admin_note=clean_note,
+                    )
+                except ValueError as exc:
+                    raise ServiceError("VOID_GUARD_REJECTED", str(exc), http_status=409) from exc
+                act = svc.store.get_latest_activation_for_code(updated.code)
+                plan = svc.plans.get(updated.plan_id)
+            logger.info(
+                "[作废] code=%s ip=%s prev=%s force=%s reason=%s note=%r",
+                updated.code,
+                client_ip,
+                before.status,
+                bool(payload.force),
+                updated.void_reason or clean_reason,
+                clean_note,
+            )
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "already_voided": already_voided,
+                    "key": _summarize_admin_code(updated, act, plan_name=plan.name if plan else ""),
+                },
+                headers={"Cache-Control": "no-store"},
+            )
 
     return app
 

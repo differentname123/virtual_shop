@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from tools.hero_sms import cli
 from tools.hero_sms.client import HeroSmsClient, HeroSmsError, split_phone_number
-from tools.hero_sms.config import PlanConfig, RouteConfig, load_config
+from tools.hero_sms.config import AppConfig, PlanConfig, RouteConfig, load_config
 from tools.hero_sms.ranker import HourlyRouteRanker, RankedRouteEntry, build_ranked_entries
 from tools.hero_sms.service import CANCEL_COOLDOWN_SEC, HeroSmsService, ServiceError
 from tools.hero_sms.store import SmsStore
@@ -1058,4 +1058,112 @@ def test_lifecycle_logs_capture_all_nodes_and_native_backup(
     snaps = list(backup_dir.glob("hero_sms_*.db"))
     assert len(snaps) == 1
     assert SmsStore(snaps[0]).get_code(code).sms_code == "987654"  # type: ignore[union-attr]
+
+
+def test_cloud_revoke_page_fail_closed_auth_and_void_flow(tmp_path: Path) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.params.get("action") == "getNumberV2":
+            return httpx.Response(
+                200,
+                json={
+                    "activationId": "rev-act-1",
+                    "serviceCode": "go",
+                    "phoneNumber": "48799001122",
+                    "activationCost": 0.25,
+                    "countryCode": 15,
+                    "countryPhoneCode": 48,
+                },
+            )
+        return httpx.Response(200, text="STATUS_WAIT_CODE")
+
+    store = SmsStore(tmp_path / "revoke.db")
+    c_unused, c_active = store.create_codes("google", count=2, note="1229批次", now=1_700_000_000)
+
+    with _make_mock_client(handler) as client:
+        svc = HeroSmsService(client=client, store=store, plans=_sample_plans(), now_fn=lambda: 1_700_000_010)
+        svc.acquire(c_active, client_ip="203.0.113.55")
+
+        # 1. Fail-Closed：未配置或使用弱路径（如 revoke / 过短口令）时，管理路由完全不注册（全 404）
+        for bad_cfg in (
+            AppConfig(plans=_sample_plans()),
+            AppConfig(admin_path="revoke", admin_token="strong-token-123456", plans=_sample_plans()),
+            AppConfig(admin_path="ops-void-9x7k3m", admin_token="short", plans=_sample_plans()),
+        ):
+            with TestClient(create_app(service=svc, config=bad_cfg)) as tc:
+                assert tc.get("/revoke").status_code == 404
+                assert tc.get("/ops-void-9x7k3m").status_code == 404
+
+        # 2. 正确配置私密路径 + 高强度口令
+        slug = "ops-void-9x7k3m"
+        token = "secret-admin-token-2026"
+        good_cfg = AppConfig(admin_path=slug, admin_token=token, plans=_sample_plans())
+        now = [1000.0]
+        guard = IpGuard(write_limit=30, bad_code_limit=3, lockout_sec=120.0, now_fn=lambda: now[0])
+
+        with TestClient(create_app(service=svc, config=good_cfg, ip_guard=guard)) as tc:
+            # 固定 /revoke 依然 404；私密路径返回页面且不含口令与搜索收录许可
+            assert tc.get("/revoke").status_code == 404
+            page = tc.get(f"/{slug}")
+            assert page.status_code == 200
+            assert "接码卡密作废管理" in page.text
+            assert token not in page.text
+            assert slug not in page.text
+            assert page.headers.get("cache-control") == "no-store"
+            assert "noindex" in (page.headers.get("x-robots-tag") or "")
+            assert page.headers.get("referrer-policy") == "no-referrer"
+
+            # 无口令 / 错口令返回 401，连续输错 3 次自动触发 429 锁定
+            h_bad_ip = {"X-Real-IP": "198.51.100.77"}
+            for _ in range(3):
+                unauth = tc.get(f"/{slug}/api/inspect", params={"code": c_unused}, headers={**h_bad_ip, "X-Admin-Token": "wrong"})
+                assert unauth.status_code == 401
+            locked = tc.get(f"/{slug}/api/inspect", params={"code": c_unused}, headers={**h_bad_ip, "X-Admin-Token": token})
+            assert locked.status_code == 429
+
+            # 正确口令查询 & 作废未使用卡密
+            h_ok = {"X-Real-IP": "198.51.100.1", "X-Admin-Token": token}
+            insp = tc.get(f"/{slug}/api/inspect", params={"code": c_unused}, headers=h_ok)
+            assert insp.status_code == 200 and insp.json()["key"]["status"] == "unused"
+
+            void_resp = tc.post(
+                f"/{slug}/api/void",
+                json={"code": c_unused, "reason": "售后退款作废", "admin_note": "订单 10086 已退"},
+                headers=h_ok,
+            )
+            assert void_resp.status_code == 200
+            vdata = void_resp.json()
+            assert vdata["already_voided"] is False
+            assert vdata["key"]["status"] == "voided"
+            assert vdata["key"]["void_reason"] == "售后退款作废"
+            assert vdata["key"]["admin_note"] == "订单 10086 已退"
+
+            # 买家立刻无法再使用已作废卡密
+            assert tc.post("/api/sms/acquire", json={"code": c_unused}, headers={"X-Real-IP": "198.51.100.2"}).status_code == 403
+
+            # 对已作废卡密可追加备注
+            append_resp = tc.post(
+                f"/{slug}/api/void",
+                json={"code": c_unused, "reason": "测试", "admin_note": "补充：已核实未扣费"},
+                headers=h_ok,
+            )
+            assert append_resp.status_code == 200
+            assert append_resp.json()["already_voided"] is True
+            assert "订单 10086 已退\n补充：已核实未扣费" == append_resp.json()["key"]["admin_note"]
+
+            # 接码中（active）卡密默认拒绝作废（409），显式传 force=True 才允许作废
+            insp_act = tc.get(f"/{slug}/api/inspect", params={"code": c_active}, headers=h_ok)
+            assert insp_act.status_code == 200
+            assert insp_act.json()["key"]["latest_activation"]["phone_full"] == "48799001122"
+            assert insp_act.json()["key"]["latest_activation"]["client_ip"] == "203.0.113.55"
+
+            deny = tc.post(f"/{slug}/api/void", json={"code": c_active, "reason": "超时未收码退款"}, headers=h_ok)
+            assert deny.status_code == 409
+
+            forced = tc.post(
+                f"/{slug}/api/void",
+                json={"code": c_active, "reason": "超时未收码退款", "admin_note": "买家关页已退", "force": True},
+                headers=h_ok,
+            )
+            assert forced.status_code == 200
+            assert forced.json()["key"]["status"] == "voided"
 

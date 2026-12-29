@@ -35,6 +35,8 @@ class RedeemCodeRecord:
     created_at: int
     completed_at: int
     updated_at: int
+    void_reason: str = ""
+    admin_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,8 @@ def _row_to_code(row: sqlite3.Row) -> RedeemCodeRecord:
         created_at=int(row["created_at"]),
         completed_at=int(row["completed_at"]),
         updated_at=int(row["updated_at"]),
+        void_reason=str(row["void_reason"]) if "void_reason" in row.keys() else "",
+        admin_note=str(row["admin_note"]) if "admin_note" in row.keys() else "",
     )
 
 
@@ -133,6 +137,8 @@ class SmsStore:
                     sms_code TEXT NOT NULL DEFAULT '',
                     sms_text TEXT NOT NULL DEFAULT '',
                     note TEXT NOT NULL DEFAULT '',
+                    void_reason TEXT NOT NULL DEFAULT '',
+                    admin_note TEXT NOT NULL DEFAULT '',
                     first_used_at INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL,
                     completed_at INTEGER NOT NULL DEFAULT 0,
@@ -165,7 +171,7 @@ class SmsStore:
                     ON activations(code, created_at DESC);
                 """
             )
-            # 兼容既有数据库自动补齐 first_used_at，并按历史最早激活时间回填
+            # 兼容既有数据库自动补齐 first_used_at / void_reason / admin_note
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(redeem_codes)").fetchall()}
             if "first_used_at" not in cols:
                 conn.execute("ALTER TABLE redeem_codes ADD COLUMN first_used_at INTEGER NOT NULL DEFAULT 0")
@@ -179,6 +185,10 @@ class SmsStore:
                     WHERE first_used_at = 0
                     """
                 )
+            if "void_reason" not in cols:
+                conn.execute("ALTER TABLE redeem_codes ADD COLUMN void_reason TEXT NOT NULL DEFAULT ''")
+            if "admin_note" not in cols:
+                conn.execute("ALTER TABLE redeem_codes ADD COLUMN admin_note TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _generate_token(prefix: str) -> str:
@@ -481,16 +491,36 @@ class SmsStore:
             finally:
                 conn.close()
 
+    def get_latest_activation_for_code(self, raw_code: str) -> ActivationRecord | None:
+        """返回某张卡密最近一次领号记录（供作废页核对状态）。"""
+        code = normalize_code(raw_code)
+        if not code:
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM activations WHERE code = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                    (code,),
+                ).fetchone()
+                return _row_to_activation(row) if row else None
+            finally:
+                conn.close()
+
     def void_code(
         self,
         raw_code: str,
         *,
         force: bool = False,
+        reason: str = "",
+        admin_note: str = "",
         now: int | None = None,
     ) -> RedeemCodeRecord:
         """作废卡密。默认 Fail-Closed：拒绝作废已收码或正在接码中的卡密，防止误操作导致账务/活跃号码失控。"""
         code = normalize_code(raw_code)
         ts = int(time.time()) if now is None else int(now)
+        clean_reason = str(reason or "").strip()[:120]
+        clean_note = str(admin_note or "").strip()[:500]
 
         with self._lock:
             conn = self._connect()
@@ -499,15 +529,29 @@ class SmsStore:
                 row = conn.execute("SELECT * FROM redeem_codes WHERE code = ?", (code,)).fetchone()
                 if row is None:
                     raise KeyError(f"卡密不存在: {code}")
-                if not force and row["status"] in {"active", "completed"}:
+                already_voided = row["status"] == "voided"
+                if not already_voided and not force and row["status"] in {"active", "completed"}:
                     raise ValueError(f"卡密当前为 {row['status']}，不允许直接作废（如需强制请传 force=True）")
+
+                prev_reason = str(row["void_reason"] or "").strip() if "void_reason" in row.keys() else ""
+                prev_note = str(row["admin_note"] or "").strip() if "admin_note" in row.keys() else ""
+                next_reason = (prev_reason or clean_reason) if already_voided else (clean_reason or prev_reason)
+                if clean_note:
+                    next_note = f"{prev_note}\n{clean_note}" if prev_note else clean_note
+                else:
+                    next_note = prev_note
+
                 conn.execute(
                     """
                     UPDATE redeem_codes
-                    SET status = 'voided', active_activation_id = '', updated_at = ?
+                    SET status = 'voided',
+                        active_activation_id = '',
+                        void_reason = ?,
+                        admin_note = ?,
+                        updated_at = ?
                     WHERE code = ?
                     """,
-                    (ts, code),
+                    (next_reason, next_note, ts, code),
                 )
                 updated = conn.execute("SELECT * FROM redeem_codes WHERE code = ?", (code,)).fetchone()
                 conn.execute("COMMIT")

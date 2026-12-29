@@ -150,11 +150,12 @@ if [[ ! -x "${VENV_PY}" ]]; then
   fi
 fi
 
-# 校验 config.local.json 合法性及端口读取（绝不回显 api_key）
+# 校验 config.local.json 合法性，并自动补齐缺失的私密作废页路径与口令（已有则原样保留，绝不回显 api_key）
 CFG_CHECK="$("${VENV_PY}" - "${CONFIG_FILE}" << 'PYEOF'
-import json, sys
+import json, secrets, sys
+path = sys.argv[1]
 try:
-    with open(sys.argv[1], "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
 except Exception as exc:
     print(f"ERR:JSON语法错误: {exc}")
@@ -163,8 +164,24 @@ key = str(data.get("api_key") or "").strip()
 if not key or key == "YOUR_HERO_SMS_API_KEY_HERE":
     print("ERR:api_key 未填写或仍为示例占位符，请先编辑 config.local.json")
     sys.exit(0)
+changed = False
+admin_path = str(data.get("admin_path") or "").strip().strip("/")
+admin_token = str(data.get("admin_token") or "").strip()
+if not admin_path:
+    admin_path = "ops-" + secrets.token_hex(8)
+    data["admin_path"] = admin_path
+    changed = True
+if len(admin_token) < 12:
+    admin_token = secrets.token_urlsafe(24)
+    data["admin_token"] = admin_token
+    changed = True
+if changed:
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
 port = int(data.get("port") or 8090)
-print(f"OK:{port}")
+new_tok = admin_token if changed else ""
+print(f"OK|{port}|{admin_path}|{new_tok}")
 PYEOF
 )"
 
@@ -172,7 +189,8 @@ if [[ "${CFG_CHECK}" == ERR:* ]]; then
   echo "❌ ${CFG_CHECK#ERR:}"
   exit 1
 fi
-APP_PORT="${CFG_CHECK#OK:}"
+IFS='|' read -r _ APP_PORT ADMIN_PATH NEW_ADMIN_TOKEN <<< "${CFG_CHECK}"
+chmod 600 "${CONFIG_FILE}" 2>/dev/null || true
 DOMAIN="$(resolve_domain)"
 echo "✅ 配置文件校验通过（权限 600，服务端口 ${APP_PORT}，公网域名 ${DOMAIN}）"
 
@@ -336,5 +354,11 @@ if [[ "${CRITICAL_ERRORS}" -gt 0 ]]; then
 fi
 
 echo "🎉 部署与全项检查全部通过！访问地址：https://${DOMAIN}/"
+if [[ -n "${ADMIN_PATH:-}" ]]; then
+  echo "🔒 私密作废页（建议存书签）：https://${DOMAIN}/${ADMIN_PATH}"
+  if [[ -n "${NEW_ADMIN_TOKEN:-}" ]]; then
+    echo "🔑 首次生成的管理口令（打开页面粘一次即记住）：${NEW_ADMIN_TOKEN}"
+  fi
+fi
 echo "💡 生成可下载卡密文件：bash ${SCRIPT_DIR}/gen_codes.sh 20 \"批次备注\""
 exit 0
