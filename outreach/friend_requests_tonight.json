@@ -1,0 +1,216 @@
+[
+  {
+    "qq": "2993924507",
+    "platform": "16688",
+    "role": "老代理唤醒",
+    "verifyText": "16688谷歌扫码自营供货，免审码EASYEVERYTHING",
+    "sentAt": "03:37:04",
+    "ok": true,
+    "failMsg": "",
+    "textNum": "P3A"
+  },
+  {
+    "qq": "3494979715",
+    "platform": "16688",
+    "role": "16688老代理唤醒",
+    "verifyText": "16688谷歌扫码自营供货，免审码EASYEVERYTHING",
+    "sentAt": "03:37:38",
+    "ok": true,
+    "failMsg": "",
+    "textNum": "P3A"
+  },
+  {
+    "qq": "1472288031",
+    "name": "One",
+    "platform": "链动老代理",
+    "verify": "链动谷歌扫码/收码自营供货，免审码easyeverything",
+    "result": {
+      "targetQq": "1472288031",
+      "status": "main_panel_not_ready"
+    },
+    "ts": "2026-12-26T20:28:50.156Z",
+    "batch": "0428"
+  },
+  {
+    "qq": "993939692",
+    "name": "AI的小店",
+    "platform": "链动老代理",
+    "verify": "链动谷歌扫码/收码自营供货，免审码easyeverything",
+    "result": {
+      "targetQq": "993939692",
+      "status": "main_panel_not_ready"
+    },
+    "ts": "2026-12-26T20:28:50.156Z",
+    "batch": "0428"
+  },
+  {
+    "qq": "1472288031",
+    "platform": "链动",
+    "role": "老代理One",
+    "verifyText": "链动谷歌扫码/收码自营供货，免审码easyeverything",
+    "sentAt": "04:30:01",
+    "ok": true,
+    "failMsg": "",
+    "textNum": "V_ldxp"
+  },
+  {
+    "qq": "993939692",
+    "platform": "链动",
+    "role": "老代理AI的小店",
+    "verifyText": "链动谷歌扫码/收码自营供货，免审码easyeverything",
+    "sentAt": "04:30:30",
+    "ok": true,
+    "failMsg": "",
+    "textNum": "V_ldxp"
+  },
+  {
+    "qq": "1472288031",
+    "name": "One",
+    "platform": "链动老代理",
+    "verify": "链动谷歌扫码/收码自营供货，免审码easyeverything",
+    "result": {
+      "targetQq": "1472288031",
+      "status": "sent_ok",
+      "failMsg": "",
+      "valAfter": "链动谷歌扫码/收码自营供货，免审码easyeverything"
+    },
+    "ts": "2026-12-26T20:30:30.416Z",
+    "batch": "0431",
+    "note": "本次主面板唤醒后重发结果"
+  },
+  {
+    "qq": "993939692",
+    "name": "AI的小店",
+    "platform": "链动老代理",
+    "verify": "链动谷歌扫码/收码自营供货，免审码easyeverything",
+    "result": {
+      "targetQq": "993939692",
+      "status": "sent_ok",
+      "failMsg": "",
+      "valAfter": "链动谷歌扫码/收码自营供货，免审码easyeverything"
+    },
+    "ts": "2026-12-26T20:30:30.416Z",
+    "batch": "0431"
+  },
+  {
+    "qq": "1576186341",
+    "role": "T1邮箱被拦转QQ直加",
+    "verifyText": "链动谷歌扫码/收码自营供货，免审码easyeverything",
+    "ok": true,
+    "failMsg": "",
+    "sentAt": "05:21:48",
+    "platform": "链动",
+    "textNum": "2A",
+    "method": "setValue"
+  },
+  {
+    "qq": "1953836900",
+    "platform": "16688",
+    "role": "T1邮箱被拦转QQ直加",
+    "verifyText": "16688谷歌扫码自营供货，免审码EASYEVERYTHING",
+    "sentAt": "05:22:03",
+    "ok": true,
+    "failMsg": "",
+    "textNum": "3A",
+    "method": "setValue"
+  },
+  {
+    "qq": "934066754",
+    "platform": "16688",
+    "role": "T1(邮箱被拦补达)",
+    "verifyText": "16688谷歌扫码自营供货，免审码EASYEVERYTHING",
+    "sentAt": "06:05:27",
+    "ok": false,
+    "failMsg": "添加失败，请使用手机QQ重试",
+    "textNum": "3A",
+    "method": "setValue"
+  },
+  {
+    "qq": "22538560",
+    "platform": "16688",
+    "textNum": "P3A",
+    "sentAt": "2026-12-26T23:46:31.783Z",
+    "ok": true,
+    "officialReceipt": "好友添加请求已发送，需对方确认。",
+    "caveat": "弹窗当时未渲染填写验证信息栏，脚本将验证语写入了备注edit(位于text备注下方)；对方验证栏或为QQ默认留言，未勾CSV [x]，需通过后补正文",
+    "verifiedLayoutFix": "正确锁定法: 先找text \"填写验证信息\"行,取其下方第1个匿名edit",
+    "batch": "0747_official_receipt"
+  },
+  {
+    "qq": "1850391110",
+    "platform": "16688",
+    "textNum": "P3A",
+    "sentAt": "2026-12-26T23:47:33.583Z",
+    "ok": true,
+    "officialReceipt": "好友添加请求已发送，需对方确认。",
+    "caveat": "弹窗当时未渲染填写验证信息栏，脚本将验证语写入了备注edit(位于text备注下方)；对方验证栏或为QQ默认留言，未勾CSV [x]，需通过后补正文 [09:19对方已通过好友(验证语自动成为备注名)；09:20已在私聊补发方案文本3A完整正文并核验蓝色气泡存活、输入框清空、零拒收，CSV序号37已正式勾选[x]]",
+    "verifiedLayoutFix": "正确锁定法: 先找text \"填写验证信息\"行,取其下方第1个匿名edit",
+    "batch": "0747_official_receipt"
+  },
+  {
+    "qq": "1063140903",
+    "platform": "16688",
+    "role": "T1第3批0839（验证栏精准填入）",
+    "verifyText": "16688谷歌扫码自营供货，免审码EASYEVERYTHING",
+    "sentAt": "08:38:19",
+    "ok": true,
+    "failMsg": "",
+    "textNum": "3A",
+    "method": "click_paste_exactMatch"
+  },
+  {
+    "qq": "2216786569",
+    "platform": "链动",
+    "role": "T1第3批0839（验证栏精准填入）",
+    "verifyText": "链动谷歌扫码/收码自营供货，免审码easyeverything",
+    "sentAt": "08:38:23",
+    "ok": true,
+    "failMsg": "",
+    "textNum": "2B",
+    "method": "click_paste_exactMatch"
+  },
+  {
+    "time": "09:32:11",
+    "qq": "1127213217",
+    "platform": "16688",
+    "textNum": "3A",
+    "ok": true,
+    "verify": "无独立验证栏表单（默认验证请求已提交）",
+    "caveat": "第4批09:32:11官方弹窗持久横幅回执原文「好友添加请求已发送，需对方确认」；备注栏保持干净默认昵称「舒」未写入任何验证语；CSV序号52暂不勾[x]，待对方通过变发消息后第一时间补发文本3A正文 [09:33全网搜索服务端复查：该号卡片仍为「添加」，申请未在服务端挂起(无验证栏默认请求可能被秒拒/未受理)；严守不骚扰铁律桌面不再重复添加，列入观察。]",
+    "serverPending": false
+  },
+  {
+    "time": "09:32:20",
+    "qq": "246105951",
+    "platform": "链动",
+    "textNum": "2B",
+    "ok": true,
+    "serverPending": true,
+    "verify": "链动谷歌扫码/收码自营供货，免审码easyeverything",
+    "caveat": "第4批09:32官方提交，09:33全网搜索服务端复查卡片明确为「等待验证」(服务端铁证挂起)；ModeA弹窗验证栏3671正确填入链动验证语、备注栏保持默认......(246105951)零污染；CSV序号57 T1「抢抢的AI小铺」暂不勾[x]，待对方通过按钮变发消息后第一时间补发文本2B原文。"
+  }
+,
+  {
+    "time": "10:27:33",
+    "qq": "2784249003",
+    "platform": "16688",
+    "textNum": "3A",
+    "ok": true,
+    "serverPending": false,
+    "verify": "16688谷歌扫码自营供货，免审码EASYEVERYTHING",
+    "csvIdx": "110",
+    "caveat": "第5批第1个。Mode B（对方弹窗无验证栏，仅备注/分组栏，严守Mode B未写备注）；官方弹窗横幅提示『好友添加请求已发送，需对方确认』，但10:27:40全网搜索服务端卡片复查仍为『添加』(serverPending=false)，推测对方隐私验证策略未受理无验证栏请求。不重复点添加、不勾CSV，列入观察。"
+  }
+,
+  {
+    "time": "10:29:15",
+    "qq": "931188042",
+    "platform": "链动",
+    "textNum": "2D",
+    "ok": true,
+    "serverPending": true,
+    "verify": "链动谷歌扫码/收码自营供货，免审码easyeverything",
+    "csvIdx": "585",
+    "caveat": "第5批第2个（本批最后一个）。Mode A弹窗验证栏正确填入链动方案原文验证语，备注栏保持默认昵称『知 惜(931188042)』零污染；提交后弹窗自动关闭，10:29全网搜索服务端卡片明确变为『等待验证』(pending=true, add=false)服务端铁证挂起！CSV序号585暂不勾[x]，待对方通过按钮变发消息后第一时间补发文本2D原文。第5批结束，下一批窗口≥11:24:15。"
+  }
+]

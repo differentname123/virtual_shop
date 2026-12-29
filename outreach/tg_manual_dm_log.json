@@ -1,0 +1,78 @@
+[
+  {
+    "ts": "2026-12-27T04:39:46.980Z",
+    "results": [
+      {
+        "domain": "hveary",
+        "title": "‎He nome – (1475347)\", Value: \"\", Identi",
+        "status": "failed_or_restricted",
+        "emptyNow": false,
+        "hasMe": false,
+        "lastMsg": ""
+      },
+      {
+        "domain": "BunsGo",
+        "title": "‎狗爷 – (1475350)\", Value: \"\", Identifier:",
+        "status": "failed_or_restricted",
+        "emptyNow": false,
+        "hasMe": false,
+        "lastMsg": ""
+      },
+      {
+        "domain": "xniuge",
+        "title": "‎NG Ai加钟栈 – (1475350)\", Value: \"\", Ident",
+        "status": "failed_or_restricted",
+        "emptyNow": false,
+        "hasMe": false,
+        "lastMsg": ""
+      }
+    ]
+  },
+  {
+    "ts": "2026-12-27T04:41:58.307Z",
+    "modalReportsCount": 0,
+    "results": [
+      {
+        "domain": "hveary",
+        "status": "restricted_mutual_only"
+      },
+      {
+        "domain": "BunsGo",
+        "title": "‎狗爷 – (1475363)\", Value: \"\", I",
+        "status": "unknown",
+        "mutualModal": false,
+        "hasMeMsg": false,
+        "lastChat": []
+      },
+      {
+        "domain": "xniuge",
+        "title": "‎NG Ai加钟栈 – (1475363)\", Value:",
+        "status": "unknown",
+        "mutualModal": false,
+        "hasMeMsg": false,
+        "lastChat": []
+      }
+    ]
+  },
+  {
+    "ts": "2026-12-27T04:42:43.140Z",
+    "results": [
+      {
+        "domain": "hveary",
+        "status": "restricted_mutual_only"
+      },
+      {
+        "domain": "xniuge",
+        "title": "‎NG Ai加钟栈 – (1475367)\", Valu",
+        "status": "restricted_mutual_only",
+        "draftCleared": true
+      },
+      {
+        "domain": "BunsGo",
+        "title": "‎狗爷 – (1475365)\", Value: \"\",",
+        "status": "restricted_mutual_only",
+        "draftCleared": true
+      }
+    ]
+  }
+]

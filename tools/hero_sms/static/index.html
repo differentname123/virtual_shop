@@ -348,30 +348,35 @@
     }
     .fill-hint strong { color: var(--text); }
 
-    /* 换号后的精简官方风控说明卡片（干净灰蓝底，仅高亮行动建议） */
+    /* 换号后（第 1 次换号即展示）醒目风控提醒卡片 */
     .policy-notice {
       display: none;
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-left: 3px solid #64748b;
+      background: #fffbeb;
+      border: 1px solid #f59e0b;
+      border-left: 4px solid #d97706;
       border-radius: 10px;
-      padding: 11px 13px;
+      padding: 13px 14px;
       margin-bottom: 14px;
-      font-size: 12.5px;
-      color: #334155;
-      line-height: 1.6;
+      font-size: 13px;
+      color: #78350f;
+      line-height: 1.65;
+      box-shadow: 0 2px 8px rgba(217, 119, 6, 0.1);
     }
     .policy-notice.show { display: block; }
     .policy-title {
-      font-weight: 700;
-      color: #0f172a;
-      margin-bottom: 4px;
+      font-size: 13.5px;
+      font-weight: 800;
+      color: #92400e;
+      margin-bottom: 6px;
       display: flex;
       align-items: center;
       gap: 6px;
     }
     .policy-notice p {
-      margin: 0;
+      margin: 0 0 6px;
+    }
+    .policy-notice p:last-child {
+      margin-bottom: 0;
     }
 
     /* 安静的收码等待区 */
@@ -573,6 +578,17 @@
 
       <!-- 等待接收短信 -->
       <div id="waitingSection" style="display:none;">
+        <!-- 第 1 次换号后即醒目展示风控自测提醒 -->
+        <div id="policyNotice" class="policy-notice">
+          <div class="policy-title">⚠️ 重要提醒：Google 账号频率风控提示</div>
+          <p>
+            如更换新号后仍提示「无法用于验证」，很可能是<strong>当前 Google 账号或环境已被风控</strong>（此时换任何号码都会报错）。
+          </p>
+          <p>
+            <strong>快速自测办法：</strong>在验证页输入一个<span class="hl">其他中国手机号（+86）</span>试一下——如果连中国号码同样显示「无法用于验证」，就说明当前账号/环境存在风控问题，请先换其他账号或稍后再试，避免继续无效换号。
+          </p>
+        </div>
+
         <div class="number-panel">
           <div class="country-line">
             <span>归属国家 / 地区</span>
@@ -595,14 +611,6 @@
 
           <p class="fill-hint">
             请先选好国家 <strong><span id="tipCountry">-</span>（<span id="tipDial">-</span>）</strong>，输入框只粘纯手机号，<span class="hl">不要重复填区号</span>。
-          </p>
-        </div>
-
-        <!-- 换号后自动展示的精简官方风控说明 -->
-        <div id="policyNotice" class="policy-notice">
-          <div class="policy-title">ⓘ Google 账号频率风控提示</div>
-          <p>
-            同一账号连续验证易触发临时限制（此时换任何号码都会报无法验证）；若仍报错，建议<span class="hl">先用本号验证其他账号，或隔段时间再试</span>。
           </p>
         </div>
 

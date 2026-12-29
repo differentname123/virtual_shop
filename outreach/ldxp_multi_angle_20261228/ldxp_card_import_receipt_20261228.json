@@ -1,0 +1,189 @@
+{
+  "completed_at": "2026-12-28 19:47:23",
+  "platform": "ldxp",
+  "include_orig_1521826": false,
+  "published_new_skus": true,
+  "already_live_gm_batches_skipped": [],
+  "remaining_unassigned_gm_files": [
+    "W:\\project\\python_project\\virtual_shop\\logs\\generated_checkin_keys_20261228_191852_batch3_500.txt"
+  ],
+  "imports": [
+    {
+      "goods_id": "1548524",
+      "label": "1-B 过验衍生品",
+      "source_file": "W:\\project\\python_project\\virtual_shop\\logs\\generated_checkin_keys_20261228_191852_batch1_500.txt",
+      "count": 500,
+      "sha256": "3afe159ae75685dd49354964a0b1092f0240389bd3d76d45f29b037c9b0ccba0",
+      "sample_first": "GM-M7K5****N9T2",
+      "sample_last": "GM-TN32****X66N",
+      "imported_count": 500,
+      "duplicate_count": 0,
+      "available_stock_after": 500,
+      "msg": "共 500 张卡密，去除重复 0 张，成功添加 500 张卡密！",
+      "exact_readback_verified": true
+    },
+    {
+      "goods_id": "1548525",
+      "label": "1-C 过验衍生品",
+      "source_file": "W:\\project\\python_project\\virtual_shop\\logs\\generated_checkin_keys_20261228_191852_batch2_500.txt",
+      "count": 500,
+      "sha256": "43ee6aaca7ebece4748ceec65b5657f962b3a016e11135d02cab4f89ef00f86d",
+      "sample_first": "GM-7QRY****Q7HE",
+      "sample_last": "GM-6CPA****95N2",
+      "imported_count": 500,
+      "duplicate_count": 0,
+      "available_stock_after": 500,
+      "msg": "共 500 张卡密，去除重复 0 张，成功添加 500 张卡密！",
+      "exact_readback_verified": true
+    },
+    {
+      "goods_id": "1548526",
+      "label": "2-B 短信收码衍生品",
+      "source_file": "C:\\Users\\zxh\\.gemini\\antigravity\\brain\\af43edc2-64a0-4e5b-a7e7-56900ecd5fdb\\.user_uploaded\\media_1798458068318_4d559c10.txt",
+      "count": 500,
+      "sha256": "5fa6fa3d414abb6476135284815ed2b63dc9e8d8f7f637d6c7db54e8da6aacfe",
+      "sample_first": "HS-2Z5W****C6NK",
+      "sample_last": "HS-PNLG****Q26E",
+      "imported_count": 500,
+      "duplicate_count": 0,
+      "available_stock_after": 500,
+      "msg": "共 500 张卡密，去除重复 0 张，成功添加 500 张卡密！",
+      "exact_readback_verified": true
+    },
+    {
+      "goods_id": "1548527",
+      "label": "2-C 短信收码衍生品",
+      "source_file": "C:\\Users\\zxh\\.gemini\\antigravity\\brain\\af43edc2-64a0-4e5b-a7e7-56900ecd5fdb\\.user_uploaded\\media_1798458071309_13e92180.txt",
+      "count": 500,
+      "sha256": "59f3453e2a40f8fda40e78e1d0cbf7472114444d0362b8793dfaa2cbf17dfceb",
+      "sample_first": "HS-FGMT****DBTF",
+      "sample_last": "HS-G6QU****9V2Q",
+      "imported_count": 500,
+      "duplicate_count": 0,
+      "available_stock_after": 500,
+      "msg": "共 500 张卡密，去除重复 0 张，成功添加 500 张卡密！",
+      "exact_readback_verified": true
+    }
+  ],
+  "publish_results": [
+    {
+      "goods_id": "1548524",
+      "status": 1,
+      "verified": true,
+      "msg": "success"
+    },
+    {
+      "goods_id": "1548525",
+      "status": 1,
+      "verified": true,
+      "msg": "success"
+    },
+    {
+      "goods_id": "1548526",
+      "status": 1,
+      "verified": true,
+      "msg": "success"
+    },
+    {
+      "goods_id": "1548527",
+      "status": 1,
+      "verified": true,
+      "msg": "success"
+    }
+  ],
+  "zero_overlap_audit": {
+    "1521826_vs_1525244": 0,
+    "1521826_vs_1548524": 0,
+    "1521826_vs_1548525": 0,
+    "1521826_vs_1548526": 0,
+    "1521826_vs_1548527": 0,
+    "1521826_vs_16688_new1000": 0,
+    "1525244_vs_1548524": 0,
+    "1525244_vs_1548525": 0,
+    "1525244_vs_1548526": 0,
+    "1525244_vs_1548527": 0,
+    "1525244_vs_16688_new1000": 0,
+    "1548524_vs_1548525": 0,
+    "1548524_vs_1548526": 0,
+    "1548524_vs_1548527": 0,
+    "1548524_vs_16688_new1000": 0,
+    "1548525_vs_1548526": 0,
+    "1548525_vs_1548527": 0,
+    "1548525_vs_16688_new1000": 0,
+    "1548526_vs_1548527": 0,
+    "1548526_vs_16688_new1000": 0,
+    "1548527_vs_16688_new1000": 0
+  },
+  "live_goods_after": [
+    {
+      "goods_id": "1548527",
+      "name": "🔥热卖谷歌收验证码｜专治收不到免费换5号全退·Gmail/GeminiPro/Ultra反重力老号成品号GCP解限接🐎",
+      "status": 1,
+      "stock_count": 500,
+      "price": 9.9,
+      "agent_status": 1,
+      "agent_price": 0.0,
+      "item_url": "https://wzyp.cn/item/txdnyz"
+    },
+    {
+      "goods_id": "1548526",
+      "name": "⚡15秒极速收谷歌验证码｜全系稳收无码秒退·Gmail邮箱/Gemini反重力YouTube油管注册登录绑定短信接马",
+      "status": 1,
+      "stock_count": 500,
+      "price": 9.9,
+      "agent_status": 1,
+      "agent_price": 0.0,
+      "item_url": "https://wzyp.cn/item/kx33me"
+    },
+    {
+      "goods_id": "1548525",
+      "name": "⚡全网热卖谷歌扫码解锁｜不挑网极速全托管包过·Gmail邮箱Gemini反重力老号成品号首登2FA美区风控人机卡密",
+      "status": 1,
+      "stock_count": 500,
+      "price": 19.9,
+      "agent_status": 1,
+      "agent_price": 0.0,
+      "item_url": "https://wzyp.cn/item/2pzant"
+    },
+    {
+      "goods_id": "1548524",
+      "name": "🔥极速秒过谷歌验证｜一单全包不过全退·Gmail/GeminiPro/Ultra反重力Antigravity二验三验扫码",
+      "status": 1,
+      "stock_count": 500,
+      "price": 19.9,
+      "agent_status": 1,
+      "agent_price": 0.0,
+      "item_url": "https://wzyp.cn/item/uhbr4x"
+    },
+    {
+      "goods_id": "1525244",
+      "name": "专治收不到码｜谷歌验证码稳收秒到·Google/Gmail/Gemini注册登录账号短信收码接马手机号免费换号不来码秒退",
+      "status": 1,
+      "stock_count": 497,
+      "price": 9.9,
+      "agent_status": 1,
+      "agent_price": 0.0,
+      "item_url": "https://wzyp.cn/item/mgoxte"
+    },
+    {
+      "goods_id": "1521826",
+      "name": "100%独家全能过验证｜谷歌扫码二维码Antigravity反重力Gemini/Gmail/Google风控人机自助代过",
+      "status": 1,
+      "stock_count": 493,
+      "price": 19.9,
+      "agent_status": 1,
+      "agent_price": 0.0,
+      "item_url": "https://wzyp.cn/item/dhgwkh"
+    },
+    {
+      "goods_id": "1222237",
+      "name": "便宜羊毛神价商品 淘宝 京东 拼多多 三个平台都支持",
+      "status": 1,
+      "stock_count": 9999,
+      "price": 0.0,
+      "agent_status": 0,
+      "agent_price": null,
+      "item_url": "https://wzyp.cn/item/gi4szd"
+    }
+  ]
+}

@@ -1,0 +1,1027 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
+  <title>本机专用 · 订单进度与凭证截图管理台</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #dbe3ee;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #1d4ed8;
+      --primary-hover: #1e40af;
+      --ok-bg: #ecfdf5;
+      --ok-text: #047857;
+      --warn-bg: #fffbeb;
+      --warn-text: #b45309;
+      --err-bg: #fef2f2;
+      --err-text: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap {
+      max-width: 1240px;
+      margin: 0 auto;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .topbar h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 800;
+    }
+    .local-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: #dcfce7;
+      color: #166534;
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid #86efac;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(340px, 0.95fr) minmax(420px, 1.15fr);
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: minmax(0, 1fr); }
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .panel-title {
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .seg-btn {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #475569;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .seg-btn.is-active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+    .search-row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    input[type="text"], select, textarea {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      font-size: 13.5px;
+      font-family: inherit;
+      color: var(--text);
+      background: #fafcff;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus {
+      background: #fff;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+    }
+    textarea { resize: vertical; min-height: 86px; line-height: 1.5; }
+    .btn {
+      padding: 9px 14px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-secondary { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+    .btn-secondary:hover:not(:disabled) { background: #e2e8f0; }
+    .btn-danger { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+    .btn-danger:hover:not(:disabled) { background: #fee2e2; }
+    .btn-xs { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .copy-mini {
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #1e293b;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .copy-mini:hover { border-color: var(--primary); color: var(--primary); }
+    .copy-mini.is-copied { border-color: #16a34a; background: #ecfdf5; color: #15803d; }
+    .order-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 78vh;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .order-item {
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      background: #fff;
+      cursor: pointer;
+      transition: border-color 0.14s, background 0.14s;
+    }
+    .order-item:hover { border-color: #93c5fd; background: #f8fbff; }
+    .order-item.is-active { border-color: var(--primary); background: #eff6ff; }
+    .order-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .order-email { font-weight: 700; font-size: 13.5px; word-break: break-all; }
+    .order-key { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: #475569; margin-top: 2px; }
+    .order-meta { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
+    .order-dir-preview {
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 11.5px;
+      color: #334155;
+      margin-top: 3px;
+      word-break: break-all;
+      background: #f8fafc;
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid #e2e8f0;
+    }
+    .order-note-preview {
+      font-size: 12px;
+      color: #92400e;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 6px;
+      padding: 4px 7px;
+      margin-top: 5px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.45;
+    }
+    .admin-note-field {
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 10px;
+      padding: 10px 11px;
+    }
+    .admin-note-field textarea {
+      background: #ffffff;
+      border-color: #fcd34d;
+      min-height: 68px;
+    }
+    .admin-note-field textarea:focus {
+      border-color: #d97706;
+      box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.14);
+    }
+    .tag {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .tag-processing { background: #eff6ff; color: #1d4ed8; border: 1px solid #93c5fd; }
+    .tag-contact { background: #fff7ed; color: #c2410c; border: 1px solid #fdba74; }
+    .tag-approved { background: var(--ok-bg); color: var(--ok-text); border: 1px solid #6ee7b7; }
+    .tag-disabled { background: var(--warn-bg); color: var(--warn-text); border: 1px solid #fcd34d; }
+    .tag-rejected { background: var(--err-bg); color: var(--err-text); border: 1px solid #fca5a5; }
+    .tag-other { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+    .tag-img { background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc; margin-left: 4px; }
+    .tag-internal-img { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; margin-left: 4px; }
+    .tag-supp { background: #dcfce7; color: #166534; border: 1px solid #86efac; margin-left: 4px; }
+    .internal-shot-card {
+      margin-bottom: 14px;
+      padding: 11px 12px;
+      border-radius: 11px;
+      background: #fffbeb;
+      border: 1px solid #fcd34d;
+    }
+    .internal-shot-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .internal-shot-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: #92400e;
+    }
+    .internal-shot-card img {
+      display: block;
+      width: 100%;
+      max-height: 280px;
+      object-fit: contain;
+      border-radius: 7px;
+      background: #ffffff;
+      border: 1px solid #fde68a;
+    }
+    .tag-dir-ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .tag-dir-miss { background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; }
+    /* 账号完整信息一键复制卡片 */
+    .detail-card {
+      margin-bottom: 14px;
+      padding: 12px 13px;
+      border-radius: 11px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+    }
+    .detail-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .detail-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .detail-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .detail-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 6px 9px;
+      min-width: 0;
+    }
+    .detail-label {
+      width: 68px;
+      flex-shrink: 0;
+      font-size: 12px;
+      font-weight: 700;
+      color: #475569;
+    }
+    .detail-val {
+      flex: 1;
+      min-width: 0;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 12.5px;
+      color: #0f172a;
+      word-break: break-all;
+      user-select: text;
+    }
+    .detail-val.is-empty {
+      font-family: inherit;
+      color: #94a3b8;
+      user-select: none;
+    }
+    .detail-submeta {
+      margin-top: 7px;
+      font-size: 12px;
+      color: #475569;
+      line-height: 1.5;
+    }
+    .field { margin-bottom: 12px; }
+    .field label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 700;
+      color: #1e293b;
+      margin-bottom: 5px;
+    }
+    .field .sub { font-size: 11.5px; font-weight: 500; color: var(--muted); }
+    .tpl-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .dropzone {
+      border: 1.5px dashed #94a3b8;
+      border-radius: 10px;
+      padding: 13px;
+      text-align: center;
+      background: #f8fafc;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      font-size: 13px;
+      color: #475569;
+    }
+    .dropzone:hover, .dropzone.is-drag { border-color: var(--primary); background: #eff6ff; color: #1d4ed8; }
+    .preview-box {
+      margin-top: 10px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px;
+      background: #ffffff;
+    }
+    .preview-box img {
+      display: block;
+      width: 100%;
+      max-height: 260px;
+      object-fit: contain;
+      border-radius: 6px;
+    }
+    .preview-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .status-banner {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .status-ok { background: var(--ok-bg); color: var(--ok-text); border: 1px solid #6ee7b7; }
+    .status-err { background: var(--err-bg); color: var(--err-text); border: 1px solid #fca5a5; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <h1>订单状态、话术与结果截图管理台</h1>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="local-pill">仅本机 127.0.0.1 可访问 · 公网物理隔离</span>
+        <a href="/revoke" class="btn btn-danger btn-xs" style="text-decoration:none;">卡密作废页 →</a>
+      </div>
+    </div>
+
+    <div class="layout">
+      <!-- 左栏：订单列表（默认仅看未处理，按最新在前） -->
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">订单列表（最新在前）</span>
+          <div class="filter-bar">
+            <button id="filter-processing" type="button" class="seg-btn is-active">仅未处理</button>
+            <button id="filter-all" type="button" class="seg-btn">全部</button>
+            <button id="refresh-btn" type="button" class="btn btn-secondary btn-xs">刷新</button>
+          </div>
+        </div>
+        <div class="search-row">
+          <input id="search-input" type="text" placeholder="筛选：邮箱 / 卡密 / QQ / 内部备注 / 目录 / 状态..." />
+        </div>
+        <div id="order-list" class="order-list">加载中...</div>
+      </div>
+
+      <!-- 右栏：当前订单全信息一键复制 + 状态/话术/凭证更新 -->
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">账号详情与审核更新</span>
+          <span style="font-size:12px;color:#64748b;">保存后客户查询页立刻生效</span>
+        </div>
+
+        <div id="order-detail-card" class="detail-card hidden">
+          <div class="detail-head">
+            <span class="detail-title">当前订单完整信息（点击右侧按钮一键复制）</span>
+            <button id="copy-bundle-btn" type="button" class="copy-mini">一键复制 账号+密码+2FA</button>
+          </div>
+          <div id="detail-grid" class="detail-grid"></div>
+          <div id="detail-submeta" class="detail-submeta"></div>
+        </div>
+
+        <div id="internal-shot-card" class="internal-shot-card hidden">
+          <div class="internal-shot-head">
+            <span class="internal-shot-title">内部留痕截图（仅本机后台可见，客户看不到）</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <a id="internal-shot-open" href="#" target="_blank" rel="noopener" class="copy-mini" style="text-decoration:none;">新窗口看大图</a>
+              <button id="promote-internal-shot-btn" type="button" class="copy-mini">填入下方客户凭证图</button>
+            </div>
+          </div>
+          <img id="internal-shot-img" alt="内部留痕截图预览" />
+        </div>
+
+        <form id="update-form">
+          <div class="field">
+            <label for="f-key"><span>访问密钥 *</span><span class="sub">点左侧订单自动填入，也可手输</span></label>
+            <input id="f-key" type="text" placeholder="例如 GM-5KUT-6UXB-EXBP" required />
+          </div>
+
+          <div class="field">
+            <label for="f-email"><span>Google 账号（防误改核对）</span><span class="sub">留空不核对，填入须与密钥绑定一致</span></label>
+            <input id="f-email" type="text" placeholder="例如 mauerbrayan7@gmail.com" />
+          </div>
+
+          <div class="field admin-note-field">
+            <label for="f-admin-note">
+              <span>内部备注（仅后台可见，不展示给客户）</span>
+              <button id="save-note-btn" type="button" class="btn btn-secondary btn-xs">仅保存备注</button>
+            </label>
+            <textarea id="f-admin-note" placeholder="记录当前进展或后续处理计划（如：已联系 QQ 等回复 / 需补 2FA / 卡指定尾号待退款）"></textarea>
+          </div>
+
+          <div class="field">
+            <label for="f-status"><span>办理状态 *</span></label>
+            <select id="f-status">
+              <option value="processing">processing — 处理中</option>
+              <option value="need_contact">need_contact — 需联系客服（请同意好友或加 QQ）</option>
+              <option value="approved">approved — 验证已通过</option>
+              <option value="verified_disabled">verified_disabled — 验证已通过（账号本身被封）</option>
+              <option value="rejected">rejected — 无法办理（联系售后处理）</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="f-msg"><span>给客户展示的话术</span><span class="sub">留空即自动使用该状态规范默认话术</span></label>
+            <textarea id="f-msg" placeholder="留空即自动显示规范默认话术（如「需联系客服」已内置好友申请与售后 QQ 提示）"></textarea>
+            <div class="tpl-row">
+              <button type="button" class="btn btn-secondary btn-xs tpl-btn" data-status="need_contact" data-msg="您的账号登录时需要额外的两步验证，请直接在下方选择填写您的 2FA 密钥或 8 位备用验证码并提交，填完后我们将第一时间继续为您处理；如不清楚怎么填，请同意我们的 QQ 好友申请或添加售后 QQ 2290583208。">模板：需补验证资料（自助提交）</button>
+              <button type="button" class="btn btn-secondary btn-xs tpl-btn" data-status="need_contact" data-msg="本单需您配合处理：我们已发送 QQ 好友申请，请尽快同意；如未收到，请直接添加售后 QQ 2290583208 联系处理。">模板：需联系客服·加QQ</button>
+              <button type="button" class="btn btn-secondary btn-xs tpl-btn" data-status="approved" data-msg="">模板：验证已通过</button>
+              <button type="button" class="btn btn-secondary btn-xs tpl-btn" data-status="verified_disabled" data-msg="验证已为您完成通过，服务已履约完成。过验后页面显示该账号本身已被官方封禁/停用（见下方截图），属账号自身问题，按拍前商品规则不予退款。">模板：已过验·账号被封</button>
+              <button type="button" class="btn btn-secondary btn-xs tpl-btn" data-status="rejected" data-msg="该账号扫码页面要求使用原绑定固定手机尾号，属于拍前说明中明确无法办理的情形（见下方截图），请联系下方售后处理。">模板：无法办理·指定尾号</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label><span>结果凭证截图（可选）</span><span class="sub">支持直接 Ctrl+V 粘贴截图 / 拖拽 / 点击选图</span></label>
+            <div id="dropzone" class="dropzone" tabindex="0">
+              点击选择图片、拖拽图片到这里，或直接按 <strong>Ctrl+V</strong> 粘贴刚截的图（PNG / JPG / WebP，10MB 以内）
+            </div>
+            <input id="f-file" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
+
+            <div id="preview-box" class="preview-box hidden">
+              <div class="preview-bar">
+                <span id="preview-label">当前截图预览</span>
+                <button id="clear-img-btn" type="button" class="btn btn-danger btn-xs">移除截图</button>
+              </div>
+              <img id="preview-img" alt="凭证截图预览" />
+            </div>
+          </div>
+
+          <button id="save-btn" type="submit" class="btn btn-primary" style="width:100%;">保存更新（同步到客户查询页）</button>
+          <div id="save-status" class="status-banner hidden"></div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const orderListEl = document.getElementById("order-list");
+    const searchInput = document.getElementById("search-input");
+    const refreshBtn = document.getElementById("refresh-btn");
+    const filterProcessingBtn = document.getElementById("filter-processing");
+    const filterAllBtn = document.getElementById("filter-all");
+    const detailCard = document.getElementById("order-detail-card");
+    const detailGrid = document.getElementById("detail-grid");
+    const detailSubmeta = document.getElementById("detail-submeta");
+    const copyBundleBtn = document.getElementById("copy-bundle-btn");
+    const internalShotCard = document.getElementById("internal-shot-card");
+    const internalShotImg = document.getElementById("internal-shot-img");
+    const internalShotOpen = document.getElementById("internal-shot-open");
+    const promoteInternalShotBtn = document.getElementById("promote-internal-shot-btn");
+    const updateForm = document.getElementById("update-form");
+    const fKey = document.getElementById("f-key");
+    const fEmail = document.getElementById("f-email");
+    const fAdminNote = document.getElementById("f-admin-note");
+    const saveNoteBtn = document.getElementById("save-note-btn");
+    const fStatus = document.getElementById("f-status");
+    const fMsg = document.getElementById("f-msg");
+    const fFile = document.getElementById("f-file");
+    const dropzone = document.getElementById("dropzone");
+    const previewBox = document.getElementById("preview-box");
+    const previewLabel = document.getElementById("preview-label");
+    const previewImg = document.getElementById("preview-img");
+    const clearImgBtn = document.getElementById("clear-img-btn");
+    const saveBtn = document.getElementById("save-btn");
+    const saveStatus = document.getElementById("save-status");
+
+    let allOrders = [];
+    let selectedKey = "";
+    let selectedOrder = null;
+    let listFilter = "processing"; // 默认只显示未处理订单
+    let pendingImageBase64 = "";
+    let shouldClearImage = false;
+    let currentHasRemoteImage = false;
+
+    function statusTagHtml(order) {
+      const st = order.review_status_canon || "";
+      if (st === "pending" || st === "processing") return `<span class="tag tag-processing">处理中</span>`;
+      if (st === "need_contact") return `<span class="tag tag-contact">需联系客服</span>`;
+      if (st === "approved") return `<span class="tag tag-approved">验证已通过</span>`;
+      if (st === "verified_disabled") return `<span class="tag tag-disabled">已过验·账号被封</span>`;
+      if (st === "rejected") return `<span class="tag tag-rejected">无法办理</span>`;
+      return `<span class="tag tag-other">${escapeHtml(order.badge || st || "-")}</span>`;
+    }
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    async function copyText(text, btn) {
+      const val = String(text || "");
+      if (!val) return;
+      let ok = false;
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(val);
+          ok = true;
+        } catch (_e) {}
+      }
+      if (!ok) {
+        const ta = document.createElement("textarea");
+        ta.value = val;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { ok = document.execCommand("copy"); } catch (_e) {}
+        document.body.removeChild(ta);
+      }
+      if (ok && btn) {
+        if (!btn.dataset.orig) btn.dataset.orig = btn.textContent;
+        btn.textContent = "已复制 ✓";
+        btn.classList.add("is-copied");
+        if (btn._t) clearTimeout(btn._t);
+        btn._t = setTimeout(() => {
+          btn.textContent = btn.dataset.orig || "复制";
+          btn.classList.remove("is-copied");
+        }, 1500);
+      }
+    }
+
+    function renderOrderDetail(order) {
+      if (!order) {
+        detailCard.classList.add("hidden");
+        return;
+      }
+      const rows = [
+        { label: "Google 账号", value: order.bound_email || "" },
+        { label: "账号密码", value: order.password || "" },
+        { label: "2FA 密钥", value: order.totp_secret || "" },
+        { label: "访问密钥", value: order.access_key || "" },
+        { label: "联系 QQ", value: order.contact_qq || "" },
+        {
+          label: "本地目录",
+          value: order.profile_dir || "",
+          extraHtml: order.profile_dir
+            ? (order.profile_dir_exists
+              ? `<span class="tag tag-dir-ok">目录存在</span>`
+              : `<span class="tag tag-dir-miss">尚未建目录</span>`)
+            : "",
+        },
+      ];
+      if (order.supplement_info) {
+        rows.push({ label: "客户补料", value: order.supplement_info, highlight: true });
+      }
+      if (order.status !== "succeeded" && order.last_error) {
+        rows.push({ label: "失败原因", value: order.last_error });
+      }
+      if (order.last_screenshot_path) {
+        rows.push({ label: "登录截图", value: order.last_screenshot_path });
+      }
+      detailGrid.innerHTML = "";
+      rows.forEach((r) => {
+        const rowEl = document.createElement("div");
+        rowEl.className = "detail-row";
+        if (r.highlight) {
+          rowEl.style.background = "#ecfdf5";
+          rowEl.style.borderColor = "#6ee7b7";
+        }
+        const lb = document.createElement("span");
+        lb.className = "detail-label";
+        lb.textContent = r.label;
+        const valEl = document.createElement("span");
+        valEl.className = r.value ? "detail-val" : "detail-val is-empty";
+        valEl.textContent = r.value || "未填";
+        rowEl.appendChild(lb);
+        rowEl.appendChild(valEl);
+        if (r.extraHtml) {
+          const span = document.createElement("span");
+          span.innerHTML = r.extraHtml;
+          rowEl.appendChild(span);
+        }
+        if (r.value) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "copy-mini";
+          btn.textContent = "复制";
+          btn.addEventListener("click", () => copyText(r.value, btn));
+          rowEl.appendChild(btn);
+        }
+        detailGrid.appendChild(rowEl);
+      });
+      const timeStr = (order.registered_at || order.updated_at || "").replace("T", " ").slice(0, 19);
+      const parts = [
+        `入队方式：${order.entry_mode_label || "-"}`,
+        `问题类型：${order.issue_desc || "-"}`,
+        `批次：${order.note || "-"}`,
+        `受理时间：${timeStr || "-"}`,
+      ];
+      detailSubmeta.textContent = parts.join(" ｜ ");
+      detailCard.classList.remove("hidden");
+    }
+
+    function renderOrderList() {
+      const q = (searchInput.value || "").trim().toLowerCase();
+      const filtered = allOrders.filter((o) => {
+        if (!q) return true;
+        return [
+          o.access_key,
+          o.bound_email,
+          o.contact_qq,
+          o.issue_desc,
+          o.supplement_info,
+          o.admin_note,
+          o.note,
+          o.profile_dir,
+          o.last_error,
+          o.review_status_canon,
+          o.badge,
+        ].some((v) => String(v || "").toLowerCase().includes(q));
+      });
+      if (!filtered.length) {
+        const emptyHint = listFilter === "processing" ? "当前没有未处理订单" : "暂无匹配订单";
+        orderListEl.innerHTML = `<div style="color:#64748b;font-size:13px;padding:12px;">${emptyHint}</div>`;
+        return;
+      }
+      orderListEl.innerHTML = filtered.map((o) => {
+        const activeCls = o.access_key === selectedKey ? " is-active" : "";
+        const imgTag = o.has_review_image ? `<span class="tag tag-img">客户图</span>` : "";
+        const internalImgTag = o.has_internal_image ? `<span class="tag tag-internal-img">内图</span>` : "";
+        const suppTag = o.supplement_info ? `<span class="tag tag-supp">已补资料</span>` : "";
+        const qq = o.contact_qq ? `QQ: ${escapeHtml(o.contact_qq)}` : "QQ: 未填";
+        const issue = o.issue_desc ? ` | 问题: ${escapeHtml(o.issue_desc)}` : "";
+        const timeStr = escapeHtml((o.registered_at || o.updated_at || "").replace("T", " ").slice(0, 16));
+        const dirLine = o.profile_dir ? `<div class="order-dir-preview">${escapeHtml(o.profile_dir)}</div>` : "";
+        const errLine = (o.status !== "succeeded" && o.last_error)
+          ? `<div class="order-note-preview" style="background:#fef2f2;border-color:#fecaca;color:#991b1b;">未入队原因：${escapeHtml(o.last_error)}（已试 ${Number(o.used_attempts || 0)}/${Number(o.max_attempts || 0)} 次）</div>`
+          : "";
+        const noteLine = o.admin_note ? `<div class="order-note-preview">备注：${escapeHtml(o.admin_note)}</div>` : "";
+        return `
+          <div class="order-item${activeCls}" data-key="${escapeHtml(o.access_key)}">
+            <div class="order-row-top">
+              <span class="order-email">${escapeHtml(o.bound_email)}</span>
+              <span>${statusTagHtml(o)}${suppTag}${imgTag}${internalImgTag}</span>
+            </div>
+            <div class="order-key">${escapeHtml(o.access_key)} · ${escapeHtml(o.note || "")}</div>
+            <div class="order-meta">${qq}${issue} | ${escapeHtml(o.entry_mode_label || "")} | ${timeStr}</div>
+            ${dirLine}
+            ${errLine}
+            ${noteLine}
+          </div>
+        `;
+      }).join("");
+    }
+
+    function selectOrder(order, opts = {}) {
+      const keepStatus = Boolean(opts.keepStatus);
+      selectedKey = order.access_key;
+      selectedOrder = order;
+      renderOrderDetail(order);
+      fKey.value = order.access_key || "";
+      fEmail.value = order.bound_email || "";
+      fAdminNote.value = order.admin_note || "";
+      const st = order.review_status_canon === "pending" ? "processing" : order.review_status_canon;
+      fStatus.value = ["processing", "need_contact", "approved", "verified_disabled", "rejected"].includes(st) ? st : "processing";
+      fMsg.value = order.review_message || "";
+      pendingImageBase64 = "";
+      shouldClearImage = false;
+      currentHasRemoteImage = Boolean(order.has_review_image);
+      fFile.value = "";
+      if (!keepStatus) {
+        saveStatus.classList.add("hidden");
+      }
+
+      if (order.has_internal_image) {
+        const internalUrl = `/api/admin/orders/${encodeURIComponent(order.access_key)}/internal-image?t=${Date.now()}`;
+        internalShotImg.src = internalUrl;
+        internalShotOpen.href = internalUrl;
+        internalShotCard.classList.remove("hidden");
+      } else {
+        internalShotCard.classList.add("hidden");
+        internalShotImg.removeAttribute("src");
+        internalShotOpen.href = "#";
+      }
+
+      if (currentHasRemoteImage) {
+        previewLabel.textContent = "已保存的凭证截图（可粘贴或选新图直接替换）";
+        previewImg.src = `/api/admin/orders/${encodeURIComponent(order.access_key)}/image?t=${Date.now()}`;
+        previewBox.classList.remove("hidden");
+      } else {
+        previewBox.classList.add("hidden");
+        previewImg.removeAttribute("src");
+      }
+      renderOrderList();
+    }
+
+    function syncFilterButtons() {
+      filterProcessingBtn.classList.toggle("is-active", listFilter === "processing");
+      filterAllBtn.classList.toggle("is-active", listFilter === "all");
+    }
+
+    async function loadOrders(keepSelected = true, opts = {}) {
+      refreshBtn.disabled = true;
+      try {
+        const qs = listFilter === "processing" ? "limit=100&status=processing" : "limit=100";
+        const resp = await fetch(`/api/admin/orders?${qs}`, { cache: "no-store" });
+        const data = await resp.json();
+        allOrders = Array.isArray(data.orders) ? data.orders : [];
+        if (listFilter === "processing") {
+          filterProcessingBtn.textContent = `仅未处理 (${allOrders.length})`;
+        }
+        renderOrderList();
+        if (keepSelected && selectedKey) {
+          const found = allOrders.find((o) => o.access_key === selectedKey);
+          if (found) {
+            selectOrder(found, opts);
+          }
+        } else if (!selectedKey && allOrders.length > 0) {
+          selectOrder(allOrders[0], { keepStatus: true });
+        }
+      } catch (_err) {
+        orderListEl.innerHTML = `<div style="color:#b91c1c;font-size:13px;">加载失败，请确认本机服务正常运行</div>`;
+      } finally {
+        refreshBtn.disabled = false;
+      }
+    }
+
+    function attachImageFile(file) {
+      if (!file) return;
+      if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) {
+        showSaveStatus("仅支持 PNG / JPG / WebP 格式图片", true);
+        return;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        showSaveStatus("图片超过 10 MB 上限，请压缩后再上传", true);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        pendingImageBase64 = String(reader.result || "");
+        shouldClearImage = false;
+        previewLabel.textContent = `待上传新截图（${file.name || "剪贴板图片"} · ${Math.round(file.size / 1024)} KB）`;
+        previewImg.src = pendingImageBase64;
+        previewBox.classList.remove("hidden");
+        saveStatus.classList.add("hidden");
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function showSaveStatus(msg, isErr) {
+      saveStatus.textContent = msg;
+      saveStatus.className = `status-banner ${isErr ? "status-err" : "status-ok"}`;
+      saveStatus.classList.remove("hidden");
+    }
+
+    orderListEl.addEventListener("click", (e) => {
+      const item = e.target.closest(".order-item");
+      if (!item) return;
+      const k = item.getAttribute("data-key");
+      const found = allOrders.find((o) => o.access_key === k);
+      if (found) selectOrder(found);
+    });
+
+    copyBundleBtn.addEventListener("click", () => {
+      if (!selectedOrder) return;
+      const lines = [
+        `账号: ${selectedOrder.bound_email || ""}`,
+        `密码: ${selectedOrder.password || ""}`,
+        `2FA: ${selectedOrder.totp_secret || "无"}`,
+      ];
+      copyText(lines.join("\n"), copyBundleBtn);
+    });
+
+    promoteInternalShotBtn.addEventListener("click", async () => {
+      if (!selectedOrder || !selectedOrder.has_internal_image) return;
+      promoteInternalShotBtn.disabled = true;
+      try {
+        const resp = await fetch(`/api/admin/orders/${encodeURIComponent(selectedOrder.access_key)}/internal-image?t=${Date.now()}`, { cache: "no-store" });
+        if (!resp.ok) {
+          showSaveStatus("读取内部截图失败", true);
+          return;
+        }
+        const blob = await resp.blob();
+        const ext = (blob.type || "").includes("jpeg") ? "jpg" : ((blob.type || "").includes("webp") ? "webp" : "png");
+        const file = new File([blob], `internal_copy.${ext}`, { type: blob.type || "image/png" });
+        attachImageFile(file);
+        showSaveStatus("已填入下方客户凭证图预览，核对无误后点击「保存更新」才会展示给客户", false);
+      } catch (_err) {
+        showSaveStatus("读取内部截图异常", true);
+      } finally {
+        promoteInternalShotBtn.disabled = false;
+      }
+    });
+
+    filterProcessingBtn.addEventListener("click", () => {
+      if (listFilter === "processing") return;
+      listFilter = "processing";
+      syncFilterButtons();
+      loadOrders(true);
+    });
+
+    filterAllBtn.addEventListener("click", () => {
+      if (listFilter === "all") return;
+      listFilter = "all";
+      syncFilterButtons();
+      loadOrders(true);
+    });
+
+    searchInput.addEventListener("input", renderOrderList);
+    refreshBtn.addEventListener("click", () => loadOrders(true));
+
+    document.querySelectorAll(".tpl-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.status) fStatus.value = btn.dataset.status;
+        fMsg.value = btn.dataset.msg || "";
+      });
+    });
+
+    dropzone.addEventListener("click", () => fFile.click());
+    fFile.addEventListener("change", () => {
+      if (fFile.files && fFile.files[0]) attachImageFile(fFile.files[0]);
+    });
+    dropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("is-drag");
+    });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("is-drag"));
+    dropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("is-drag");
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        attachImageFile(e.dataTransfer.files[0]);
+      }
+    });
+
+    document.addEventListener("paste", (e) => {
+      const items = (e.clipboardData && e.clipboardData.items) || [];
+      for (const it of items) {
+        if (it.kind === "file" && /^image\//i.test(it.type)) {
+          attachImageFile(it.getAsFile());
+          e.preventDefault();
+          break;
+        }
+      }
+    });
+
+    clearImgBtn.addEventListener("click", () => {
+      pendingImageBase64 = "";
+      fFile.value = "";
+      if (currentHasRemoteImage) {
+        shouldClearImage = true;
+      }
+      previewBox.classList.add("hidden");
+      previewImg.removeAttribute("src");
+    });
+
+    saveNoteBtn.addEventListener("click", async () => {
+      if (saveNoteBtn.disabled || saveBtn.disabled) return;
+      const keyVal = fKey.value.trim();
+      if (!keyVal) {
+        showSaveStatus("请先选择或填写访问密钥", true);
+        return;
+      }
+      saveNoteBtn.disabled = true;
+      saveNoteBtn.textContent = "保存中...";
+      saveStatus.classList.add("hidden");
+      try {
+        const resp = await fetch("/api/admin/orders/update", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            access_key: keyVal,
+            email: fEmail.value.trim(),
+            admin_note: fAdminNote.value,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          showSaveStatus(data.detail || "备注保存失败，请核对信息", true);
+          return;
+        }
+        selectedKey = keyVal;
+        await loadOrders(true, { keepStatus: true });
+        showSaveStatus(
+          data.order && data.order.admin_note ? "内部备注已保存（仅后台可见，不影响客户展示）" : "内部备注已清空",
+          false
+        );
+      } catch (_err) {
+        showSaveStatus("保存请求异常，请确认本机服务运行中", true);
+      } finally {
+        saveNoteBtn.disabled = false;
+        saveNoteBtn.textContent = "仅保存备注";
+      }
+    });
+
+    updateForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (saveBtn.disabled) return;
+      const keyVal = fKey.value.trim();
+      if (!keyVal) {
+        showSaveStatus("请填写访问密钥", true);
+        return;
+      }
+      saveBtn.disabled = true;
+      saveBtn.textContent = "保存中...";
+      saveStatus.classList.add("hidden");
+      try {
+        const resp = await fetch("/api/admin/orders/update", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            access_key: keyVal,
+            email: fEmail.value.trim(),
+            review_status: fStatus.value,
+            review_message: fMsg.value,
+            admin_note: fAdminNote.value,
+            image_base64: pendingImageBase64,
+            clear_image: shouldClearImage,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          showSaveStatus(data.detail || "保存失败，请核对信息", true);
+          return;
+        }
+        selectedKey = keyVal;
+        pendingImageBase64 = "";
+        shouldClearImage = false;
+        currentHasRemoteImage = Boolean(data.order.has_review_image);
+        if (currentHasRemoteImage) {
+          previewLabel.textContent = "已保存的凭证截图（可粘贴或选新图直接替换）";
+          previewImg.src = `/api/admin/orders/${encodeURIComponent(keyVal)}/image?t=${Date.now()}`;
+          previewBox.classList.remove("hidden");
+        } else {
+          previewBox.classList.add("hidden");
+          previewImg.removeAttribute("src");
+        }
+        await loadOrders(true, { keepStatus: true });
+        showSaveStatus(
+          `已保存！客户端显示【${data.order.badge || data.order.review_status || "-"}】，凭证截图=${data.order.has_review_image ? "已上传" : "无"}（即时生效）`,
+          false
+        );
+      } catch (_err) {
+        showSaveStatus("保存请求异常，请确认本机服务运行中", true);
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "保存更新（同步到客户查询页）";
+      }
+    });
+
+    syncFilterButtons();
+    loadOrders(false);
+  </script>
+</body>
+</html>

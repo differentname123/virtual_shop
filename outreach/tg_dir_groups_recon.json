@@ -1,0 +1,47 @@
+[
+  {
+    "key": "openprice1",
+    "label": "#8 OpenPrice.cc",
+    "status": "already_posted_seen_0247"
+  },
+  {
+    "key": "biwuai",
+    "label": "#9 BiWu.Ai 比物",
+    "winTitle": "1549 window \"‎Biwu.ai【Ai比价平台】 – (1475591)\", Value: \"\", Identifier: \"class Core::Sandbox.class MainWindow\", actions: [\"in",
+    "myMsgFound": false,
+    "hasInput": false,
+    "joinBtn": "42296 button \"JOIN CHANNEL\", Value: \"\", Identifier: \"class C",
+    "noAdsWord": false,
+    "tail": [
+      "42297 listitem \"Messages in this channel will be automatically deleted after 1 day\", Value: \"\", Identifier: \"class Core:"
+    ]
+  },
+  {
+    "key": "aicheap_group",
+    "label": "#6 AI便宜价",
+    "winTitle": "1549 window \"(142) ‎便宜ai汇总交流群 – (1475586)\", Value: \"\", Identifier: \"class Core::Sandbox.class MainWindow\", actions: [\"in",
+    "myMsgFound": true,
+    "hasInput": true,
+    "joinBtn": null,
+    "noAdsWord": false,
+    "tail": [
+      "42396 listitem \"Việt Nguyễn\\n🔤🔤🔤🔤🔤 🔤🔤🔤🔤🔤\\n\\n🤖 TRÍ TUỆ NHÂN TẠO (AI TOOLS)\\n❤️ ChatGPT Plus: 120K💰 ~ $4.63💵\\",
+      "42397 listitem \"plus 1r\\n5x pro team 20r\\nSuper gork 168r\\nclaude pro 134r\\n主🍃\\n@chong_plus\\nReceived at 22:23\", Value:",
+      "42398 listitem \"Harold Jordan\\n🔥 蛋蛋API · 稳定低价中转\\n【GPT】GPT-6 全系 0.06x【0 注入/不降智】｜GPT-6.3 Astra 0.08x【免费 Fast】｜Pro 全模型(含生图"
+    ]
+  },
+  {
+    "key": "cardnav_xyz_group",
+    "label": "#16 CardNav",
+    "winTitle": "1549 window \"‎卡网大全 cardnav.xyz（🈲️刷屏） – (1475584)\", Value: \"\", Identifier: \"class Core::Sandbox.class MainWindow\", actio",
+    "myMsgFound": true,
+    "hasInput": true,
+    "joinBtn": null,
+    "noAdsWord": false,
+    "tail": [
+      "42472 listitem \"‎⁨Fergus Colm⁩ joined the group\", Value: \"\", Identifier: \"class Core::Sandbox.class MainWindow.class Ui:",
+      "42473 listitem \"‎⁨Robert Campos⁩ joined the group\", Value: \"\", Identifier: \"class Core::Sandbox.class MainWindow.class U",
+      "42474 listitem \"‎⁨ai源头站⁩ joined the group\", Value: \"\", Identifier: \"class Core::Sandbox.class MainWindow.class Ui::RpWid"
+    ]
+  }
+]

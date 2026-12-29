@@ -1,0 +1,71 @@
+{
+  "started_at": "2026-12-28 19:28:08",
+  "items": [
+    {
+      "slug": "faka_1b_all_in_one",
+      "ldxp_source_id": "1548524",
+      "goods_no": "G96177129",
+      "name": "🔥极速秒解谷歌全系扫码｜一单全包不过全退·Gmail/GeminiPro/Ultra反重力Antigravity二验三验扫码处理CDK",
+      "image": "https://static.16688.com.cn/upload/merchant/20261228/0b/bc2475ba6d2240369285a208dc5804.jpg?x-oss-process=image/format,webp",
+      "status": 0,
+      "audit_status": 2,
+      "audit_reason": "",
+      "timeline": [
+        {
+          "stage": "t+25s",
+          "at": "19:28:50",
+          "status": 0,
+          "audit_status": 1,
+          "audit_reason": ""
+        },
+        {
+          "stage": "t+65s",
+          "at": "19:29:30",
+          "status": 0,
+          "audit_status": 2,
+          "audit_reason": ""
+        },
+        {
+          "stage": "t+100s",
+          "at": "19:30:06",
+          "status": 0,
+          "audit_status": 2,
+          "audit_reason": ""
+        }
+      ]
+    },
+    {
+      "slug": "faka_1c_escrow_unlock",
+      "ldxp_source_id": "1548525",
+      "goods_no": "G60691087",
+      "name": "⚡全网热卖谷歌扫码解锁｜不挑网极速全包不过全退·Gmail邮箱Gemini反重力老号成品号首登2FA美区登录弹窗处理卡密",
+      "image": "https://static.16688.com.cn/upload/merchant/20261228/78/dff1beb123364090d24443079c2202.jpg?x-oss-process=image/format,webp",
+      "status": 0,
+      "audit_status": 2,
+      "audit_reason": "",
+      "timeline": [
+        {
+          "stage": "t+25s",
+          "at": "19:28:50",
+          "status": 0,
+          "audit_status": 1,
+          "audit_reason": ""
+        },
+        {
+          "stage": "t+65s",
+          "at": "19:29:31",
+          "status": 0,
+          "audit_status": 2,
+          "audit_reason": ""
+        },
+        {
+          "stage": "t+100s",
+          "at": "19:30:06",
+          "status": 0,
+          "audit_status": 2,
+          "audit_reason": ""
+        }
+      ]
+    }
+  ]
+}

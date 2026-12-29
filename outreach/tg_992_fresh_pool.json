@@ -1,0 +1,240 @@
+[
+ {
+  "row": 5,
+  "seq": "4",
+  "tier": "T1",
+  "name": "SHITAI",
+  "plat": "16688",
+  "tg": "shitai",
+  "allTg": [
+   "shitai"
+  ],
+  "textCode": "文本3A",
+  "qq": "",
+  "source": "992"
+ },
+ {
+  "row": 258,
+  "seq": "257",
+  "tier": "T2",
+  "name": "985-Ai小铺-源头供货-招代理-分销码：98",
+  "plat": "16688",
+  "tg": "nenmei888666",
+  "allTg": [
+   "nenmei888666"
+  ],
+  "textCode": "文本3B",
+  "qq": "3696040533",
+  "source": "992"
+ },
+ {
+  "row": 259,
+  "seq": "258",
+  "tier": "T2",
+  "name": "梧桐的小铺",
+  "plat": "链动小铺",
+  "tg": "pyydhx31415926",
+  "allTg": [
+   "pyydhx31415926"
+  ],
+  "textCode": "文本2D",
+  "qq": "3278357677",
+  "source": "992"
+ },
+ {
+  "row": 263,
+  "seq": "262",
+  "tier": "T2",
+  "name": "AI 源头渠道",
+  "plat": "链动小铺",
+  "tg": "haiy666",
+  "allTg": [
+   "haiy666"
+  ],
+  "textCode": "文本2D",
+  "qq": "476025865",
+  "source": "992"
+ },
+ {
+  "row": 264,
+  "seq": "263",
+  "tier": "T2",
+  "name": "柴柴AI",
+  "plat": "链动小铺",
+  "tg": "kirookie",
+  "allTg": [
+   "kirookie"
+  ],
+  "textCode": "文本2D",
+  "qq": "3037431430",
+  "source": "992"
+ },
+ {
+  "row": 267,
+  "seq": "266",
+  "tier": "T2",
+  "name": "默默无闻的小铺",
+  "plat": "16688",
+  "tg": "haiy666",
+  "allTg": [
+   "haiy666"
+  ],
+  "textCode": "文本3B",
+  "qq": "476025865",
+  "source": "992"
+ },
+ {
+  "row": 268,
+  "seq": "267",
+  "tier": "T2",
+  "name": "BaituMax",
+  "plat": "链动小铺",
+  "tg": "bluexeu",
+  "allTg": [
+   "bluexeu"
+  ],
+  "textCode": "文本2D",
+  "qq": "",
+  "source": "992"
+ },
+ {
+  "row": 270,
+  "seq": "269",
+  "tier": "T2",
+  "name": "【AI源头直供】AICA",
+  "plat": "链动小铺",
+  "tg": "jackopenai",
+  "allTg": [
+   "jackopenai"
+  ],
+  "textCode": "文本2D",
+  "qq": "2476028681",
+  "source": "992"
+ },
+ {
+  "row": 273,
+  "seq": "272",
+  "tier": "T2",
+  "name": "渡云AI源头供应商",
+  "plat": "链动小铺",
+  "tg": "duyunai",
+  "allTg": [
+   "duyunai"
+  ],
+  "textCode": "文本2D",
+  "qq": "2277635338",
+  "source": "992"
+ },
+ {
+  "row": 282,
+  "seq": "281",
+  "tier": "T2",
+  "name": "AI小猫【招代理】",
+  "plat": "链动小铺",
+  "tg": "shizuka030",
+  "allTg": [
+   "shizuka030"
+  ],
+  "textCode": "文本2D",
+  "qq": "24264975 / 1004797311",
+  "source": "992"
+ },
+ {
+  "row": 875,
+  "seq": "874",
+  "tier": "T3",
+  "name": "Blue的AI小店",
+  "plat": "链动小铺",
+  "tg": "frankblue66",
+  "allTg": [
+   "frankblue66"
+  ],
+  "textCode": "文本2D",
+  "qq": "86181080",
+  "source": "992"
+ },
+ {
+  "row": 935,
+  "seq": "934",
+  "tier": "TG独立",
+  "name": "@loefisme",
+  "plat": "Telegram/外部卡网",
+  "tg": "loefisme",
+  "allTg": [
+   "loefisme"
+  ],
+  "textCode": "文本5",
+  "qq": "",
+  "source": "992"
+ },
+ {
+  "row": 936,
+  "seq": "935",
+  "tier": "TG独立",
+  "name": "@jzai1688com",
+  "plat": "Telegram/外部卡网",
+  "tg": "jzai1688com",
+  "allTg": [
+   "jzai1688com"
+  ],
+  "textCode": "文本5",
+  "qq": "",
+  "source": "992"
+ },
+ {
+  "row": 942,
+  "seq": "941",
+  "tier": "TG独立",
+  "name": "@gaolf888",
+  "plat": "Telegram/外部卡网",
+  "tg": "gaolf888",
+  "allTg": [
+   "gaolf888"
+  ],
+  "textCode": "文本5",
+  "qq": "",
+  "source": "992"
+ },
+ {
+  "row": 955,
+  "seq": "954",
+  "tier": "TG独立",
+  "name": "@llcuio",
+  "plat": "Telegram/外部卡网",
+  "tg": "llcuio",
+  "allTg": [
+   "llcuio"
+  ],
+  "textCode": "文本5",
+  "qq": "",
+  "source": "992"
+ },
+ {
+  "row": 957,
+  "seq": "956",
+  "tier": "TG独立",
+  "name": "@iookly",
+  "plat": "Telegram/外部卡网",
+  "tg": "iookly",
+  "allTg": [
+   "iookly"
+  ],
+  "textCode": "文本5",
+  "qq": "",
+  "source": "992"
+ },
+ {
+  "row": 967,
+  "seq": "966",
+  "tier": "TG独立",
+  "name": "@ic_128",
+  "plat": "Telegram/外部卡网",
+  "tg": "ic_128",
+  "allTg": [
+   "ic_128"
+  ],
+  "textCode": "文本5",
+  "qq": "",
+  "source": "992"
+ }
+]

@@ -1,0 +1,85 @@
+{
+ "hveary": {
+  "uname": "hveary",
+  "site": "#7 AICDKS",
+  "time": "2026-12-26T23:34:34.996Z",
+  "method": "plain_username_search_with_info_verify",
+  "open": {
+   "ok": true,
+   "clicked": "He nome",
+   "winTitle": "‎He nome – (1472936)"
+  },
+  "foundUsernames": [
+   "hveary",
+   "kuai",
+   "haisou"
+  ],
+  "usernameVerified": true,
+  "canWrite": true,
+  "recentMsgs": [],
+  "send": {
+   "ok": false,
+   "draftCleared": false,
+   "matchedInChat": false,
+   "windowTitle": "‎He nome – (1472937)",
+   "lastMineMsg": "",
+   "lastMineStatus": "",
+   "bottom": [
+    "Send"
+   ]
+  },
+  "deliveredInPrivate": false,
+  "deliveryLabel": "",
+  "draftClean": true,
+  "status": "tg_private_unconfirmed"
+ },
+ "AIB2026103": {
+  "uname": "AIB2026103",
+  "site": "#11 9AIB 就爱比",
+  "time": "2026-12-26T23:33:37.959Z",
+  "method": "plain_username_search_with_info_verify",
+  "open": {
+   "ok": true,
+   "clicked": "Group, 9aib.com交流群, Not seen, 老板好，自营商户，补录/更新收录信息：\\n链动店：https://wzyp.cn/shop/aoqrl3yd（谷歌/反重力扫码 + 谷歌短信收码）\\n16688 店：https://www.16688.c..., yesterday at 20:53",
+   "winTitle": "‎9aib.com交流群 – (1472926)"
+  },
+  "foundUsernames": [
+   "aushagav"
+  ],
+  "usernameVerified": true,
+  "canWrite": true,
+  "recentMsgs": [
+   "( ): ‎⁨付生⁩ joined the group",
+   "( ): ‎⁨sodjdn⁩ joined the group",
+   "( ): ‎⁨Kent Miller⁩ joined the group",
+   "( ): ‎⁨AI低价源头｜全自营招代理⁩ joined the group",
+   "Me(Sent ): 老板好，自营商户，补录/更新收录信息：\\n链动店：https://wzyp.cn/shop/aoqrl3yd（谷歌/反重力扫码 + 谷歌短信收码）\\n16688 店：https://www.16688.com.cn/shop/S903282（谷歌/反重力扫码）\\n两家全自营、商家"
+  ],
+  "status": "already_contacted_skip"
+ },
+ "BunsGo": {
+  "uname": "BunsGo",
+  "site": "#21 KawangHub",
+  "time": "2026-12-26T23:34:06.094Z",
+  "method": "plain_username_search_with_info_verify",
+  "open": {
+   "ok": true,
+   "clicked": "Channel, @BunsGoogie ˚ ─",
+   "winTitle": "‎@BunsGoogie ˚ ─ – (1472934)"
+  },
+  "foundUsernames": [
+   "BunsGoogie",
+   "LovesKimThv"
+  ],
+  "usernameVerified": true,
+  "canWrite": false,
+  "recentMsgs": [
+   "@BunsGoogie ˚ ─(Received ): @BunsGoogie ˚ ─\\nSticker, 💟, Not downloaded, 512×341, 39.8 KB\\nReceived at 20:34 20 Views",
+   "@BunsGoogie ˚ ─(Received Pinned): mau rest terus deak, lama yg ngisi board nya jadi saya remove semua, ntar mau cari moots yg baru ☺️👍",
+   "@BunsGoogie ˚ ─(Received ): @BunsGoogie blm pernah ganti usn channel, thank u!",
+   "@BunsGoogie ˚ ─(Received ): lucu aja yg bilang \\\" kenapa bio nya gabisa dibuka \\\" ya karena km bukanya pake akun yg udh aku remove wkwk tandanya akun mu udh aku remove ",
+   "@BunsGoogie ˚ ─(Received ): @BunsGoogie ˚ ─\\nSticker, 💟, Not downloaded, 512×341, 39.8 KB\\nReceived at 15:38 19 Views"
+  ],
+  "status": "cannot_write_non_mutual_or_restricted"
+ }
+}

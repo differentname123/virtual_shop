@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
+  <title>本机专用 · 卡密作废管理</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #dbe3ee;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #1d4ed8;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap { max-width: 680px; margin: 0 auto; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .topbar h1 { margin: 0; font-size: 20px; font-weight: 800; }
+    .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .local-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #dcfce7;
+      color: #166534;
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid #86efac;
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+      margin-bottom: 14px;
+    }
+    .field { margin-bottom: 14px; }
+    .field label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    .sub { font-size: 12px; font-weight: 500; color: var(--muted); }
+    input[type="text"], textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      font-size: 14px;
+      font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace;
+      background: #fafcff;
+      outline: none;
+    }
+    textarea { resize: vertical; min-height: 72px; line-height: 1.5; font-family: inherit; font-size: 13.5px; }
+    input[type="text"]:focus, textarea:focus {
+      background: #fff;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+    }
+    .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+    .btn {
+      padding: 9px 14px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .btn-xs { padding: 4px 10px; font-size: 12px; border-radius: 7px; }
+    .btn-secondary { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+    .btn-secondary:hover:not(:disabled) { background: #e2e8f0; }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-danger:hover:not(:disabled) { background: var(--danger-hover); }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .actions .btn-danger { flex: 1; }
+    .info-card {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      font-size: 13px;
+      line-height: 1.7;
+    }
+    .tag {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      margin-left: 6px;
+    }
+    .tag-ok { background: #ecfdf5; color: #047857; border: 1px solid #6ee7b7; }
+    .tag-warn { background: #fffbeb; color: #b45309; border: 1px solid #fcd34d; }
+    .tag-err { background: #fef2f2; color: #b91c1c; border: 1px solid #fca5a5; }
+    .banner {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .banner-ok { background: #ecfdf5; color: #047857; border: 1px solid #6ee7b7; }
+    .banner-err { background: #fef2f2; color: #b91c1c; border: 1px solid #fca5a5; }
+    .history-title { font-size: 14px; font-weight: 700; margin-bottom: 8px; }
+    .history-item {
+      font-size: 12.5px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      margin-bottom: 6px;
+      font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <h1>卡密作废管理</h1>
+      <div class="topbar-right">
+        <span class="local-pill">仅本机 127.0.0.1 可访问</span>
+        <a href="/" class="btn btn-secondary btn-xs">← 返回订单状态管理</a>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="field">
+        <label for="key-input"><span>要作废的卡密 *</span><span class="sub">作废后立即停用，不可再提交验证或查询进度</span></label>
+        <input id="key-input" type="text" placeholder="粘贴卡密，例如 GM-XXXX-XXXX-XXXX" autocomplete="off" />
+      </div>
+
+      <div class="field">
+        <label for="reason-input"><span>作废原因（简短分类）</span></label>
+        <input id="reason-input" type="text" value="售后退款作废" />
+        <div class="chips">
+          <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="售后退款作废">售后退款作废</button>
+          <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="换发新码作废">换发新码作废</button>
+          <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="测试卡密作废">测试卡密作废</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="note-input"><span>卡密备注（存入数据库，可选）</span><span class="sub">可填订单号、买家信息、退款说明等；已作废卡也可补充</span></label>
+        <textarea id="note-input" placeholder="例如：订单号 20261228001234，买家拍错已全额退款"></textarea>
+      </div>
+
+      <div class="actions">
+        <button id="inspect-btn" type="button" class="btn btn-secondary">先查询卡密状态</button>
+        <button id="revoke-btn" type="button" class="btn btn-danger">确认作废此卡密</button>
+      </div>
+
+      <div id="info-card" class="info-card hidden"></div>
+      <div id="status-banner" class="banner hidden"></div>
+    </div>
+
+    <div id="history-panel" class="panel hidden">
+      <div class="history-title">本次已作废记录</div>
+      <div id="history-list"></div>
+    </div>
+  </div>
+
+  <script>
+    const keyInput = document.getElementById("key-input");
+    const reasonInput = document.getElementById("reason-input");
+    const noteInput = document.getElementById("note-input");
+    const inspectBtn = document.getElementById("inspect-btn");
+    const revokeBtn = document.getElementById("revoke-btn");
+    const infoCard = document.getElementById("info-card");
+    const statusBanner = document.getElementById("status-banner");
+    const historyPanel = document.getElementById("history-panel");
+    const historyList = document.getElementById("history-list");
+
+    let lastInspected = null;
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function statusBadge(st) {
+      if (st === "revoked") return `<span class="tag tag-err">已作废</span>`;
+      if (st === "unused") return `<span class="tag tag-ok">未使用</span>`;
+      if (st === "succeeded") return `<span class="tag tag-warn">已入队/使用</span>`;
+      return `<span class="tag tag-warn">${escapeHtml(st || "-")}</span>`;
+    }
+
+    function showBanner(msg, isErr) {
+      statusBanner.textContent = msg;
+      statusBanner.className = `banner ${isErr ? "banner-err" : "banner-ok"}`;
+      statusBanner.classList.remove("hidden");
+    }
+
+    function renderKeyCard(k) {
+      infoCard.innerHTML = `
+        <div><strong>卡密：</strong>${escapeHtml(k.access_key)} ${statusBadge(k.status)}</div>
+        <div><strong>绑定账号：</strong>${escapeHtml(k.bound_email || "未绑定")} ｜ <strong>联系 QQ：</strong>${escapeHtml(k.contact_qq || "未填")}</div>
+        <div><strong>尝试次数：</strong>${k.used_attempts}/${k.max_attempts} ｜ <strong>批次：</strong>${escapeHtml(k.note || "-")} ｜ <strong>办理状态：</strong>${escapeHtml(k.review_status || "-")}</div>
+        ${k.last_error ? `<div><strong>作废原因：</strong>${escapeHtml(k.last_error)}</div>` : ""}
+        ${k.admin_note ? `<div style="white-space:pre-wrap;margin-top:4px;padding:6px 8px;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;color:#92400e;"><strong>数据库备注：</strong>${escapeHtml(k.admin_note)}</div>` : ""}
+      `;
+      infoCard.classList.remove("hidden");
+    }
+
+    async function inspectKey() {
+      const val = keyInput.value.trim();
+      if (!val) {
+        showBanner("请先输入或粘贴卡密", true);
+        return null;
+      }
+      statusBanner.classList.add("hidden");
+      inspectBtn.disabled = true;
+      try {
+        const resp = await fetch(`/api/admin/keys/inspect?access_key=${encodeURIComponent(val)}`, { cache: "no-store" });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          lastInspected = null;
+          infoCard.classList.add("hidden");
+          showBanner(data.detail || "未找到该卡密", true);
+          return null;
+        }
+        lastInspected = data.key;
+        renderKeyCard(data.key);
+        return data.key;
+      } catch (_e) {
+        showBanner("查询失败，请确认本机服务正常运行", true);
+        return null;
+      } finally {
+        inspectBtn.disabled = false;
+      }
+    }
+
+    async function revokeKey() {
+      const val = keyInput.value.trim();
+      if (!val) {
+        showBanner("请先输入或粘贴要作废的卡密", true);
+        return;
+      }
+      // 先核对卡密存在性与当前信息，防止输错或误作废
+      const info = (lastInspected && lastInspected.access_key === val) ? lastInspected : await inspectKey();
+      if (!info) return;
+      const noteVal = noteInput.value.trim();
+      if (info.status === "revoked" && !noteVal) {
+        showBanner(`卡密 ${info.access_key} 已经是「已作废」状态（如需补填订单号/备注，填完下方备注再点即可）。`, false);
+        return;
+      }
+      const boundDesc = info.bound_email ? `\n绑定账号：${info.bound_email}` : "\n绑定账号：未绑定（尚未使用）";
+      const noteDesc = noteVal ? `\n备注：${noteVal}` : "";
+      const confirmTitle = info.status === "revoked"
+        ? `该卡密已作废，确认为其追加备注到数据库？\n\n卡密：${info.access_key}${noteDesc}`
+        : `确认立即作废以下卡密？作废后客户将无法再使用：\n\n卡密：${info.access_key}${boundDesc}\n原因：${reasonInput.value.trim() || "售后退款作废"}${noteDesc}`;
+      if (!window.confirm(confirmTitle)) {
+        return;
+      }
+      revokeBtn.disabled = true;
+      try {
+        const resp = await fetch("/api/admin/keys/revoke", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            access_key: val,
+            reason: reasonInput.value.trim() || "售后退款作废",
+            admin_note: noteVal,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          showBanner(data.detail || "作废失败，请重试", true);
+          return;
+        }
+        lastInspected = data.key;
+        renderKeyCard(data.key);
+        showBanner(
+          data.already_revoked
+            ? `已为已作废卡密 ${data.key.access_key} 追加数据库备注`
+            : `已作废卡密 ${data.key.access_key}（立即生效，备注已存入数据库）`,
+          false
+        );
+
+        const row = document.createElement("div");
+        row.className = "history-item";
+        const nowStr = new Date().toTimeString().slice(0, 8);
+        const noteTag = noteVal ? ` | 备注=${noteVal}` : "";
+        row.textContent = `[${nowStr}] ${data.key.access_key} | 账号=${data.key.bound_email || "未绑定"} | 原因=${data.key.last_error || "-"}${noteTag}`;
+        historyList.prepend(row);
+        historyPanel.classList.remove("hidden");
+        keyInput.value = "";
+        noteInput.value = "";
+        keyInput.focus();
+      } catch (_e) {
+        showBanner("请求异常，请确认本机服务运行中", true);
+      } finally {
+        revokeBtn.disabled = false;
+      }
+    }
+
+    document.querySelectorAll(".reason-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        reasonInput.value = btn.dataset.reason || "";
+      });
+    });
+    inspectBtn.addEventListener("click", inspectKey);
+    revokeBtn.addEventListener("click", revokeKey);
+    keyInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        inspectKey();
+      }
+    });
+
+    const preset = new URLSearchParams(window.location.search).get("key");
+    if (preset) {
+      keyInput.value = preset.trim();
+      inspectKey();
+    } else {
+      keyInput.focus();
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,111 @@
+{
+  "updatedAt": "2026-12-27 00:52:31",
+  "wave1": {
+    "qqGroup1141836646": "DONE：群名/头像/简介/置顶公告/允许任何人加群/群号关键词可搜/置顶/每分钟5条限频全部生效（无独立防外链开关）",
+    "qqProfile": "DONE：昵称 AI低价源头｜谷歌扫码收码 + 个签双免审码+Q群 + avatar_brand.jpg 生效",
+    "priceaiForm16688": "DONE_MERGED：官方回执 2026-12-25 已提交审核中，本次信息已合并",
+    "priceaiQqGroup": "APPLIED：官网群 773914436（PriceAI交流23群）已提交加群申请待审核；旧1群 761822700 答案不符已取消",
+    "priceaiDirectSupply": "BLOCKED_DISTRIBUTION：16688聚合比价网 PriceAI 直连只放行自营商品，G11111916 为分销标签不在下拉；未乱关联（0.02羊毛未碰）；卡密星球库为空",
+    "priceaiFrontCheck": "AUDITED_NOT_LIVE：全部报价实测 16688(12-25) 与 链动(12-02) 均显示收录审核中、无报价；指南写明链动暂缓新店、16688需自营",
+    "qqDanny539540": "SENT_OK：00:52 已送达 Danny 469704940，待回复",
+    "qq9aipayTokenConnect": "SENT_NO_RED_FLAG：00:56 临时会话发 TOKEN CONNECT 895634244 采集放行请求，截图无红叹号，待回复",
+    "qqPaidaxing": "SENT_WAITING：00:57 已私聊派大星 3632164290 确认采集与前台露出，待回复",
+    "qqNewFriendFollowup": "SENT：阿星/ChatGPT源头/AI奥特曼 短承接+新群邀请已发",
+    "aftersaleAAA": "REPLIED_NO_REFUND：已引导报错截图与源头兜底核查，退款决定留店主本人"
+  },
+  "qqSent": {},
+  "tgSent": {},
+  "articles": {},
+  "newSites": [],
+  "mustUser": [],
+  "lastUpdated": "2026-12-27 02:32",
+  "wave1Ext": {
+    "acceptance2_Lowb": "PASSED_VERIFIED_PUBLIC_SEARCH",
+    "lowbShopUrl": "https://lowb.cc/shops/01MANYF5TZ94W8FF8XHKRV2E2J",
+    "lowbProductDhgwkhUrl": "https://lowb.cc/products/01MAQHEQA8E11BTCAK4TMV8B0P",
+    "lowbProductMgoxteUrl": "https://lowb.cc/products/01MARKW4P5PTE7T4MGYXQA92WE",
+    "lowbSearchUrl": "https://lowb.cc/?q=AI%E5%BA%95%E4%BB%B7%E6%BA%90%E5%A4%B4",
+    "lowbStockLabelNote": "2 offers visible at 19.90 and 9.90; stock badge '待核实' pending platform queued re-crawl",
+    "realShopNameLdxp": "AI底价源头Plus/Pro/Codex/Gemini/Claude·码easyeverything",
+    "realShopName16688": "全自营AI底价源头｜Plus/Pro/Team/Codex/Gemini/Claude/Muse/Gmail成品号直充｜对接EASYEVERYTHING",
+    "lowb16688Status": "IN_REVIEW_QUEUE",
+    "zhituShopStatus": "SUBMITTED_DUPLICATE_BUT_NO_OFFERS",
+    "zhituQQGroup": "346347792",
+    "hmdLdxpStatus": "ACCEPTED_NO_VALID_OFFERS",
+    "hmd16688Status": "ACCEPTED_NO_VALID_OFFERS",
+    "rootCauseLdxp": "wzyp.cn returns 1871B Vue SPA shell + Aliyun ESA captcha; plain HTML crawlers cannot see items",
+    "rootCause16688": "16688.com.cn resets non-browser TCP connections (TLS/anti-bot); rely on PriceAI official 16688 channel",
+    "githubIssueLowb": "https://github.com/xuliang2024/lowb/issues/16",
+    "githubIssueAiprice": "https://github.com/AIprice-club/aiprice/issues/25",
+    "githubIssueAiCardnav": "https://github.com/bnlbnf/ai-cardnav/issues/22",
+    "priceaiGroup23": "773914436 (join request pending)",
+    "acceptance4_GitHubRepo": "PASSED_VERIFIED_LIVE",
+    "githubRepoUrl": "https://github.com/differentname123/antigravity-google-login-troubleshooting",
+    "article1Url": "https://github.com/differentname123/antigravity-google-login-troubleshooting/blob/main/antigravity-qr-code-verification-guide.md",
+    "article2Url": "https://github.com/differentname123/antigravity-google-login-troubleshooting/blob/main/google-gmail-gemini-qr-login-fix.md",
+    "article3Url": "https://github.com/differentname123/antigravity-google-login-troubleshooting/blob/main/google-phone-number-cannot-be-used-verification.md"
+  },
+  "wave3": {
+    "tgBots14": {
+      "deliveredHumanChannel": 11,
+      "mallAutoBotToQQApplied": 1,
+      "mallAutoBotQQUnreachable": 1,
+      "nonBusinessToolBot": 1,
+      "captchaBotSolved": "@panjlyybot 验证成功已收T2A",
+      "seenBots": [
+        "@ludan_chat_bot",
+        "@Po1nt9_bot",
+        "@mufengxx_bot",
+        "@TiboAI_support_bot(部分)"
+      ]
+    },
+    "qqRound2": {
+      "scannedPendingQQ": 32,
+      "newFriendAcceptedAndSent": [
+        "383700979(T3A)",
+        "3534618028(知客AI链动T1,销量45331,T2A)"
+      ],
+      "stillPending": 30,
+      "newFriendRequestSentQQ": "1806201693(小枫铺子老板)",
+      "repliedInquiry": "嘲讽鲸鱼的猫(Gmail询价已引导看店)"
+    },
+    "directoryPush2": {
+      "hmd": {
+        "status": "已收录·暂无有效报价",
+        "queryCode": "df069c75ad254d84885e613011837e6c",
+        "stationVerifyCode": "hmd-1f17485d",
+        "feedbackSubmitted": true,
+        "feedbackReceipt": "收到了，谢谢你。我们会认真看每一条。",
+        "note": "已提交核价与bigejia.json接入咨询，未改店铺公告/商品"
+      },
+      "aipriceTop": {
+        "foundInSearch": false,
+        "officialGroup": "1050164613",
+        "officialGroupName": "AI聚合交流2群",
+        "submitSentInGroup": true,
+        "sentAt": "2026-12-27 02:17",
+        "status": "已发店铺收录申请，等站长收录"
+      },
+      "priceMemo": {
+        "emailCodeReceived": false,
+        "publicEmailSentAt": "2026-12-26 22:29",
+        "tgBotMessaged": true,
+        "conclusion": "邮件与TG Bot均已触达，网页登录收不到验证码"
+      },
+      "cheapAiUk": {
+        "foundInSearch": false,
+        "tgInvite": "https://t.me/+JHTNPE0UGCo0MThl",
+        "tgInviteValid": false,
+        "status": "官方TG邀请链接已失效"
+      },
+      "githubIssuesChecked": {
+        "lowb_16": "open/comments=0",
+        "aiprice_25": "open/comments=0",
+        "ai_cardnav_22": "open/comments=0"
+      },
+      "yufuPubOfficialQQGroup": "346347792",
+      "scriptsAlignedToPlanOriginal": true,
+      "execLogSectionAdded": 26
+    }
+  }
+}

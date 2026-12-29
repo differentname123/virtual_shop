@@ -52,7 +52,7 @@ from tools.google_qr_sms.textverified_sender import (
 # PROFILE_DIR = r"W:\temp\google_checkin_accounts\anafernizaimoj_gmail_com"
 PROFILE_DIR = ""
 
-SHORT_URL = "g.co/verify/xpDMXKBw"
+SHORT_URL = "g.co/verify/hxnEWJkB"
 # SHORT_URL = ""
 
 # 下游短链验证执行器（二选一，随时可切）：

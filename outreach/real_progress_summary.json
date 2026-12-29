@@ -1,0 +1,30 @@
+{
+  "totalRows": 992,
+  "touchedTotal": 57,
+  "pct": "5.7%",
+  "tierStats": {
+    "T1": {
+      "total": 254,
+      "touched": 41
+    },
+    "T2": {
+      "total": 617,
+      "touched": 10
+    },
+    "T3": {
+      "total": 60,
+      "touched": 1
+    },
+    "TG独立": {
+      "total": 61,
+      "touched": 5
+    }
+  },
+  "methodStats": {
+    "tg": 6,
+    "qqMailOk": 38,
+    "qqFriendOrDm": 18
+  },
+  "tgWrittenToCsv": 6,
+  "tgSentMapCount": 6
+}

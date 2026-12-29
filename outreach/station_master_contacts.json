@@ -1,0 +1,82 @@
+[
+  {
+    "site": "GetCheapAI (getcheapai.com)",
+    "email": "getcheapai@proton.me",
+    "subject": "【AI低价源头】代充店免费收录申请与双店资料对接（S903282 / aoqrl3yd）",
+    "sentAt": "03:58:22",
+    "note": "新比价站（含卡网代充报价），免费表单提交后购买链接字段被清空无成功回执，转官方唯一邮箱发函收录双店并附三商品链接，等1-2工作日回复"
+  },
+  {
+    "site": "AI会员比价 (aihuiyuan.club)",
+    "email": "winky20000401@gmail.com",
+    "subject": "【AI低价源头】16688店S903282与链动店aoqrl3yd收录申请对接",
+    "sentAt": "2026-12-27T04:10:44",
+    "ok": true,
+    "err": null,
+    "textNum": "P1B",
+    "note": "方案24站目录指定站长邮箱，原文P1B附双店双品链接与免审码"
+  },
+  {
+    "site": "9AIB 就爱比",
+    "email": "hi@9aib.com",
+    "subject": "【AI低价源头】店铺上新与店名同步收录确认（S903282 / aoqrl3yd）",
+    "sentAt": "2026-12-27T04:10:55",
+    "ok": true,
+    "err": null,
+    "textNum": "P1B",
+    "note": "方案24站目录指定站长邮箱，原文P1B附双店双品链接与免审码"
+  },
+  {
+    "site": "KawangHub 卡网Hub",
+    "email": "leochengacs@gmail.com",
+    "subject": "【AI低价源头】双店抓取入库状态确认与收录资料补充（S903282 / aoqrl3yd）",
+    "sentAt": "2026-12-27T04:11:07",
+    "ok": true,
+    "err": null,
+    "textNum": "P1B",
+    "note": "方案24站目录指定站长邮箱，原文P1B附双店双品链接与免审码"
+  },
+  {
+    "site": "PriceMemo (ai.pricememo.cn) 报备邮件",
+    "email": "xiehousheng@foxmail.com",
+    "sentAt": "2026-12-27T04:20:08",
+    "ok": true,
+    "textNum": "P1B",
+    "note": "方案第15站公示站长邮箱，附#1034初审通过记录及双店链接报备"
+  },
+  {
+    "ts": "2026-12-27T04:43:54.381Z",
+    "batch": "B_channel_0445",
+    "hasCompose": true,
+    "results": [
+      {
+        "tag": "AI便宜价站长(第6站)",
+        "to": "2952286366@qq.com",
+        "r": {
+          "ok": true,
+          "subjStillOpen": false
+        }
+      },
+      {
+        "tag": "AI价网客服(第2站)",
+        "to": "2370767489@qq.com",
+        "r": {
+          "ok": true,
+          "subjStillOpen": false
+        }
+      },
+      {
+        "tag": "链动官方企业邮箱",
+        "to": "liandongwanshang@163.com",
+        "r": {
+          "ok": false,
+          "err": "verify_failed_aborted",
+          "hasTo": false,
+          "hasSubj": true,
+          "hasBody": true
+        }
+      }
+    ],
+    "p2aPurityIssue": null
+  }
+]

@@ -1,0 +1,2105 @@
+{
+  "15": {
+    "seq": 15,
+    "handle": "AlanNala01",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "AlanNala01",
+    "shop": "| {'Tcc谷歌邮箱批发-【招代理】': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/sho",
+    "origStatus": "[ ]",
+    "state": "已发送(个人号直连)",
+    "result": "TG私聊正文已送达，消息落库且输入框清空（已核对资料页handle）",
+    "done": true,
+    "shopUrls": [
+      "https://www.16688.com.cn/sho"
+    ]
+  },
+  "16": {
+    "seq": 16,
+    "handle": "WSNL123",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "WSNL123",
+    "shop": "| {'奶龙Gemini订阅(源头招代理)': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/s",
+    "origStatus": "[x]已发",
+    "state": "此前已发(原表标记)",
+    "result": "",
+    "done": true,
+    "shopUrls": [
+      "https://www.16688.com.cn/s"
+    ]
+  },
+  "17": {
+    "seq": 17,
+    "handle": "han1314666",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "han1314666",
+    "shop": "| {'韩天尊批发 底价批发（对接：hh88）gmail跳扫码、gemini、反重力、代充源头渠道': {'platform': 'ldxp', 'shop_url': 'http",
+    "origStatus": "[ ]",
+    "state": "已发送(个人号直连)",
+    "result": "TG私聊正文已送达，消息落库且输入框清空（已核对资料页handle）",
+    "done": true,
+    "shopUrls": []
+  },
+  "18": {
+    "seq": 18,
+    "handle": "jinju88",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "jinju88",
+    "shop": "| {'叶子🍃谷歌邮箱·G批发🍃包登录🍃✈️jinju88': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/CHL",
+    "origStatus": "[ ]",
+    "state": "已发送(个人号直连)",
+    "result": "TG私聊正文已送达，消息落库且输入框清空（已核对资料页handle）",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/CHL"
+    ]
+  },
+  "19": {
+    "seq": 19,
+    "handle": "yourcooldaddyyy",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "yourcooldaddyyy",
+    "shop": "| {'哈基米 gemini&amp;figma 学生认证': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/qqa",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "已亲见官方mutual contacts弹窗，转B渠道",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/qqa"
+    ],
+    "bQqSource": "哈基米 gemini&amp;figma 学生认证",
+    "bNote": "992总表交叉匹配到候选公开QQ: 3429211284（来自 哈基米 gemini&amp;figma 学生认证），待QQ加好友触达"
+  },
+  "20": {
+    "seq": 20,
+    "handle": "A666666io",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "A666666io",
+    "shop": "| {'橘子源头AI': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S482826",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "TG非互关受限（前次提取到的QQ为输入框话术自带客服号已剔除），转992总表/店铺渠道挖公开QQ",
+    "done": true,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S482826"
+    ],
+    "bQq": [
+      "1264759266"
+    ],
+    "bQqSource": "橘子源头AI",
+    "bNote": "992总表交叉匹配到候选公开QQ: 1264759266,3936073420,1150967182（来自 橘子源头AI），待QQ加好友触达"
+  },
+  "21": {
+    "seq": 21,
+    "handle": "ai_shop_8",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "AI Shop",
+    "shop": "AIShop (https://wzyp.cn/shop/aishop888)",
+    "origStatus": "[ ]",
+    "state": "TG受限待换路",
+    "result": "TG非互关无法直发，资料页无QQ/邮箱；尾部文本=ns | Sender | Media type | Download | Filename | Duration | Dimensions | File size | Message | Delivery | Time | Reactions | Search messages | Info | Chat menu | JOIN GROUP | Main menu | Cancel search",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/aishop888"
+    ],
+    "bQqSource": "SMS-AIShop",
+    "bNote": "992总表交叉匹配到候选公开QQ: 2509840440（来自 SMS-AIShop），待QQ加好友触达"
+  },
+  "22": {
+    "seq": 22,
+    "handle": "aiaoteman",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "AI奥特曼|KYC认证|源头代充",
+    "shop": "AI奥特曼【源头批发商】欢迎企业和代理对接 店铺保证金：8888元 对接ma：88888 放心对接 放心下单！！！ (https://www.16688.com.cn/shop/S",
+    "origStatus": "[ ]",
+    "state": "去重跳过(QQ好友已发同业务)",
+    "result": "AI奥特曼QQ好友已于00:54加好友并发过供货文案，TG不再重复冷发",
+    "done": true,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S"
+    ]
+  },
+  "23": {
+    "seq": 23,
+    "handle": "AK10000jj",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "AK10000jj",
+    "shop": "| {'有求必应的打工人': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S2374",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "TG非互关受限（前次提取到的QQ为输入框话术自带客服号已剔除），转992总表/店铺渠道挖公开QQ",
+    "done": true,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S2374"
+    ]
+  },
+  "24": {
+    "seq": 24,
+    "handle": "Andybtchype",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "人工智能",
+    "shop": "人工智能小铺 (https://www.16688.com.cn/shop/S606438)",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "TG非互关受限（前次提取到的QQ为输入框话术自带客服号已剔除），转992总表/店铺渠道挖公开QQ",
+    "done": true,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S606438"
+    ]
+  },
+  "25": {
+    "seq": 25,
+    "handle": "aois_a",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "十一",
+    "shop": "教育优惠集合 (https://www.16688.com.cn/shop/S409481)",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "个人号无消息输入框（隐私受限），转QQ/店铺渠道",
+    "done": true,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S409481"
+    ]
+  },
+  "26": {
+    "seq": 26,
+    "handle": "aqiu198143",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "啊 秋",
+    "shop": "阿秋AI (https://www.16688.com.cn/shop/S899766)",
+    "origStatus": "[ ]",
+    "state": "TG受限-已挖到QQ/邮箱",
+    "result": "TG非互关受限；已用店铺ID/真实资料页确认候选QQ: 1981437555",
+    "done": true,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S899766"
+    ],
+    "bQq": [
+      "1981437555"
+    ]
+  },
+  "27": {
+    "seq": 27,
+    "handle": "ArcteryxSup",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "ArcteryxSup",
+    "shop": "| {'Ice Ai X': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/iceaix', 'deposit': ",
+    "origStatus": "[ ]",
+    "state": "已发送(个人号直连)",
+    "result": "点击Send发送成功，输入框清空且无隐私拦截弹窗",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/iceaix"
+    ]
+  },
+  "28": {
+    "seq": 28,
+    "handle": "aSharkGelo",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "aSharkGelo",
+    "shop": "| {'YesAI': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/yesAI', 'deposit': 100.",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "TG非互关受限（已剔除误提取的我方QQ），店铺ID未在992表匹配到QQ，待网页挖店",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/yesAI"
+    ]
+  },
+  "29": {
+    "seq": 29,
+    "handle": "baicai798_ai",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "baicai798_ai",
+    "shop": "| {'AI源头批发旗舰店': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/SubAIP', 'deposit':",
+    "origStatus": "[ ]",
+    "state": "已发送+老板已回复(在的)+已跟进上架",
+    "result": "首条话术送达后老板秒回「在的」，已立即发送定制承接文案推进5分钟上架+代理群1141836646（已落库）",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/SubAIP"
+    ]
+  },
+  "30": {
+    "seq": 30,
+    "handle": "Billbiuu",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "Billbiuu",
+    "shop": "| {'柯基源头Ai工厂🏭': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S851",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "点击Send后弹出官方仅互关拦截提示，已清草稿转B渠道挖QQ",
+    "done": true,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S851"
+    ],
+    "inFlight": false
+  },
+  "31": {
+    "seq": 31,
+    "handle": "bluexeu",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "bluexeu",
+    "shop": "| {'BaituMax': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/SU0T2OP3', 'deposit'",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "点击Send后弹出官方仅互关拦截提示，已清草稿转B渠道挖QQ",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/SU0T2OP3"
+    ],
+    "inFlight": false
+  },
+  "32": {
+    "seq": 32,
+    "handle": "cardnova1",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "万事达VISA信用卡（支持全球速汇）",
+    "shop": "五爷 (https://wzyp.cn/shop/wuyeai)",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "点击Send后弹出官方仅互关拦截提示，已清草稿转B渠道挖QQ",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/wuyeai"
+    ],
+    "inFlight": false
+  },
+  "33": {
+    "seq": 33,
+    "handle": "casey8011",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "casey8011",
+    "shop": "| {'凯西的AI小铺': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/4912J46O', 'deposit':",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "点击Send后弹出官方仅互关拦截提示，已清草稿转B渠道挖QQ",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/4912J46O"
+    ],
+    "inFlight": false
+  },
+  "34": {
+    "seq": 34,
+    "handle": "cccserein",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "cccserein",
+    "shop": "| {'CC卡网': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/cccard', 'deposit': 100.",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "无消息输入框，个人号隐私受限，转B渠道",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/cccard"
+    ],
+    "inFlight": false
+  },
+  "35": {
+    "seq": 35,
+    "handle": "CouCouYa886",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "可可鸭客服（11-19点 每周六休）",
+    "shop": "可可鸭AI小铺 (https://www.16688.com.cn/shop/S195687)",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "点击Send后弹出官方仅互关拦截提示，已清草稿转B渠道挖QQ",
+    "done": true,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S195687"
+    ],
+    "inFlight": false
+  },
+  "36": {
+    "seq": 36,
+    "handle": "duyunai",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "duyunai",
+    "shop": "| {'渡云AI源头供应商': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/duyunai', 'deposit'",
+    "origStatus": "[ ]",
+    "state": "TG受限(仅互关)-转B渠道",
+    "result": "无消息输入框，个人号隐私受限，转B渠道",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/duyunai"
+    ],
+    "inFlight": false
+  },
+  "37": {
+    "seq": 37,
+    "handle": "EasyAIer",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "EasyAIer",
+    "shop": "| {'EasyAI服务': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/ctmyd4g2', 'deposit'",
+    "origStatus": "[ ]",
+    "state": "已发送(个人号直连)",
+    "result": "TG个人号私信成功落库（聊天历史见Me气泡+输入框清空+Info核对handle）",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/ctmyd4g2"
+    ],
+    "inFlight": false
+  },
+  "38": {
+    "seq": 38,
+    "handle": "fengye1189",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "fengye1189",
+    "shop": "| {'MaplePass': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S207",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S207"
+    ]
+  },
+  "39": {
+    "seq": 39,
+    "handle": "frankblue66",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "frankblue66",
+    "shop": "| {'Blue的AI小店': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/v2o5kweg', 'deposit",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/v2o5kweg"
+    ]
+  },
+  "40": {
+    "seq": 40,
+    "handle": "gaolf888",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "gaolf888",
+    "shop": "| {'全球AI订阅': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/t1cgawbm', 'deposit': ",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/t1cgawbm"
+    ]
+  },
+  "41": {
+    "seq": 41,
+    "handle": "GuaiShou_One",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "GuaiShou_One",
+    "shop": "| {'👾怪兽Ai Shop': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/9JRTOZDT', 'deposi",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/9JRTOZDT"
+    ]
+  },
+  "42": {
+    "seq": 42,
+    "handle": "haiwaiggg",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "haiwaiggg",
+    "shop": "| {'海外ai一手批发': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/rlzjhln0', 'deposit'",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/rlzjhln0"
+    ]
+  },
+  "43": {
+    "seq": 43,
+    "handle": "haiy666",
+    "platform": "16688/链动小铺",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "haiy666",
+    "shop": "| {'AI 源头渠道': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/Aileader', 'deposit':",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/Aileader"
+    ]
+  },
+  "44": {
+    "seq": 44,
+    "handle": "hotkeyworks",
+    "platform": "16688/链动小铺",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "hotkeyworks",
+    "shop": "| {'Desolate 店铺': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/desolate', 'depos",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/desolate"
+    ]
+  },
+  "45": {
+    "seq": 45,
+    "handle": "hurbai",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "hurbai",
+    "shop": "| {'TGkey': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/hurbai', 'deposit': Non",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/hurbai"
+    ]
+  },
+  "46": {
+    "seq": 46,
+    "handle": "ic_128",
+    "platform": "16688/链动小铺",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "ic_128",
+    "shop": "| {'悦动ai': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/dumgwj8a', 'deposit': 10",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/dumgwj8a"
+    ]
+  },
+  "47": {
+    "seq": 47,
+    "handle": "iookly",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "iookly",
+    "shop": "| {'ai低价货收集': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/m7tvrnha', 'deposit':",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/m7tvrnha"
+    ]
+  },
+  "48": {
+    "seq": 48,
+    "handle": "jackopenai",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "jackopenai",
+    "shop": "| {'【AI源头直供】AICA': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/aica', 'deposit'",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/aica"
+    ]
+  },
+  "49": {
+    "seq": 49,
+    "handle": "jason995905",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "J M",
+    "shop": "ai代充 (https://www.16688.com.cn/shop/S670833)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S670833"
+    ]
+  },
+  "50": {
+    "seq": 50,
+    "handle": "Jasonsuperr",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "Jasonsuperr",
+    "shop": "| {'Muse货源 一手 对接 TONY2222': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com."
+    ]
+  },
+  "51": {
+    "seq": 51,
+    "handle": "jiewanglala",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "Jie Wang",
+    "shop": "AI一站通 (https://wzyp.cn/shop/IBRSBH1B)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/IBRSBH1B"
+    ]
+  },
+  "52": {
+    "seq": 52,
+    "handle": "jzai1688com",
+    "platform": "16688/nine_aipay",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "jzai1688com",
+    "shop": "| {'商家 80289': {'platform': 'faka_16688', 'shop_url': 'https://9aipay.com/offers/1015', 'd",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "53": {
+    "seq": 53,
+    "handle": "kano955",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "um Abdulla 💕✨",
+    "shop": "AI成品｜Muse手搓源头 (https://www.16688.com.cn/shop/S676849)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S676849"
+    ]
+  },
+  "54": {
+    "seq": 54,
+    "handle": "Kirookie",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "Kirookie",
+    "shop": "| {'柴柴AI': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/chaiai', 'deposit': 100.",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/chaiai"
+    ]
+  },
+  "55": {
+    "seq": 55,
+    "handle": "ldsiasduhf",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "ldsiasduhf",
+    "shop": "| {'AI资源库': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/dhxvg4zd', 'deposit': 3",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/dhxvg4zd"
+    ]
+  },
+  "56": {
+    "seq": 56,
+    "handle": "llcuio",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "llcuio",
+    "shop": "| {'llcuio': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S401613",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S401613"
+    ]
+  },
+  "57": {
+    "seq": 57,
+    "handle": "LLDCardN",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "GPT源头直充Aster",
+    "shop": "AI-Tibo-LLDCard（源头代理对接：TIBO666）可开票 (https://www.16688.com.cn/shop/S247817)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S247817"
+    ]
+  },
+  "58": {
+    "seq": 58,
+    "handle": "loefisme",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "loefisme",
+    "shop": "| {'AI成品｜Muse手搓源头': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/"
+    ]
+  },
+  "59": {
+    "seq": 59,
+    "handle": "Lokii050106",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "Lokii",
+    "shop": "Loki的AI店铺 (https://www.16688.com.cn/shop/S311065)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S311065"
+    ]
+  },
+  "60": {
+    "seq": 60,
+    "handle": "mirenshen",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "迷人 的神",
+    "shop": "猫神ai (https://www.16688.com.cn/shop/S910695)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S910695"
+    ]
+  },
+  "61": {
+    "seq": 61,
+    "handle": "moonlee3",
+    "platform": "16688/链动小铺",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "Moon Lee",
+    "shop": "兔子AI百宝箱 (https://wzyp.cn/shop/493LPM9D)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/493LPM9D"
+    ]
+  },
+  "62": {
+    "seq": 62,
+    "handle": "muchi0824",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "muchi0824",
+    "shop": "| {'TT_AI': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/ttaiqxy', 'deposit': 10",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/ttaiqxy"
+    ]
+  },
+  "63": {
+    "seq": 63,
+    "handle": "nenmei888666",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "nenmei888666",
+    "shop": "| {'985-Ai小铺-源头供货-招代理-分销码：9858888': {'platform': 'faka_16688', 'shop_url': 'https://www.16",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "64": {
+    "seq": 64,
+    "handle": "onionyc",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "onionyc",
+    "shop": "| {'洋葱AI源头直供-诚招代理': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/goods",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/goods"
+    ]
+  },
+  "65": {
+    "seq": 65,
+    "handle": "PGONE8886",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "ike L",
+    "shop": "FF01 (https://www.16688.com.cn/shop/S687067)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S687067"
+    ]
+  },
+  "66": {
+    "seq": 66,
+    "handle": "pyydhx31415926",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "pyydhx31415926",
+    "shop": "| {'梧桐的小铺': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/jen049ai', 'deposit': 1",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/jen049ai"
+    ]
+  },
+  "67": {
+    "seq": 67,
+    "handle": "Saulgm9",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "gm S",
+    "shop": "蓝猫AI源头 (https://www.16688.com.cn/shop/S324852)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S324852"
+    ]
+  },
+  "68": {
+    "seq": 68,
+    "handle": "sebastian00718",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "Leo",
+    "shop": "AI小铺 (https://wzyp.cn/shop/AGQPN4LL)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/AGQPN4LL"
+    ]
+  },
+  "69": {
+    "seq": 69,
+    "handle": "SHITAI",
+    "platform": "16688/链动小铺",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "SHITAI",
+    "shop": "| {'SHIT AI': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/99BHUKK4', 'deposit':",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/99BHUKK4"
+    ]
+  },
+  "70": {
+    "seq": 70,
+    "handle": "shizuka030",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "shizuka030",
+    "shop": "| {'AI供应': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/manbo', 'deposit': 500.0",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/manbo"
+    ]
+  },
+  "71": {
+    "seq": 71,
+    "handle": "shouhouqsiwo",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "shouhouqsiwo",
+    "shop": "| {'小猫AI低价源头分销码:umtwimzw 频道https://t.me/xiaomao22222': {'platform': 'ldxp', 'shop_url': 'h",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "72": {
+    "seq": 72,
+    "handle": "songbai0420",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "songbai0420",
+    "shop": "| {'AI源头': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/cqrjkj0n', 'deposit': 30",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/cqrjkj0n"
+    ]
+  },
+  "73": {
+    "seq": 73,
+    "handle": "Summit995",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "Summit995",
+    "shop": "| {'小志AI': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S861430',",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S861430"
+    ]
+  },
+  "74": {
+    "seq": 74,
+    "handle": "Sx9963",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "Sx9963",
+    "shop": "| {'小黑Ai': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S645034',",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S645034"
+    ]
+  },
+  "75": {
+    "seq": 75,
+    "handle": "Tetianaphucc",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "Tetiana phucc",
+    "shop": "NOVA 数字店铺 (https://www.16688.com.cn/shop/S561083)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S561083"
+    ]
+  },
+  "76": {
+    "seq": 76,
+    "handle": "Tim_Ai1688",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "Tim_Ai1688",
+    "shop": "| {'波罗AI便利店': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/boluo', 'deposit': 30",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/boluo"
+    ]
+  },
+  "77": {
+    "seq": 77,
+    "handle": "TIOM_CARD",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "TIOM_CARD",
+    "shop": "| {'虚拟卡卡台': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S629582'",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S629582"
+    ]
+  },
+  "78": {
+    "seq": 78,
+    "handle": "tomato0",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "tomato0",
+    "shop": "| {'酷尔Ai': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/xfqai', 'deposit': None,",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/xfqai"
+    ]
+  },
+  "79": {
+    "seq": 79,
+    "handle": "tttenis666",
+    "platform": "16688/nine_aipay",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "tttenis666",
+    "shop": "| {'商家 80289': {'platform': 'faka_16688', 'shop_url': 'https://9aipay.com/offers/1094', 'd",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "80": {
+    "seq": 80,
+    "handle": "wanzi357963",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "wanzi357963",
+    "shop": "| {'Rekki的AI小店': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S70",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S70"
+    ]
+  },
+  "81": {
+    "seq": 81,
+    "handle": "wdrj8da",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "W DR",
+    "shop": "JPT订阅小铺 (https://www.16688.com.cn/shop/S288387)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S288387"
+    ]
+  },
+  "82": {
+    "seq": 82,
+    "handle": "web3_fish",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "web3_fish",
+    "shop": "| {'麦当蟹AI': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/5ab1ga53', 'deposit': 1",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/5ab1ga53"
+    ]
+  },
+  "83": {
+    "seq": 83,
+    "handle": "wedfsdd",
+    "platform": "16688/链动小铺",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "wedfsdd",
+    "shop": "| {'101科技': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/M4JNS2KA', 'deposit': 1",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/M4JNS2KA"
+    ]
+  },
+  "84": {
+    "seq": 84,
+    "handle": "wishtoken_team",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "wishtoken_team",
+    "shop": "| {'码愿AI': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/6YHGJOPN', 'deposit': No",
+    "origStatus": "[x]已发",
+    "state": "此前已发(原表标记)",
+    "result": "",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/6YHGJOPN"
+    ]
+  },
+  "85": {
+    "seq": 85,
+    "handle": "wsAi6666",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "wsAi6666",
+    "shop": "| {'wsAI小店': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/wsai6666', 'deposit': ",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/wsai6666"
+    ]
+  },
+  "86": {
+    "seq": 86,
+    "handle": "wudu5757",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "ku ku",
+    "shop": "山姆AI（源头直供，诚招代理） (https://www.16688.com.cn/shop/S572891)",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S572891"
+    ]
+  },
+  "87": {
+    "seq": 87,
+    "handle": "wzQwQ",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "wzQwQ",
+    "shop": "| {'旺仔小铺': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/wangzai', 'deposit': 0.0",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/wangzai"
+    ]
+  },
+  "88": {
+    "seq": 88,
+    "handle": "xiaochai668",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "xiaochai668",
+    "shop": "| {'小柴AI': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/xiaochaiai', 'deposit': ",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/xiaochaiai"
+    ]
+  },
+  "89": {
+    "seq": 89,
+    "handle": "Xiaojiu91",
+    "platform": "16688/mengzeshop/nine_aipay/链动小铺",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "xiaojiu 小久",
+    "shop": "小久 | 【官方充值】Codex 250额度",
+    "origStatus": "[x]已发",
+    "state": "此前已发(原表标记)",
+    "result": "",
+    "done": true,
+    "shopUrls": []
+  },
+  "90": {
+    "seq": 90,
+    "handle": "xua1314520n",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "xua1314520n",
+    "shop": "| {'低价AI代冲✅ 质询进群联系管理员1003186080': {'platform': 'faka_16688', 'shop_url': 'https://www.1668",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "91": {
+    "seq": 91,
+    "handle": "ykykztr",
+    "platform": "16688",
+    "recText": "文本3A/3B(仅推16688扫码)",
+    "nick": "ykykztr",
+    "shop": "| {'Remの店': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S629467'",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S629467"
+    ]
+  },
+  "92": {
+    "seq": 92,
+    "handle": "younaotekan",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "younaotekan",
+    "shop": "| {'元筑AI 分销码 h8wthq46': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/laoyang', '",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/laoyang"
+    ]
+  },
+  "93": {
+    "seq": 93,
+    "handle": "yuwu94",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "yuwu94",
+    "shop": "| {'ai 小助手': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/dtay1ffd', 'deposit': ",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/dtay1ffd"
+    ]
+  },
+  "94": {
+    "seq": 94,
+    "handle": "abo_oversea",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "abo_oversea",
+    "shop": "| {'abo_oversea': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/oversea', 'deposi",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/oversea"
+    ]
+  },
+  "95": {
+    "seq": 95,
+    "handle": "AICucumber",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "AICucumber",
+    "shop": "| {'青瓜小店': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/e42sa8mv', 'deposit': 10",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/e42sa8mv"
+    ]
+  },
+  "96": {
+    "seq": 96,
+    "handle": "bycmo",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "bycmo",
+    "shop": "| {'超级码少': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/cjms', 'deposit': 0.0, '",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/cjms"
+    ]
+  },
+  "97": {
+    "seq": 97,
+    "handle": "chu567",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "chu567",
+    "shop": "| {'初✈️@chu567（网站已更新请联系我拿货）': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/chu',",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/chu"
+    ]
+  },
+  "98": {
+    "seq": 98,
+    "handle": "cjakcj",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "cjakcj",
+    "shop": "| {'秒速 5 厘米': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/UJ3XQ6VC', 'deposit':",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/UJ3XQ6VC"
+    ]
+  },
+  "99": {
+    "seq": 99,
+    "handle": "devttl",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "devttl",
+    "shop": "| {'开发生存时间': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/A37AZZVM', 'deposit': ",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/A37AZZVM"
+    ]
+  },
+  "100": {
+    "seq": 100,
+    "handle": "fufu0725",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "fufu0725",
+    "shop": "| {'芙芙的宝箱': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/fufu', 'deposit': 100.0",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/fufu"
+    ]
+  },
+  "101": {
+    "seq": 101,
+    "handle": "HangBa_0",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "HangBa_0",
+    "shop": "| {'块乐': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/ZFQLG52W', 'deposit': 100.",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/ZFQLG52W"
+    ]
+  },
+  "102": {
+    "seq": 102,
+    "handle": "huihui1249",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "huihui1249",
+    "shop": "| {'huihuiaoao': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/N3BQ0GOI', 'deposi",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/N3BQ0GOI"
+    ]
+  },
+  "103": {
+    "seq": 103,
+    "handle": "laoliangcoming",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "laoliangcoming",
+    "shop": "| {'小民': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/1LM6DZ5B', 'deposit': 100.",
+    "origStatus": "[x]已发",
+    "state": "此前已发(原表标记)",
+    "result": "",
+    "done": true,
+    "shopUrls": [
+      "https://wzyp.cn/shop/1LM6DZ5B"
+    ]
+  },
+  "104": {
+    "seq": 104,
+    "handle": "lucky_fores",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "lucky_fores",
+    "shop": "| {'BMCCA小铺': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/BMCCA', 'deposit': No",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/BMCCA"
+    ]
+  },
+  "105": {
+    "seq": 105,
+    "handle": "Lucoonet",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "Lucoonet",
+    "shop": "| {'Lucoo': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/Lucoo', 'deposit': 0.0,",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/Lucoo"
+    ]
+  },
+  "106": {
+    "seq": 106,
+    "handle": "LuLiTG8",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "LuLiTG8",
+    "shop": "| {'掌管token的神': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/H8841XOC', 'deposit",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/H8841XOC"
+    ]
+  },
+  "107": {
+    "seq": 107,
+    "handle": "luofan520",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "luofan520",
+    "shop": "| {'pptv': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/ok4ly4j8', 'deposit': 0.",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/ok4ly4j8"
+    ]
+  },
+  "108": {
+    "seq": 108,
+    "handle": "luyao128",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "luyao128",
+    "shop": "| {'乔治的小铺': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/GORGFZR3', 'deposit': N",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/GORGFZR3"
+    ]
+  },
+  "109": {
+    "seq": 109,
+    "handle": "newgamefiplay",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "newgamefiplay",
+    "shop": "| {'G PLUS': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/cliapi', 'deposit': 0.",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/cliapi"
+    ]
+  },
+  "110": {
+    "seq": 110,
+    "handle": "Nssk1818",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "Nssk1818",
+    "shop": "| {'阿k业务充值': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/kk1818', 'deposit': No",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/kk1818"
+    ]
+  },
+  "111": {
+    "seq": 111,
+    "handle": "oksms_ok",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "oksms_ok",
+    "shop": "| {'OK的小铺': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/MR5H52QQ', 'deposit': 1",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/MR5H52QQ"
+    ]
+  },
+  "112": {
+    "seq": 112,
+    "handle": "SubLinkHub1",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "SubLinkHub1",
+    "shop": "| {'SubLink': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/sublinks', 'deposit':",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/sublinks"
+    ]
+  },
+  "113": {
+    "seq": 113,
+    "handle": "why921",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "why921",
+    "shop": "| {'Vivi小铺': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/ixen9tks', 'deposit': ",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/ixen9tks"
+    ]
+  },
+  "114": {
+    "seq": 114,
+    "handle": "xdh5466",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "xdh5466",
+    "shop": "| {'seven85777': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/SEVEN857', 'deposi",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/SEVEN857"
+    ]
+  },
+  "115": {
+    "seq": 115,
+    "handle": "xiaoshaguapp",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "xiaoshaguapp",
+    "shop": "| {'叽里咕噜': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/OQEUKF3R', 'deposit': No",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/OQEUKF3R"
+    ]
+  },
+  "116": {
+    "seq": 116,
+    "handle": "yuanxuezhang",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "yuanxuezhang",
+    "shop": "| {'猿学长卡铺': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/yuanxuezhang', 'deposit",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/yuanxuezhang"
+    ]
+  },
+  "117": {
+    "seq": 117,
+    "handle": "yusanjiaai",
+    "platform": "链动小铺",
+    "recText": "文本2A/2D(链动双品)",
+    "nick": "yusanjiaai",
+    "shop": "| {'潜心手搓 plus': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/yusanjia', 'deposit",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/yusanjia"
+    ]
+  },
+  "118": {
+    "seq": 118,
+    "handle": "Aipifazhan",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "Aipifazhan",
+    "shop": "| {'AI一手源头': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S103573",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S103573"
+    ]
+  },
+  "119": {
+    "seq": 119,
+    "handle": "Aisou_kefu",
+    "platform": "aisou_pro",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "Aisou_kefu",
+    "shop": "| {'aisou.pro': {'platform': 'acg_faka', 'shop_url': 'https://aisou.pro/item/53', 'deposit",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "120": {
+    "seq": 120,
+    "handle": "aiTokenlo",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "aiTokenlo",
+    "shop": "| {'aiTokenlo': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/AITO",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/AITO"
+    ]
+  },
+  "121": {
+    "seq": 121,
+    "handle": "aiwanoujulebu",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "aiwanoujulebu",
+    "shop": "| {'AI玩偶俱乐部': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/aiwanou', 'deposit': ",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/aiwanou"
+    ]
+  },
+  "122": {
+    "seq": 122,
+    "handle": "aiyuantouxiaoqing",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "aiyuantouxiaoqing",
+    "shop": "| {'AI源头(销量第一,发票可开,GP,T /codex源头,有平台保障）': {'platform': 'faka_16688', 'shop_url': 'https://",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "123": {
+    "seq": 123,
+    "handle": "b_s_talk",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "b_s_talk",
+    "shop": "| {'Auto Subscribe / BurstPro AI': {'platform': 'independent', 'shop_url': 'https://burstp",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "124": {
+    "seq": 124,
+    "handle": "buyaivip",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "buyaivip",
+    "shop": "| {'BuyAIVIP': {'platform': 'independent', 'shop_url': 'https://buyaivip.com/item/9', 'dep",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "125": {
+    "seq": 125,
+    "handle": "CRYPTOKFA",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "CRYPTOKFA",
+    "shop": "| {'商家 80289': {'platform': 'faka_16688', 'shop_url': 'https://9aipay.com/offers/5497', 'd",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "126": {
+    "seq": 126,
+    "handle": "dskj005",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "dskj005",
+    "shop": "| {'八方来财': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S486172',",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S486172"
+    ]
+  },
+  "127": {
+    "seq": 127,
+    "handle": "gunianai888",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "gunianai888",
+    "shop": "| {'顾念AI代充': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S928830",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S928830"
+    ]
+  },
+  "128": {
+    "seq": 128,
+    "handle": "Jacksonlong1",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "Jacksonlong1",
+    "shop": "| {'光之国AI': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/GT7KX1TN', 'deposit': 1",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/GT7KX1TN"
+    ]
+  },
+  "129": {
+    "seq": 129,
+    "handle": "jaxxchen003",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "jaxxchen003",
+    "shop": "| {'AI极速充值站(91AIVIP)': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/sh",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/sh"
+    ]
+  },
+  "130": {
+    "seq": 130,
+    "handle": "jfnncnvvv",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "jfnncnvvv",
+    "shop": "| {'DDGC对接（GP,T直充源头欢迎对接，可开发票）': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "131": {
+    "seq": 131,
+    "handle": "jiangfei868",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "jiangfei868",
+    "shop": "| {'江飞卡网': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S891596',",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S891596"
+    ]
+  },
+  "132": {
+    "seq": 132,
+    "handle": "Kivo_19",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "Kivo_19",
+    "shop": "| {'Ai-Plus Pro': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/p349pmjg', 'depos",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/p349pmjg"
+    ]
+  },
+  "133": {
+    "seq": 133,
+    "handle": "kuku0201",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "kuku0201",
+    "shop": "| {'AI供应': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/yant', 'deposit': 0.0, '",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/yant"
+    ]
+  },
+  "134": {
+    "seq": 134,
+    "handle": "Mia9827183",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "Mia9827183",
+    "shop": "| {'Mia 的 AI 小屋🏠': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/iheo8cem', 'depo",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/iheo8cem"
+    ]
+  },
+  "135": {
+    "seq": 135,
+    "handle": "plea911",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "plea911",
+    "shop": "| {'SaoranAI｜包稳': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S1",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S1"
+    ]
+  },
+  "136": {
+    "seq": 136,
+    "handle": "PlusSale",
+    "platform": "tehuio",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "PlusSale",
+    "shop": "| {'tehuio.com': {'platform': 'acg_faka', 'shop_url': 'https://tehuio.com/item/34', 'depos",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "137": {
+    "seq": 137,
+    "handle": "rxyshww",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "rxyshww",
+    "shop": "| {'牛的牛的AI小铺': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/K6ST66D5', 'deposit'",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/K6ST66D5"
+    ]
+  },
+  "138": {
+    "seq": 138,
+    "handle": "Ryanpeng999",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "Ryanpeng999",
+    "shop": "| {'Muse AI': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/yunnaoai', 'deposit':",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/yunnaoai"
+    ]
+  },
+  "139": {
+    "seq": 139,
+    "handle": "wanwanOv0",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "wanwanOv0",
+    "shop": "| {'小久': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S974686', '",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S974686"
+    ]
+  },
+  "140": {
+    "seq": 140,
+    "handle": "xinghegpt",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "xinghegpt",
+    "shop": "| {'星河AI订阅（源头供应）': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S"
+    ]
+  },
+  "141": {
+    "seq": 141,
+    "handle": "xwx611",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "xwx611",
+    "shop": "| {'小鑫店铺': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/S479033',",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/S479033"
+    ]
+  },
+  "142": {
+    "seq": 142,
+    "handle": "XY900",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "XY900",
+    "shop": "| {'熊猫AI源头直供-诚招代理': {'platform': 'faka_16688', 'shop_url': 'https://www.16688.com.cn/shop/",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://www.16688.com.cn/shop/"
+    ]
+  },
+  "143": {
+    "seq": 143,
+    "handle": "ZeusAI_CEO",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "ZeusAI_CEO",
+    "shop": "| {'APIHub｜可开发票｜订阅批发站｜渠道供货｜开票快': {'platform': 'faka_16688', 'shop_url': 'https://www.16688",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "144": {
+    "seq": 144,
+    "handle": "zhoukeAihuiyuan",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "zhoukeAihuiyuan",
+    "shop": "| {'小小AI店': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/24GKSKV6', 'deposit': 1",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/24GKSKV6"
+    ]
+  },
+  "145": {
+    "seq": 145,
+    "handle": "aliasvr",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "aliasvr",
+    "shop": "| {'ali.shop': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/9p102za3', 'deposit'",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/9p102za3"
+    ]
+  },
+  "146": {
+    "seq": 146,
+    "handle": "chuisz",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "chuisz",
+    "shop": "| {'吹水仔': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/csz', 'deposit': 100.0, '",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/csz"
+    ]
+  },
+  "147": {
+    "seq": 147,
+    "handle": "gpt0828",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "gpt0828",
+    "shop": "| {'一手批发 对接：AA001': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/5EBO1PII', 'dep",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/5EBO1PII"
+    ]
+  },
+  "148": {
+    "seq": 148,
+    "handle": "huangsirr",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "huangsirr",
+    "shop": "| {'黄sir': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/4pbh67xr', 'deposit': 0.",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/4pbh67xr"
+    ]
+  },
+  "149": {
+    "seq": 149,
+    "handle": "MARKL0NG",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "MARKL0NG",
+    "shop": "| {'MARKLONG': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/marklong', 'deposit'",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/marklong"
+    ]
+  },
+  "150": {
+    "seq": 150,
+    "handle": "Potato_hu",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "Potato_hu",
+    "shop": "| {'八戒小土豆': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/zhubj', 'deposit': 300.",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/zhubj"
+    ]
+  },
+  "151": {
+    "seq": 151,
+    "handle": "seven85777",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "seven85777",
+    "shop": "| {'seven85777': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/SEVEN857', 'deposi",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/SEVEN857"
+    ]
+  },
+  "152": {
+    "seq": 152,
+    "handle": "xiaomindidi",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "xiaomindidi",
+    "shop": "| {'小民': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/1LM6DZ5B', 'deposit': 100.",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/1LM6DZ5B"
+    ]
+  },
+  "153": {
+    "seq": 153,
+    "handle": "xinwuhen_7",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "xinwuhen_7",
+    "shop": "| {'唐伯猫小铺': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/VO9EDS29', 'deposit': N",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/VO9EDS29"
+    ]
+  },
+  "154": {
+    "seq": 154,
+    "handle": "yaya9588",
+    "platform": "zhanghaoya",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "yaya9588",
+    "shop": "| {'zhanghaoya.com': {'platform': 'direct', 'shop_url': 'https://www.zhanghaoya.com/goods/",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": []
+  },
+  "155": {
+    "seq": 155,
+    "handle": "yluluy",
+    "platform": "Telegram/跨平台",
+    "recText": "文本5(双平台配套合作)",
+    "nick": "yluluy",
+    "shop": "| {'店铺66': {'platform': 'ldxp', 'shop_url': 'https://wzyp.cn/shop/coku4bap', 'deposit': 10",
+    "origStatus": "[ ]",
+    "state": "",
+    "result": "",
+    "done": false,
+    "shopUrls": [
+      "https://wzyp.cn/shop/coku4bap"
+    ]
+  }
+}
