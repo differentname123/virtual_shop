@@ -492,7 +492,7 @@ class SmsStore:
                 conn.close()
 
     def get_latest_activation_for_code(self, raw_code: str) -> ActivationRecord | None:
-        """返回某张卡密最近一次领号记录（供作废页核对状态）。"""
+        """返回某张卡密最近一次领号记录（供管理页核对状态）。"""
         code = normalize_code(raw_code)
         if not code:
             return None
@@ -504,6 +504,59 @@ class SmsStore:
                     (code,),
                 ).fetchone()
                 return _row_to_activation(row) if row else None
+            finally:
+                conn.close()
+
+    def list_activations_for_code(self, raw_code: str) -> list[ActivationRecord]:
+        """按时间正序返回某张卡密的全部领号/换号明细（供管理页核对使用历史）。"""
+        code = normalize_code(raw_code)
+        if not code:
+            return []
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM activations WHERE code = ? ORDER BY created_at ASC, rowid ASC",
+                    (code,),
+                ).fetchall()
+                return [_row_to_activation(r) for r in rows]
+            finally:
+                conn.close()
+
+    def update_admin_note(
+        self,
+        raw_code: str,
+        admin_note: str,
+        *,
+        append: bool = True,
+        now: int | None = None,
+    ) -> RedeemCodeRecord:
+        """仅更新或追加卡密的管理员备注，绝不改变卡密当前状态。"""
+        code = normalize_code(raw_code)
+        clean_note = str(admin_note or "").strip()[:500]
+        if not clean_note:
+            raise ValueError("备注内容不能为空")
+        ts = int(time.time()) if now is None else int(now)
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("SELECT * FROM redeem_codes WHERE code = ?", (code,)).fetchone()
+                if row is None:
+                    raise KeyError(f"卡密不存在: {code}")
+                prev_note = str(row["admin_note"] or "").strip() if "admin_note" in row.keys() else ""
+                next_note = (f"{prev_note}\n{clean_note}" if prev_note else clean_note) if append else clean_note
+                conn.execute(
+                    "UPDATE redeem_codes SET admin_note = ?, updated_at = ? WHERE code = ?",
+                    (next_note, ts, code),
+                )
+                updated = conn.execute("SELECT * FROM redeem_codes WHERE code = ?", (code,)).fetchone()
+                conn.execute("COMMIT")
+                return _row_to_code(updated)
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
             finally:
                 conn.close()
 

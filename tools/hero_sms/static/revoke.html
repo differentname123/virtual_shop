@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <link rel="icon" href="data:," />
+  <title>卡密查询与作废管理</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #dbe3ee;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #1d4ed8;
+      --primary-hover: #1e40af;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap { max-width: 720px; margin: 0 auto; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .topbar h1 { margin: 0; font-size: 20px; font-weight: 800; }
+    .guard-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #eff6ff;
+      color: #1d4ed8;
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid #bfdbfe;
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+      margin-bottom: 14px;
+    }
+    .inline-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .inline-row input { flex: 1; min-width: 200px; }
+    .field { margin-bottom: 14px; }
+    .field:last-child { margin-bottom: 0; }
+    .field label {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    .sub { font-size: 12px; font-weight: 500; color: var(--muted); }
+    input[type="text"], input[type="password"], textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      font-size: 14px;
+      font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace;
+      background: #fafcff;
+      outline: none;
+    }
+    textarea { resize: vertical; min-height: 72px; line-height: 1.5; font-family: inherit; font-size: 13.5px; }
+    input[type="text"]:focus, input[type="password"]:focus, textarea:focus {
+      background: #fff;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+    }
+    .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+    .btn {
+      padding: 9px 14px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      white-space: nowrap;
+    }
+    .btn-xs { padding: 4px 10px; font-size: 12px; border-radius: 7px; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-secondary { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+    .btn-secondary:hover:not(:disabled) { background: #e2e8f0; }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-danger:hover:not(:disabled) { background: var(--danger-hover); }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .actions .btn { flex: 1; min-width: 160px; }
+    .divider { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
+    .force-box {
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: #fffbeb;
+      border: 1px solid #fcd34d;
+      color: #92400e;
+      font-size: 12.5px;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      line-height: 1.5;
+    }
+    .force-box input { margin-top: 3px; flex-shrink: 0; }
+    .info-card {
+      margin-top: 14px;
+      padding: 13px 15px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      font-size: 13px;
+      line-height: 1.75;
+      word-break: break-word;
+    }
+    .act-list {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed #cbd5e1;
+    }
+    .act-row {
+      padding: 6px 8px;
+      margin-top: 5px;
+      border-radius: 7px;
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      font-size: 12px;
+      line-height: 1.6;
+      font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace;
+    }
+    .tag {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      margin-left: 6px;
+    }
+    .tag-ok { background: #ecfdf5; color: #047857; border: 1px solid #6ee7b7; }
+    .tag-warn { background: #fffbeb; color: #b45309; border: 1px solid #fcd34d; }
+    .tag-err { background: #fef2f2; color: #b91c1c; border: 1px solid #fca5a5; }
+    .tag-muted { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+    .banner {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .banner-ok { background: #ecfdf5; color: #047857; border: 1px solid #6ee7b7; }
+    .banner-err { background: #fef2f2; color: #b91c1c; border: 1px solid #fca5a5; }
+    .history-title { font-size: 14px; font-weight: 700; margin-bottom: 8px; }
+    .history-item {
+      font-size: 12.5px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      margin-bottom: 6px;
+      font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace;
+      word-break: break-all;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <h1>卡密查询与作废管理</h1>
+      <span class="guard-pill">云端私密页 · 口令校验</span>
+    </div>
+
+    <div class="panel">
+      <div class="field">
+        <label for="token-input">
+          <span>管理口令 *</span>
+          <span class="sub">仅存在本机浏览器缓存；首次填入后下次自动记住</span>
+        </label>
+        <div class="inline-row">
+          <input id="token-input" type="password" placeholder="粘贴 config.local.json 中的 admin_token" autocomplete="off" />
+          <button id="toggle-token-btn" type="button" class="btn btn-secondary btn-xs">显示</button>
+          <button id="clear-token-btn" type="button" class="btn btn-secondary btn-xs">清除</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="field">
+        <label for="key-input">
+          <span>查询 / 管理卡密 *</span>
+          <span class="sub">输入卡密按回车或点击查询，查看使用时间、换号记录与验证码</span>
+        </label>
+        <div class="inline-row">
+          <input id="key-input" type="text" placeholder="粘贴卡密，例如 HS-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" />
+          <button id="inspect-btn" type="button" class="btn btn-primary">查询卡密状态</button>
+        </div>
+      </div>
+
+      <div id="info-card" class="info-card hidden"></div>
+      <div id="status-banner" class="banner hidden"></div>
+
+      <hr class="divider" />
+
+      <div class="field">
+        <label for="note-input">
+          <span>卡密备注（存入数据库）</span>
+          <span class="sub">可只保存备注不作废，也可配合下方作废一起写入</span>
+        </label>
+        <textarea id="note-input" placeholder="例如：订单号 20261229001234，买家咨询未收到码，已跟进/已退款"></textarea>
+      </div>
+
+      <div class="field">
+        <label for="reason-input"><span>作废原因（仅点击作废时生效）</span></label>
+        <input id="reason-input" type="text" value="售后退款作废" />
+        <div class="chips">
+          <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="售后退款作废">售后退款作废</button>
+          <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="换发新码作废">换发新码作废</button>
+          <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="测试卡密作废">测试卡密作废</button>
+        </div>
+      </div>
+
+      <label id="force-box" class="force-box hidden">
+        <input id="force-checkbox" type="checkbox" />
+        <span id="force-text">当前卡密处于活跃/已收码状态，默认受保护；确认核对无误后勾选此处才允许强制作废。</span>
+      </label>
+
+      <div class="actions">
+        <button id="save-note-btn" type="button" class="btn btn-secondary">仅保存备注（不作废）</button>
+        <button id="revoke-btn" type="button" class="btn btn-danger">确认作废此卡密</button>
+      </div>
+    </div>
+
+    <div id="history-panel" class="panel hidden">
+      <div class="history-title">本次操作记录</div>
+      <div id="history-list"></div>
+    </div>
+  </div>
+
+  <script>
+    const TOKEN_STORAGE_KEY = "hero_sms_admin_token";
+    const BASE_PATH = window.location.pathname.replace(/\/+$/, "");
+
+    const tokenInput = document.getElementById("token-input");
+    const toggleTokenBtn = document.getElementById("toggle-token-btn");
+    const clearTokenBtn = document.getElementById("clear-token-btn");
+    const keyInput = document.getElementById("key-input");
+    const reasonInput = document.getElementById("reason-input");
+    const noteInput = document.getElementById("note-input");
+    const forceBox = document.getElementById("force-box");
+    const forceCheckbox = document.getElementById("force-checkbox");
+    const forceText = document.getElementById("force-text");
+    const inspectBtn = document.getElementById("inspect-btn");
+    const saveNoteBtn = document.getElementById("save-note-btn");
+    const revokeBtn = document.getElementById("revoke-btn");
+    const infoCard = document.getElementById("info-card");
+    const statusBanner = document.getElementById("status-banner");
+    const historyPanel = document.getElementById("history-panel");
+    const historyList = document.getElementById("history-list");
+
+    let lastInspected = null;
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function getToken() {
+      const t = tokenInput.value.trim();
+      if (t) localStorage.setItem(TOKEN_STORAGE_KEY, t);
+      return t;
+    }
+
+    function statusBadge(st) {
+      if (st === "voided") return `<span class="tag tag-err">已作废</span>`;
+      if (st === "unused") return `<span class="tag tag-ok">未使用</span>`;
+      if (st === "active") return `<span class="tag tag-warn">接码中</span>`;
+      if (st === "completed") return `<span class="tag tag-warn">已收码成单</span>`;
+      if (st === "expired") return `<span class="tag tag-muted">已过期</span>`;
+      return `<span class="tag tag-muted">${escapeHtml(st || "-")}</span>`;
+    }
+
+    function actStatusLabel(st) {
+      if (st === "received") return "已收码";
+      if (st === "waiting") return "等待中";
+      if (st === "cancelled") return "已退号/换号";
+      if (st === "expired") return "已超时";
+      return st || "-";
+    }
+
+    function showBanner(msg, isErr) {
+      statusBanner.textContent = msg;
+      statusBanner.className = `banner ${isErr ? "banner-err" : "banner-ok"}`;
+      statusBanner.classList.remove("hidden");
+    }
+
+    function appendHistory(text) {
+      const row = document.createElement("div");
+      row.className = "history-item";
+      const nowStr = new Date().toTimeString().slice(0, 8);
+      row.textContent = `[${nowStr}] ${text}`;
+      historyList.prepend(row);
+      historyPanel.classList.remove("hidden");
+    }
+
+    function updateForceGuard(k) {
+      forceCheckbox.checked = false;
+      if (k && (k.status === "active" || k.status === "completed")) {
+        forceText.textContent = k.status === "completed"
+          ? `警告：该卡密已成功收到验证码（${k.sms_code || "-"}）并已扣费！确认仍要强制标记作废请勾选此处。`
+          : "提示：该卡密处于「接码中（active）」状态（可能买家已关页未刷终态）。确认允许强制作废请勾选此处。";
+        forceBox.classList.remove("hidden");
+      } else {
+        forceBox.classList.add("hidden");
+      }
+    }
+
+    function renderKeyCard(k) {
+      const acts = Array.isArray(k.activations) ? k.activations : [];
+      const billedCost = acts
+        .filter((a) => a.status === "received")
+        .reduce((sum, a) => sum + Number(a.cost_usd || 0), 0);
+
+      let actsHtml = `<div><strong>领号明细：</strong>尚未使用（0 次领号）</div>`;
+      if (acts.length > 0) {
+        const rowsHtml = acts.map((a, idx) => {
+          const phoneDisp = a.dial_code ? `${a.dial_code} ${a.phone_local}` : `+${a.phone_full}`;
+          const smsPart = a.sms_code ? ` ｜ 验证码=${escapeHtml(a.sms_code)}` : "";
+          return `<div class="act-row">#${idx + 1} [${escapeHtml(a.created_at)} → ${escapeHtml(a.updated_at)}] <strong>${escapeHtml(actStatusLabel(a.status))}</strong> ｜ ${escapeHtml(a.country_name)} ${escapeHtml(phoneDisp)}<br />单号=${escapeHtml(a.activation_id)} ｜ IP=${escapeHtml(a.client_ip || "-")} ｜ 报价=$${Number(a.cost_usd || 0).toFixed(4)}${smsPart}</div>`;
+        }).join("");
+        actsHtml = `<div class="act-list"><strong>全部领号 / 换号明细（共 ${acts.length} 次，上游实扣 $${billedCost.toFixed(4)}）：</strong>${rowsHtml}</div>`;
+      }
+
+      const smsHtml = k.sms_code
+        ? `<div><strong>最终验证码：</strong><strong style="color:#047857;">${escapeHtml(k.sms_code)}</strong>${k.sms_text ? `（${escapeHtml(k.sms_text)}）` : ""}</div>`
+        : "";
+
+      infoCard.innerHTML = `
+        <div><strong>卡密：</strong>${escapeHtml(k.code)} ${statusBadge(k.status)}</div>
+        <div><strong>套餐：</strong>${escapeHtml(k.plan_name || k.plan_id)} ｜ <strong>换号次数：</strong>${k.swap_count}/${k.max_swaps} ｜ <strong>发卡批次：</strong>${escapeHtml(k.note || "-")}</div>
+        <div><strong>生成时间：</strong>${escapeHtml(k.created_at || "-")} ｜ <strong>首次使用：</strong>${escapeHtml(k.first_used_at || "尚未使用")} ｜ <strong>收码完成：</strong>${escapeHtml(k.completed_at || "-")}</div>
+        ${smsHtml}
+        ${k.void_reason ? `<div><strong>作废原因：</strong>${escapeHtml(k.void_reason)}</div>` : ""}
+        ${k.admin_note ? `<div style="white-space:pre-wrap;margin-top:4px;padding:6px 8px;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;color:#92400e;"><strong>数据库备注：</strong>${escapeHtml(k.admin_note)}</div>` : ""}
+        ${actsHtml}
+      `;
+      infoCard.classList.remove("hidden");
+      updateForceGuard(k);
+    }
+
+    async function inspectKey() {
+      const token = getToken();
+      if (!token) {
+        showBanner("请先在上方填写管理口令", true);
+        tokenInput.focus();
+        return null;
+      }
+      const val = keyInput.value.trim().toUpperCase();
+      if (!val) {
+        showBanner("请先输入或粘贴卡密", true);
+        return null;
+      }
+      keyInput.value = val;
+      statusBanner.classList.add("hidden");
+      inspectBtn.disabled = true;
+      try {
+        const resp = await fetch(`${BASE_PATH}/api/inspect?code=${encodeURIComponent(val)}`, {
+          cache: "no-store",
+          headers: { "X-Admin-Token": token },
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          lastInspected = null;
+          infoCard.classList.add("hidden");
+          forceBox.classList.add("hidden");
+          showBanner(data.message || data.detail || `查询失败 (${resp.status})`, true);
+          return null;
+        }
+        lastInspected = data.key;
+        renderKeyCard(data.key);
+        return data.key;
+      } catch (_e) {
+        showBanner("查询失败，请检查网络连接", true);
+        return null;
+      } finally {
+        inspectBtn.disabled = false;
+      }
+    }
+
+    async function saveNoteOnly() {
+      const token = getToken();
+      if (!token) {
+        showBanner("请先在上方填写管理口令", true);
+        tokenInput.focus();
+        return;
+      }
+      const val = keyInput.value.trim().toUpperCase();
+      if (!val) {
+        showBanner("请先输入或粘贴卡密", true);
+        return;
+      }
+      const noteVal = noteInput.value.trim();
+      if (!noteVal) {
+        showBanner("请先填写要保存的备注内容", true);
+        noteInput.focus();
+        return;
+      }
+      keyInput.value = val;
+      saveNoteBtn.disabled = true;
+      try {
+        const resp = await fetch(`${BASE_PATH}/api/note`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Admin-Token": token,
+          },
+          body: JSON.stringify({ code: val, admin_note: noteVal }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          showBanner(data.message || data.detail || `保存备注失败 (${resp.status})`, true);
+          return;
+        }
+        lastInspected = data.key;
+        renderKeyCard(data.key);
+        showBanner(`已为卡密 ${data.key.code} 保存备注（原状态 ${data.key.status} 未改动）`, false);
+        appendHistory(`[备注] ${data.key.code} | 状态=${data.key.status} | 备注=${noteVal}`);
+        noteInput.value = "";
+      } catch (_e) {
+        showBanner("请求异常，请检查网络连接", true);
+      } finally {
+        saveNoteBtn.disabled = false;
+      }
+    }
+
+    async function revokeKey() {
+      const token = getToken();
+      if (!token) {
+        showBanner("请先在上方填写管理口令", true);
+        tokenInput.focus();
+        return;
+      }
+      const val = keyInput.value.trim().toUpperCase();
+      if (!val) {
+        showBanner("请先输入或粘贴要作废的卡密", true);
+        return;
+      }
+      keyInput.value = val;
+
+      const info = (lastInspected && lastInspected.code === val) ? lastInspected : await inspectKey();
+      if (!info) return;
+
+      const noteVal = noteInput.value.trim();
+      if (info.status === "voided" && !noteVal) {
+        showBanner(`卡密 ${info.code} 已经是「已作废」状态（如需补充备注，填完备注点「仅保存备注」即可）。`, false);
+        return;
+      }
+
+      const needForce = info.status === "active" || info.status === "completed";
+      if (needForce && !forceCheckbox.checked) {
+        showBanner("该卡密当前处于接码中或已收码状态，请核对信息并勾选上方黄色确认框后再点作废。", true);
+        return;
+      }
+
+      const noteDesc = noteVal ? `\n备注：${noteVal}` : "";
+      const extraWarn = info.status === "completed"
+        ? `\n⚠️ 注意：该卡已收到验证码 ${info.sms_code || "-"}！`
+        : (info.status === "active" ? "\n⚠️ 注意：该卡处于接码中（active），将强制标为作废。" : "");
+      const confirmTitle = info.status === "voided"
+        ? `该卡密已作废，确认为其追加备注到数据库？\n\n卡密：${info.code}${noteDesc}`
+        : `确认立即作废以下卡密？作废后买家将无法继续使用：\n\n卡密：${info.code}\n当前状态：${info.status}${extraWarn}\n原因：${reasonInput.value.trim() || "售后退款作废"}${noteDesc}`;
+      if (!window.confirm(confirmTitle)) {
+        return;
+      }
+
+      revokeBtn.disabled = true;
+      try {
+        const resp = await fetch(`${BASE_PATH}/api/void`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Admin-Token": token,
+          },
+          body: JSON.stringify({
+            code: val,
+            reason: reasonInput.value.trim() || "售后退款作废",
+            admin_note: noteVal,
+            force: needForce && forceCheckbox.checked,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          showBanner(data.message || data.detail || `作废失败 (${resp.status})`, true);
+          return;
+        }
+        lastInspected = data.key;
+        renderKeyCard(data.key);
+        showBanner(
+          data.already_voided
+            ? `已为已作废卡密 ${data.key.code} 追加数据库备注`
+            : `已作废卡密 ${data.key.code}（立即生效，备注已写入数据库与日志）`,
+          false
+        );
+        const noteTag = noteVal ? ` | 备注=${noteVal}` : "";
+        appendHistory(`[作废] ${data.key.code} | 原因=${data.key.void_reason || "-"}${noteTag}`);
+        noteInput.value = "";
+      } catch (_e) {
+        showBanner("请求异常，请检查网络连接", true);
+      } finally {
+        revokeBtn.disabled = false;
+      }
+    }
+
+    document.querySelectorAll(".reason-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        reasonInput.value = btn.dataset.reason || "";
+      });
+    });
+    toggleTokenBtn.addEventListener("click", () => {
+      const hidden = tokenInput.type === "password";
+      tokenInput.type = hidden ? "text" : "password";
+      toggleTokenBtn.textContent = hidden ? "隐藏" : "显示";
+    });
+    clearTokenBtn.addEventListener("click", () => {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      tokenInput.value = "";
+      showBanner("已清除本机缓存的管理口令", false);
+    });
+    inspectBtn.addEventListener("click", inspectKey);
+    saveNoteBtn.addEventListener("click", saveNoteOnly);
+    revokeBtn.addEventListener("click", revokeKey);
+    keyInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        inspectKey();
+      }
+    });
+
+    const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+    if (savedToken) tokenInput.value = savedToken;
+
+    const preset = new URLSearchParams(window.location.search).get("code") || new URLSearchParams(window.location.search).get("key");
+    if (preset) {
+      keyInput.value = preset.trim().toUpperCase();
+      if (savedToken) inspectKey();
+    } else if (savedToken) {
+      keyInput.focus();
+    } else {
+      tokenInput.focus();
+    }
+  </script>
+</body>
+</html>

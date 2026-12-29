@@ -5446,7 +5446,7 @@ if __name__ == "__main__":
     # 仅保留最高会员等级（Google AI Ultra）的 9 个已登录账号（前 8 个已完成 3×3 免费 API Key，末位 1 个免费 API 受限 403）
     # 修改 SELECTED_INDEX（0 起）或设为 None 在控制台交互选择即可直接打开
     SAVED_PROFILE_DIRS =  [
-    r"W:\temp\google_checkin_accounts\2330198567_qq_com",  # 本人付费共享中 (3人组, Jan 20)
+    r"W:\temp\google_checkin_accounts\yaoyuanxiang0801_gmail_com",  # 本人付费共享中 (3人组, Jan 20)
     # r"W:\temp\google_accounts\gintytenneyogi_gmail_com",       # 家庭组管理员 (4人组, Jan 18)
     # r"W:\temp\google_accounts\brynnebedford_gmail_com",         # 共享成员 (3人组, Shakera共享)
 ]

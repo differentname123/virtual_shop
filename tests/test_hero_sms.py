@@ -1105,7 +1105,8 @@ def test_cloud_revoke_page_fail_closed_auth_and_void_flow(tmp_path: Path) -> Non
             assert tc.get("/revoke").status_code == 404
             page = tc.get(f"/{slug}")
             assert page.status_code == 200
-            assert "接码卡密作废管理" in page.text
+            assert "卡密查询与作废管理" in page.text
+            assert "仅保存备注（不作废）" in page.text
             assert token not in page.text
             assert slug not in page.text
             assert page.headers.get("cache-control") == "no-store"
@@ -1120,10 +1121,23 @@ def test_cloud_revoke_page_fail_closed_auth_and_void_flow(tmp_path: Path) -> Non
             locked = tc.get(f"/{slug}/api/inspect", params={"code": c_unused}, headers={**h_bad_ip, "X-Admin-Token": token})
             assert locked.status_code == 429
 
-            # 正确口令查询 & 作废未使用卡密
+            # 正确口令查询 & 仅保存备注（不改变原状态！）
             h_ok = {"X-Real-IP": "198.51.100.1", "X-Admin-Token": token}
             insp = tc.get(f"/{slug}/api/inspect", params={"code": c_unused}, headers=h_ok)
             assert insp.status_code == 200 and insp.json()["key"]["status"] == "unused"
+            assert insp.json()["key"]["activations"] == []
+
+            note_only = tc.post(
+                f"/{slug}/api/note",
+                json={"code": c_unused, "admin_note": "客户来问还没用，先标记观察"},
+                headers=h_ok,
+            )
+            assert note_only.status_code == 200
+            assert note_only.json()["key"]["status"] == "unused"
+            assert note_only.json()["key"]["admin_note"] == "客户来问还没用，先标记观察"
+
+            # 无口令调 /api/note 返回 401
+            assert tc.post(f"/{slug}/api/note", json={"code": c_unused, "admin_note": "x"}, headers={"X-Real-IP": "198.51.100.3"}).status_code == 401
 
             void_resp = tc.post(
                 f"/{slug}/api/void",
@@ -1135,7 +1149,7 @@ def test_cloud_revoke_page_fail_closed_auth_and_void_flow(tmp_path: Path) -> Non
             assert vdata["already_voided"] is False
             assert vdata["key"]["status"] == "voided"
             assert vdata["key"]["void_reason"] == "售后退款作废"
-            assert vdata["key"]["admin_note"] == "订单 10086 已退"
+            assert vdata["key"]["admin_note"] == "客户来问还没用，先标记观察\n订单 10086 已退"
 
             # 买家立刻无法再使用已作废卡密
             assert tc.post("/api/sms/acquire", json={"code": c_unused}, headers={"X-Real-IP": "198.51.100.2"}).status_code == 403
@@ -1148,13 +1162,17 @@ def test_cloud_revoke_page_fail_closed_auth_and_void_flow(tmp_path: Path) -> Non
             )
             assert append_resp.status_code == 200
             assert append_resp.json()["already_voided"] is True
-            assert "订单 10086 已退\n补充：已核实未扣费" == append_resp.json()["key"]["admin_note"]
+            assert "补充：已核实未扣费" in append_resp.json()["key"]["admin_note"]
 
-            # 接码中（active）卡密默认拒绝作废（409），显式传 force=True 才允许作废
+            # 接码中（active）卡密可查到完整领号明细数组；默认拒绝作废（409），显式传 force=True 才允许作废
             insp_act = tc.get(f"/{slug}/api/inspect", params={"code": c_active}, headers=h_ok)
             assert insp_act.status_code == 200
-            assert insp_act.json()["key"]["latest_activation"]["phone_full"] == "48799001122"
-            assert insp_act.json()["key"]["latest_activation"]["client_ip"] == "203.0.113.55"
+            act_key = insp_act.json()["key"]
+            assert act_key["activation_count"] == 1
+            assert len(act_key["activations"]) == 1
+            assert act_key["activations"][0]["phone_full"] == "48799001122"
+            assert act_key["activations"][0]["country_name"] == "波兰 Poland"
+            assert act_key["activations"][0]["client_ip"] == "203.0.113.55"
 
             deny = tc.post(f"/{slug}/api/void", json={"code": c_active, "reason": "超时未收码退款"}, headers=h_ok)
             assert deny.status_code == 409

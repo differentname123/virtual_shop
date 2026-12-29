@@ -176,6 +176,11 @@ class AdminVoidRequest(BaseModel):
     force: bool = Field(default=False, description="是否强制允许作废 active/completed 状态卡密")
 
 
+class AdminNoteRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=64, description="要备注的卡密")
+    admin_note: str = Field(..., min_length=1, max_length=500, description="备注内容（存入数据库）")
+
+
 def _sanitize_admin_path(raw: str) -> str:
     slug = str(raw or "").strip().strip("/")
     if not slug or slug.lower() in _RESERVED_ADMIN_PATHS or not _ADMIN_PATH_RE.fullmatch(slug):
@@ -191,24 +196,31 @@ def _fmt_epoch(epoch: int) -> str:
 
 def _summarize_admin_code(
     rec: RedeemCodeRecord,
-    act: ActivationRecord | None,
+    acts: list[ActivationRecord],
     *,
     plan_name: str = "",
+    country_name_fn: Callable[[int], str] | None = None,
 ) -> dict[str, Any]:
-    latest_act: dict[str, Any] | None = None
-    if act is not None:
-        latest_act = {
-            "activation_id": act.activation_id,
-            "status": act.status,
-            "country_id": act.country_id,
-            "dial_code": act.dial_code,
-            "phone_local": act.phone_local,
-            "phone_full": act.phone_full,
-            "cost_usd": act.cost_usd,
-            "client_ip": act.client_ip,
-            "created_at": _fmt_epoch(act.created_at),
-            "updated_at": _fmt_epoch(act.updated_at),
-        }
+    act_items: list[dict[str, Any]] = []
+    for act in acts:
+        cname = country_name_fn(act.country_id) if country_name_fn is not None else ""
+        act_items.append(
+            {
+                "activation_id": act.activation_id,
+                "status": act.status,
+                "country_id": act.country_id,
+                "country_name": cname or f"国家 #{act.country_id}",
+                "dial_code": act.dial_code,
+                "phone_local": act.phone_local,
+                "phone_full": act.phone_full,
+                "cost_usd": act.cost_usd,
+                "client_ip": act.client_ip,
+                "sms_code": act.sms_code,
+                "sms_text": act.sms_text,
+                "created_at": _fmt_epoch(act.created_at),
+                "updated_at": _fmt_epoch(act.updated_at),
+            }
+        )
     return {
         "code": rec.code,
         "plan_id": rec.plan_id,
@@ -225,7 +237,9 @@ def _summarize_admin_code(
         "first_used_at": _fmt_epoch(rec.first_used_at),
         "completed_at": _fmt_epoch(rec.completed_at),
         "updated_at": _fmt_epoch(rec.updated_at),
-        "latest_activation": latest_act,
+        "activation_count": len(act_items),
+        "activations": act_items,
+        "latest_activation": act_items[-1] if act_items else None,
     }
 
 
@@ -360,8 +374,32 @@ def create_app(
                 raise ServiceError("UNAUTHORIZED", "管理口令无效或未填写", http_status=401)
             return client_ip
 
+        def _build_admin_key_payload(rec: RedeemCodeRecord) -> dict[str, Any]:
+            acts = svc.store.list_activations_for_code(rec.code)
+            plan = svc.plans.get(rec.plan_id)
+
+            def _cname(cid: int) -> str:
+                if plan is not None:
+                    preset = plan.find_route(cid)
+                    if preset is not None and preset.country_name:
+                        return preset.country_name
+                if owned_ranker is not None:
+                    looked = owned_ranker.get_country_name(cid)
+                    if looked:
+                        return looked
+                return f"国家 #{cid}"
+
+            return _summarize_admin_code(
+                rec,
+                acts,
+                plan_name=plan.name if plan else "",
+                country_name_fn=_cname,
+            )
+
         @app.get(f"/{admin_slug}")
         async def admin_revoke_page() -> FileResponse:
+            if not STATIC_REVOKE.is_file():
+                raise ServiceError("MISSING_STATIC", "管理页面文件缺失，请确认 tools/hero_sms/static/revoke.html 已同步至服务器", http_status=500)
             return FileResponse(
                 STATIC_REVOKE,
                 media_type="text/html; charset=utf-8",
@@ -381,10 +419,31 @@ def create_app(
             rec = svc.store.get_code(clean_code)
             if rec is None:
                 raise ServiceError("INVALID_CODE", f"未找到卡密：{clean_code}", http_status=404)
-            act = svc.store.get_latest_activation_for_code(rec.code)
-            plan = svc.plans.get(rec.plan_id)
             return JSONResponse(
-                content={"ok": True, "key": _summarize_admin_code(rec, act, plan_name=plan.name if plan else "")},
+                content={"ok": True, "key": _build_admin_key_payload(rec)},
+                headers={"Cache-Control": "no-store"},
+            )
+
+        @app.post(f"/{admin_slug}/api/note")
+        def admin_save_note(payload: AdminNoteRequest, request: Request) -> JSONResponse:
+            client_ip = _verify_admin_token(request)
+            clean_code = str(payload.code or "").strip().upper()
+            clean_note = str(payload.admin_note or "").strip()[:500]
+            if not clean_code:
+                raise ServiceError("EMPTY_CODE", "请输入要备注的卡密", http_status=400)
+            if not clean_note:
+                raise ServiceError("EMPTY_NOTE", "请先填写备注内容", http_status=400)
+            with svc._lock:
+                try:
+                    updated = svc.store.update_admin_note(clean_code, clean_note, append=True)
+                except KeyError as exc:
+                    raise ServiceError("INVALID_CODE", f"未找到卡密：{clean_code}", http_status=404) from exc
+                except ValueError as exc:
+                    raise ServiceError("EMPTY_NOTE", str(exc), http_status=400) from exc
+                key_payload = _build_admin_key_payload(updated)
+            logger.info("[备注] code=%s ip=%s status=%s note=%r", updated.code, client_ip, updated.status, clean_note)
+            return JSONResponse(
+                content={"ok": True, "key": key_payload},
                 headers={"Cache-Control": "no-store"},
             )
 
@@ -410,8 +469,7 @@ def create_app(
                     )
                 except ValueError as exc:
                     raise ServiceError("VOID_GUARD_REJECTED", str(exc), http_status=409) from exc
-                act = svc.store.get_latest_activation_for_code(updated.code)
-                plan = svc.plans.get(updated.plan_id)
+                key_payload = _build_admin_key_payload(updated)
             logger.info(
                 "[作废] code=%s ip=%s prev=%s force=%s reason=%s note=%r",
                 updated.code,
@@ -425,7 +483,7 @@ def create_app(
                 content={
                     "ok": True,
                     "already_voided": already_voided,
-                    "key": _summarize_admin_code(updated, act, plan_name=plan.name if plan else ""),
+                    "key": key_payload,
                 },
                 headers={"Cache-Control": "no-store"},
             )
