@@ -58,10 +58,10 @@ SHORT_URL = "g.co/verify/hxnEWJkB"
 # SHORT_URL = ""
 
 # 下游短链验证执行器（二选一，随时可切）：
-# - "aipax"：调用 qr.aipax.xyz 独立短链执行器（固定单卡，成功才扣次，需香港代理 7891）
+# - "aipax"：调用 qr.aipax.xyz 独立短链执行器（热读取 logs/aipax_qr_cards.txt 卡密列表，用完自动作废，需香港代理 7892）
 # - "textverified"：原美区实卡方案（手机侧解析短码 + TextVerified 自租/复用美卡，需美区代理 7891）
 QR_EXECUTOR = "textverified"
-AIPAX_CARD_CODE = ""               # 留空自动读取 aipax_qr_verify.py 默认固定卡密（后续直接给该卡密充值即可）
+AIPAX_CARD_CODE = ""               # 留空自动热读取 logs/aipax_qr_cards.txt 有序卡密列表（用完自动作废移除，无需重启）
 AIPAX_REQUIRE_HK_IP = True         # True=提交前强制确认代理出口为香港 HK，防非香港节点白提交
 MAX_AIPAX_RETRIES = 2              # aipax 未扣次失败时，单次运行最多重新拉新二维码重试次数（防无限循环）
 

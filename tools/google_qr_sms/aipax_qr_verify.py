@@ -21,7 +21,7 @@ import ssl
 import sys
 import threading
 import time
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,11 +33,13 @@ from core.logging_utils import is_file_logging_disabled
 from core.paths import DEFAULT_LOG_DIR
 
 # ==================== 直接改下面变量后运行即可 ====================
-CARD_CODE = "QR-R23M-RLQP-V5XH-HE8D"
+# 默认自动读取 `logs/aipax_qr_cards.txt`（每行一张 QR- 卡密，从上往下扫描可用卡，用完自动作废移除）；
+# 仅在单次临时手动测试单卡时，可在此填写单张卡密覆盖。
+CARD_CODE = ""
 
 # 直接填 "g.co/verify/UjaAEySm"（也兼容只填末尾 "UjaAEySm" 或完整 "https://g.co/verify/UjaAEySm"）；
-# 留空 "" 运行 = 只做 0 耗卡体检（查站点、香港 IP 与卡密余额）。
-SHORT_URL = "g.co/verify/vfhChw2J"
+# 留空 "" 运行 = 只做 0 耗卡体检（查站点、香港 IP 与卡密列表余额）。
+SHORT_URL = ""
 
 # 可选测试备注（如测试邮箱或订单号，会写入日志方便追溯对账）
 RUN_NOTE = ""
@@ -53,10 +55,13 @@ DRY_RUN = False                                  # True=只跑前置校验，不
 BASE_URL = "https://qr.aipax.xyz"
 DEFAULT_AIPAX_JSONL_PATH = DEFAULT_LOG_DIR / "aipax_qr_verify_runs.jsonl"
 DEFAULT_AIPAX_TEXT_LOG_PATH = DEFAULT_LOG_DIR / "aipax_qr_verify.log"
+DEFAULT_AIPAX_CARDS_PATH = DEFAULT_LOG_DIR / "aipax_qr_cards.txt"
+DEFAULT_AIPAX_CARDS_RETIRED_LOG = DEFAULT_LOG_DIR / "aipax_qr_cards_retired.jsonl"
 DEFAULT_CONFIG_LOCAL_PATH = Path(__file__).resolve().with_name("config.local.json")
 
 _TZ_CN = timezone(timedelta(hours=8))
 _TEXT_LOG_LOCK = threading.Lock()
+_CARD_POOL_LOCK = threading.Lock()
 _TEXT_LOG_MAX_BYTES = 5 * 1024 * 1024
 _TEXT_LOG_BACKUP_COUNT = 3
 _MAX_CONSECUTIVE_POLL_ERRORS = 8
@@ -67,6 +72,8 @@ _QR_FAILED_STATES = frozenset(
     {"FAILED", "FAILED_PRE_SEND", "SEND_FAILED", "SEND_UNCONFIRMED", "VERIFY_FAILED", "ERROR", "EXPIRED", "TIMEOUT", "REJECTED"}
 )
 _QR_INACTIVE_CARD_STATUSES = frozenset({"exhausted", "used", "paused", "revoked", "disabled", "expired"})
+# 仅确定性用完/作废的状态才从本地列表永久移除；paused 与 held>0 属于暂态，只跳过不作废
+_QR_RETIRE_CARD_STATUSES = frozenset({"exhausted", "used", "revoked", "disabled", "expired"})
 _SENSITIVE_TOKEN_KEYS = frozenset({"token", "job_token", "jobToken", "access_token", "accessToken"})
 _SENSITIVE_CARD_KEYS = frozenset({"code", "redeem_code"})
 
@@ -170,23 +177,191 @@ def _sanitize_raw_payload(obj: Any) -> Any:
     return obj
 
 
-def load_aipax_card_code(explicit_card_code: str = "", *, config_path: Optional[Path] = None) -> str:
-    """单一真源读取 qr.aipax.xyz 固定卡密：显式传参 > 环境变量 AIPAX_CARD_CODE > config.local.json > 文件顶部 CARD_CODE。"""
-    if str(explicit_card_code or "").strip():
-        return str(explicit_card_code).strip().upper()
-    env_code = str(os.getenv("AIPAX_CARD_CODE", "") or "").strip()
-    if env_code:
-        return env_code.upper()
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp_path.write_text(content, encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def parse_aipax_card_codes(raw: Any) -> list[str]:
+    """解析卡密列表（支持每行一张文本、逗号/分号分隔或序列），自动去注释、大写归一化并按顺序去重。"""
+    items: list[str] = []
+    if raw is None:
+        return items
+    if isinstance(raw, str):
+        lines = raw.splitlines()
+    elif isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray)):
+        lines = [str(x or "") for x in raw]
+    else:
+        lines = [str(raw)]
+
+    seen: set[str] = set()
+    for line in lines:
+        no_comment = line.split("#", 1)[0].strip()
+        if not no_comment:
+            continue
+        for part in re.split(r"[,;\s]+", no_comment):
+            code = part.strip().upper()
+            if code and code not in seen:
+                seen.add(code)
+                items.append(code)
+    return items
+
+
+def resolve_aipax_card_source(
+    explicit_card_code: str | Sequence[str] = "",
+    *,
+    config_path: Optional[Path] = None,
+    cards_path: Optional[Path] = None,
+) -> tuple[list[str], Optional[Path]]:
+    """单一真源解析卡密列表与可写卡密池文件路径。
+
+    优先级：
+    1. 显式传参（单卡或列表，不修改磁盘列表文件）；
+    2. 环境变量 `AIPAX_CARD_CODES` / `AIPAX_CARD_CODE`；
+    3. 显式指定的 `cards_path` 文本文件（每行一张，可热更新与自动作废）；
+    4. `config.local.json` 的 `aipax.card_codes` / `aipax.card_code`；
+    5. 默认本地卡密列表 `logs/aipax_qr_cards.txt`（文件存在即作为唯一真源，用空绝不回退复活旧卡）；
+    6. 文件顶部 `CARD_CODE` 兜底。
+    """
+    explicit_list = parse_aipax_card_codes(explicit_card_code)
+    if explicit_list:
+        return explicit_list, None
+
+    env_multi = parse_aipax_card_codes(os.getenv("AIPAX_CARD_CODES", ""))
+    if env_multi:
+        return env_multi, None
+    env_single = parse_aipax_card_codes(os.getenv("AIPAX_CARD_CODE", ""))
+    if env_single:
+        return env_single, None
+
+    if cards_path is not None:
+        cp = Path(cards_path)
+        if cp.is_file():
+            with _CARD_POOL_LOCK:
+                try:
+                    return parse_aipax_card_codes(cp.read_text(encoding="utf-8")), cp
+                except OSError:
+                    return [], cp
+        return [], cp
+
     cfg_file = config_path or DEFAULT_CONFIG_LOCAL_PATH
     if cfg_file.is_file():
         try:
             raw = json.loads(cfg_file.read_text(encoding="utf-8"))
             sec = raw.get("aipax") if isinstance(raw, Mapping) else None
-            if isinstance(sec, Mapping) and str(sec.get("card_code") or "").strip():
-                return str(sec["card_code"]).strip().upper()
+            if isinstance(sec, Mapping):
+                cfg_codes = parse_aipax_card_codes(sec.get("card_codes")) or parse_aipax_card_codes(sec.get("card_code"))
+                if cfg_codes:
+                    return cfg_codes, None
         except (OSError, ValueError):
             pass
-    return str(CARD_CODE or "").strip().upper()
+
+    if config_path is None and DEFAULT_AIPAX_CARDS_PATH.is_file():
+        with _CARD_POOL_LOCK:
+            try:
+                return parse_aipax_card_codes(DEFAULT_AIPAX_CARDS_PATH.read_text(encoding="utf-8")), DEFAULT_AIPAX_CARDS_PATH
+            except OSError:
+                return [], DEFAULT_AIPAX_CARDS_PATH
+
+    return parse_aipax_card_codes(CARD_CODE), None
+
+
+def load_aipax_card_codes(
+    explicit_card_code: str | Sequence[str] = "",
+    *,
+    config_path: Optional[Path] = None,
+    cards_path: Optional[Path] = None,
+) -> list[str]:
+    """按统一优先级读取有序卡密列表（每次调用热读取本地文件，新增卡密无需重启服务）。"""
+    codes, _pool_path = resolve_aipax_card_source(
+        explicit_card_code,
+        config_path=config_path,
+        cards_path=cards_path,
+    )
+    return codes
+
+
+def load_aipax_card_code(
+    explicit_card_code: str = "",
+    *,
+    config_path: Optional[Path] = None,
+    cards_path: Optional[Path] = None,
+) -> str:
+    """兼容单卡读取入口：返回有序卡密列表中的第一张卡密（无卡返回空串）。"""
+    codes = load_aipax_card_codes(explicit_card_code, config_path=config_path, cards_path=cards_path)
+    return codes[0] if codes else ""
+
+
+def _is_card_permanently_exhausted(info: Optional[AipaxCodeInfo]) -> bool:
+    """仅当服务端明确返回已用完/停用/过期，或可用=0且冻结=0（非暂停态）时才判定为永久作废。"""
+    if info is None:
+        return False
+    if info.status in _QR_RETIRE_CARD_STATUSES:
+        return True
+    if info.total > 0 and info.available == 0 and info.held == 0 and info.status != "paused":
+        return True
+    return False
+
+
+def retire_aipax_card_code(
+    card_code: str,
+    *,
+    reason: str = "exhausted",
+    code_info: Optional[AipaxCodeInfo] = None,
+    cards_path: Optional[Path] = DEFAULT_AIPAX_CARDS_PATH,
+    retired_log_path: Optional[Path] = DEFAULT_AIPAX_CARDS_RETIRED_LOG,
+) -> bool:
+    """将已用完/失效的卡密原子移出本地卡密列表文件，并写入脱敏作废留痕（严禁落盘明文卡密）。"""
+    target = str(card_code or "").strip().upper()
+    if not target or cards_path is None:
+        return False
+    cp = Path(cards_path)
+    removed = False
+    remaining_count = 0
+    with _CARD_POOL_LOCK:
+        if not cp.is_file():
+            return False
+        try:
+            raw_lines = cp.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return False
+        kept_lines: list[str] = []
+        for line in raw_lines:
+            line_codes = parse_aipax_card_codes(line)
+            if line_codes and all(c == target for c in line_codes):
+                removed = True
+                continue
+            kept_lines.append(line)
+        remaining_count = len(parse_aipax_card_codes("\n".join(kept_lines)))
+        if removed:
+            content = ("\n".join(kept_lines).rstrip("\n") + "\n") if kept_lines else ""
+            try:
+                _atomic_write_text(cp, content)
+            except OSError:
+                return False
+
+    if removed and retired_log_path is not None:
+        is_default_log = Path(retired_log_path) == DEFAULT_AIPAX_CARDS_RETIRED_LOG
+        if not (is_default_log and is_file_logging_disabled()):
+            rec = {
+                "ts": _now_iso_cn(),
+                "card_preview": mask_card_code(target),
+                "reason": str(reason or "exhausted"),
+                "status": code_info.status if code_info is not None else "",
+                "used": code_info.used if code_info is not None else None,
+                "total": code_info.total if code_info is not None else None,
+                "remaining_cards_in_pool": remaining_count,
+            }
+            try:
+                rp = Path(retired_log_path)
+                rp.parent.mkdir(parents=True, exist_ok=True)
+                with rp.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+    return removed
 
 
 def is_aipax_global_blocker(error_code: str) -> bool:
@@ -615,7 +790,7 @@ class AipaxQrClient:
 
 
 def verify_short_link(
-    card_code: str,
+    card_code: str | Sequence[str],
     short_code_or_url: str,
     *,
     run_note: str = "",
@@ -632,12 +807,14 @@ def verify_short_link(
     text_log_path: Optional[Path] = DEFAULT_AIPAX_TEXT_LOG_PATH,
     echo_console: bool = True,
     on_progress: Optional[Callable[[AipaxJobSnapshot, int, float], None]] = None,
+    on_card_retired: Optional[Callable[[str, str, Optional[AipaxCodeInfo]], None]] = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     monotonic_fn: Callable[[], float] = time.monotonic,
 ) -> AipaxVerifyResult:
-    """提交 `g.co/verify/...` 短链接（或末尾短码）完成一次过验，并输出全链路可追溯日志。"""
+    """提交 `g.co/verify/...` 短链接（或末尾短码）完成一次过验；支持单卡或有序卡密列表自动顺扫与用完作废回调。"""
     run_id, started_at, t0 = _new_run_id(), _now_iso_cn(), monotonic_fn()
-    code_norm = str(card_code or "").strip().upper()
+    candidates = parse_aipax_card_codes(card_code)
+    code_norm = candidates[0] if candidates else ""
     raw_short = str(short_code_or_url or "").strip()
     clean_link = extract_verify_short_link(raw_short)
     cli = client or AipaxQrClient(base_url=base_url, proxy=proxy)
@@ -650,6 +827,14 @@ def verify_short_link(
 
     def _ev(event: str, **kw: Any) -> None:
         res.timeline.append({"ts": _now_iso_cn(), "elapsed_sec": round(max(0.0, monotonic_fn() - t0), 2), "event": event, **kw})
+
+    def _retire_if_enabled(target_code: str, reason: str, info: Optional[AipaxCodeInfo]) -> None:
+        if dry_run or on_card_retired is None:
+            return
+        try:
+            on_card_retired(target_code, reason, info)
+        except Exception as exc:
+            rlog.warn(f"[卡密作废回调异常] {mask_card_code(target_code)}: {exc}")
 
     def _done() -> AipaxVerifyResult:
         res.elapsed_sec = round(max(0.0, monotonic_fn() - t0), 2)
@@ -685,14 +870,15 @@ def verify_short_link(
         _append_jsonl_record(jsonl_path, res.to_log_dict())
         return res
 
-    rlog.info(f"开始执行 | 卡密={res.card_preview} | 原输入={raw_short!r} -> 拼接={clean_link or '(无效)'} | 代理={proxy!r} | 强校验香港={require_hk_ip}" + (f" | 备注={res.run_note}" if res.run_note else ""))
+    pool_hint = f"{res.card_preview} (共 {len(candidates)} 张候选)" if len(candidates) > 1 else res.card_preview
+    rlog.info(f"开始执行 | 卡密={pool_hint} | 原输入={raw_short!r} -> 拼接={clean_link or '(无效)'} | 代理={proxy!r} | 强校验香港={require_hk_ip}" + (f" | 备注={res.run_note}" if res.run_note else ""))
 
     # 1. 参数与短链校验（0 网络请求）
-    if not code_norm:
-        res.error_code, res.message = "missing_card_code", "卡密不能为空，请在顶部填写 CARD_CODE。"
+    if not candidates:
+        res.error_code, res.message = "missing_card_code", "卡密列表为空，请在 logs/aipax_qr_cards.txt 中每行填写一张 QR- 卡密。"
         rlog.error(f"[步骤1/参数校验] 拦截: {res.message}")
         return _done()
-    if code_norm.startswith("G2FA-"):
+    if all(c.startswith("G2FA-") for c in candidates):
         res.error_code, res.message = "unsupported_card_prefix", "G2FA- 卡密不支持短链接模式，请使用 QR- 通用卡密。"
         rlog.error(f"[步骤1/参数校验] 拦截: {res.message}")
         return _done()
@@ -748,22 +934,74 @@ def verify_short_link(
             return _done()
         rlog.warn(f"[步骤3/出口IP检测] 检测失败（REQUIRE_HK_IP=False，继续）: {exc.message}")
 
-    # 4. 提交前查卡密余额
-    try:
-        t_s = monotonic_fn()
-        before = cli.get_code_info(code_norm)
-        res.code_before, res.card_preview = _code_brief(before), before.code_preview or res.card_preview
-        _ev("code_before_ok", code_info=res.code_before)
-        rlog.info(f"[步骤4/查卡密] {res.card_preview} | {before.status}({before.status_label}) | 可用={before.available}/{before.total} | 已用={before.used} | 冻结={before.held} | 连败={before.consecutive_fails} ({int((monotonic_fn() - t_s) * 1000)}ms)")
-        if not before.is_usable:
-            res.error_code = "card_unusable"
-            res.message = f"卡密不可用（状态={before.status}/{before.status_label}，可用={before.available}/{before.total}，冻结={before.held}）。"
-            rlog.error(f"[步骤4/查卡密] 拦截: {res.message}")
+    # 4. 从上往下扫描卡密列表，找到第一张真正可用的卡密；确定性用完/失效的卡立即作废移除
+    selected_code = ""
+    before: Optional[AipaxCodeInfo] = None
+    retired_in_scan = 0
+    last_unusable_msg = ""
+    last_404_err: Optional[AipaxQrError] = None
+    for idx, cand in enumerate(candidates, start=1):
+        cand_mask = mask_card_code(cand)
+        if cand.startswith("G2FA-"):
+            rlog.warn(f"[步骤4/查卡密 #{idx}/{len(candidates)}] 跳过不支持短链的 G2FA 卡密 {cand_mask}")
+            continue
+        try:
+            t_s = monotonic_fn()
+            cand_info = cli.get_code_info(cand)
+            cand_preview = cand_info.code_preview or cand_mask
+            rlog.info(
+                f"[步骤4/查卡密 #{idx}/{len(candidates)}] {cand_preview} | {cand_info.status}({cand_info.status_label}) "
+                f"| 可用={cand_info.available}/{cand_info.total} | 已用={cand_info.used} | 冻结={cand_info.held} "
+                f"| 连败={cand_info.consecutive_fails} ({int((monotonic_fn() - t_s) * 1000)}ms)"
+            )
+            if cand_info.is_usable:
+                selected_code = cand
+                before = cand_info
+                res.code_before = _code_brief(cand_info)
+                res.card_preview = cand_preview
+                _ev("code_before_ok", code_info=res.code_before, scanned_index=idx, pool_size=len(candidates))
+                break
+            res.code_before = _code_brief(cand_info)
+            res.card_preview = cand_preview
+            last_unusable_msg = (
+                f"卡密不可用（状态={cand_info.status}/{cand_info.status_label}，"
+                f"可用={cand_info.available}/{cand_info.total}，冻结={cand_info.held}）。"
+            )
+            if _is_card_permanently_exhausted(cand_info):
+                retired_in_scan += 1
+                _retire_if_enabled(cand, cand_info.status or "exhausted", cand_info)
+                _ev("card_retired_prescan", card_preview=cand_preview, status=cand_info.status, used=cand_info.used, total=cand_info.total)
+                rlog.info(f"[步骤4/自动作废] {cand_preview} 次数已用完/失效，已作废移除并继续扫描下一张。")
+            else:
+                _ev("card_skipped_prescan", card_preview=cand_preview, status=cand_info.status, held=cand_info.held)
+                rlog.info(f"[步骤4/跳过] {cand_preview} 暂时不可用（冻结={cand_info.held}/状态={cand_info.status}，不作废），尝试下一张。")
+        except AipaxQrError as exc:
+            if exc.http_status == 404:
+                retired_in_scan += 1
+                last_404_err = exc
+                _retire_if_enabled(cand, "not_found_http_404", None)
+                _ev("card_retired_404", card_preview=cand_mask, message=exc.message)
+                rlog.warn(f"[步骤4/自动作废] {cand_mask} 服务端返回 404 不存在，已作废移除并继续扫描下一张。")
+                continue
+            res.error_code, res.message = exc.code, exc.message
+            rlog.error(f"[步骤4/查卡密] 失败 ({exc.code}): {exc.message}")
             return _done()
-    except AipaxQrError as exc:
-        res.error_code, res.message = exc.code, exc.message
-        rlog.error(f"[步骤4/查卡密] 失败 ({exc.code}): {exc.message}")
+
+    if before is None or not selected_code:
+        if len(candidates) == 1 and last_404_err is not None:
+            res.error_code, res.message = last_404_err.code, last_404_err.message
+        else:
+            res.error_code = "card_unusable"
+            if len(candidates) > 1:
+                res.message = (
+                    f"卡密列表中 {len(candidates)} 张卡密均不可用（本次作废 {retired_in_scan} 张），"
+                    "请在 logs/aipax_qr_cards.txt 补充新卡密。"
+                )
+            else:
+                res.message = last_unusable_msg or "卡密不可用。"
+        rlog.error(f"[步骤4/查卡密] 拦截: {res.message}")
         return _done()
+    code_norm = selected_code
 
     if dry_run:
         res.ok, res.final_state, res.stage_label = True, "DRY_RUN_READY", "前置体检通过（未实际提交）"
@@ -842,9 +1080,11 @@ def verify_short_link(
         res.message = snap.message or ("任务已取消，本次未扣次。" if snap.is_cancelled else "验证未成功，本次未扣次。")
     rlog.info(f"[步骤8/服务端终态原始响应] {json.dumps(res.final_job_raw, ensure_ascii=False)}")
 
-    # 9. 终态后余额复核
+    # 9. 终态后余额复核（用完立刻作废移除，避免下次再查废卡）
+    effective_after: Optional[AipaxCodeInfo] = None
     try:
         after = cli.get_code_info(code_norm)
+        effective_after = after
         res.code_after = _code_brief(after)
         res.quota_used_delta = after.used - before.used
         res.consecutive_fails_delta = after.consecutive_fails - before.consecutive_fails
@@ -855,7 +1095,13 @@ def verify_short_link(
     except AipaxQrError as exc:
         rlog.warn(f"[步骤9/余额复核] 复查失败: {exc.message}")
         if snap.code_info is not None:
+            effective_after = snap.code_info
             res.code_after = _code_brief(snap.code_info)
+
+    if _is_card_permanently_exhausted(effective_after):
+        _retire_if_enabled(code_norm, effective_after.status or "exhausted", effective_after)
+        _ev("card_retired_postrun", card_preview=res.card_preview, status=effective_after.status, used=effective_after.used, total=effective_after.total)
+        rlog.info(f"[步骤9/自动作废] 卡密 {res.card_preview} 次数已用完（已用 {effective_after.used}/{effective_after.total}），已从卡密列表自动作废移除。")
 
     return _done()
 
@@ -863,7 +1109,10 @@ def verify_short_link(
 def execute_aipax_short_link(
     short_url: str,
     *,
-    card_code: str = "",
+    card_code: str | Sequence[str] = "",
+    cards_path: Optional[Path] = None,
+    config_path: Optional[Path] = None,
+    retired_log_path: Optional[Path] = DEFAULT_AIPAX_CARDS_RETIRED_LOG,
     proxy: Optional[str] = PROXY,
     require_hk_ip: bool = REQUIRE_HK_IP,
     run_note: str = "",
@@ -879,12 +1128,25 @@ def execute_aipax_short_link(
 ) -> AipaxVerifyResult:
     """供上层应用（如 `run.py` / `auto_worker.py`）直接调用的标准短链接过验执行器。
 
-    单一职责：接收 `short_url`（支持 `g.co/verify/...`、完整链接或末段短码），自动读取固定卡密，
-    完成前置校验、提交轮询、终态余额复核与全链路日志落盘，返回结构化 `AipaxVerifyResult`。
+    单一职责：接收 `short_url`，热读取本地卡密列表（默认 `logs/aipax_qr_cards.txt`），从头顺序扫描找到可用卡完成过验，
+    遇到用完/失效的卡自动从本地列表作废移除并脱敏留痕，返回结构化 `AipaxVerifyResult`。
     """
-    resolved_card = load_aipax_card_code(card_code)
+    candidates, active_pool_path = resolve_aipax_card_source(
+        card_code,
+        config_path=config_path,
+        cards_path=cards_path,
+    )
+    retire_cb: Optional[Callable[[str, str, Optional[AipaxCodeInfo]], None]] = None
+    if active_pool_path is not None:
+        retire_cb = lambda c, r, info: retire_aipax_card_code(
+            c,
+            reason=r,
+            code_info=info,
+            cards_path=active_pool_path,
+            retired_log_path=retired_log_path,
+        )
     return verify_short_link(
-        resolved_card,
+        candidates,
         short_url,
         run_note=run_note,
         client=client,
@@ -898,41 +1160,59 @@ def execute_aipax_short_link(
         jsonl_path=jsonl_path,
         text_log_path=text_log_path,
         echo_console=echo_console,
+        on_card_retired=retire_cb,
     )
 
 
 def run_preflight_check(
-    card_code: str,
+    card_code: str | Sequence[str] = "",
     *,
+    cards_path: Optional[Path] = None,
     base_url: str = BASE_URL,
     proxy: Optional[str] = PROXY,
     text_log_path: Optional[Path] = DEFAULT_AIPAX_TEXT_LOG_PATH,
     echo_console: bool = True,
 ) -> dict[str, Any]:
-    """0 耗卡只读体检：站点状态 + 代理是否香港 HK + 卡密余额。"""
+    """0 耗卡只读体检：站点状态 + 代理是否香港 HK + 有序卡密列表逐张余额。"""
     run_id = _new_run_id()
     rlog = _RunLogger(run_id, text_log_path=text_log_path, echo=echo_console)
+    candidates = load_aipax_card_codes(card_code, cards_path=cards_path)
     cli = AipaxQrClient(base_url=base_url, proxy=proxy)
-    rlog.info(f"开始 0 耗卡体检 | 卡密={mask_card_code(card_code)} | 代理={proxy!r}")
+    rlog.info(f"开始 0 耗卡体检 | 候选卡密={len(candidates)} 张 | 代理={proxy!r}")
     cfg, svc, ip_info = cli.get_public_config(), cli.get_service_status(), cli.check_client_ip()
-    code_info = cli.get_code_info(card_code) if str(card_code or "").strip() else None
-    cb = _code_brief(code_info) or {}
+    cards_summary: list[dict[str, Any]] = []
+    total_avail = 0
+    for code in candidates:
+        try:
+            ci = cli.get_code_info(code)
+            brief = _code_brief(ci) or {}
+            cards_summary.append(brief)
+            if ci.is_usable:
+                total_avail += ci.available
+        except AipaxQrError as exc:
+            cards_summary.append({"code_preview": mask_card_code(code), "status": exc.code, "status_label": exc.message, "available": 0, "total": 0, "held": 0, "consecutive_fails": 0, "is_usable": False})
+    first_usable = next((c for c in cards_summary if c.get("is_usable")), cards_summary[0] if cards_summary else {})
     hk_tag = "✅ 香港 HK（符合生码要求）" if ip_info.is_hk else f"❌ 非香港（{ip_info.country or '?'}）"
+    card_lines = [
+        f"  #{i} {c.get('code_preview', '-')} | {c.get('status', '-')}({c.get('status_label', '-')}) | 可用={c.get('available', '-')}/{c.get('total', '-')} | 冻结={c.get('held', '-')} | 连败={c.get('consecutive_fails', '-')}"
+        for i, c in enumerate(cards_summary, start=1)
+    ] or ["  (无可用卡密，请在 logs/aipax_qr_cards.txt 每行填写一张 QR- 卡密)"]
     rlog.info(
         "\n".join(
             [
                 "================ 0 耗卡体检结果 ================",
                 f"站点状态: online={svc.online} | accepting={svc.accepting} | queued={svc.queued} | maintenance={cfg.maintenance_mode}",
                 f"代理出口: {ip_info.ip} -> {hk_tag} (proxy={proxy!r})",
-                f"卡密状态: {cb.get('code_preview', '-')} | {cb.get('status', '-')}({cb.get('status_label', '-')}) | 可用={cb.get('available', '-')}/{cb.get('total', '-')} | 冻结={cb.get('held', '-')} | 连败={cb.get('consecutive_fails', '-')}",
-                '提示: 把文件顶部 SHORT_URL 改为如 "g.co/verify/UjaAEySm" 后直接运行即可。',
+                f"卡密池({len(cards_summary)} 张，合计可用 {total_avail} 次):",
+                *card_lines,
                 "================================================",
             ]
         )
     )
     return {
         "run_id": run_id, "maintenance_mode": cfg.maintenance_mode, "service_online": svc.online,
-        "client_ip": {"ip": ip_info.ip, "country": ip_info.country, "is_hk": ip_info.is_hk}, "code_info": cb,
+        "client_ip": {"ip": ip_info.ip, "country": ip_info.country, "is_hk": ip_info.is_hk},
+        "code_info": first_usable, "cards": cards_summary, "total_available": total_avail,
     }
 
 
@@ -940,9 +1220,9 @@ def run_configured() -> int:
     short_input = str(SHORT_URL or "").strip()
     if not short_input:
         rep = run_preflight_check(CARD_CODE, base_url=BASE_URL, proxy=PROXY)
-        return 0 if (not rep["maintenance_mode"] and (rep["code_info"] or {}).get("is_usable") and ((not REQUIRE_HK_IP) or rep["client_ip"]["is_hk"])) else 2
-    res = verify_short_link(
-        CARD_CODE, short_input, run_note=RUN_NOTE, base_url=BASE_URL, proxy=PROXY,
+        return 0 if (not rep["maintenance_mode"] and int(rep.get("total_available") or 0) > 0 and ((not REQUIRE_HK_IP) or rep["client_ip"]["is_hk"])) else 2
+    res = execute_aipax_short_link(
+        short_input, card_code=CARD_CODE, run_note=RUN_NOTE, base_url=BASE_URL, proxy=PROXY,
         require_hk_ip=REQUIRE_HK_IP, poll_interval_sec=POLL_INTERVAL_SEC,
         timeout_sec=JOB_TIMEOUT_SEC, cancel_on_timeout=CANCEL_ON_TIMEOUT, dry_run=DRY_RUN,
     )

@@ -104,6 +104,7 @@ python tools/google_qr_sms/textverified_sender.py
 - **跨区零掉线 + 低成本过验实测通过**：使用美国 `7891` 登录并获取的反重力长期凭证（RT）与本地 Chrome 目录，直接切到香港 `7892` 刷新 RT、查 Cloud Code 并打开验证页——全程零掉线、零 2FA 拦截，约 10 秒生成香港短链（解析目标为非美区号 `+32`），交由 `qr.aipax.xyz` 11 秒回报 `VERIFIED`，桌面二维码页于 56 秒自动跳至 `auth_success_gemini`；且复核确认该测试号由一验双选项推进至二验。
 - **前台预检 `/signin/continue` 扫脸误判纠偏**：实测发现 Google 在 `/signin/continue` 过渡路径即已渲染「扫描二维码 + 使用您的手机自拍」双选项，`inspect_antigravity_verify_page` 与 `login.py` 已收口为在 `/signin/continue` 同步判定人脸自拍选项，防止抢跑误标为 `qr_ready`。
 - **正式后台双阶段策略与留痕**：`AutoVerifyWorker` 现按「**香港 7892 低成本 `aipax` 最多 3 次 → 美区 7891 `textverified` 租号发信最多 2 次**」自动级联，且不再依赖客户勾选的问题类型（凡已存 RT 且预检未处于扫脸/无需验证/封禁等终态的订单均自动纳入）；每次前台交互与后台尝试分别结构化留痕至 `logs/checkin_intake_audit.jsonl` 与 `logs/auto_verify_audit.jsonl`，方便直接查日志复盘。
+- **香港低成本卡密列表池（热更新 + 用完自动作废）**：`aipax_qr_verify.py` 默认热读取 `logs/aipax_qr_cards.txt`（每行一张 `QR-` 卡密，随时追加保存即生效，无需重启）；每次过验从上往下扫描找到第一张可用卡，确认用完/失效（不含暂态冻结与暂停）即原子移出列表并向 `logs/aipax_qr_cards_retired.jsonl` 写入脱敏作废记录；列表耗尽后自动回落美区兜底。
 
 ---
 

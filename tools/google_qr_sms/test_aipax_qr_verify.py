@@ -20,7 +20,11 @@ from tools.google_qr_sms.aipax_qr_verify import (
     is_aipax_error_retryable,
     is_aipax_global_blocker,
     load_aipax_card_code,
+    load_aipax_card_codes,
     mask_card_code,
+    parse_aipax_card_codes,
+    retire_aipax_card_code,
+    run_preflight_check,
     verify_short_link,
 )
 
@@ -491,6 +495,145 @@ class TestAipaxQrVerify(unittest.TestCase):
         )
         self.assertTrue(res.ok)
         self.assertEqual(res.verify_link, "https://g.co/verify/ExecWrap1")
+
+    def test_card_list_scan_auto_retire_and_hot_reload(self) -> None:
+        """Verify local card list file:
+        1. Scans top-to-bottom: retires deterministically exhausted & 404 cards, skips held>0 & paused cards WITHOUT retiring.
+        2. Uses the first usable card, then immediately retires it in Step 9 once its last credit drops to 0 (held=0).
+        3. Retired audit log masks card codes (zero plaintext leakage); hot-reloads newly appended cards without restart.
+        4. dry_run=True scans to find usable card WITHOUT mutating the disk file.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            cards_file = Path(tmp) / "aipax_qr_cards.txt"
+            retired_log = Path(tmp) / "aipax_qr_cards_retired.jsonl"
+            cards_file.write_text(
+                "# 香港卡密池测试\n"
+                "QR-DEAD-0000-0000-0001\n"
+                "QR-HELD-0000-0000-0002\n"
+                "QR-PAUS-0000-0000-0003\n"
+                "QR-GONE-0000-0000-0004\n"
+                "QR-LAST-0000-0000-0005\n"
+                "QR-RESV-0000-0000-0006\n",
+                encoding="utf-8",
+            )
+
+            # 1) dry_run=True MUST skip dead/held/paused/404 and find QR-LAST without touching cards_file
+            dry_opener = _FakeOpener(
+                [
+                    ("GET", "/api/public-config", 200, self._live_public_config()),
+                    ("GET", "/auto-api/public/status", 200, self._live_service_status()),
+                    ("GET", "/auto-api/public/client-ip", 200, {"ip": "140.235.141.45", "country": "HK", "is_hk": True}),
+                    ("POST", "/api/code/info", 200, self._live_code_info(total=5, used=5, held=0, available=0, status="exhausted")),
+                    ("POST", "/api/code/info", 200, self._live_code_info(total=5, used=4, held=1, available=0, status="processing")),
+                    ("POST", "/api/code/info", 200, self._live_code_info(total=5, used=2, held=0, available=3, status="paused")),
+                    ("POST", "/api/code/info", 404, {"detail": "卡密不存在"}),
+                    ("POST", "/api/code/info", 200, self._live_code_info(total=5, used=4, held=0, available=1, status="active")),
+                ]
+            )
+            dry_cli = AipaxQrClient(opener_factory=lambda _p: dry_opener)
+            dry_res = execute_aipax_short_link(
+                "g.co/verify/DryScan1",
+                cards_path=cards_file,
+                retired_log_path=retired_log,
+                client=dry_cli,
+                dry_run=True,
+                echo_console=False,
+                jsonl_path=None,
+                text_log_path=None,
+            )
+            self.assertTrue(dry_res.ok)
+            self.assertEqual(len(load_aipax_card_codes(cards_path=cards_file)), 6)
+            self.assertFalse(retired_log.exists())
+
+            # 2) Real run: retires DEAD & GONE in Step 4, keeps HELD & PAUS, bills LAST (1->0) and retires LAST in Step 9!
+            live_opener = _FakeOpener(
+                [
+                    ("GET", "/api/public-config", 200, self._live_public_config()),
+                    ("GET", "/auto-api/public/status", 200, self._live_service_status()),
+                    ("GET", "/auto-api/public/client-ip", 200, {"ip": "140.235.141.45", "country": "HK", "is_hk": True}),
+                    ("POST", "/api/code/info", 200, self._live_code_info(total=5, used=5, held=0, available=0, status="exhausted")),
+                    ("POST", "/api/code/info", 200, self._live_code_info(total=5, used=4, held=1, available=0, status="processing")),
+                    ("POST", "/api/code/info", 200, self._live_code_info(total=5, used=2, held=0, available=3, status="paused")),
+                    ("POST", "/api/code/info", 404, {"detail": "卡密不存在"}),
+                    ("POST", "/api/code/info", 200, self._live_code_info(total=5, used=4, held=0, available=1, status="active")),
+                    ("POST", "/api/scan", 200, {"ok": True, "job_id": "job_pool_1", "job_token": "tok_p1", "job": {"state": "VERIFIED", "billed": True, "is_terminal": True}}),
+                    ("POST", "/api/code/info", 200, self._live_code_info(total=5, used=5, held=0, available=0, status="exhausted")),
+                ]
+            )
+            live_cli = AipaxQrClient(opener_factory=lambda _p: live_opener)
+            live_res = execute_aipax_short_link(
+                "g.co/verify/LiveScan1",
+                cards_path=cards_file,
+                retired_log_path=retired_log,
+                client=live_cli,
+                echo_console=False,
+                jsonl_path=None,
+                text_log_path=None,
+            )
+            self.assertTrue(live_res.ok)
+            self.assertTrue(live_res.billed)
+            scan_call = [c for c in live_opener.calls if "/api/scan" in c["url"]][0]
+            self.assertEqual(scan_call["body"]["code"], "QR-LAST-0000-0000-0005")
+
+            # Verify file preserved comment + HELD + PAUS + RESV, while DEAD + GONE + LAST were retired!
+            raw_after = cards_file.read_text(encoding="utf-8")
+            self.assertIn("# 香港卡密池测试", raw_after)
+            self.assertEqual(
+                load_aipax_card_codes(cards_path=cards_file),
+                [
+                    "QR-HELD-0000-0000-0002",
+                    "QR-PAUS-0000-0000-0003",
+                    "QR-RESV-0000-0000-0006",
+                ],
+            )
+            # Retired audit log must mask all card codes
+            retired_raw = retired_log.read_text(encoding="utf-8")
+            self.assertNotIn("QR-DEAD-0000-0000-0001", retired_raw)
+            self.assertNotIn("QR-GONE-0000-0000-0004", retired_raw)
+            self.assertNotIn("QR-LAST-0000-0000-0005", retired_raw)
+            retired_rows = [json.loads(ln) for ln in retired_raw.splitlines() if ln.strip()]
+            self.assertEqual(len(retired_rows), 3)
+            self.assertEqual(retired_rows[-1]["card_preview"], "QR-LAST-****-0005")
+            self.assertEqual(retired_rows[-1]["remaining_cards_in_pool"], 3)
+
+            # 3) All remaining cards exhausted -> empties pool, returns card_unusable; next call returns missing_card_code;
+            #    then hot-appending a new card works immediately without restart!
+            cards_file.write_text("QR-EXH1-0000-0000-0007\n", encoding="utf-8")
+            exh_opener = _FakeOpener(
+                [
+                    ("GET", "/api/public-config", 200, self._live_public_config()),
+                    ("GET", "/auto-api/public/status", 200, self._live_service_status()),
+                    ("GET", "/auto-api/public/client-ip", 200, {"ip": "140.235.141.45", "country": "HK", "is_hk": True}),
+                    ("POST", "/api/code/info", 200, self._live_code_info(total=5, used=5, held=0, available=0, status="exhausted")),
+                ]
+            )
+            exh_res = execute_aipax_short_link(
+                "g.co/verify/AllEmpty1",
+                cards_path=cards_file,
+                retired_log_path=retired_log,
+                client=AipaxQrClient(opener_factory=lambda _p: exh_opener),
+                echo_console=False,
+                jsonl_path=None,
+                text_log_path=None,
+            )
+            self.assertFalse(exh_res.ok)
+            self.assertEqual(exh_res.error_code, "card_unusable")
+            self.assertEqual(load_aipax_card_codes(cards_path=cards_file), [])
+
+            empty_res = execute_aipax_short_link(
+                "g.co/verify/AllEmpty2",
+                cards_path=cards_file,
+                client=AipaxQrClient(opener_factory=lambda _p: _FakeOpener([])),
+                echo_console=False,
+                jsonl_path=None,
+                text_log_path=None,
+            )
+            self.assertFalse(empty_res.ok)
+            self.assertEqual(empty_res.error_code, "missing_card_code")
+
+            # Hot-append new card -> picked up immediately
+            cards_file.write_text("QR-HOTN-1111-2222-9999\n", encoding="utf-8")
+            self.assertEqual(load_aipax_card_codes(cards_path=cards_file), ["QR-HOTN-1111-2222-9999"])
 
 
 if __name__ == "__main__":
