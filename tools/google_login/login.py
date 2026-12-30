@@ -4095,6 +4095,8 @@ def login_google_account(
     post_qr_reported = False
     post_qr_proof_shot = ""
     post_qr_init_shot = ""
+    login_evidence_captured = False
+    login_ok_shot = ""
     post_qr_done_event = threading.Event()
     post_qr_watchdog: Optional[threading.Thread] = None
 
@@ -4182,7 +4184,7 @@ def login_google_account(
 
     def _succeed_login(local_msg: str = "登录成功，会话已保存到指定目录", shot_path: str = "") -> GoogleLoginResult:
         _ensure_post_qr_proof_reported(local_msg)
-        final_shot = shot_path or post_qr_proof_shot
+        final_shot = shot_path or post_qr_proof_shot or login_ok_shot
         if in_post_qr_background:
             return GoogleLoginResult(True, local_msg, profile_dir, final_shot)
         _notify_controller(controller, "success", "验证已通过，现在您可以自行登录该账号了")
@@ -4571,8 +4573,25 @@ def login_google_account(
                 return _succeed_login("登录并授权成功，会话已保存到指定目录")
 
             def _on_google_login_complete(already_logged_in: bool = False) -> Optional[GoogleLoginResult]:
-                """统一收口：先在 myaccount 拍完自动接码邮箱留证图；后台静默离场单直接收尾，否则进入 OAuth。"""
+                """统一收口：先在 myaccount 拍完登录态留证图（自动接码或常规登录各留一证）；后台离场单直接收尾，否则进入 OAuth。"""
+                nonlocal login_evidence_captured, login_ok_shot
                 _ensure_post_qr_proof_reported()
+                if (
+                    not post_qr_sms_progressed
+                    and not login_evidence_captured
+                    and on_evidence_screenshot is not None
+                    and current_page is not None
+                    and not force_killed.is_set()
+                    and _is_myaccount_authenticated_url(str(getattr(current_page, "url", "") or ""))
+                ):
+                    login_evidence_captured = True
+                    ev_stage = "login_reused" if already_logged_in else "login_self_ok"
+                    ev_label = "复用已有登录态(未接码)" if already_logged_in else "客户自行登录成功(未接码)"
+                    # 此时页面已停留在 myaccount.google.com/personal-info，就地 1 次快拍留证，零额外跳转
+                    shot = _save_screenshot(current_page, clean_email, ev_stage, timeout_ms=5000)
+                    if shot:
+                        login_ok_shot = shot
+                        _emit_evidence(ev_stage, ev_label, shot)
                 if in_post_qr_background:
                     return _succeed_login()
                 if post_login_oauth is not None and not in_oauth_phase and not in_verify_probe_phase:
@@ -4581,7 +4600,7 @@ def login_google_account(
                     local_msg = "已处于登录状态，无需重复登录"
                     _notify_controller(controller, "success", "验证已通过，现在您可以自行登录该账号了")
                     logger.info(f"[GoogleLogin] {local_msg} | email={clean_email}")
-                    return GoogleLoginResult(True, local_msg, profile_dir)
+                    return GoogleLoginResult(True, local_msg, profile_dir, login_ok_shot)
                 return _succeed_login()
 
             _notify_controller(controller, "running", "正在打开验证页面...")

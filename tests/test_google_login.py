@@ -6658,6 +6658,108 @@ class TestEmailInputResilience(unittest.TestCase):
         self.assertTrue(r2.success)
         self.assertEqual(probe_res2[0][0], "already_verified")
 
+    def test_normal_and_reused_login_emit_evidence_screenshot_only_when_callback_given(self):
+        # Case 1: Reused logged-in directory + API-only OAuth (no probe URL) -> emits login_reused screenshot & returns it
+        email1 = "yao_reused@gmail.com"
+        ctx1 = _FakeContext()
+        ctx1.cookie_list = [{"name": "SID", "value": "s"}, {"name": "SAPISID", "value": "p"}, {"name": "__Secure-1PSID", "value": "1"}]
+        ev1: list[tuple[str, str, str]] = []
+
+        class _OAuthApiOnly:
+            auth_url = "https://accounts.google.com/o/oauth2/v2/auth?prompt=consent"
+            callback_url_pattern = "http://127.0.0.1:19997/oauth-callback*"
+            done = False
+
+            def record_callback_url(self, u: str) -> bool:
+                if "127.0.0.1:19997/oauth-callback" in str(u or ""):
+                    self.done = True
+                    return True
+                return False
+
+            def is_done(self) -> bool:
+                return self.done
+
+            def resolve_next_probe_url(self, **_kw) -> str:
+                return ""
+
+        def handler1(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "myaccount" in str(target):
+                    p.url = str(target)
+                    p.body_text = f"Personal info {email1}"
+                elif "/o/oauth2" in str(target):
+                    p.url = "http://127.0.0.1:19997/oauth-callback?code=c_api"
+
+        p1 = _FakePage(ctx1, step_handler=handler1)
+        p1.route = lambda *_a, **_kw: None
+
+        @contextmanager
+        def open1(*_a, **_kw):
+            yield ctx1, p1
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", open1), \
+             patch.object(_login_mod, "_save_screenshot", side_effect=lambda _pg, _em, tag, **_k: f"{tag}.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            r1 = login_google_account(
+                email1,
+                "pw",
+                profile_base_dir=tmp,
+                proxy="",
+                post_login_oauth=_OAuthApiOnly(),
+                on_evidence_screenshot=lambda st, lb, sp: ev1.append((st, lb, sp)),
+            )
+            # Without on_evidence_screenshot callback -> zero login screenshot overhead
+            save_calls = []
+            with patch.object(_login_mod, "_save_screenshot", side_effect=lambda *a, **k: save_calls.append(a) or "x.png"):
+                r1_no_cb = login_google_account(
+                    email1,
+                    "pw",
+                    profile_base_dir=tmp,
+                    proxy="",
+                    post_login_oauth=_OAuthApiOnly(),
+                )
+
+        self.assertTrue(r1.success)
+        self.assertEqual(ev1, [("login_reused", "复用已有登录态(未接码)", "login_reused.png")])
+        self.assertEqual(r1.screenshot_path, "login_reused.png")
+        self.assertTrue(r1_no_cb.success)
+        self.assertEqual(save_calls, [])
+
+        # Case 2: Fresh normal login (not reused) -> emits login_self_ok
+        email2 = "fresh_self@gmail.com"
+        ctx2 = _FakeContext()
+        ev2: list[tuple[str, str, str]] = []
+
+        def handler2(p: _FakePage, event: str, target):
+            if event == "goto":
+                if "ServiceLogin" in str(target):
+                    ctx2.cookie_list = [{"name": "SID", "value": "s"}, {"name": "SAPISID", "value": "p"}, {"name": "__Secure-1PSID", "value": "1"}]
+                    p.url = GOOGLE_VERIFY_URL
+                    p.body_text = f"Personal info {email2}"
+
+        p2 = _FakePage(ctx2, step_handler=handler2)
+
+        @contextmanager
+        def open2(*_a, **_kw):
+            yield ctx2, p2
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(_login_mod, "_open_safe_chrome", open2), \
+             patch.object(_login_mod, "_save_screenshot", side_effect=lambda _pg, _em, tag, **_k: f"{tag}.png"), \
+             patch.object(_login_mod, "_human_pause", lambda *a, **k: None):
+            r2 = login_google_account(
+                email2,
+                "pw",
+                profile_base_dir=tmp,
+                proxy="",
+                on_evidence_screenshot=lambda st, lb, sp: ev2.append((st, lb, sp)),
+            )
+
+        self.assertTrue(r2.success)
+        self.assertEqual(ev2, [("login_self_ok", "客户自行登录成功(未接码)", "login_self_ok.png")])
+        self.assertEqual(r2.screenshot_path, "login_self_ok.png")
+
 
 if __name__ == "__main__":
     unittest.main()

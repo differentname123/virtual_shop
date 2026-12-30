@@ -694,6 +694,7 @@ class AntigravityOAuthSession:
         self.redirect_uri: str = ""
         self.callback_url_pattern: str = ""
         self._cb: Optional[_LoopbackOAuthServer] = None
+        self._completed: bool = False
 
     def __enter__(self) -> "AntigravityOAuthSession":
         # 先验证凭据存在，再绑定本地端口，避免缺失凭据时留下悬空监听
@@ -711,6 +712,7 @@ class AntigravityOAuthSession:
                 force_consent=self.force_consent,
             )
             self._cb = cb
+            self._completed = False
         except Exception:
             cb.__exit__(None, None, None)
             raise
@@ -718,6 +720,8 @@ class AntigravityOAuthSession:
 
     def __exit__(self, *args: Any) -> None:
         if self._cb is not None:
+            if self._cb.event.is_set():
+                self._completed = True
             self._cb.__exit__(*args)
             self._cb = None
 
@@ -734,10 +738,17 @@ class AntigravityOAuthSession:
         if (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost"):
             return False
         self._cb.record_query(parsed.query)
+        if self._cb.event.is_set():
+            self._completed = True
         return True
 
     def is_done(self) -> bool:
-        return bool(self._cb is not None and self._cb.event.is_set())
+        if self._completed:
+            return True
+        if self._cb is not None and self._cb.event.is_set():
+            self._completed = True
+            return True
+        return False
 
     @property
     def callback_error(self) -> str:

@@ -5903,39 +5903,75 @@ def test_auto_worker_hk3_then_us2_cascade_rt_eligibility_and_structured_audit(tm
 
 
 def test_checkin_intake_audit_traceability(tmp_path: Path) -> None:
-    """Verify frontend customer interaction audit ledger (checkin_intake_audit.jsonl):
-    1. Records interaction counts (need_totp / need_captcha), login_sms, rt_saved, precheck status, and anomalies.
-    2. NEVER leaks password, TOTP secret, or raw RT into JSONL.
+    """Verify frontend customer interaction audit ledger (checkin_intake_audit.jsonl) & no-action reminders:
+    1. Records interaction counts (need_totp / need_captcha), login_mode, oauth_done (even after OAuth __exit__),
+       rt_saved, precheck status, evidence_stages, and anomalies.
+    2. Reused login + API-only forbidden precheck retains login_reused evidence and writes explicit 未过验提醒 in admin_note;
+       qr_ready (which auto-verify will process) does NOT emit redundant 未过验提醒.
+    3. NEVER leaks password, TOTP secret, or raw RT into JSONL.
     """
+    import base64
+    import threading
+    from tools.antigravity_verify_link import AntigravityOAuthSession
     from tools.google_login.login import GoogleLoginResult
     from tools.google_login.web_server import CreateTaskRequest
     from tools.google_qr_sms.web_server import create_checkin_task_manager
+
+    # Direct contract test on real AntigravityOAuthSession: is_done() MUST stay True after __exit__ clears _cb
+    class _FakeCb:
+        def __init__(self) -> None:
+            self.event = threading.Event()
+            self.event.set()
+            self.exited = False
+
+        def __exit__(self, *_: Any) -> None:
+            self.exited = True
+
+    real_sess = AntigravityOAuthSession(email="sess@gmail.com")
+    fake_cb = _FakeCb()
+    real_sess._cb = fake_cb
+    assert real_sess.is_done() is True
+    real_sess.__exit__(None, None, None)
+    assert fake_cb.exited is True
+    assert real_sess._cb is None
+    assert real_sess.is_done() is True
 
     store = CheckinKeyStore(
         db_path=tmp_path / "trace.db",
         evidence_dir=tmp_path / "ev",
         profile_base_dir=str(tmp_path / "profiles"),
     )
-    k_ok, k_fail = store.create_keys(count=2, max_attempts=3)
+    k_ok, k_forbid, k_fail = store.create_keys(count=3, max_attempts=3)
     intake_log = tmp_path / "checkin_intake_audit.jsonl"
 
+    # Real 1x1 PNG bytes for evidence gallery testing
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    reused_png = tmp_path / "reused_myaccount.png"
+    reused_png.write_bytes(png_bytes)
+
     class _MockOAuth:
+        """Simulates real AntigravityOAuthSession.__exit__ clearing its internal callback handle."""
+
         def __init__(self, *, email: str = "", force_consent: bool = True) -> None:
             self.auth_url = "https://accounts.google.com/o/oauth2/v2/auth?x=1"
             self.callback_error = ""
-            self._done = False
+            self._cb_done = False
+            self._closed = False
 
         def __enter__(self) -> "_MockOAuth":
             return self
 
         def __exit__(self, *_: Any) -> None:
-            pass
+            self._closed = True
 
         def is_done(self) -> bool:
-            return self._done
+            return (not self._closed) and self._cb_done
 
-        def record_callback_url(self, _u: str) -> None:
-            self._done = True
+        def record_callback_url(self, _u: str) -> bool:
+            self._cb_done = True
+            return True
 
         def exchange_tokens(self, **_kw: Any) -> dict[str, Any]:
             return {"access_token": "at_1", "refresh_token": "1//04SUPER_SECRET_TRACE_RT"}
@@ -5943,6 +5979,7 @@ def test_checkin_intake_audit_traceability(tmp_path: Path) -> None:
     def fake_runner(
         *,
         on_totp_secret_captured: Any = None,
+        on_evidence_screenshot: Any = None,
         post_login_oauth: Any = None,
         **kw: Any,
     ) -> GoogleLoginResult:
@@ -5960,7 +5997,19 @@ def test_checkin_intake_audit_traceability(tmp_path: Path) -> None:
             post_login_oauth.resolve_next_probe_url()
             post_login_oauth.record_verify_probe_outcome("qr_ready", "直达扫码页", "")
             return GoogleLoginResult(True, "ok", pdir)
+        if email == "forbidreused@gmail.com":
+            assert callable(on_evidence_screenshot)
+            on_evidence_screenshot("login_reused", "复用已有登录态(未接码)", str(reused_png))
+            assert post_login_oauth is not None
+            post_login_oauth.record_callback_url("http://127.0.0.1/oauth-callback?code=c2")
+            assert post_login_oauth.resolve_next_probe_url() == ""
+            return GoogleLoginResult(True, "ok", pdir, str(reused_png))
         return GoogleLoginResult(False, "密码错误", pdir, error_tag="wrong_password")
+
+    def fake_cloudcode(at: str, _px: Any) -> tuple[str, str, str]:
+        if at == "at_1" and store.inspect_key(k_forbid)["status"] == "in_progress":
+            return ("forbidden", "", "You do not have a valid license of this product.")
+        return ("validation_required", "https://accounts.google.com/v3/signin/continue", "")
 
     mgr = create_checkin_task_manager(
         key_store=store,
@@ -5969,7 +6018,7 @@ def test_checkin_intake_audit_traceability(tmp_path: Path) -> None:
         task_runner=fake_runner,
         antigravity_oauth_enabled=True,
         oauth_session_factory=_MockOAuth,
-        cloudcode_checker=lambda _at, _px: ("validation_required", "https://accounts.google.com/v3/signin/continue", ""),
+        cloudcode_checker=fake_cloudcode,
         login_sms_fallback_enabled=False,
         intake_audit_path=intake_log,
     )
@@ -5986,23 +6035,48 @@ def test_checkin_intake_audit_traceability(tmp_path: Path) -> None:
         raise AssertionError("timeout")
 
     _run_wait(CreateTaskRequest(access_key=k_ok, email="oktrace@gmail.com", password="SUPER_SECRET_PASSWORD_99", issue_desc="反重力弹扫码验证"))
+    _run_wait(CreateTaskRequest(access_key=k_forbid, email="forbidreused@gmail.com", password="SUPER_SECRET_PASSWORD_77", issue_desc="正常谷歌登录弹验证"))
     _run_wait(CreateTaskRequest(access_key=k_fail, email="failtrace@gmail.com", password="BAD_PASSWORD_88", issue_desc="正常谷歌登录弹验证"))
 
     raw_intake = intake_log.read_text(encoding="utf-8")
     assert "SUPER_SECRET_PASSWORD_99" not in raw_intake
+    assert "SUPER_SECRET_PASSWORD_77" not in raw_intake
     assert "BAD_PASSWORD_88" not in raw_intake
     assert "JBSWY3DPEHPK3PXP" not in raw_intake
     assert "SUPER_SECRET_TRACE_RT" not in raw_intake
 
     rows = [json.loads(ln) for ln in raw_intake.splitlines() if ln.strip()]
-    assert len(rows) == 2
+    assert len(rows) == 3
     by_email = {r["email"]: r for r in rows}
+
+    # Case 1: qr_ready -> oauth_done stays True even after _MockOAuth.__exit__; NO redundant 未过验提醒
     assert by_email["oktrace@gmail.com"]["final_result"] == "queued_logged_in"
+    assert by_email["oktrace@gmail.com"]["oauth_done"] is True
     assert by_email["oktrace@gmail.com"]["rt_saved"] is True
+    assert by_email["oktrace@gmail.com"]["login_mode"] == "self_login"
     assert by_email["oktrace@gmail.com"]["totp_captured_live"] is True
     assert by_email["oktrace@gmail.com"]["ag_precheck_status"] == "qr_ready"
     assert by_email["oktrace@gmail.com"]["interactions"]["need_totp"] == 1
     assert by_email["oktrace@gmail.com"]["interactions"]["need_captcha"] == 1
+    assert "未过验提醒" not in (store.inspect_key(k_ok)["admin_note"] or "")
+
+    # Case 2: reused login + forbidden API-only precheck -> login_reused screenshot + explicit 未过验提醒
+    assert by_email["forbidreused@gmail.com"]["final_result"] == "queued_logged_in"
+    assert by_email["forbidreused@gmail.com"]["oauth_done"] is True
+    assert by_email["forbidreused@gmail.com"]["rt_saved"] is True
+    assert by_email["forbidreused@gmail.com"]["login_mode"] == "reused"
+    assert by_email["forbidreused@gmail.com"]["ag_precheck_status"] == "forbidden"
+    assert by_email["forbidreused@gmail.com"]["evidence_stages"] == ["login_reused"]
+    assert by_email["forbidreused@gmail.com"]["screenshot"] == "reused_myaccount.png"
+    forbid_info = store.inspect_key(k_forbid)
+    assert "未过验提醒" in forbid_info["admin_note"]
+    assert "直接复用已有登录态" in forbid_info["admin_note"]
+    assert "尚未替客户执行任何过验操作" in forbid_info["admin_note"]
+    forbid_orders = [o for o in store.list_admin_orders(limit=20) if o["access_key"] == k_forbid]
+    assert len(forbid_orders) == 1 and forbid_orders[0]["evidence_count"] == 1
+    assert forbid_orders[0]["evidence_gallery"][0]["label"] == "复用已有登录态(未接码)"
+
+    # Case 3: failed login
     assert by_email["failtrace@gmail.com"]["final_result"] == "failed"
     assert by_email["failtrace@gmail.com"]["error_tag"] == "wrong_password"
 

@@ -77,6 +77,7 @@ from tools.google_qr_sms.auto_worker import (
     AutoVerifyWorker,
 )
 from tools.google_qr_sms.key_store import (
+    AUTO_VERIFY_SKIP_PRECHECK_STATUSES,
     DEFAULT_CHECKIN_PROFILE_BASE_DIR,
     DEFAULT_HK_PROXY_URL,
     DEFAULT_PROXY_URL,
@@ -418,6 +419,7 @@ class _CheckinOAuthProbeSession:
         self._enable_verify_probe = bool(enable_verify_probe)
         self._cloudcode_checker = cloudcode_checker
         self._page_inspector = page_inspector
+        self._oauth_done = False
         self.exchange_attempted = False
         self.oauth_tok: Optional[Dict[str, Any]] = None
         self.exchange_error: str = ""
@@ -437,10 +439,18 @@ class _CheckinOAuthProbeSession:
         return str(getattr(self._oauth, "callback_error", "") or "")
 
     def record_callback_url(self, url: str) -> bool:
-        return bool(self._oauth.record_callback_url(url))
+        matched = bool(self._oauth.record_callback_url(url))
+        if matched and bool(self._oauth.is_done()):
+            self._oauth_done = True
+        return matched
 
     def is_done(self) -> bool:
-        return bool(self._oauth.is_done())
+        if self._oauth_done:
+            return True
+        if bool(self._oauth.is_done()):
+            self._oauth_done = True
+            return True
+        return False
 
     def exchange_tokens_once(self, *, deadline_mono: Optional[float] = None) -> Optional[Dict[str, Any]]:
         """确保单次会话只换取一次 Token（带 3 次瞬态网络自动重试），拿到 RT 立即落库，未下发 RT 显式留痕。"""
@@ -873,7 +883,16 @@ def _build_verify_intake_runner(
                 else ({}, [])
             )
             rt_saved_flag = bool(oauth_probe and oauth_probe.rt_saved)
+            oauth_done_flag = bool(oauth_probe and (oauth_probe.is_done() or oauth_probe.rt_saved))
             precheck_st = str(oauth_probe.precheck_status or "") if oauth_probe is not None else ""
+            if sms_audit["attempted"]:
+                login_mode = "auto_sms"
+            elif "login_reused" in recorded_evidence_stages:
+                login_mode = "reused"
+            elif "login_self_ok" in recorded_evidence_stages or entry_mode == "logged_in":
+                login_mode = "self_login"
+            else:
+                login_mode = ""
             anomalies: List[str] = []
             if final_result == "timeout":
                 anomalies.append("task_timeout")
@@ -900,12 +919,13 @@ def _build_verify_intake_runner(
                     "totp_captured_live": bool(totp_captured_live),
                     "final_result": final_result,
                     "entry_mode": entry_mode,
+                    "login_mode": login_mode,
                     "error_tag": error_tag,
                     "message": str(message or "")[:160],
                     "handed_off_to_bg": bool(handed_off_to_bg),
                     "login_sms": dict(sms_audit),
                     "oauth_enabled": bool(antigravity_oauth_enabled),
-                    "oauth_done": bool(oauth_probe and oauth_probe.is_done()),
+                    "oauth_done": oauth_done_flag,
                     "rt_saved": rt_saved_flag,
                     "ag_precheck_status": precheck_st,
                     "interactions": interactions,
@@ -917,6 +937,31 @@ def _build_verify_intake_runner(
                 },
                 is_default_path=resolved_audit_is_default,
             )
+
+        def _append_no_action_reminder_if_needed(precheck_st: str) -> None:
+            """当登录阶段未触发我方自动接码、且后台也不会再自动过验时，显式写入未过验提醒，避免人工误判为已处理完成。"""
+            if not clean_access_key or sms_audit["attempted"]:
+                return
+            clean_st = str(precheck_st or "").strip().lower()
+            if clean_st and clean_st not in AUTO_VERIFY_SKIP_PRECHECK_STATUSES:
+                return
+            ts = datetime.now(tz=TZ_CN).strftime("%m-%d %H:%M")
+            login_fact = (
+                "直接复用已有登录态（未重新验证、我方未接码）"
+                if "login_reused" in recorded_evidence_stages
+                else "客户自行完成登录（未触发登录扫码/我方未接码）"
+            )
+            if clean_st in AUTO_VERIFY_SKIP_PRECHECK_STATUSES:
+                note_line = (
+                    f"[未过验提醒 {ts}] 本单登录阶段{login_fact}，且后台自动过验已按预检结果跳过"
+                    "——我方尚未替客户执行任何过验操作，请勿误判为已处理，需人工核实。"
+                )
+            else:
+                note_line = (
+                    f"[未过验提醒 {ts}] 本单登录阶段{login_fact}"
+                    "——我方尚未替客户执行任何过验操作，请勿误判为已处理，需人工核实。"
+                )
+            store.save_ag_precheck_status(clean_access_key, "", note_line=note_line)
 
         if isinstance(ctrl, VerifyIntakeController):
             ctrl.begin_runner_scope()
@@ -1033,6 +1078,8 @@ def _build_verify_intake_runner(
             )
 
         if res.success:
+            if not is_timed_out:
+                _append_no_action_reminder_if_needed(oauth_probe.precheck_status if oauth_probe is not None else "")
             queue_msg = store.build_queue_message(ensure_email_included=email)
             if isinstance(ctrl, VerifyIntakeController) and not is_timed_out:
                 ctrl.emit_terminal(
@@ -1067,6 +1114,7 @@ def _build_verify_intake_runner(
                     "oauth_blocked",
                     note_line=f"[预检 {ts}] 谷歌已登录（有本地目录），但反重力授权确认阶段{block_desc}，暂未获取到 RT。",
                 )
+                _append_no_action_reminder_if_needed("oauth_blocked")
             if oauth_probe is not None and not oauth_probe.precheck_status:
                 oauth_probe.precheck_status = "oauth_blocked"
             queue_msg = store.build_queue_message(ensure_email_included=email)

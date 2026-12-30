@@ -1003,9 +1003,9 @@ class CheckinKeyStore(KeyStore):
                     if conn.in_transaction:
                         conn.execute("ROLLBACK")
                     raise
-        if changed:
+        if changed and clean_st:
             self._audit_logger.info(
-                f"[Audit/反重力预检] key={clean_key} | ag_precheck_status={clean_st or '-'}"
+                f"[Audit/反重力预检] key={clean_key} | ag_precheck_status={clean_st}"
             )
         return changed
 
