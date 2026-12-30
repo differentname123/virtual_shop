@@ -259,14 +259,16 @@ def test_ranker_groups_by_10pct_tier_and_sorts_cheapest_first() -> None:
     with _make_mock_client(handler) as client:
         entries = build_ranked_entries(client, plans["google"])
         # 严格校验：
-        # 第1组 90%+：丹麦($0.15) -> 爱沙尼亚($0.28)（意大利 $0.45 超 $0.30 被滤除）
-        # 第2组 80~90%：葡萄牙($0.16) -> 波兰($0.25)
-        # 第3组 70~80%：阿根廷($0.12)（加拿大库存 0 被滤除）
+        # 第1位（置顶）：大样本池(>=50)预算内送达率最高 -> 波兰(88.7%, $0.25)
+        # 其余严格沿用原规则：
+        #   90%+ 组：丹麦($0.15) -> 爱沙尼亚($0.28)（意大利 $0.45 超 $0.30 被滤除）
+        #   80~90% 组：葡萄牙($0.16)（波兰已置顶，不重复出现）
+        #   70~80% 组：阿根廷($0.12)（加拿大库存 0 被滤除）
         assert [(e.rank, e.tier_label, e.route.country_id, e.min_price) for e in entries] == [
-            (1, "90%+", 172, 0.15),
-            (2, "90%+", 34, 0.28),
-            (3, "80%~90%", 117, 0.16),
-            (4, "80%~90%", 15, 0.25),
+            (1, "80%~90%", 15, 0.25),
+            (2, "90%+", 172, 0.15),
+            (3, "90%+", 34, 0.28),
+            (4, "80%~90%", 117, 0.16),
             (5, "70%~80%", 39, 0.12),
         ]
 
@@ -275,18 +277,80 @@ def test_ranker_groups_by_10pct_tier_and_sorts_cheapest_first() -> None:
         assert [r.country_id for r in ranker.get_routes(plans["google"])] == [15, 117, 39]
 
         assert ranker.refresh_once() is True
-        assert [r.country_id for r in ranker.get_routes(plans["google"])] == [172, 34, 117, 15, 39]
+        assert [r.country_id for r in ranker.get_routes(plans["google"])] == [15, 172, 34, 117, 39]
 
         fail_mode[0] = True
         assert ranker.refresh_once() is False
-        assert [r.country_id for r in ranker.get_routes(plans["google"])] == [172, 34, 117, 15, 39]
+        assert [r.country_id for r in ranker.get_routes(plans["google"])] == [15, 172, 34, 117, 39]
 
         ranker.start()
         ranker.stop()
 
 
+def test_ranker_pins_top_large_sample_within_budget_and_falls_back_cleanly() -> None:
+    """验证大样本池最高送达率若超价/缺货，顺延取预算内次高大样本国置顶；无大样本国时平滑回退原序。"""
+    no_main_stock = [False]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/stubs/handler_api.php" and req.url.params.get("action") == "getCountries":
+            return httpx.Response(
+                200,
+                json={
+                    "187": {"id": 187, "eng": "USA", "chn": "美国", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "15": {"id": 15, "eng": "Poland", "chn": "波兰", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "41": {"id": 41, "eng": "Cameroon", "chn": "喀麦隆", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "178": {"id": 178, "eng": "Sao Tome", "chn": "圣多美", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                },
+            )
+        if req.url.path == "/api/v1/stats/deliverability":
+            if req.url.params.get("successCount") == "low":
+                return httpx.Response(200, json={"data": {"go": [{"country": 178, "successRate": 92.0}]}})
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "go": [
+                            {"country": 187, "successRate": 95.0},  # 超预算 $0.45 -> 跳过
+                            {"country": 15, "successRate": 79.1},   # 预算内大样本第一名 -> 置顶
+                            {"country": 41, "successRate": 65.0},
+                        ]
+                    }
+                },
+            )
+        if req.url.path == "/api/v1/activations/offers/sms":
+            stock_main = 0 if no_main_stock[0] else 500
+            return httpx.Response(
+                200,
+                json={
+                    "go": {
+                        "187": {"prices": {"min": 0.45}, "counts": {"total": 1000}},
+                        "15": {"prices": {"min": 0.20}, "counts": {"total": stock_main}},
+                        "41": {"prices": {"min": 0.065}, "counts": {"total": stock_main}},
+                        "178": {"prices": {"min": 0.26}, "counts": {"total": 100}},
+                    }
+                },
+            )
+        return httpx.Response(404, text="BAD_ACTION")
+
+    plans = _sample_plans()
+    with _make_mock_client(handler) as client:
+        entries = build_ranked_entries(client, plans["google"])
+        assert [(e.rank, e.bucket, e.route.country_id) for e in entries] == [
+            (1, ">=50", 15),
+            (2, "<50", 178),
+            (3, ">=50", 41),
+        ]
+
+        # 大样本池全部无货时平滑回退到 <50 原序
+        no_main_stock[0] = True
+        fallback_entries = build_ranked_entries(client, plans["google"])
+        assert [(e.rank, e.bucket, e.route.country_id) for e in fallback_entries] == [
+            (1, "<50", 178),
+        ]
+
+
 def test_service_uses_tiered_cheapest_first_and_falls_through(tmp_path: Path) -> None:
-    """验证买号严格从 90%+ 最便宜开始，买不到自动顺延同组次便宜，再进 80%~90% 最便宜。"""
+    """验证买号首号优先大样本池第一名，买不到自动按原 10% 分组低价优先顺序顺延。"""
     clock = [1_700_000_000]
     requested: list[tuple[int, str]] = []
 
@@ -305,18 +369,18 @@ def test_service_uses_tiered_cheapest_first_and_falls_through(tmp_path: Path) ->
             if action == "getNumberV2":
                 cid = int(req.url.params["country"])
                 requested.append((cid, req.url.params.get("maxPrice", "")))
-                if cid in {172, 34}:
-                    # 第一组 90%+ 两个国家都临时没号 -> 自动进入第二组 80%~90% 最便宜的葡萄牙
+                if cid in {117, 172}:
+                    # 大样本首号葡萄牙与 90%+ 最便宜丹麦均临时没号 -> 自动顺延到同组次便宜爱沙尼亚
                     return httpx.Response(200, text="NO_NUMBERS")
                 return httpx.Response(
                     200,
                     json={
-                        "activationId": "dyn-pt-1",
+                        "activationId": "dyn-ee-1",
                         "serviceCode": "go",
-                        "phoneNumber": "351912345678",
-                        "activationCost": 0.16,
-                        "countryCode": 117,
-                        "countryPhoneCode": 351,
+                        "phoneNumber": "37251234567",
+                        "activationCost": 0.27,
+                        "countryCode": 34,
+                        "countryPhoneCode": 372,
                     },
                 )
         if req.url.path == "/api/v1/stats/deliverability":
@@ -356,10 +420,10 @@ def test_service_uses_tiered_cheapest_first_and_falls_through(tmp_path: Path) ->
             now_fn=lambda: clock[0],
         )
         view = svc.acquire(code)
-        assert requested == [(172, "0.3"), (34, "0.3"), (117, "0.3")]
-        assert view.country_name == "葡萄牙 Portugal"
-        assert view.dial_code == "+351"
-        assert view.phone_local == "912345678"
+        assert requested == [(117, "0.3"), (172, "0.3"), (34, "0.3")]
+        assert view.country_name == "爱沙尼亚 Estonia"
+        assert view.dial_code == "+372"
+        assert view.phone_local == "51234567"
         assert view.cooldown_left_sec == CANCEL_COOLDOWN_SEC == 122
 
 
@@ -656,7 +720,9 @@ def test_web_server_reassuring_ui_and_no_cost_leak(tmp_path: Path) -> None:
             home = tc.get("/")
             assert home.status_code == 200
             assert "等待接收短信验证码，收到后将自动显示" in home.text
-            assert "Google 账号频率风控提示" in home.text
+            assert "仍提示「无法用于验证」？3 步快速排查" in home.text
+            assert "不输码不会绑定" in home.text
+            assert "不支持扫码发短信" in home.text
             assert "正在向号码资源池申请可用号码" in home.text
             # 未验证卡密前，页面与公开健康接口绝不暴露售后 QQ
             assert "2290583208" not in home.text

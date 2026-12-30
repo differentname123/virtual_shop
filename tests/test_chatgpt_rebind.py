@@ -695,3 +695,353 @@ def test_100_cycles_delete_dir_and_retry_stress(tmp_path: Path):
     assert VALID_BASE32_SECRET.encode() not in raw_db
 
 
+# ----------------------------------------------------------------------
+# 8. 登录段人机验证“观察/点击而非遇 CF 即停”与回跳恢复测试（纯离线模拟）
+# ----------------------------------------------------------------------
+
+
+def _make_test_payload() -> RebindPayload:
+    return RebindPayload(
+        access_key="RB-TEST",
+        old_email="tester@qq.com",
+        password="TestOnlyPassword_123",
+        totp_secret=VALID_BASE32_SECRET,
+        new_email="",
+    )
+
+
+class _DummyControl:
+    def __init__(self, tag: str, events: list):
+        self.tag = tag
+        self.events = events
+
+    def click(self, *args, **kwargs):
+        self.events.append(("click", self.tag))
+
+    def is_disabled(self):
+        return False
+
+    def is_visible(self, *args, **kwargs):
+        return True
+
+
+class _DummyPage:
+    url = "https://auth.openai.com/"
+
+    def is_closed(self):
+        return False
+
+
+def _run_scripted_auth_round(monkeypatch, script_states, *, deadline_sec=15.0, on_event=None):
+    """按给定状态序列驱动 `_run_auth_round`，返回 `(RebindResult|None, events, run_stats)`。"""
+    from tools.chatgpt_rebind import browser_flow as bf
+
+    events: list = []
+    seq = list(script_states)
+    idx = {"i": 0}
+
+    def fake_inspect(_page):
+        i = idx["i"]
+        idx["i"] += 1
+        st = seq[min(i, len(seq) - 1)]
+        body = {
+            "cloudflare": "正在进行安全验证",
+            "auth_password": "输入密码",
+            "auth_email_code_with_password_link": "检查你的收件箱 使用密码继续",
+            "auth_2fa": "查看你的身份验证器应用 输入身份验证器",
+            "chatgpt_logged_in": "ChatGPT 新聊天",
+        }.get(st, "")
+        events.append(("inspect", st))
+        return st, body
+
+    def fake_first_visible(_container, selectors, *, timeout_ms=0):
+        sels = tuple(selectors)
+        if "input[type=\"password\"]" in sels:
+            return _DummyControl("password", events)
+        if any("使用密码继续" in s or "Continue with password" in s or "/log-in/password" in s for s in sels):
+            return _DummyControl("pwd_link", events)
+        if any("name=\"code\"" in s or "one-time-code" in s for s in sels):
+            return _DummyControl("totp", events)
+        return None
+
+    def fake_fill(loc, value, submit_loc=None):
+        events.append(("fill", loc.tag, value))
+
+    def fake_tick(_page, _tracker):
+        events.append(("cf_tick", ""))
+        return ""
+
+    monkeypatch.setattr(bf, "_inspect_page_state", fake_inspect)
+    monkeypatch.setattr(bf, "_first_visible", fake_first_visible)
+    monkeypatch.setattr(bf, "_fill_and_submit", fake_fill)
+    monkeypatch.setattr(bf, "_tick_human_verification", fake_tick)
+    monkeypatch.setattr(bf, "_save_debug_screenshot", lambda *a, **k: "")
+    monkeypatch.setattr(bf, "_human_pause", lambda a=0, b=0: time.sleep(0.01))
+    monkeypatch.setattr(bf, "resolve_totp_code", lambda *a, **k: ("123456", False))
+    monkeypatch.setattr(bf, "AUTH_PASSWORD_RETRY_COOLDOWN_SEC", 0.05)
+    monkeypatch.setattr(bf, "AUTH_2FA_RETRY_COOLDOWN_SEC", 0.05)
+    monkeypatch.setattr(bf, "AUTH_EMAIL_RETRY_COOLDOWN_SEC", 0.05)
+    monkeypatch.setattr(bf, "AUTH_EMAIL_LOCKED_CONFIRM_SEC", 0.3)
+
+    started = time.monotonic()
+    run_stats = {"cloudflare_hit": False}
+    res = bf._run_auth_round(
+        _DummyPage(),
+        _make_test_payload(),
+        totp_state={"secret": VALID_BASE32_SECRET},
+        deadline=started + deadline_sec,
+        round_label="login",
+        totp_timeout_sec=10.0,
+        on_progress=lambda s, m: events.append(("progress", m)) if on_event is None else on_event(s, m),
+        wait_totp=None,
+        is_cancelled=lambda: False,
+        screenshot_dir="",
+        max_screenshots=0,
+        started_at=started,
+        reauth_triggered=False,
+        run_stats=run_stats,
+    )
+    return res, events, run_stats
+
+
+def test_human_verification_decision_rules():
+    from tools.chatgpt_rebind import browser_flow as bf
+
+    # 转圈核验中与已发 token：无论等多久、是否有点击冷却，一律只等不点
+    assert bf.decide_human_verification_action(
+        cf_elapsed_sec=99, since_last_click_sec=99, clicks_done=0,
+        confirm_button_texts=("确认",), has_turnstile_checkbox=True, is_verifying_spinner=True,
+    ) == "wait"
+    assert bf.decide_human_verification_action(
+        cf_elapsed_sec=99, since_last_click_sec=99, clicks_done=0,
+        confirm_button_texts=("确认",), has_turnstile_checkbox=True, turnstile_token_len=128,
+    ) == "wait"
+
+    # 首次观察窗口内不打断自动安全校验
+    assert bf.decide_human_verification_action(
+        cf_elapsed_sec=2.0, since_last_click_sec=1e9, clicks_done=0, confirm_button_texts=("确认",),
+    ) == "wait"
+
+    # 观察窗口结束后：优先点明确确认按钮，其次点 Turnstile 勾选框
+    after_delay = bf.HUMAN_VERIFY_FIRST_CLICK_DELAY_SEC + 1
+    assert bf.decide_human_verification_action(
+        cf_elapsed_sec=after_delay, since_last_click_sec=1e9, clicks_done=0, confirm_button_texts=("Verify you are human",),
+    ) == "click_confirm"
+    assert bf.decide_human_verification_action(
+        cf_elapsed_sec=after_delay, since_last_click_sec=1e9, clicks_done=0, has_turnstile_checkbox=True,
+    ) == "click_turnstile"
+    # 纯转圈页（无按钮无勾选框）：只等不点
+    assert bf.decide_human_verification_action(
+        cf_elapsed_sec=after_delay, since_last_click_sec=1e9, clicks_done=0,
+    ) == "wait"
+
+    # 点击冷却中与达到单段点击上限后：只等不点，绝不返回停止/终止信号
+    assert bf.decide_human_verification_action(
+        cf_elapsed_sec=99, since_last_click_sec=1.0, clicks_done=1, has_turnstile_checkbox=True,
+    ) == "wait"
+    assert bf.decide_human_verification_action(
+        cf_elapsed_sec=999, since_last_click_sec=999, clicks_done=bf.HUMAN_VERIFY_MAX_CLICKS_PER_EPISODE,
+        confirm_button_texts=("确认",), has_turnstile_checkbox=True,
+    ) == "wait"
+
+
+def test_confirm_and_login_button_whitelists_never_match_logout_or_oauth():
+    from tools.chatgpt_rebind import browser_flow as bf
+
+    for bad in ("退出登录", "Log out", "使用 Google 账户继续", "Continue with Google", "删除账户"):
+        assert not bf._is_safe_confirm_text(bad)
+    for good in ("确认", "确定", "继续", "确认继续", "Continue"):
+        # “确认继续”不在白名单精确集合内应为 False，其余在集合内为 True
+        assert bf._is_safe_confirm_text(good) == (good.lower() in bf._CONFIRM_BUTTON_TEXTS)
+    assert all('has-text("登录")' not in sel for sel in bf._LOGIN_BUTTON_SELECTORS)
+
+
+def test_mfa_path_with_lingering_password_input_classifies_as_2fa():
+    st = classify_page_state(
+        url="https://auth.openai.com/mfa-challenge/abc123",
+        title="查看你的身份验证器应用 - OpenAI",
+        body_text="查看你的身份验证器应用 输入身份验证器应用中为你的账户生成的当前 6 位验证码。",
+        has_password_input=True,
+        has_code_input=True,
+    )
+    assert st == "auth_2fa"
+
+
+def test_run_auth_round_survives_cloudflare_and_completes_login(monkeypatch):
+    script = (
+        ["cloudflare"] * 6
+        + ["auth_password", "auth_password"]
+        + ["cloudflare"] * 5
+        + ["chatgpt_logged_in", "chatgpt_logged_in"]
+    )
+    res, events, stats = _run_scripted_auth_round(monkeypatch, script, deadline_sec=20.0)
+    assert res is None
+    assert stats["cloudflare_hit"] is True
+    assert sum(1 for e in events if e[0] == "cf_tick") >= 8
+    assert sum(1 for e in events if e[0] == "fill" and e[1] == "password") >= 1
+
+
+def test_run_auth_round_cf_bounce_to_email_code_does_not_trigger_old_email_locked(monkeypatch):
+    # 输完密码 -> CF 人机验证 -> 放行后 OAuth 被重置回邮箱验证码页（有“使用密码继续”）-> 再回密码页 -> 2FA -> 登录成功
+    script = (
+        ["auth_password", "auth_password"]
+        + ["cloudflare"] * 3
+        + ["auth_email_code_with_password_link"] * 2
+        + ["auth_password", "auth_password", "auth_password", "auth_password", "auth_password", "auth_password"]
+        + ["auth_2fa", "auth_2fa", "auth_2fa", "auth_2fa", "auth_2fa", "auth_2fa"]
+        + ["chatgpt_logged_in", "chatgpt_logged_in"]
+    )
+    res, events, stats = _run_scripted_auth_round(monkeypatch, script, deadline_sec=20.0)
+    assert res is None, f"不应误判为终态失败，实际返回 {res}"
+    pwd_fills = [e for e in events if e[0] == "fill" and e[1] == "password"]
+    assert len(pwd_fills) >= 2  # CF 回跳后按冷却自动重输密码，而非一次性布尔开关只输一次
+    assert any(e == ("click", "pwd_link") for e in events)
+    assert any(e == ("fill", "totp", "123456") for e in events)
+
+
+def test_run_auth_round_persistent_cloudflare_only_times_out_at_deadline(monkeypatch):
+    t0 = time.monotonic()
+    res, _events, stats = _run_scripted_auth_round(monkeypatch, ["cloudflare"], deadline_sec=1.2)
+    elapsed = time.monotonic() - t0
+    assert res is not None and not res.success
+    assert res.error_code == ERR_CLOUDFLARE_BLOCKED
+    assert res.cloudflare_hit is True and stats["cloudflare_hit"] is True
+    assert "总时限" in res.message
+    assert elapsed >= 1.1  # 证明不是一遇 CF 立即退出，而是持续观察到了 deadline
+
+
+def test_run_auth_round_deadline_boundary_rechecks_logged_in(monkeypatch):
+    from tools.chatgpt_rebind import browser_flow as bf
+
+    seq = ["auth_redirecting"] * 3 + ["chatgpt_logged_in"]
+    res, _events, _stats = _run_scripted_auth_round(monkeypatch, seq, deadline_sec=0.25)
+    assert res is None
+
+
+def test_inspect_human_verification_controls_suppresses_fallback_points_in_spinner(monkeypatch):
+    from tools.chatgpt_rebind import browser_flow as bf
+
+    monkeypatch.setattr(bf, "_turnstile_token_len", lambda _p: 0)
+    monkeypatch.setattr(bf, "_safe_body_text", lambda _p: "auth.openai.com 正在验证您是否是真人。这可能需要几秒钟时间。")
+
+    class _InvisibleCheckbox:
+        def is_visible(self, timeout=0):
+            return False
+
+    class _LocList:
+        def __init__(self, items):
+            self._items = items
+
+        def count(self):
+            return len(self._items)
+
+        def nth(self, i):
+            return self._items[i]
+
+    class _FrameEl:
+        def bounding_box(self):
+            return {"x": 42, "y": 280, "width": 300, "height": 65}
+
+    class _FakeFrame:
+        url = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/if/ov2/av0/rcv/deadbeef/0x4AAAA/test/auto/"
+
+        def locator(self, sel):
+            if sel == "body":
+                return type("B", (), {"inner_text": lambda self, timeout=0: "请验证您是真人"})()
+            return _LocList([_InvisibleCheckbox()])
+
+        def frame_element(self):
+            return _FrameEl()
+
+    fake_frame = _FakeFrame()
+    fake_page = type(
+        "P",
+        (),
+        {
+            "frames": [fake_frame],
+            "main_frame": object(),
+            "locator": lambda self, sel: _LocList([]),
+        },
+    )()
+
+    controls = bf._inspect_human_verification_controls(fake_page)
+    assert controls["is_verifying_spinner"] is True
+    assert controls["widget_click_points"] == []
+    assert controls["has_turnstile"] is False
+
+
+
+def test_ensure_logged_in_single_source_and_cookie_reset(monkeypatch):
+    from tools.chatgpt_rebind import browser_flow as bf
+
+    monkeypatch.setattr(bf, "_human_pause", lambda *a, **k: None)
+    monkeypatch.setattr(bf, "_save_debug_screenshot", lambda *a, **k: "")
+
+    class _Ctx:
+        def __init__(self):
+            self.cleared = 0
+
+        def clear_cookies(self):
+            self.cleared += 1
+
+    class _Page:
+        def __init__(self):
+            self.goto_urls = []
+
+        def goto(self, url, **kwargs):
+            self.goto_urls.append(url)
+
+    payload = _make_test_payload()
+
+    def call_ensure(auth_results, session_results):
+        ctx, page = _Ctx(), _Page()
+        calls = {"auth": 0, "session": 0}
+
+        def fake_auth(*a, **k):
+            r = auth_results[min(calls["auth"], len(auth_results) - 1)]
+            calls["auth"] += 1
+            return r
+
+        def fake_session(*a, **k):
+            r = session_results[min(calls["session"], len(session_results) - 1)]
+            calls["session"] += 1
+            return r
+
+        monkeypatch.setattr(bf, "_run_auth_round", fake_auth)
+        monkeypatch.setattr(bf, "_confirm_expected_session", fake_session)
+        res = bf._ensure_logged_in(
+            ctx, page, payload,
+            deadline=time.monotonic() + 60,
+            totp_state={"secret": payload.totp_secret},
+            totp_timeout_sec=10.0,
+            on_progress=lambda s, m: None,
+            wait_totp=None,
+            is_cancelled=lambda: False,
+            screenshot_dir="",
+            max_screenshots=0,
+            started_at=time.monotonic(),
+            run_stats={"cloudflare_hit": False},
+        )
+        return res, ctx, calls
+
+    # 1) 一次通过：不清理 Cookie
+    res, ctx, calls = call_ensure([None], [(True, payload.old_email)])
+    assert res is None and ctx.cleared == 0 and calls["auth"] == 1
+
+    # 2) 目录残留别人 Cookie：清 Cookie 重登一次后成功
+    res, ctx, calls = call_ensure(
+        [None, None],
+        [(False, "someone_else@qq.com"), (True, payload.old_email)],
+    )
+    assert res is None and ctx.cleared == 1 and calls["auth"] == 2
+
+    # 3) 状态机返回明确硬错误：原样返回且不清理 Cookie
+    hard_err = RebindResult(success=False, stage="login", message="密码错", error_code=ERR_WRONG_PASSWORD)
+    res, ctx, calls = call_ensure([hard_err], [(False, "")])
+    assert res is hard_err and ctx.cleared == 0
+
+    # 4) 两个公开入口都确实调用唯一的 `_ensure_logged_in`（不各自维护一套登录流程）
+    import inspect
+    assert "_ensure_logged_in(" in inspect.getsource(bf.execute_login)
+    assert "_ensure_logged_in(" in inspect.getsource(bf.execute_rebind)
+    assert "def _relogin_once" not in inspect.getsource(bf.execute_login)

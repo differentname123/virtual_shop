@@ -858,23 +858,32 @@ def _try_click_try_another_way(page: Any, from_path: str = "") -> bool:
 def _try_click_totp_on_selection_page(page: Any) -> bool:
     """在 /challenge/selection 选择页寻找 Google 固定标识 data-challengetype="6"（身份验证器）并点击。"""
     try:
-        page.wait_for_timeout(400)
-        tiles = page.locator('[data-challengetype="6"]')
-        cnt = min(int(tiles.count()), 4)
-        for idx in range(cnt):
-            cand = tiles.nth(idx) if hasattr(tiles, "nth") else tiles.first
-            if not cand.is_visible():
-                continue
-            cand.click(timeout=3000)
-            deadline = time.monotonic() + 10.0
-            while time.monotonic() < deadline:
-                if "/challenge/selection" not in _url_path(str(page.url or "")):
-                    return True
-                page.wait_for_timeout(250)
-            return True
+        # Google SPA 切到 /challenge/selection 时 URL 会先变、选项卡片淡入动画随后 1~4s 才可见，
+        # 必须轮询等待 [data-challengetype="6"] 真正可见后再点击。
+        appear_deadline = time.monotonic() + 6.0
+        target_cand = None
+        while time.monotonic() < appear_deadline:
+            tiles = page.locator('[data-challengetype="6"]')
+            cnt = min(int(tiles.count()), 4)
+            for idx in range(cnt):
+                cand = tiles.nth(idx) if hasattr(tiles, "nth") else tiles.first
+                if cand.is_visible():
+                    target_cand = cand
+                    break
+            if target_cand is not None:
+                break
+            page.wait_for_timeout(250)
+        if target_cand is None:
+            return False
+        target_cand.click(timeout=3000)
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if "/challenge/selection" not in _url_path(str(page.url or "")):
+                return True
+            page.wait_for_timeout(250)
+        return True
     except Exception:
         return False
-    return False
 
 
 def _try_submit_totp_on_page(page: Any, totp_secret: str) -> Tuple[bool, str]:
@@ -1018,13 +1027,14 @@ def _obtain_oauth_code(
                     # 若调用方提供了可重复算码的 2FA Base32 密钥，遇到 TOTP 页（或手机弹窗/选择页）自动切入并填码
                     cur_gate_path = _url_path(cur_url)
                     if (
-                        gate_kind == "dp"
+                        gate_kind in ("dp", "2fa_other", "reauth_other")
+                        and "/challenge/selection" not in cur_gate_path
                         and _has_reusable_totp_secret(totp_secret)
                         and not try_another_way_clicked
                     ):
                         try_another_way_clicked = True
-                        if _try_click_try_another_way(page, from_path="/challenge/dp"):
-                            _emit_event(on_event, ev_mono, "[桌面] OAuth 遇到手机弹窗但已持有 2FA 密钥，已点击「更多验证方法」切换验证器...")
+                        if _try_click_try_another_way(page, from_path=cur_gate_path):
+                            _emit_event(on_event, ev_mono, f"[桌面] OAuth 遇到 {gate_hint} 但已持有 2FA 密钥，已点击「更多验证方法」切换验证器...")
                             continue
                     if (
                         gate_kind == "2fa_other"
@@ -1908,13 +1918,14 @@ def _extract_qr_link_on_page(
                 if gate is not None:
                     gate_kind, gate_hint = gate
                     if (
-                        gate_kind == "dp"
+                        gate_kind in ("dp", "2fa_other", "reauth_other")
+                        and "/challenge/selection" not in cur_path
                         and _has_reusable_totp_secret(totp_secret)
                         and not verify_try_another_way_clicked
                     ):
                         verify_try_another_way_clicked = True
-                        if _try_click_try_another_way(page, from_path="/challenge/dp"):
-                            _emit_event(on_event, start_mono, "[桌面] 验证页遇到手机弹窗但已持有 2FA 密钥，已点击「更多验证方法」切换验证器...")
+                        if _try_click_try_another_way(page, from_path=cur_path):
+                            _emit_event(on_event, start_mono, f"[桌面] 验证页遇到 {gate_hint} 但已持有 2FA 密钥，已点击「更多验证方法」切换验证器...")
                             continue
                     if (
                         gate_kind == "2fa_other"

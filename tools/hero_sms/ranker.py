@@ -1,11 +1,10 @@
-"""每小时自动维护的优选国家排名模块（成功率分组 + 组内低价优先）。
+"""每小时自动维护的优选国家排名模块（大样本第一名置顶 + 其余沿用成功率分组与组内低价优先）。
 
 单一职责：每小时从 Hero-SMS 拉取最近 12 小时「<50 成功」与「>=50 成功」两档国家数据
 及实时报价库存，按以下规则生成购号顺序表：
 1. 过滤掉当前无库存或最低价高于价格上限（如 $0.30）的国家；
-2. 按近 12 小时送达率以 10% 为档分组：90%+ 为第 1 组、80%~90% 为第 2 组、70%~80% 为第 3 组……以此类推；
-3. 同一成功率分组内，按当前最低价从便宜到贵排序（同价则成功率高者优先）；
-4. 买号/换号时严格从第 1 组最便宜的开始依次往下试，既保证高一次到达率又把成本压到最低。
+2. 其余国家按近 12 小时送达率以 10% 为档分组（90%+、80%~90%、70%~80%……），同组内低价优先、同价高送达率优先；
+3. 将「大样本池（>=50）中符合预算上限与库存条件的送达率第一名」（同率低价优先）固定置顶到第 1 位，保证首号尽量一次成功；第 2 位起保持原顺序不变。
 """
 
 from __future__ import annotations
@@ -137,9 +136,9 @@ def build_ranked_entries(
         with_operators=False,
     )
 
-    # 合并 <50 与 >=50 两个池子的所有候选国家（按国家去重，若重复保留较高送达率）
+    # 合并 >=50 与 <50 两个池子的所有候选国家（先写 >=50，保证同国同率时保留大样本标记）
     merged: dict[int, tuple[float, str]] = {}
-    for bucket_label, payload in (("<50", low_payload), (">=50", main_payload)):
+    for bucket_label, payload in ((">=50", main_payload), ("<50", low_payload)):
         for row in _extract_rows(payload, plan.service):
             cid = int(row["country"])
             rate = float(row.get("successRate") or 0.0)
@@ -196,6 +195,16 @@ def build_ranked_entries(
         sortable.append((sort_key, entry))
 
     sortable.sort(key=lambda pair: pair[0])
+    ordered = [entry for _, entry in sortable]
+
+    # 首号稳妥优先：将大样本池(>=50)中预算上限内送达率第一名置顶，其余严格保持原排序不变
+    main_candidates = [entry for entry in ordered if entry.bucket == ">=50"]
+    if main_candidates:
+        top_main = min(
+            main_candidates,
+            key=lambda e: (-e.success_rate, e.min_price if e.min_price is not None else float("inf")),
+        )
+        ordered = [top_main] + [e for e in ordered if e.route.country_id != top_main.route.country_id]
 
     return [
         RankedRouteEntry(
@@ -207,7 +216,7 @@ def build_ranked_entries(
             min_price=entry.min_price,
             stock=entry.stock,
         )
-        for idx, (_, entry) in enumerate(sortable, start=1)
+        for idx, entry in enumerate(ordered, start=1)
     ]
 
 

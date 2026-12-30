@@ -51,7 +51,7 @@ class RebindConfig:
     totp_timeout_sec: float = 180.0
     # 等待用户从新邮箱回填 6 位验证码的超时（秒）；去掉会导致用户关闭网页后 Chrome 进程长期挂死不释放
     email_code_timeout_sec: float = 300.0
-    # 单次换绑任务硬超时上限（秒）；去掉会因页面卡死导致槽位永久不释放
+    # 单次换绑任务硬超时上限（秒，同时是人机验证观察等待的总时间上限；去掉会因页面卡死导致槽位永久不释放）
     task_timeout_sec: float = 420.0
     # 失败调试截图最多保留张数；去掉会导致磁盘日志目录持续膨胀
     max_screenshots: int = 50

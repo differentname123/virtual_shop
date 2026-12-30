@@ -7,13 +7,17 @@
 
 严格边界：
 - 不知道卡密、SQLite 数据库或 Web 框架的任何细节；
-- 严禁绕过、点击或破解任何 Cloudflare / CAPTCHA / 人机验证，一旦触发立即 Fail-Closed 返回；
+- 遇到 Cloudflare / 人机安全验证页**不再立即停止**：持续观察页面变化，等待无交互校验自然放行；
+  若页面要求点击明确的确认按钮（或 Turnstile 勾选框）则按冷却节奏点击确认；不破解图形点选类验证码；
+  仅受 `task_timeout_sec` 总任务时限与用户取消指令约束（防止极端死循环永久占用浏览器槽位）；
 - 严禁在日志中打印密码或 2FA 密钥明文；
-- 通过 `_user_data_dir_lock` 对同一账号目录加独占锁，退出时确定性关闭 Chrome 并释放锁。
+- 通过 `_user_data_dir_lock` 对同一账号目录加独占锁，退出时确定性关闭 Chrome 并释放锁；
+- 提供 `execute_login(...)` 只执行登录这一段（不改邮箱、不进换绑流程），供登录稳定性压测复用。
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 import logging
 import os
@@ -27,7 +31,7 @@ from urllib.parse import urlparse
 from patchright.sync_api import sync_playwright
 
 from core.paths import DEFAULT_SESSION_ROOT, resolve_cross_platform_path
-from tools._browser_lock import USER_DATA_LOCK_TIMEOUT_SEC, _user_data_dir_lock
+from tools._browser_lock import USER_DATA_LOCK_TIMEOUT_SEC, UserDataDirLockTimeoutError, _user_data_dir_lock
 from tools.google_login.totp import resolve_totp_code
 
 from .config import DEFAULT_PROFILE_BASE_DIR
@@ -138,6 +142,13 @@ _LOGIN_MODAL_HINTS = (
     "使用 google 账户继续",
     "continue with google",
 )
+# 精确文本匹配登录按钮：不能用 `button:has-text("登录")`，它会同时命中已登录页面的“退出登录”，
+# 既会把 `/settings/account` 误判为未登录，还可能真的点下“退出登录”把已登录账号登出。
+_LOGIN_BUTTON_SELECTORS = (
+    '[data-testid="login-button"]',
+    'button:text-is("登录")',
+    'button:text-is("Log in")',
+)
 _NEW_EMAIL_ERROR_HINTS = (
     "already in use",
     "already associated",
@@ -189,6 +200,28 @@ _EDIT_EMAIL_MODAL_HINTS = (
 # 新邮箱 6 位验证码与在线补填 2FA 最多允许重试次数；去掉会在填错码时无限死循环挂起浏览器
 MAX_EMAIL_CODE_RETRIES = 3
 MAX_2FA_INTERACTIVE_RETRIES = 3
+
+# 人机验证处理节奏（只点击明确确认按钮 / Turnstile 勾选框，不破解图形点选验证码）：
+# - 前 HUMAN_VERIFY_FIRST_CLICK_DELAY_SEC 秒纯观察等待自动放行，避免误打断正在进行的非交互式校验；
+# - 仍出现明确确认控件时按 HUMAN_VERIFY_CLICK_INTERVAL_SEC 冷却点击；
+# - 单段连续人机验证最多点击 HUMAN_VERIFY_MAX_CLICKS_PER_EPISODE 次，之后只等不点，直到总任务时限或取消。
+# 去掉这些上限的可验证风险：已发 token 但跳转缓慢/硬封禁页面会被无限连点，触发二次风控并永久占用浏览器槽位。
+HUMAN_VERIFY_FIRST_CLICK_DELAY_SEC = 8.0
+HUMAN_VERIFY_CLICK_INTERVAL_SEC = 12.0
+HUMAN_VERIFY_MAX_CLICKS_PER_EPISODE = 5
+
+# 登录表单幂等重试与状态确认窗口（秒）：
+# 慢网络 / CF 放行后页面可能回跳到原表单，一次性布尔开关会导致不再重新输入而死等；但无间隔重发又会打断在途请求。
+# 去掉冷却的风险：在页面正常跳转中重复提交表单触发 OpenAI 限流；冷却过短（<10s）会对慢响应页面反复打断提交。
+AUTH_EMAIL_RETRY_COOLDOWN_SEC = 15.0
+AUTH_PASSWORD_RETRY_COOLDOWN_SEC = 20.0
+AUTH_2FA_RETRY_COOLDOWN_SEC = 25.0
+MAX_PASSWORD_LINK_CLICKS = 6
+# 无“使用密码继续”入口时需持续确认才判原邮箱锁定：实测 `/email-verification` 渲染延迟可达 10~20s，
+# 1.5s 就判死会把正常慢加载或 CF 回跳误判为永久风控锁；20s 上限避免真锁死时无限挂起。
+AUTH_EMAIL_LOCKED_CONFIRM_SEC = 20.0
+# 登录卡在未预期状态的停滞判死阈值：需明显大于正常 OAuth + CF JSD 跳转时间（实测可达 40s），且 CF 期间不计停滞。
+AUTH_STAGNANT_TIMEOUT_SEC = 45.0
 
 
 def get_account_profile_dir(
@@ -270,7 +303,7 @@ def classify_page_state(
     path = (parsed.path or "").lower()
     combined = f"{title}\n{body_text}".lower()
 
-    # 1. Cloudflare / 人机验证最高优先级（严格 Fail-Closed）
+    # 1. Cloudflare / 人机安全验证页识别（状态优先级最高，但上层只做观察/等待/按需点击确认，绝不立即终止）
     if has_cloudflare_frame or any(h in combined for h in _CLOUDFLARE_HINTS):
         return "cloudflare"
 
@@ -296,10 +329,11 @@ def classify_page_state(
         if "/create-account" in path or any(h in combined for h in _CREATE_ACCOUNT_HINTS):
             return "auth_create_account"
 
-        if has_password_input or "/log-in/password" in path:
-            return "auth_password"
-
         is_2fa_path = any(seg in path for seg in ("/mfa", "/totp", "/authenticator", "/two-factor"))
+        # 跳转至 /mfa-challenge 时旧密码 DOM 可能残留 1~2 秒；URL 已是 2FA 路径时优先按 2FA 归类，
+        # 避免把已跳走的 MFA 页误当密码页（仅靠冷却兜底不够源头化）。
+        if "/log-in/password" in path or (has_password_input and not is_2fa_path):
+            return "auth_password"
         is_email_path = "/email-verification" in path
         has_email_hints = any(h in combined for h in _AUTH_EMAIL_CODE_HINTS)
         has_2fa_hints = any(h in combined for h in _AUTH_2FA_HINTS)
@@ -381,7 +415,14 @@ def _build_launch_options(profile_dir: str, proxy: str, *, headless: bool) -> di
         )
         desktop_ua = _detect_desktop_chrome_ua()
         if desktop_ua:
-            args.append(f"--user-agent={desktop_ua}")
+            # 不能用 `--user-agent` 命令行开关：Chromium 检测到该开关会清空高熵 Client Hints
+            # （2026-12-31 实测 fullVersionList=[]、platformVersion=''），反而触发 Cloudflare 风控；
+            # 改用 Playwright 原生 `user_agent` 参数可保留完整 Client Hints 且不暴露 HeadlessChrome。
+            kwargs_user_agent = desktop_ua
+        else:
+            kwargs_user_agent = None
+    else:
+        kwargs_user_agent = None
 
     kwargs: dict[str, Any] = {
         "user_data_dir": profile_dir,
@@ -390,6 +431,8 @@ def _build_launch_options(profile_dir: str, proxy: str, *, headless: bool) -> di
         "no_viewport": True,
         "args": args,
     }
+    if kwargs_user_agent:
+        kwargs["user_agent"] = kwargs_user_agent
     clean_proxy = str(proxy or "").strip()
     if clean_proxy:
         kwargs["proxy"] = {"server": clean_proxy, "bypass": "127.0.0.1,localhost,::1"}
@@ -451,18 +494,30 @@ def _safe_body_text(page: Any) -> str:
 
 
 def _safe_title(page: Any) -> str:
+    # 注意：`page.title()` 底层走无超时的 channel.send，渲染进程卡顿时会永久挂住状态机循环；
+    # 改读 `<title>` 元素的 text_content（不能用 inner_text，head 元素不可见时 inner_text 恒为空）并显式限定 1s 超时。
     try:
-        return str(page.title() or "")
+        return str(page.locator("title").first.text_content(timeout=1000) or "").strip()
     except Exception:
         return ""
 
 
 def _has_cloudflare_frame(page: Any) -> bool:
+    # 只把可见的挑战 frame 视为整页 CF；普通登录表单里嵌入的隐藏/不可见 Turnstile iframe 不能盖过可用表单。
     try:
+        main_frame = getattr(page, "main_frame", None)
         for frame in page.frames:
             f_url = str(getattr(frame, "url", "") or "").lower()
-            if "challenges.cloudflare.com" in f_url or "/cdn-cgi/challenge-platform" in f_url:
+            if "challenges.cloudflare.com" not in f_url and "/cdn-cgi/challenge-platform" not in f_url:
+                continue
+            if main_frame is not None and frame == main_frame:
                 return True
+            try:
+                el = frame.frame_element()
+                if el.is_visible():
+                    return True
+            except Exception:
+                continue
     except Exception:
         pass
     return False
@@ -479,11 +534,24 @@ def _inspect_dialog_text(page: Any) -> str:
 
 
 def _inspect_page_state(page: Any) -> tuple[str, str]:
-    """读取当前页面 DOM 摘要并返回 `(state, body_text)`。"""
+    """读取当前页面 DOM 摘要并返回 `(state, body_text)`。
+
+    读取前后核对 `page.url`：若读取期间发生跨文档跳转（旧 URL + 新正文拼接成撕裂状态），立即重读，
+    避免把 `chatgpt.com` 首页正文配上 `/mfa-challenge` URL 误判为 `auth_2fa`。
+    """
     url = str(getattr(page, "url", "") or "")
-    title = _safe_title(page)
-    body_text = _safe_body_text(page)
-    dialog_text = _inspect_dialog_text(page).lower()
+    title = ""
+    body_text = ""
+    dialog_text = ""
+    for attempt in range(3):
+        url_before = str(getattr(page, "url", "") or "")
+        title = _safe_title(page)
+        body_text = _safe_body_text(page)
+        dialog_text = _inspect_dialog_text(page).lower()
+        url_after = str(getattr(page, "url", "") or "")
+        if url_before == url_after or attempt == 2:
+            url = url_after
+            break
 
     has_verify_modal = bool(dialog_text) and any(h in dialog_text for h in _VERIFY_EMAIL_MODAL_HINTS)
     has_edit_modal = (
@@ -532,14 +600,7 @@ def _inspect_page_state(page: Any) -> tuple[str, str]:
                 'input[type="text"]',
             ),
         ),
-        has_login_button=_has_visible(
-            page,
-            (
-                '[data-testid="login-button"]',
-                'button:has-text("登录")',
-                'button:has-text("Log in")',
-            ),
-        ),
+        has_login_button=_has_visible(page, _LOGIN_BUTTON_SELECTORS),
         has_login_modal=has_login_modal,
         has_verify_email_modal=has_verify_modal,
         has_edit_email_modal=has_edit_modal,
@@ -548,15 +609,16 @@ def _inspect_page_state(page: Any) -> tuple[str, str]:
 
 
 def _fill_and_submit(loc: Any, value: str, submit_loc: Any) -> None:
-    loc.click()
+    # click 显式 `no_wait_after=True` + 有界超时：慢节点下提交表单后导航可能耗时 20~40s，
+    # 若让 click 同步死等导航（默认 30s）超时抛异常，会把“其实已经提交成功、正在跳转”误判成浏览器崩溃终止任务。
+    loc.click(timeout=10000)
     _human_pause(120, 260)
-    loc.fill("")
-    loc.fill(value)
+    loc.fill(value, timeout=10000)
     _human_pause(200, 420)
     if submit_loc is not None:
-        submit_loc.click()
+        submit_loc.click(timeout=8000, no_wait_after=True)
     else:
-        loc.press("Enter")
+        loc.press("Enter", timeout=8000)
 
 
 _OAUTH_BUTTON_HINTS = ("google", "apple", "microsoft", "电话", "phone", "扫码", "qr", "一次性", "one-time")
@@ -624,6 +686,353 @@ def _click_edit_email_button(page: Any, *, wait_sec: float = 8.0) -> bool:
     return False
 
 
+_LOGGED_IN_STATES = ("chatgpt_logged_in", "chatgpt_settings_account", "verify_email_modal", "edit_email_modal")
+
+# 人机验证页允许点击的明确确认按钮文案（白名单精确匹配，绝不点第三方登录、取消或风控页无关链接）
+_CONFIRM_BUTTON_TEXTS = frozenset(
+    {
+        "确认",
+        "确定",
+        "继续",
+        "验证",
+        "下一步",
+        "confirm",
+        "continue",
+        "verify",
+        "verify you are human",
+        "confirm you are human",
+        "i am human",
+        "next",
+        "proceed",
+    }
+)
+
+
+def _normalize_button_text(raw: str) -> str:
+    return re.sub(r"\s+", " ", str(raw or "")).strip().lower()
+
+
+def _is_safe_confirm_text(text: str) -> bool:
+    norm = _normalize_button_text(text)
+    if not norm or len(norm) > 32:
+        return False
+    if any(bad in norm for bad in _DANGEROUS_BUTTON_HINTS) or any(bad in norm for bad in _OAUTH_BUTTON_HINTS):
+        return False
+    return norm in _CONFIRM_BUTTON_TEXTS or norm.startswith("verify you are human")
+
+
+def decide_human_verification_action(
+    *,
+    cf_elapsed_sec: float,
+    since_last_click_sec: float,
+    clicks_done: int,
+    confirm_button_texts: tuple[str, ...] | list[str] = (),
+    has_turnstile_checkbox: bool = False,
+    turnstile_token_len: int = 0,
+    is_verifying_spinner: bool = False,
+) -> str:
+    """纯函数：决定人机验证当前观察拍应采取 `wait`、`click_confirm` 还是 `click_turnstile`。
+
+    核心不变量（2026-12-31 ChatGPT 真实 CF 人机验证现场实证）：
+    1. 点击后出现“正在验证您是否是真人”转圈（`is_verifying_spinner=True`）或 token 已生成时，只等不点；
+    2. 非交互式自动校验前 `HUMAN_VERIFY_FIRST_CLICK_DELAY_SEC` 秒纯观察自动放行，不主动干预；
+    3. 出现明确确认按钮或“请验证您是真人”勾选框（实测纯等 40 秒不会自动通过）才点击；
+    4. 单段连续验证最多点击 `HUMAN_VERIFY_MAX_CLICKS_PER_EPISODE` 次，之后持续观察等待，不自行终止任务。
+    """
+    # 实测 2026-12-31：点击“请验证您是真人”勾选框后，主页面会出现“正在验证您是否是真人。这可能需要几秒钟时间。”
+    # 此时 Turnstile 正在后台核验（可持续 20-30 秒），任何重复点击都会打断或干扰核验，必须严格纯等待跳转。
+    if is_verifying_spinner:
+        return "wait"
+    if int(turnstile_token_len or 0) > 0:
+        return "wait"
+    if int(clicks_done) >= HUMAN_VERIFY_MAX_CLICKS_PER_EPISODE:
+        return "wait"
+    if float(cf_elapsed_sec) < HUMAN_VERIFY_FIRST_CLICK_DELAY_SEC:
+        return "wait"
+    if int(clicks_done) > 0 and float(since_last_click_sec) < HUMAN_VERIFY_CLICK_INTERVAL_SEC:
+        return "wait"
+    if any(_is_safe_confirm_text(t) for t in (confirm_button_texts or ())):
+        return "click_confirm"
+    if has_turnstile_checkbox:
+        return "click_turnstile"
+    return "wait"
+
+
+def _turnstile_token_len(page: Any) -> int:
+    try:
+        loc = page.locator('[name="cf-turnstile-response"]').first
+        if loc.count() <= 0:
+            return 0
+        val = loc.input_value(timeout=600)
+        return len(str(val or ""))
+    except Exception:
+        return 0
+
+
+def _inspect_human_verification_controls(page: Any) -> dict[str, Any]:
+    """只读采集当前 CF 页上的安全确认控件（不修改页面状态）。
+
+    注意：只查主页面白名单确认按钮与 challenges.cloudflare.com 域下的勾选框/Turnstile 框体，
+    绝不把普通表单按钮或危险按钮当作人机验证按钮点击。
+    """
+    button_pairs: list[tuple[str, Any]] = []
+    checkboxes: list[Any] = []
+    widget_click_points: list[tuple[float, float]] = []
+    body_lower = _safe_body_text(page).lower()
+    is_verifying_spinner = any(
+        hint in body_lower
+        for hint in (
+            "正在验证您是否是真人",
+            "正在验证是否为真人",
+            "正在验证你是真人",
+            "verifying you are human",
+            "verifying that you are human",
+            "verifying your humanity",
+        )
+    )
+    token_len = _turnstile_token_len(page)
+    has_token_input = False
+    try:
+        has_token_input = page.locator('[name="cf-turnstile-response"]').count() > 0
+    except Exception:
+        has_token_input = False
+
+    containers: list[Any] = [page]
+    challenge_frames: list[Any] = []
+    try:
+        for f in page.frames:
+            fu = str(getattr(f, "url", "") or "").lower()
+            if "challenges.cloudflare.com" in fu or "/cdn-cgi/challenge-platform" in fu:
+                if f != page.main_frame:
+                    challenge_frames.append(f)
+                    containers.append(f)
+    except Exception:
+        pass
+
+    for container in containers:
+        try:
+            btns = container.locator('button, input[type="submit"]')
+            n = min(btns.count(), 30)
+            for i in range(n):
+                b = btns.nth(i)
+                try:
+                    if not b.is_visible(timeout=150) or not b.is_enabled(timeout=150):
+                        continue
+                    is_submit_input = (b.get_attribute("type") or "").lower() == "submit"
+                    raw_txt = b.get_attribute("value") or "" if is_submit_input else (b.inner_text(timeout=200) or "")
+                    if _is_safe_confirm_text(raw_txt):
+                        btn_text = _normalize_button_text(raw_txt)
+                        button_pairs.append((btn_text, b))
+                except Exception:
+                    continue
+        except Exception:
+            continue
+
+    # 按文本去重（避免同页多个同文案按钮导致重复尝试不可见副本；执行时按顺序取第一个可点的）
+    dedup_buttons: list[tuple[str, Any]] = []
+    seen_texts: set[str] = set()
+    for txt, loc in button_pairs:
+        if txt not in seen_texts:
+            seen_texts.add(txt)
+            dedup_buttons.append((txt, loc))
+
+    for f in challenge_frames:
+        try:
+            cb = f.locator('input[type="checkbox"]')
+            for i in range(min(cb.count(), 4)):
+                item = cb.nth(i)
+                try:
+                    if item.is_visible(timeout=120):
+                        checkboxes.append(item)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        # 少数 Turnstile 勾选框在 closed shadow DOM 中 CSS 查不到。仅在 iframe 明确显示“请验证您是真人”提示
+        # 且当前不在“正在验证您是否是真人”转圈阶段时，才允许组件左侧勾选区坐标兜底（去掉该限制会在点击后的
+        # 转圈核验阶段反复误点同一位置，2026-12-31 真实 CF 现场已证实转圈期可长达 20-30 秒）。
+        if not checkboxes and not is_verifying_spinner and (token_len == 0 and has_token_input):
+            try:
+                fu = str(getattr(f, "url", "") or "").lower()
+                f_text = (f.locator("body").inner_text(timeout=300) or "").lower()
+                has_prompt = any(
+                    k in f_text
+                    for k in ("请验证", "确认您是真人", "verify you are human", "confirm you are human")
+                )
+                bb = f.frame_element().bounding_box()
+                if has_prompt and bb and 150 <= bb["width"] <= 700 and 40 <= bb["height"] <= 200 and ("turnstile" in fu or "challenges.cloudflare.com" in fu or has_token_input):
+                    cx = bb["x"] + min(30.0, bb["width"] * 0.12)
+                    cy = bb["y"] + bb["height"] / 2.0
+                    widget_click_points.append((float(cx), float(cy)))
+            except Exception:
+                continue
+
+    return {
+        "buttons": dedup_buttons,
+        "button_texts": tuple(t for t, _ in dedup_buttons),
+        "checkboxes": checkboxes,
+        "widget_click_points": widget_click_points,
+        "has_turnstile": bool(checkboxes) or bool(widget_click_points),
+        "token_len": token_len,
+        "is_verifying_spinner": is_verifying_spinner,
+    }
+
+
+def _execute_human_verification_action(page: Any, controls: dict[str, Any], action: str) -> str:
+    """执行一次已决策的人机验证点击动作；返回非空中文描述表示已发出点击，空串表示未点到。"""
+    if action == "click_confirm":
+        for txt, loc in controls.get("buttons") or []:
+            try:
+                if not loc.is_visible(timeout=200):
+                    continue
+                loc.click(timeout=4000, no_wait_after=True)
+                return f"已点击确认按钮（{txt}）"
+            except Exception as exc:
+                logger.info("[人机验证] 点击确认按钮暂态失败(%s)，转入下一轮观察", type(exc).__name__)
+        return ""
+
+    if action == "click_turnstile":
+        for cb in controls.get("checkboxes") or []:
+            try:
+                if not cb.is_visible(timeout=200):
+                    continue
+                cb.click(timeout=3000)
+                return "已点击人机验证勾选框"
+            except Exception as exc:
+                logger.info("[人机验证] 点击勾选框暂态失败(%s)，尝试组件区域", type(exc).__name__)
+        for pt in controls.get("widget_click_points") or []:
+            try:
+                page.mouse.click(pt[0], pt[1])
+                return "已点击 Turnstile 人机验证区域"
+            except Exception as exc:
+                logger.info("[人机验证] 点击 Turnstile 区域暂态失败(%s)", type(exc).__name__)
+    return ""
+
+
+def _tick_human_verification(page: Any, tracker: dict[str, float]) -> str:
+    """人机验证单次观察拍（供 `_run_auth_round` 与非登录等待循环共用，保证单一真源）。
+
+    返回非空字符串表示需要向前台播报的进度消息；空串表示本轮只观察、无需重复播报。
+    """
+    now = time.monotonic()
+    if "since" not in tracker:
+        tracker["since"] = now
+        tracker["last_click"] = 0.0
+        tracker["clicks"] = 0.0
+        tracker["last_report"] = 0.0
+
+    controls = _inspect_human_verification_controls(page)
+    since_last = (now - tracker["last_click"]) if tracker["last_click"] > 0 else 1e9
+    action = decide_human_verification_action(
+        cf_elapsed_sec=now - tracker["since"],
+        since_last_click_sec=since_last,
+        clicks_done=int(tracker["clicks"]),
+        confirm_button_texts=tuple(controls["button_texts"]),
+        has_turnstile_checkbox=bool(controls["has_turnstile"]),
+        turnstile_token_len=int(controls["token_len"]),
+        is_verifying_spinner=bool(controls.get("is_verifying_spinner")),
+    )
+
+    if action != "wait":
+        # 无论点击是否命中都先消耗冷却与次数预算：防止对失效 iframe 每秒狂点造成二次风控
+        tracker["last_click"] = now
+        tracker["clicks"] = float(tracker.get("clicks", 0.0)) + 1.0
+        clicked_msg = _execute_human_verification_action(page, controls, action)
+        if clicked_msg:
+            tracker["last_report"] = now
+            logger.info("[人机验证] %s", clicked_msg)
+            return f"人机安全验证要求确认，{clicked_msg}，正在继续观察页面跳转…"
+
+    if now - tracker.get("last_report", 0.0) >= 10.0:
+        tracker["last_report"] = now
+        waited = max(0, int(now - tracker["since"]))
+        if controls.get("is_verifying_spinner") or int(controls.get("token_len") or 0) > 0:
+            return f"人机验证正在核验中，持续观察等待页面自动跳转（已观察 {waited} 秒）…"
+        return f"遇到人机安全验证，正在持续观察页面等待自动放行（已观察 {waited} 秒，如有勾选框或确认按钮将自动点击）…"
+    return ""
+
+
+def _wait_for_human_verification(
+    page: Any,
+    *,
+    stage_label: str,
+    deadline: float,
+    on_progress: ProgressCallback,
+    is_cancelled: CancelCheckCallback,
+    screenshot_dir: str,
+    max_screenshots: int,
+    started_at: float,
+    reauth_triggered: bool,
+) -> Optional[RebindResult]:
+    """非登录循环（进入设置页/发码等待期）遇到 Cloudflare 时的统一观察等待入口。
+
+    页面离开 CF 返回 None；用户取消或到达总任务 deadline 仍停留在 CF 时返回终态 RebindResult。
+    """
+    _save_debug_screenshot(page, screenshot_dir, f"{stage_label}_human_verify", max_files=max_screenshots)
+    tracker: dict[str, float] = {}
+    on_progress(stage_label, "遇到 Cloudflare 人机安全验证，正在持续观察等待自动通过（如要求确认将自动点击）…")
+    while time.monotonic() < deadline:
+        if is_cancelled():
+            return RebindResult(
+                success=False,
+                stage=stage_label,
+                message="任务已取消（卡密未消耗）。",
+                error_code=ERR_CANCELLED,
+                cloudflare_hit=True,
+                reauth_triggered=reauth_triggered,
+                duration_sec=time.monotonic() - started_at,
+            )
+        try:
+            state, _ = _inspect_page_state(page)
+        except Exception:
+            _human_pause(1000, 1500)
+            continue
+        if state != "cloudflare":
+            return None
+        msg = _tick_human_verification(page, tracker)
+        if msg:
+            on_progress(stage_label, msg)
+        _human_pause(1200, 1800)
+
+    # 边界复核：deadline 刚到时页面可能恰好已放行，再确认一次不误杀
+    state, _ = _inspect_page_state(page)
+    if state != "cloudflare":
+        return None
+    shot = _save_debug_screenshot(page, screenshot_dir, f"{stage_label}_human_verify_timeout", max_files=max_screenshots)
+    return RebindResult(
+        success=False,
+        stage=stage_label,
+        message="人机安全验证持续等待至任务总时限仍未自动放行（卡密未消耗），已保存现场截图；可稍后重试或更换更干净的代理出口。",
+        error_code=ERR_CLOUDFLARE_BLOCKED,
+        cloudflare_hit=True,
+        reauth_triggered=reauth_triggered,
+        screenshot_path=shot,
+        duration_sec=time.monotonic() - started_at,
+    )
+
+
+def _fetch_session_email(context: Any) -> tuple[int, str]:
+    """通过浏览器上下文携带 Cookie 的 HTTP 通道读取 `/api/auth/session`，返回 `(http_status, email_lower)`。
+
+    不用 `page.evaluate(fetch)`：不依赖渲染进程主线程，且自带 10s 超时，避免导航中 JS 执行环境销毁导致卡死。
+    """
+    try:
+        resp = context.request.get(
+            "https://chatgpt.com/api/auth/session",
+            timeout=10000,
+            fail_on_status_code=False,
+        )
+        status = int(resp.status)
+        if status != 200:
+            return status, ""
+        data = resp.json()
+        email = str(((data or {}).get("user") or {}).get("email") or "").strip().lower()
+        return status, email
+    except Exception as exc:
+        logger.info("[会话核对] 读取 /api/auth/session 暂态失败(%s)", type(exc).__name__)
+        return 0, ""
+
+
 def _run_auth_round(
     page: Any,
     payload: RebindPayload,
@@ -639,19 +1048,32 @@ def _run_auth_round(
     max_screenshots: int,
     started_at: float,
     reauth_triggered: bool,
+    run_stats: Optional[dict[str, Any]] = None,
 ) -> Optional[RebindResult]:
     """完成一轮 auth.openai.com 身份认证（用于首次登录及换绑 401 重鉴权）。
 
-    成功回到 chatgpt.com 已登录态时返回 None；遇到任何硬拦截或错误返回终态 RebindResult。
+    成功回到 chatgpt.com 已登录态时返回 None；遇到明确账号级硬错误（密码错/未注册/持续锁死无密码口）返回终态 RebindResult。
+    Cloudflare / 人机验证页只做持续观察、等待与按需点击确认，绝不单独因此中途停止；仅受 `deadline` 与取消信号约束。
     """
-    password_submitted = False
+    stats = run_stats if run_stats is not None else {}
+    stats.setdefault("cloudflare_hit", False)
+    cf_tracker: dict[str, float] = {}
+    in_cf_episode = False
+
+    # 用“上次动作时间戳 + 冷却”替代一次性布尔开关：CF/慢跳转把页面退回原表单时可自动恢复输入，又不会高频重发
+    last_login_btn_click_at = 0.0
+    last_home_email_at = 0.0
+    last_auth_email_at = 0.0
+    last_pwd_link_click_at = 0.0
+    pwd_link_clicks = 0
+    last_password_submit_at = 0.0
+    last_totp_submit_at = 0.0
     totp_submitted = 0
     totp_interactive_retries = 0
     last_totp_code = ""
-    login_btn_clicked = False
-    email_submitted_on_home = False
-    email_submitted_in_auth = False
     stagnant_since: Optional[float] = None
+    email_locked_since: Optional[float] = None
+    last_email_lock_hb_at = 0.0
     last_logged_state = ""
 
     while time.monotonic() < deadline:
@@ -661,35 +1083,81 @@ def _run_auth_round(
                 stage=round_label,
                 message="任务已取消",
                 error_code=ERR_CANCELLED,
+                cloudflare_hit=bool(stats.get("cloudflare_hit")),
                 reauth_triggered=reauth_triggered,
                 duration_sec=time.monotonic() - started_at,
             )
 
-        state, body_text = _inspect_page_state(page)
+        try:
+            if page.is_closed():
+                return RebindResult(
+                    success=False,
+                    stage=round_label,
+                    message="浏览器页面已被关闭（卡密未消耗）。",
+                    error_code=ERR_BROWSER_ERROR,
+                    cloudflare_hit=bool(stats.get("cloudflare_hit")),
+                    reauth_triggered=reauth_triggered,
+                    duration_sec=time.monotonic() - started_at,
+                )
+            state, body_text = _inspect_page_state(page)
+        except Exception as exc:
+            logger.warning("[%s] 读取页面状态暂态异常(%s)，继续观察", round_label, type(exc).__name__)
+            _human_pause(1000, 1500)
+            continue
+
+        now = time.monotonic()
         low_body = body_text.lower()
         if state != last_logged_state:
             logger.info("[%s] 当前页面状态=%s url=%s", round_label, state, getattr(page, "url", ""))
+            if in_cf_episode and state != "cloudflare":
+                on_progress(round_label, "安全验证页面已跳转，继续自动登录…")
             last_logged_state = state
-            if state == "auth_redirecting" and (email_submitted_on_home or email_submitted_in_auth or password_submitted):
+            if state == "auth_redirecting" and (last_home_email_at > 0 or last_auth_email_at > 0 or last_password_submit_at > 0):
                 on_progress(round_label, "正在跳转 OpenAI 安全认证页（视节点速度可能需要 10~60 秒，请耐心等待）…")
-            is_stagnant_state = state in ("auth_unknown", "unknown") or (
-                state == "chatgpt_logged_out" and email_submitted_on_home
-            )
-            stagnant_since = time.monotonic() if is_stagnant_state else None
-        elif stagnant_since is not None and (time.monotonic() - stagnant_since) > 35.0:
-            shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_stagnant_{state}", max_files=max_screenshots)
-            return RebindResult(
-                success=False,
-                stage=round_label,
-                message=f"页面长时间停留在未预期状态（{state}），已保存现场截图停止等待（卡密未消耗）。",
-                error_code=ERR_TASK_TIMEOUT,
-                reauth_triggered=reauth_triggered,
-                screenshot_path=shot,
-                duration_sec=time.monotonic() - started_at,
-            )
+            is_stagnant_state = state in ("auth_unknown", "unknown")
+            stagnant_since = now if is_stagnant_state else None
+
+        if state != "auth_email_code_locked":
+            email_locked_since = None
+
+        if state == "cloudflare":
+            # 遇到人机验证：绝不主动停止。清掉普通页面停滞计时，持续观察/等待自动放行或按需点击确认。
+            stats["cloudflare_hit"] = True
+            stagnant_since = None
+            email_locked_since = None
+            if not in_cf_episode:
+                in_cf_episode = True
+                _save_debug_screenshot(page, screenshot_dir, f"{round_label}_human_verify_enter", max_files=max_screenshots)
+                logger.info("[%s] 遇到人机安全验证，进入持续观察模式（不主动终止）", round_label)
+            cf_msg = _tick_human_verification(page, cf_tracker)
+            if cf_msg:
+                on_progress(round_label, cf_msg)
+            _human_pause(1400, 2000)
+            continue
+
+        # 已离开 CF 页面
+        in_cf_episode = False
+        cf_tracker.clear()
+
+        # 普通未预期状态停滞检测：若页面仍有可见 Cloudflare 组件则不算死停滞，继续交给人机验证策略观察
+        if stagnant_since is not None and (now - stagnant_since) > AUTH_STAGNANT_TIMEOUT_SEC:
+            if _has_cloudflare_frame(page):
+                stagnant_since = now
+            else:
+                shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_stagnant_{state}", max_files=max_screenshots)
+                return RebindResult(
+                    success=False,
+                    stage=round_label,
+                    message=f"页面长时间停留在未预期状态（{state}），已保存现场截图停止等待（卡密未消耗）。",
+                    error_code=ERR_TASK_TIMEOUT,
+                    cloudflare_hit=bool(stats.get("cloudflare_hit")),
+                    reauth_triggered=reauth_triggered,
+                    screenshot_path=shot,
+                    duration_sec=time.monotonic() - started_at,
+                )
 
         if state == "chatgpt_logged_out":
-            # 统一在状态机内处理首页点击“登录”与弹窗提交邮箱，彻底消除慢网速加载竞态
+            # 统一在状态机内处理首页点击“登录”与弹窗提交邮箱；全部按冷却重试并容忍跳转中的 detach/超时异常
             email_input = _first_visible(
                 page,
                 (
@@ -698,58 +1166,47 @@ def _run_auth_round(
                     '[role="dialog"] input[placeholder*="电子邮箱"]',
                     '[role="dialog"] input[placeholder*="电子邮件"]',
                     '[role="dialog"] input[placeholder*="Email"]',
+                    'input[type="email"]',
                 ),
                 timeout_ms=350,
             )
-            if email_input is not None and not email_submitted_on_home:
-                on_progress(round_label, "正在提交原账号邮箱…")
-                dlg = page.locator('[role="dialog"]').last
-                submit_btn = _find_primary_submit(dlg) if dlg.is_visible(timeout=200) else _find_primary_submit(page)
-                _fill_and_submit(email_input, payload.old_email, submit_btn)
-                email_submitted_on_home = True
-                stagnant_since = time.monotonic()
-                _human_pause(1200, 1800)
+            if email_input is not None:
+                if now - last_home_email_at >= AUTH_EMAIL_RETRY_COOLDOWN_SEC:
+                    on_progress(round_label, "正在提交原账号邮箱…")
+                    last_home_email_at = now
+                    try:
+                        dlg = page.locator('[role="dialog"]').last
+                        submit_btn = _find_primary_submit(dlg) if dlg.is_visible(timeout=200) else _find_primary_submit(page)
+                        _fill_and_submit(email_input, payload.old_email, submit_btn)
+                    except Exception as exc:
+                        logger.info("[%s] 首页邮箱提交暂态异常(%s)，冷却后重试并继续观察", round_label, type(exc).__name__)
+                    _human_pause(1200, 1800)
+                    continue
+                _human_pause(800, 1200)
                 continue
-            if not login_btn_clicked:
-                login_btn = _first_visible(
-                    page,
-                    (
-                        '[data-testid="login-button"]',
-                        'button:text-is("登录")',
-                        'button:text-is("Log in")',
-                        'button:has-text("登录")',
-                        'button:has-text("Log in")',
-                    ),
-                    timeout_ms=600,
-                )
+            if now - last_login_btn_click_at >= AUTH_EMAIL_RETRY_COOLDOWN_SEC:
+                login_btn = _first_visible(page, _LOGIN_BUTTON_SELECTORS, timeout_ms=600)
                 if login_btn is not None:
-                    login_btn.click()
-                    login_btn_clicked = True
+                    last_login_btn_click_at = now
+                    try:
+                        login_btn.click(timeout=8000, no_wait_after=True)
+                    except Exception as exc:
+                        logger.info("[%s] 点击首页登录按钮暂态异常(%s)，继续观察", round_label, type(exc).__name__)
                     _human_pause(700, 1100)
                     continue
             _human_pause(600, 900)
             continue
 
-        if state in ("chatgpt_logged_in", "chatgpt_settings_account", "verify_email_modal", "edit_email_modal"):
+        if state in _LOGGED_IN_STATES:
             # 防过渡态误判：确认短暂停顿后仍稳定停留在已登录 ChatGPT 主域
             _human_pause(900, 1200)
-            recheck_state, _ = _inspect_page_state(page)
-            if recheck_state in ("chatgpt_logged_in", "chatgpt_settings_account", "verify_email_modal", "edit_email_modal"):
+            try:
+                recheck_state, _ = _inspect_page_state(page)
+            except Exception:
+                recheck_state = ""
+            if recheck_state in _LOGGED_IN_STATES:
                 return None
             continue
-
-        if state == "cloudflare":
-            shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_cloudflare", max_files=max_screenshots)
-            return RebindResult(
-                success=False,
-                stage=round_label,
-                message="认证页触发 Cloudflare 人机安全验证，已主动停止（卡密未消耗），请更换干净代理节点或稍后重试。",
-                error_code=ERR_CLOUDFLARE_BLOCKED,
-                cloudflare_hit=True,
-                reauth_triggered=reauth_triggered,
-                screenshot_path=shot,
-                duration_sec=time.monotonic() - started_at,
-            )
 
         if state == "auth_create_account":
             shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_not_registered", max_files=max_screenshots)
@@ -758,6 +1215,7 @@ def _run_auth_round(
                 stage=round_label,
                 message="原账号邮箱未在 OpenAI 注册（官方跳转到了创建新账号页），请核对原账号邮箱是否填错，已自动拦截防误建空号（卡密未消耗）。",
                 error_code=ERR_ACCOUNT_NOT_FOUND,
+                cloudflare_hit=bool(stats.get("cloudflare_hit")),
                 reauth_triggered=reauth_triggered,
                 screenshot_path=shot,
                 duration_sec=time.monotonic() - started_at,
@@ -770,14 +1228,14 @@ def _run_auth_round(
                 stage=round_label,
                 message="原账号状态异常（已停用、封禁或不存在），无法换绑（卡密未消耗）。",
                 error_code=ERR_ACCOUNT_UNAVAILABLE,
+                cloudflare_hit=bool(stats.get("cloudflare_hit")),
                 reauth_triggered=reauth_triggered,
                 screenshot_path=shot,
                 duration_sec=time.monotonic() - started_at,
             )
 
         if state == "auth_email_entry":
-            if not email_submitted_in_auth:
-                on_progress(round_label, "正在认证页提交原账号邮箱…")
+            if now - last_auth_email_at >= AUTH_EMAIL_RETRY_COOLDOWN_SEC:
                 email_input = _first_visible(
                     page,
                     (
@@ -789,81 +1247,116 @@ def _run_auth_round(
                     timeout_ms=800,
                 )
                 if email_input is not None:
-                    _fill_and_submit(email_input, payload.old_email, _find_primary_submit(page))
-                    email_submitted_in_auth = True
+                    on_progress(round_label, "正在认证页提交原账号邮箱…")
+                    last_auth_email_at = now
+                    try:
+                        _fill_and_submit(email_input, payload.old_email, _find_primary_submit(page))
+                    except Exception as exc:
+                        logger.info("[%s] 认证页邮箱提交暂态异常(%s)，继续观察后续跳转", round_label, type(exc).__name__)
                     _human_pause(900, 1400)
                     continue
             _human_pause(600, 900)
             continue
 
         if state == "auth_email_code_with_password_link":
-            if password_submitted:
-                shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_old_email_after_pwd", max_files=max_screenshots)
+            # CF 拦截放行后常会把 OAuth 流程重置回邮箱验证码页；这里只要“使用密码继续”入口在就允许冷却重试，
+            # 绝不能因“之前输过一次密码”就直接判 OLD_EMAIL_LOCKED（旧逻辑在 CF 回跳后 100% 误判锁死）。
+            if pwd_link_clicks >= MAX_PASSWORD_LINK_CLICKS:
+                shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_email_loop_lock", max_files=max_screenshots)
                 return RebindResult(
                     success=False,
                     stage=round_label,
-                    message="输完密码后官方仍强弹原邮箱验证码，当前账号或节点被原邮风控锁死（卡密未消耗）。",
+                    message=f"连续 {MAX_PASSWORD_LINK_CLICKS} 次切换“使用密码继续”后页面仍回到原邮箱验证码页，当前账号或节点触发原邮风控锁死（卡密未消耗）。",
                     error_code=ERR_OLD_EMAIL_LOCKED,
+                    cloudflare_hit=bool(stats.get("cloudflare_hit")),
                     reauth_triggered=reauth_triggered,
                     old_email_locked=True,
                     screenshot_path=shot,
                     duration_sec=time.monotonic() - started_at,
                 )
-            on_progress(round_label, "官方默认弹出旧邮箱验证，正在自动切换“使用密码继续”…")
-            pwd_link = _first_visible(
-                page,
-                (
-                    'a:has-text("使用密码继续")',
-                    'button:has-text("使用密码继续")',
-                    'a:has-text("Continue with password")',
-                    'button:has-text("Continue with password")',
-                    'a[href*="/log-in/password"]',
-                ),
-                timeout_ms=800,
-            )
-            if pwd_link is not None:
-                pwd_link.click()
-                _human_pause(900, 1400)
-                continue
+            if now - last_pwd_link_click_at >= 12.0:
+                pwd_link = _first_visible(
+                    page,
+                    (
+                        'a:has-text("使用密码继续")',
+                        'button:has-text("使用密码继续")',
+                        'a:has-text("Continue with password")',
+                        'button:has-text("Continue with password")',
+                        'a[href*="/log-in/password"]',
+                    ),
+                    timeout_ms=800,
+                )
+                if pwd_link is not None:
+                    on_progress(round_label, "官方默认弹出旧邮箱验证，正在自动切换“使用密码继续”…")
+                    last_pwd_link_click_at = now
+                    pwd_link_clicks += 1
+                    try:
+                        pwd_link.click(timeout=8000, no_wait_after=True)
+                    except Exception as exc:
+                        logger.info("[%s] 点击“使用密码继续”暂态异常(%s)，继续观察", round_label, type(exc).__name__)
+                    _human_pause(900, 1400)
+                    continue
             _human_pause(500, 800)
             continue
 
         if state == "auth_email_code_locked":
-            # 二次确认：避开“使用密码继续”延迟渲染瞬间，确保真的无密码绕行口才判锁死
-            _human_pause(1100, 1500)
-            recheck_state, _ = _inspect_page_state(page)
-            if recheck_state != "auth_email_code_locked":
-                continue
-            shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_old_email_locked", max_files=max_screenshots)
-            return RebindResult(
-                success=False,
-                stage=round_label,
-                message="官方强制要求输入原邮箱验证码且无密码/2FA 替代入口，当前账号或代理触发原邮风控（卡密未消耗）。",
-                error_code=ERR_OLD_EMAIL_LOCKED,
-                reauth_triggered=reauth_triggered,
-                old_email_locked=True,
-                screenshot_path=shot,
-                duration_sec=time.monotonic() - started_at,
-            )
+            # 持续观察确认（默认 20s），而不是 1.5s 就判死：避开慢渲染白屏、CF 刚放行后的路由过渡与入口延迟挂载
+            if email_locked_since is None:
+                email_locked_since = now
+                last_email_lock_hb_at = now
+                on_progress(round_label, "暂未看到“使用密码继续”入口，正在继续观察页面加载与安全验证变化…")
+            if (now - email_locked_since) >= AUTH_EMAIL_LOCKED_CONFIRM_SEC:
+                _human_pause(1100, 1500)
+                try:
+                    recheck_state, _ = _inspect_page_state(page)
+                except Exception:
+                    recheck_state = ""
+                if recheck_state != "auth_email_code_locked":
+                    continue
+                shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_old_email_locked", max_files=max_screenshots)
+                return RebindResult(
+                    success=False,
+                    stage=round_label,
+                    message=f"持续观察 {int(now - email_locked_since)} 秒后官方仍强制要求输入原邮箱验证码且无密码/2FA 替代入口，当前账号或代理触发原邮风控（卡密未消耗）。",
+                    error_code=ERR_OLD_EMAIL_LOCKED,
+                    cloudflare_hit=bool(stats.get("cloudflare_hit")),
+                    reauth_triggered=reauth_triggered,
+                    old_email_locked=True,
+                    screenshot_path=shot,
+                    duration_sec=time.monotonic() - started_at,
+                )
+            if now - last_email_lock_hb_at >= 15.0:
+                last_email_lock_hb_at = now
+                on_progress(
+                    round_label,
+                    f"仍在观察原邮箱验证页是否放行密码入口（已观察 {int(now - email_locked_since)} 秒，未确认锁死前不终止）…",
+                )
+            _human_pause(1500, 2000)
+            continue
 
         if state == "auth_password":
-            if password_submitted and any(h in low_body for h in _WRONG_PASSWORD_HINTS):
+            if last_password_submit_at > 0 and any(h in low_body for h in _WRONG_PASSWORD_HINTS):
                 shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_wrong_pwd", max_files=max_screenshots)
                 return RebindResult(
                     success=False,
                     stage=round_label,
                     message="原账号密码不正确，请核对后重试（卡密未消耗）。",
                     error_code=ERR_WRONG_PASSWORD,
+                    cloudflare_hit=bool(stats.get("cloudflare_hit")),
                     reauth_triggered=reauth_triggered,
                     screenshot_path=shot,
                     duration_sec=time.monotonic() - started_at,
                 )
-            if not password_submitted:
-                on_progress(round_label, "正在自动填入原账号密码…")
+            if now - last_password_submit_at >= AUTH_PASSWORD_RETRY_COOLDOWN_SEC:
                 pwd_input = _first_visible(page, ('input[type="password"]',), timeout_ms=1000)
                 if pwd_input is not None:
-                    _fill_and_submit(pwd_input, payload.password, _find_primary_submit(page))
-                    password_submitted = True
+                    on_progress(round_label, "正在自动填入原账号密码…")
+                    last_password_submit_at = now
+                    try:
+                        _fill_and_submit(pwd_input, payload.password, _find_primary_submit(page))
+                    except Exception as exc:
+                        # 慢跳转/元素卸载导致的点击超时或 detach 不等于失败，继续观察页面真实状态
+                        logger.info("[%s] 密码提交暂态异常(%s)，继续观察页面后续状态", round_label, type(exc).__name__)
                     _human_pause(1200, 1800)
                     continue
             _human_pause(600, 900)
@@ -871,8 +1364,14 @@ def _run_auth_round(
 
         if state == "auth_2fa":
             has_2fa_err = any(h in low_body for h in _WRONG_2FA_HINTS)
-            if totp_submitted >= 1 and not has_2fa_err:
-                # 首次提交已发出且未报错，静候官方完成 MFA 校验并跳转回 chatgpt.com，严禁重复点击已提交中的输入框
+            elapsed_since_totp = (now - last_totp_submit_at) if last_totp_submit_at > 0 else 1e9
+            stale_totp_stuck = (
+                totp_submitted >= 1
+                and not has_2fa_err
+                and elapsed_since_totp >= AUTH_2FA_RETRY_COOLDOWN_SEC
+            )
+            if totp_submitted >= 1 and not has_2fa_err and not stale_totp_stuck:
+                # 刚提交完且未报错，静候官方完成 MFA 校验并跳回 chatgpt.com，避免过早重复点击打断提交
                 _human_pause(700, 1000)
                 continue
 
@@ -886,6 +1385,10 @@ def _run_auth_round(
                     f"刚才提交的 2FA 验证码未通过校验（剩余 {MAX_2FA_INTERACTIVE_RETRIES - totp_interactive_retries} 次机会），"
                     "请核对后重新输入 32 位 2FA 密钥或最新 6 位动态验证码。"
                 )
+            elif stale_totp_stuck and totp_submitted >= 5:
+                # 自动 TOTP 连续提交 5 次后仍卡在 2FA 页，转人工核对一次，防止无意义烧满总超时
+                need_prompt_user = True
+                prompt_reason = "自动提交的 2FA 验证码多次后页面仍未跳转，请核对并重新输入最新 6 位动态验证码或正确 2FA 密钥。"
             elif not current_secret:
                 need_prompt_user = True
                 prompt_reason = "该账号已开启 2FA 双重验证，请在下方补充输入 32 位 2FA 密钥或当前 6 位动态验证码。"
@@ -955,6 +1458,16 @@ def _run_auth_round(
             if is_direct and has_2fa_err and code == last_totp_code:
                 totp_state["secret"] = ""
                 continue
+            # 自动密钥模式下若与上次提交的仍是同一个 30s 窗口内的码且页面未跳转，等下一个 TOTP 窗口出新码再交，防同码连刷
+            if (
+                not is_direct
+                and not need_prompt_user
+                and code == last_totp_code
+                and last_totp_submit_at > 0
+                and (time.monotonic() - last_totp_submit_at) < 32.0
+            ):
+                _human_pause(2000, 2600)
+                continue
 
             code_input = _first_visible(
                 page,
@@ -971,6 +1484,7 @@ def _run_auth_round(
                     if not code_input.is_disabled():
                         _fill_and_submit(code_input, code, _find_primary_submit(page))
                         totp_submitted += 1
+                        last_totp_submit_at = time.monotonic()
                         last_totp_code = code
                         # 直接 6 位动态码一次用完即失效，若后续需要重验则重新向用户索取
                         if is_direct:
@@ -979,6 +1493,7 @@ def _run_auth_round(
                         continue
                 except Exception:
                     # 提交瞬间页面已开始跳转导致元素卸载属于正常现象，进入下一轮状态检查
+                    last_totp_submit_at = time.monotonic()
                     _human_pause(700, 1000)
                     continue
             _human_pause(700, 1000)
@@ -986,12 +1501,32 @@ def _run_auth_round(
 
         _human_pause(600, 1000)
 
+    # deadline 边界复核：慢跳转常在最后几秒刚落进 chatgpt.com（历史截图证实超时瞬间其实已登录成功）
+    try:
+        final_state, _ = _inspect_page_state(page)
+    except Exception:
+        final_state = ""
+    if final_state in _LOGGED_IN_STATES:
+        return None
+
     shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_timeout", max_files=max_screenshots)
+    if final_state == "cloudflare":
+        return RebindResult(
+            success=False,
+            stage=round_label,
+            message="人机安全验证持续等待至任务总时限仍未自动放行（卡密未消耗），已保存现场截图；可稍后重试或更换更干净的代理出口。",
+            error_code=ERR_CLOUDFLARE_BLOCKED,
+            cloudflare_hit=True,
+            reauth_triggered=reauth_triggered,
+            screenshot_path=shot,
+            duration_sec=time.monotonic() - started_at,
+        )
     return RebindResult(
         success=False,
         stage=round_label,
-        message="登录验证步骤等待超时，请检查代理连通性后重试（卡密未消耗）。",
+        message="登录验证步骤等待至任务总时限（卡密未消耗），已保存现场截图。",
         error_code=ERR_TASK_TIMEOUT,
+        cloudflare_hit=bool(stats.get("cloudflare_hit")),
         reauth_triggered=reauth_triggered,
         screenshot_path=shot,
         duration_sec=time.monotonic() - started_at,
@@ -1116,6 +1651,208 @@ def _submit_new_email_in_modal(page: Any, new_email: str) -> tuple[bool, str, bo
     return True, "", False
 
 
+def _confirm_expected_session(
+    context: Any,
+    expected_email: str,
+    *,
+    retries: int = 4,
+    interval_sec: float = 1.5,
+) -> tuple[bool, str]:
+    """核对浏览器上下文中的会话邮箱是否确为目标账号，返回 `(是否匹配, 实际邮箱小写)`。
+
+    `/api/auth/session` 未登录时也返回 HTTP 200（body 无 user），因此必须读到非空 `user.email` 才算有会话。
+    """
+    target = str(expected_email or "").strip().lower()
+    for attempt in range(max(1, retries)):
+        _status, actual = _fetch_session_email(context)
+        if actual:
+            return actual == target, actual
+        if attempt < retries - 1:
+            time.sleep(max(0.2, float(interval_sec)))
+    return False, ""
+
+
+def _with_profile_dir(res: RebindResult, profile_dir: str) -> RebindResult:
+    """冻结 dataclass 安全补齐 `profile_dir`（`RebindResult` 为 frozen，严禁直接属性赋值）。"""
+    return res if res.profile_dir else replace(res, profile_dir=profile_dir)
+
+
+def _ensure_logged_in(
+    context: Any,
+    page: Any,
+    payload: RebindPayload,
+    *,
+    deadline: float,
+    totp_state: dict[str, str],
+    totp_timeout_sec: float,
+    on_progress: ProgressCallback,
+    wait_totp: Optional[WaitTotpCallback],
+    is_cancelled: CancelCheckCallback,
+    screenshot_dir: str,
+    max_screenshots: int,
+    started_at: float,
+    run_stats: dict[str, Any],
+    round_label: str = "login",
+) -> Optional[RebindResult]:
+    """唯一的“浏览器会话登录编排”入口：把已启动的 `page` 登录到目标账号并核验会话邮箱，返回 None 表示成功。
+
+    职责边界（高内聚、单一真源）：
+    - 负责：打开首页 -> 调 `_run_auth_round` 页面状态机 -> `/api/auth/session` 核对目标邮箱；
+      若目录残留其他账号 Cookie 则清本地 Cookie 重登一次；仍不匹配则安全停止（不返回成功）。
+    - 不负责：浏览器进程/目录锁的生命周期（由外层 `execute_login` / `execute_rebind` 管理）、
+      登录之后的设置页/改邮箱步骤（由 `execute_rebind` 自己负责）、卡密扣减与数据库记账（由 `service.py` 负责）。
+    """
+    progress: ProgressCallback = on_progress
+    for attempt in (1, 2):
+        progress(round_label, "正在打开 ChatGPT 登录页面…")
+        try:
+            page.goto(CHATGPT_HOME_URL, wait_until="domcontentloaded", timeout=45000)
+        except Exception as exc:
+            logger.info("[登录] 首页导航暂态异常(%s)，交由状态机持续观察", type(exc).__name__)
+        _human_pause(800, 1200)
+
+        auth_err = _run_auth_round(
+            page,
+            payload,
+            totp_state=totp_state,
+            deadline=deadline,
+            round_label=round_label,
+            totp_timeout_sec=totp_timeout_sec,
+            on_progress=on_progress,
+            wait_totp=wait_totp,
+            is_cancelled=is_cancelled,
+            screenshot_dir=screenshot_dir,
+            max_screenshots=max_screenshots,
+            started_at=started_at,
+            reauth_triggered=False,
+            run_stats=run_stats,
+        )
+        if auth_err is not None:
+            return auth_err
+
+        matched, actual_email = _confirm_expected_session(context, payload.old_email)
+        if matched:
+            progress(round_label, "原账号已正常登录并通过会话邮箱校验")
+            return None
+
+        if attempt == 1 and actual_email and actual_email != payload.old_email.strip().lower():
+            # 目录里残留了别的账号 Cookie：只清本地会话后重登目标账号一次，严禁张冠李戴
+            progress(round_label, "检测到浏览器目录留存其他账号会话，正在清理本地 Cookie 后重新登录目标账号…")
+            try:
+                context.clear_cookies()
+            except Exception:
+                pass
+            continue
+
+        break
+
+    shot = _save_debug_screenshot(page, screenshot_dir, "login_session_unconfirmed", max_files=max_screenshots)
+    return RebindResult(
+        success=False,
+        stage=round_label,
+        message="页面看似进入 ChatGPT，但会话接口未确认目标原账号登录态，已安全停止（卡密未消耗），请重试。",
+        error_code=ERR_TASK_TIMEOUT,
+        cloudflare_hit=bool(run_stats.get("cloudflare_hit")),
+        screenshot_path=shot,
+        duration_sec=round(time.monotonic() - started_at, 2),
+    )
+
+
+def execute_login(
+    payload: RebindPayload,
+    *,
+    proxy: str = "",
+    headless: bool = True,
+    profile_base_dir: str = DEFAULT_PROFILE_BASE_DIR,
+    screenshot_dir: str = "",
+    max_screenshots: int = 50,
+    totp_timeout_sec: float = 180.0,
+    task_timeout_sec: float = 420.0,
+    on_progress: Optional[ProgressCallback] = None,
+    wait_totp: Optional[WaitTotpCallback] = None,
+    is_cancelled: Optional[CancelCheckCallback] = None,
+) -> RebindResult:
+    """仅执行登录这一段（邮箱 + 密码 + 2FA + 人机验证观察放行），不访问设置页、不改动账号任何资料。
+
+    只负责“启动/关闭浏览器与目录锁生命周期”，登录编排统一委托给唯一入口 `_ensure_logged_in`；
+    与 `execute_rebind` 走的是完全相同的登录代码路径。
+    """
+    progress: ProgressCallback = on_progress or (lambda _s, _m: None)
+    cancelled: CancelCheckCallback = is_cancelled or (lambda: False)
+    started_at = time.monotonic()
+    deadline = started_at + max(60.0, float(task_timeout_sec))
+    totp_state: dict[str, str] = {"secret": str(payload.totp_secret or "").strip()}
+    run_stats: dict[str, Any] = {"cloudflare_hit": False}
+
+    profile_dir = get_account_profile_dir(payload.old_email, profile_base_dir)
+    os.makedirs(profile_dir, exist_ok=True)
+
+    try:
+        progress("launching", "正在启动分账号独立浏览器环境（仅登录模式）…")
+        launch_kwargs = _build_launch_options(profile_dir, proxy, headless=headless)
+        with _user_data_dir_lock(profile_dir, timeout=USER_DATA_LOCK_TIMEOUT_SEC):
+            with sync_playwright() as pw:
+                context = pw.chromium.launch_persistent_context(**launch_kwargs)
+                try:
+                    context.set_default_timeout(30000)
+                    context.set_default_navigation_timeout(45000)
+                    page = context.pages[0] if context.pages else context.new_page()
+
+                    login_err = _ensure_logged_in(
+                        context,
+                        page,
+                        payload,
+                        deadline=deadline,
+                        totp_state=totp_state,
+                        totp_timeout_sec=totp_timeout_sec,
+                        on_progress=progress,
+                        wait_totp=wait_totp,
+                        is_cancelled=cancelled,
+                        screenshot_dir=screenshot_dir,
+                        max_screenshots=max_screenshots,
+                        started_at=started_at,
+                        run_stats=run_stats,
+                    )
+                    if login_err is not None:
+                        return _with_profile_dir(login_err, profile_dir)
+
+                    return RebindResult(
+                        success=True,
+                        stage="logged_in",
+                        message="已正常登录原账号并通过会话邮箱校验（仅登录模式，未执行换绑）",
+                        cloudflare_hit=bool(run_stats.get("cloudflare_hit")),
+                        duration_sec=round(time.monotonic() - started_at, 2),
+                        profile_dir=profile_dir,
+                    )
+                finally:
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+    except UserDataDirLockTimeoutError:
+        return RebindResult(
+            success=False,
+            stage="launching",
+            message="该账号浏览器目录正被其他浏览器窗口/进程占用，请关闭占用窗口后重试。",
+            error_code=ERR_BROWSER_ERROR,
+            profile_dir=profile_dir,
+            duration_sec=round(time.monotonic() - started_at, 2),
+        )
+    except Exception as exc:
+        logger.exception("[异常] 仅登录执行器发生未预期错误: %s", type(exc).__name__)
+        shot = _save_debug_screenshot(page, screenshot_dir, "login_browser_error", max_files=max_screenshots) if page is not None else ""
+        return RebindResult(
+            success=False,
+            stage="browser_error",
+            message=f"浏览器自动化运行异常（{type(exc).__name__}），请检查本机 Chrome 与代理状态后重试。",
+            error_code=ERR_BROWSER_ERROR,
+            cloudflare_hit=bool(run_stats.get("cloudflare_hit")),
+            profile_dir=profile_dir,
+            screenshot_path=shot,
+            duration_sec=round(time.monotonic() - started_at, 2),
+        )
+
+
 def execute_rebind(
     payload: RebindPayload,
     *,
@@ -1155,21 +1892,7 @@ def execute_rebind(
     )
 
     def _with_profile(res: RebindResult) -> RebindResult:
-        if res.profile_dir:
-            return res
-        return RebindResult(
-            success=res.success,
-            stage=res.stage,
-            message=res.message,
-            error_code=res.error_code,
-            cloudflare_hit=res.cloudflare_hit,
-            reauth_triggered=res.reauth_triggered,
-            old_email_locked=res.old_email_locked,
-            profile_dir=profile_dir,
-            screenshot_path=res.screenshot_path,
-            duration_sec=res.duration_sec,
-            extra=res.extra,
-        )
+        return _with_profile_dir(res, profile_dir)
 
     try:
         progress("launching", "正在启动分账号独立浏览器环境…")
@@ -1183,17 +1906,14 @@ def execute_rebind(
                     context.set_default_navigation_timeout(45000)
                     page = context.pages[0] if context.pages else context.new_page()
 
-                    # ---------------- 第 1~2 阶段：打开首页并由统一状态机完成全自动登录（含慢网等待/密码/2FA） ----------------
-                    progress("login", "正在打开 ChatGPT 登录页面…")
-                    page.goto(CHATGPT_HOME_URL, wait_until="domcontentloaded")
-                    _human_pause(800, 1200)
-
-                    auth_err = _run_auth_round(
+                    # ---------------- 第 1~2 阶段：登录原账号并核验会话邮箱（与 execute_login 共用唯一编排入口） ----------------
+                    login_run_stats: dict[str, Any] = {"cloudflare_hit": False}
+                    login_err = _ensure_logged_in(
+                        context,
                         page,
                         payload,
-                        totp_state=totp_state,
                         deadline=deadline,
-                        round_label="login",
+                        totp_state=totp_state,
                         totp_timeout_sec=totp_timeout_sec,
                         on_progress=progress,
                         wait_totp=wait_totp,
@@ -1201,10 +1921,10 @@ def execute_rebind(
                         screenshot_dir=screenshot_dir,
                         max_screenshots=max_screenshots,
                         started_at=started_at,
-                        reauth_triggered=False,
+                        run_stats=login_run_stats,
                     )
-                    if auth_err is not None:
-                        return _with_profile(auth_err)
+                    if login_err is not None:
+                        return _with_profile(login_err)
 
                     # ---------------- 第 2.5 阶段：登录后 0.3 秒只读体检（早发现不支持类型，零额外风控） ----------------
                     health = _inspect_logged_in_account(page)
@@ -1251,26 +1971,49 @@ def execute_rebind(
                                 duration_sec=time.monotonic() - started_at,
                             )
                         )
-                    page.goto(CHATGPT_ACCOUNT_URL, wait_until="domcontentloaded")
+                    try:
+                        page.goto(CHATGPT_ACCOUNT_URL, wait_until="domcontentloaded", timeout=45000)
+                    except Exception as exc:
+                        logger.info("[换绑] 进入账户设置导航暂态异常(%s)，继续观察页面实际状态", type(exc).__name__)
                     _human_pause(1400, 2000)
 
                     state, _ = _inspect_page_state(page)
                     if state == "cloudflare":
-                        shot = _save_debug_screenshot(page, screenshot_dir, "settings_cloudflare", max_files=max_screenshots)
-                        return _with_profile(
-                            RebindResult(
-                                success=False,
-                                stage="open_settings",
-                                message="进入账户设置时触发 Cloudflare 人机验证，请更换代理后重试（卡密未消耗）。",
-                                error_code=ERR_CLOUDFLARE_BLOCKED,
-                                cloudflare_hit=True,
-                                screenshot_path=shot,
-                                duration_sec=time.monotonic() - started_at,
-                            )
+                        cf_err = _wait_for_human_verification(
+                            page,
+                            stage_label="open_settings",
+                            deadline=deadline,
+                            on_progress=progress,
+                            is_cancelled=cancelled,
+                            screenshot_dir=screenshot_dir,
+                            max_screenshots=max_screenshots,
+                            started_at=started_at,
+                            reauth_triggered=reauth_triggered,
                         )
+                        if cf_err is not None:
+                            return _with_profile(cf_err)
+                        progress("open_settings", "安全验证已通过，继续进入账户设置…")
 
                     progress("send_email_code", f"正在向目标新邮箱 {payload.new_email} 发起验证邮件…")
                     ok, err_msg, hit_401 = _submit_new_email_in_modal(page, payload.new_email)
+                    if not ok:
+                        # 若打开弹窗期间插入了人机验证导致没点到按钮，先等 CF 放行再重试一次，不误报换绑被拒
+                        state_now, _ = _inspect_page_state(page)
+                        if state_now == "cloudflare":
+                            cf_err = _wait_for_human_verification(
+                                page,
+                                stage_label="send_email_code",
+                                deadline=deadline,
+                                on_progress=progress,
+                                is_cancelled=cancelled,
+                                screenshot_dir=screenshot_dir,
+                                max_screenshots=max_screenshots,
+                                started_at=started_at,
+                                reauth_triggered=reauth_triggered,
+                            )
+                            if cf_err is not None:
+                                return _with_profile(cf_err)
+                            ok, err_msg, hit_401 = _submit_new_email_in_modal(page, payload.new_email)
                     if not ok:
                         shot = _save_debug_screenshot(page, screenshot_dir, "begin_rejected", max_files=max_screenshots)
                         err_code = ERR_EMAIL_EDIT_UNAVAILABLE if "按钮" in err_msg else ERR_NEW_EMAIL_REJECTED
@@ -1305,19 +2048,23 @@ def execute_rebind(
                             verify_modal_ready = True
                             break
                         if state == "cloudflare":
-                            shot = _save_debug_screenshot(page, screenshot_dir, "reauth_cloudflare", max_files=max_screenshots)
-                            return _with_profile(
-                                RebindResult(
-                                    success=False,
-                                    stage="reauth",
-                                    message="换绑二次确认时触发 Cloudflare 人机验证，请更换代理后重试（卡密未消耗）。",
-                                    error_code=ERR_CLOUDFLARE_BLOCKED,
-                                    cloudflare_hit=True,
-                                    reauth_triggered=True,
-                                    screenshot_path=shot,
-                                    duration_sec=time.monotonic() - started_at,
-                                )
+                            cf_err = _wait_for_human_verification(
+                                page,
+                                stage_label="reauth",
+                                deadline=deadline,
+                                on_progress=progress,
+                                is_cancelled=cancelled,
+                                screenshot_dir=screenshot_dir,
+                                max_screenshots=max_screenshots,
+                                started_at=started_at,
+                                reauth_triggered=True,
                             )
+                            if cf_err is not None:
+                                return _with_profile(cf_err)
+                            # CF 等待不消耗弹窗本身的 20s 落定窗口，放行后给足完整观察时间
+                            settle_until = min(deadline, time.monotonic() + 20.0)
+                            progress("send_email_code", "安全验证已通过，继续确认验证邮件发送结果…")
+                            continue
                         if state.startswith("auth_") or hit_401:
                             reauth_triggered = True
                             progress("reauth", "官方要求再次验证本人身份，正在自动通过密码 + 2FA 重验…")
@@ -1584,6 +2331,17 @@ def execute_rebind(
                         context.close()
                     except Exception:
                         pass
+    except UserDataDirLockTimeoutError:
+        return _with_profile(
+            RebindResult(
+                success=False,
+                stage="launching",
+                message="该账号浏览器目录正被其他浏览器窗口/进程占用，请关闭占用窗口后重试（卡密未消耗）。",
+                error_code=ERR_BROWSER_ERROR,
+                reauth_triggered=reauth_triggered,
+                duration_sec=time.monotonic() - started_at,
+            )
+        )
     except Exception as exc:
         logger.exception("[异常] 换绑执行器发生未预期错误: %s", type(exc).__name__)
         return _with_profile(

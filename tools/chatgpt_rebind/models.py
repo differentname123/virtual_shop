@@ -37,6 +37,7 @@ ERR_KEY_VOIDED = "KEY_VOIDED"
 ERR_KEY_BUSY = "KEY_BUSY"
 ERR_KEY_MAX_ATTEMPTS = "KEY_MAX_ATTEMPTS"
 ERR_QUEUE_FULL = "QUEUE_FULL"
+# 人机验证页持续观察至总任务时限仍未放行的超时错误码（遇到 CF 不再立即返回此码；Fail-Closed 不消耗卡密）
 ERR_CLOUDFLARE_BLOCKED = "CLOUDFLARE_BLOCKED"
 ERR_OLD_EMAIL_LOCKED = "OLD_EMAIL_LOCKED"
 ERR_WRONG_PASSWORD = "WRONG_PASSWORD"
@@ -81,6 +82,7 @@ class RebindResult:
     stage: str
     message: str
     error_code: str = ""
+    # 本次运行过程中是否遇到过 Cloudflare 人机验证（成功放行或超时均如实记录，用于统计风控发生率）
     cloudflare_hit: bool = False
     reauth_triggered: bool = False
     old_email_locked: bool = False
