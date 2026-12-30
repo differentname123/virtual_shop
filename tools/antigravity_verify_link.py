@@ -603,6 +603,8 @@ class _LoopbackOAuthServer:
         outer = self
 
         class _Handler(http.server.BaseHTTPRequestHandler):
+            timeout = 2.0
+
             def do_GET(self) -> None:
                 parsed = urllib.parse.urlparse(self.path)
                 if parsed.path == "/oauth-callback":
@@ -623,10 +625,15 @@ class _LoopbackOAuthServer:
             def log_message(self, *args: Any) -> None:
                 pass
 
-        self._server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+        class _ThreadedLoopbackServer(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        # 使用多线程 + 单连接 2s 超时：防止 Chrome 直连 127.0.0.1 时的空闲预连接套接字卡死单线程 HTTPServer.shutdown()
+        self._server = _ThreadedLoopbackServer(("127.0.0.1", 0), _Handler)
         self.port = self._server.server_address[1]
         self.redirect_uri = f"http://127.0.0.1:{self.port}/oauth-callback"
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
         return self
 
     def __exit__(self, *args: Any) -> None:
@@ -927,6 +934,8 @@ def _obtain_oauth_code(
                     screenshot=shot,
                 ) from exc
 
+            sess.record_callback_url(str(page.url or ""))
+
             deadline = time.time() + timeout_sec
             last_step = ""
             last_click_ts = 0.0
@@ -936,6 +945,8 @@ def _obtain_oauth_code(
 
             while not sess.is_done() and time.time() < deadline:
                 cur_url = str(page.url or "")
+                if sess.record_callback_url(cur_url) and sess.is_done():
+                    break
                 low_url = cur_url.lower()
 
                 if "myaccount.google.com/not-supported" in low_url:
@@ -2627,7 +2638,8 @@ def get_antigravity_verify_link(
         "headless": headless,
     }
     if resolved_proxy:
-        launch_kwargs["proxy"] = {"server": resolved_proxy}
+        # 强制本地回环直连绕过代理：防止直出型代理端口（如香港 7892）把 127.0.0.1 OAuth 回调转发至远端触发 HTTP 502
+        launch_kwargs["proxy"] = {"server": resolved_proxy, "bypass": "127.0.0.1,localhost,::1"}
     if headless:
         launch_kwargs["user_agent"] = _build_chrome_ua(pdir)
 

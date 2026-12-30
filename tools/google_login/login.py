@@ -906,7 +906,8 @@ def _build_chrome_launch_options(
         "args": args,
     }
     if effective_proxy:
-        launch_kwargs["proxy"] = {"server": effective_proxy}
+        # 强制本地回环直连绕过代理，防止直出型代理端口把 127.0.0.1 OAuth 回调转发至远端触发 HTTP 502
+        launch_kwargs["proxy"] = {"server": effective_proxy, "bypass": "127.0.0.1,localhost,::1"}
     return launch_kwargs
 
 

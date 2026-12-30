@@ -1634,6 +1634,27 @@ def test_exchange_code_retries_three_attempts_on_5xx_and_inspect_verify_page(mon
     )[0] == "face_ready"
 
 
+def test_loopback_oauth_server_never_deadlocks_on_idle_chrome_preconnect() -> None:
+    """Chrome speculative preconnect sockets to 127.0.0.1 must NEVER deadlock _LoopbackOAuthServer.__exit__."""
+    import socket
+    import time
+    import urllib.request
+
+    idle_sock = None
+    t0 = time.monotonic()
+    with mod._LoopbackOAuthServer() as srv:
+        # Hold an idle preconnect TCP socket sending zero bytes (reproduces real Chrome direct-loopback behavior)
+        idle_sock = socket.create_connection(("127.0.0.1", srv.port), timeout=2.0)
+        with urllib.request.urlopen(f"{srv.redirect_uri}?code=ok123&state=st1", timeout=3.0) as resp:
+            assert resp.status == 200
+        assert srv.event.is_set()
+        assert srv.result["code"] == "ok123"
+    elapsed = time.monotonic() - t0
+    if idle_sock is not None:
+        idle_sock.close()
+    assert elapsed < 3.0
+
+
 
 
 

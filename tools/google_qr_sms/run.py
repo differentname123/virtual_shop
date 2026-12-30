@@ -1180,8 +1180,8 @@ def run_cascade(
     """
     runner = _run_once_fn or run_once
     is_short_mode = bool(str(short_url or "").strip()) and not bool(str(profile_dir or "").strip())
-    hk_rounds = 1 if is_short_mode else max(1, int(hk_max_attempts))
-    us_rounds = 1 if is_short_mode else max(1, int(us_max_attempts))
+    hk_rounds = (1 if hk_max_attempts > 0 else 0) if is_short_mode else max(0, int(hk_max_attempts))
+    us_rounds = (1 if us_max_attempts > 0 else 0) if is_short_mode else max(0, int(us_max_attempts))
     active_rt = str(refresh_token or "").strip()
     last_rec: dict[str, Any] = {}
 
@@ -1262,13 +1262,52 @@ def run_cascade(
     return False, last_rec
 
 
+def _lookup_saved_credentials_for_profile(profile_dir: str) -> tuple[str, str]:
+    """手动运行目录模式时，只读复用本地审核库中该目录已保存的 `(refresh_token, totp_secret)`，无记录则静默返回空串。"""
+    raw_dir = str(profile_dir or "").strip().strip("\"'").strip()
+    if not raw_dir:
+        return "", ""
+    try:
+        from tools.google_qr_sms.key_store import CheckinKeyStore, DEFAULT_CHECKIN_DB_PATH
+
+        if not DEFAULT_CHECKIN_DB_PATH.is_file():
+            return "", ""
+        norm_target = os.path.normcase(os.path.normpath(raw_dir))
+        name_target = Path(raw_dir).name.lower()
+        store = CheckinKeyStore(db_path=DEFAULT_CHECKIN_DB_PATH)
+        for order in store.list_admin_orders(limit=300):
+            cand_dir = str(order.get("profile_dir") or "").strip()
+            if not cand_dir:
+                continue
+            if os.path.normcase(os.path.normpath(cand_dir)) == norm_target or Path(cand_dir).name.lower() == name_target:
+                ak = str(order.get("access_key") or "").strip()
+                rt = store.get_antigravity_rt(ak) if ak else ""
+                totp = str(order.get("totp_secret") or "").strip()
+                if rt or totp:
+                    return rt, totp
+    except Exception:
+        pass
+    return "", ""
+
+
 def main() -> None:
     exec_mode = str(QR_EXECUTOR or "").strip().lower()
+    eff_rt = str(REFRESH_TOKEN or "").strip()
+    eff_totp = ""
+    if str(PROFILE_DIR or "").strip() and not str(SHORT_URL or "").strip():
+        db_rt, db_totp = _lookup_saved_credentials_for_profile(PROFILE_DIR)
+        if not eff_rt and db_rt:
+            eff_rt = db_rt
+            _log("[目录自动复用] 已从本地审核库读取该账号的长期授权凭证（RT），将跳过 OAuth。")
+        if db_totp:
+            eff_totp = db_totp
+            _log("[目录自动复用] 已从本地审核库读取该账号的 2FA 密钥（遇 2FA 自动填码）。")
     if exec_mode == "auto":
         ok, _rec = run_cascade(
             profile_dir=PROFILE_DIR,
             short_url=SHORT_URL,
-            refresh_token=REFRESH_TOKEN,
+            totp_secret=eff_totp,
+            refresh_token=eff_rt,
             hk_proxy=HK_PROXY,
             us_proxy=PROXY,
             hk_max_attempts=HK_MAX_ATTEMPTS,
@@ -1297,7 +1336,8 @@ def main() -> None:
         ok, _rec = run_once(
             profile_dir=PROFILE_DIR,
             short_url=SHORT_URL,
-            refresh_token=REFRESH_TOKEN,
+            totp_secret=eff_totp,
+            refresh_token=eff_rt,
             executor=exec_mode,
             aipax_card_code=AIPAX_CARD_CODE,
             aipax_require_hk_ip=AIPAX_REQUIRE_HK_IP,
