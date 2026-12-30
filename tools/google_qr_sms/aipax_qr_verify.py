@@ -969,7 +969,8 @@ def verify_short_link(
             )
             if _is_card_permanently_exhausted(cand_info):
                 retired_in_scan += 1
-                _retire_if_enabled(cand, cand_info.status or "exhausted", cand_info)
+                retire_reason = cand_info.status if cand_info.status in _QR_RETIRE_CARD_STATUSES else "exhausted"
+                _retire_if_enabled(cand, retire_reason, cand_info)
                 _ev("card_retired_prescan", card_preview=cand_preview, status=cand_info.status, used=cand_info.used, total=cand_info.total)
                 rlog.info(f"[步骤4/自动作废] {cand_preview} 次数已用完/失效，已作废移除并继续扫描下一张。")
             else:
@@ -1099,7 +1100,8 @@ def verify_short_link(
             res.code_after = _code_brief(snap.code_info)
 
     if _is_card_permanently_exhausted(effective_after):
-        _retire_if_enabled(code_norm, effective_after.status or "exhausted", effective_after)
+        retire_reason = effective_after.status if effective_after.status in _QR_RETIRE_CARD_STATUSES else "exhausted"
+        _retire_if_enabled(code_norm, retire_reason, effective_after)
         _ev("card_retired_postrun", card_preview=res.card_preview, status=effective_after.status, used=effective_after.used, total=effective_after.total)
         rlog.info(f"[步骤9/自动作废] 卡密 {res.card_preview} 次数已用完（已用 {effective_after.used}/{effective_after.total}），已从卡密列表自动作废移除。")
 

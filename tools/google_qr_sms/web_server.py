@@ -141,9 +141,11 @@ ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED = True
 
 # 登录阶段遇到扫码（可切手机）或自由输手机号页时，对所有订单统一调用线上接码服务自动过掉登录验证
 AUTO_LOGIN_SMS_FALLBACK_ENABLED = True
-# 登录阶段自动接码观察期开关：
-# False（默认）：只记录备注与关键节点相册截图，绝不碰后台定时过验状态或提前改动前台通过状态。
-AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS = False
+# 登录阶段自动接码落态开关：
+# 生产开启 ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED=True 时，普通登录成功不会提前标通过；
+# 仅当「接码通过且 Google 直接提示账号已停用/锁定 + 截图确证露出客户邮箱」这一确定性终态时，
+# 自动将前台状态标为「验证已通过 · 账号被封」并附带客户截图（缺邮箱图则仍保守保留待人工）。
+AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS = True
 ONLINE_SMS_SERVICE_BASE_URL = DEFAULT_ONLINE_SMS_BASE_URL
 ONLINE_SMS_CODES_PATH = DEFAULT_ONLINE_SMS_CODES_PATH
 ONLINE_SMS_MAX_ATTEMPTS = 5
@@ -754,7 +756,7 @@ def _build_verify_intake_runner(
                 ) is not None:
                     recorded_evidence_stages.add(sms_stage)
 
-            # 仅在未开启后续反重力流程或账号已停用时才允许登录接码自动改前台状态（生产默认 False，防离场反重力单误标通过）
+            # 仅在未开启后续反重力流程，或账号已停用（且截图确证露出客户邮箱）时才允许登录接码自动改前台状态
             can_auto_approve = bool(
                 login_sms_auto_update_status
                 and proof_bytes is not None

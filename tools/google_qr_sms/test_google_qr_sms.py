@@ -6,9 +6,13 @@ import asyncio
 import base64
 import json
 import logging
+import os
 from pathlib import Path
 import sqlite3
 import time
+
+# 隔离单元测试日志，严禁将模拟测试单写入线上 logs/ 生产留痕账本
+os.environ.setdefault("VIRTUAL_SHOP_LOG_DIR", "-")
 
 from fastapi.testclient import TestClient
 import httpx
@@ -4160,9 +4164,10 @@ def test_normal_login_sms_fallback_switch_default_off_and_issue_gating(tmp_path:
         create_checkin_task_manager,
     )
 
-    # 1. Production rollout switches: automatic QR->SMS ON in observation mode, Antigravity OAuth on login ON
+    # 1. Production rollout switches: automatic QR->SMS ON, Antigravity OAuth on login ON;
+    #    AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS=True only auto-closes verified_disabled (with email proof), never normal login!
     assert AUTO_LOGIN_SMS_FALLBACK_ENABLED is True
-    assert AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS is False
+    assert AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS is True
     assert ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED is True
 
     store = CheckinKeyStore(db_path=tmp_path / "checkin_switch.db", audit_log=_null_logger("switch_test"))
@@ -4731,9 +4736,9 @@ def test_qr_handoff_post_sms_verified_disabled_auto_attaches_screenshot(tmp_path
     assert "未能确认截图内露出客户邮箱" in info2["admin_note"]
     assert store.get_review_image_bytes(keys[1], "locked2@gmail.com") is None
 
-    # Case 3: Observation mode (default AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS=False):
-    # BOTH logged-in verified AND verified_disabled write full admin_note + screenshot filename,
-    # while STRICTLY keeping review_status='processing' and NOT exposing review_image to customer!
+    # Case 3: Production default (AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS=True + ANTIGRAVITY_OAUTH_ON_LOGIN_ENABLED=True):
+    # - normal logged-in ("verified") STILL keeps review_status='processing' (never prematurely approves before Antigravity!)
+    # - "verified_disabled" WITH email proof screenshot AUTOMATICALLY sets review_status='verified_disabled' and attaches review_image!
     keys_obs = store.create_keys(count=2, max_attempts=5)
     obs_status_box = {"status": "verified"}
 
@@ -4777,13 +4782,13 @@ def test_qr_handoff_post_sms_verified_disabled_auto_attaches_screenshot(tmp_path
         proxy="",
         task_runner=fake_obs_runner,
         login_sms_fallback_enabled=True,
-        login_sms_provider=DummyProvider(),  # Uses default AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS=False!
+        login_sms_provider=DummyProvider(),  # Uses production default AUTO_LOGIN_SMS_AUTO_UPDATE_STATUS=True!
     )
 
-    for idx_obs, (st_name, em_obs, expect_label) in enumerate(
+    for idx_obs, (st_name, em_obs, expect_review) in enumerate(
         (
-            ("verified", "obs_ok@gmail.com", "验证已通过"),
-            ("verified_disabled", "obs_dis@gmail.com", "验证已通过 · 账号被封"),
+            ("verified", "obs_ok@gmail.com", "processing"),
+            ("verified_disabled", "obs_dis@gmail.com", "verified_disabled"),
         )
     ):
         obs_status_box["status"] = st_name
@@ -4801,13 +4806,17 @@ def test_qr_handoff_post_sms_verified_disabled_auto_attaches_screenshot(tmp_path
         time.sleep(0.05)
         info_o = store.inspect_key(keys_obs[idx_obs])
         assert info_o is not None
-        assert info_o["review_status"] == "processing"  # Strictly NOT mutated in observation mode!
+        assert info_o["review_status"] == expect_review
         # 登录接码绝不污染后台定时过验状态（auto_status 保持空）
         assert info_o["auto_status"] == ""
         assert info_o["entry_mode"] == ("verified_disabled" if st_name == "verified_disabled" else "logged_in")
         assert "disabled_with_email.png" in info_o["admin_note"]
-        assert store.get_review_image_bytes(keys_obs[idx_obs], em_obs) is None
-        # 观察期不展示给客户，但关键节点截图已落证据相册且兼容后台读取
+        if st_name == "verified_disabled":
+            rev_pair = store.get_review_image_bytes(keys_obs[idx_obs], em_obs)
+            assert rev_pair is not None and rev_pair[0] == valid_png
+        else:
+            assert store.get_review_image_bytes(keys_obs[idx_obs], em_obs) is None
+        # 关键节点截图已落证据相册且兼容后台读取
         int_pair = store.get_admin_internal_image_bytes(keys_obs[idx_obs])
         assert int_pair is not None and int_pair[0] == valid_png
 
