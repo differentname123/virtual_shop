@@ -81,6 +81,7 @@ class RebindResult:
     cloudflare_hit: bool = False
     reauth_triggered: bool = False
     old_email_locked: bool = False
+    profile_dir: str = ""
     screenshot_path: str = ""
     duration_sec: float = 0.0
     extra: dict[str, Any] = field(default_factory=dict)

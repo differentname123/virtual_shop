@@ -35,6 +35,7 @@ def main() -> None:
     print(
         f"ChatGPT 邮箱自助换绑服务已启动: http://{cfg.host}:{cfg.port}\n"
         f"当前浏览器模式: {mode}\n"
+        f"账号目录根路径: {cfg.resolve_profile_base_dir()}\n"
         f"当前代理设置: {proxy}"
         f"{dev_key_tip}\n"
         "按 Ctrl+C 停止服务。",

@@ -11,8 +11,9 @@ import time
 from fastapi.testclient import TestClient
 import pytest
 
-from tools.chatgpt_rebind.browser_flow import classify_page_state
+from tools.chatgpt_rebind.browser_flow import classify_page_state, get_account_profile_dir
 from tools.chatgpt_rebind.config import RebindConfig, load_config
+from tools.chatgpt_rebind.open_profile import _resolve_target_dir
 from tools.chatgpt_rebind.models import (
     ERR_CANCELLED,
     ERR_CLOUDFLARE_BLOCKED,
@@ -165,6 +166,17 @@ def test_classify_page_state_covers_live_openai_screens():
         )
         == "auth_email_code_with_password_link"
     )
+    # /email-verification 白屏渲染期绝不能误判为旧邮锁死
+    assert (
+        classify_page_state(
+            url="https://auth.openai.com/email-verification?auth_page=loading",
+            title="",
+            body_text="",
+            has_code_input=False,
+            has_password_link=False,
+        )
+        == "auth_redirecting"
+    )
     # 强锁旧邮箱页（无密码入口）
     assert (
         classify_page_state(
@@ -186,15 +198,45 @@ def test_classify_page_state_covers_live_openai_screens():
         )
         == "auth_password"
     )
-    # 2FA 身份验证器页
+    # 2FA 身份验证器页（即便页面标题为“请先验证是你本人”且路径为 /challenge 也不能误判为旧邮锁死）
     assert (
         classify_page_state(
-            url="https://auth.openai.com/mfa",
-            title="验证你的身份",
-            body_text="请输入身份验证器应用中的 6 位代码",
+            url="https://auth.openai.com/challenge",
+            title="请先验证是你本人 - OpenAI",
+            body_text="请先验证是你本人\n请输入身份验证器应用中的 6 位代码",
             has_code_input=True,
         )
         == "auth_2fa"
+    )
+    # 首页弹出登录弹窗过渡态不能误判为已登录
+    assert (
+        classify_page_state(
+            url="https://chatgpt.com/",
+            title="ChatGPT",
+            body_text="登录或注册",
+            has_login_button=False,
+            has_login_modal=True,
+        )
+        == "chatgpt_logged_out"
+    )
+    # /auth/login_with 跳转过渡页与空白页绝不能误判为已登录
+    assert (
+        classify_page_state(
+            url="https://chatgpt.com/auth/login_with?login_hint=a%40qq.com",
+            title="",
+            body_text="",
+            has_login_button=False,
+        )
+        == "auth_redirecting"
+    )
+    assert (
+        classify_page_state(
+            url="https://chatgpt.com/",
+            title="",
+            body_text="   ",
+            has_login_button=False,
+        )
+        == "auth_redirecting"
     )
     # ChatGPT 设置页弹窗状态
     assert (
@@ -474,3 +516,16 @@ def test_invalid_key_rejected_with_404(tmp_path: Path):
         )
         assert resp.status_code == 404
         assert resp.json()["error_code"] == ERR_INVALID_KEY
+
+
+def test_account_profile_dir_naming_and_open_profile_resolver(tmp_path: Path):
+    base = str(tmp_path / "chatgpt_accounts")
+    pdir = get_account_profile_dir("2434954452@qq.com", base)
+    assert pdir.endswith("2434954452_qq_com")
+    Path(pdir).mkdir(parents=True, exist_ok=True)
+
+    # 支持传邮箱、仅目录名、完整路径三种方式解析到同一持久化目录
+    assert Path(_resolve_target_dir("2434954452@qq.com", base)).resolve() == Path(pdir).resolve()
+    assert Path(_resolve_target_dir("2434954452_qq_com", base)).resolve() == Path(pdir).resolve()
+    assert Path(_resolve_target_dir(pdir, base)).resolve() == Path(pdir).resolve()
+

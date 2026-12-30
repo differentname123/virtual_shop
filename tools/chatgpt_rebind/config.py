@@ -14,13 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from core.config_loader import get_proxy_url
-from core.paths import DEFAULT_LOG_DIR
+from core.paths import DEFAULT_LOG_DIR, DEFAULT_SESSION_ROOT, resolve_cross_platform_path
 
 TOOL_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOL_DIR.parent.parent
 DEFAULT_CONFIG_PATH = TOOL_DIR / "config.local.json"
 DEFAULT_DB_PATH = DEFAULT_LOG_DIR / "chatgpt_rebind.db"
 DEFAULT_SCREENSHOT_DIR = DEFAULT_LOG_DIR / "chatgpt_rebind_screenshots"
+DEFAULT_PROFILE_BASE_DIR = r"W:\temp\chatgpt_accounts"
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,8 @@ class RebindConfig:
     proxy: str = "auto"
     # 本地首测默认 False（显示真实 Chrome 窗口，便于观察且风控更低）；稳定后可改为 True 后台静默运行
     headless: bool = False
+    # 分账号持久化浏览器目录根路径（与 google_login 一致，按原账号邮箱生成独立子目录，方便事后手动打开调试）
+    profile_base_dir: str = DEFAULT_PROFILE_BASE_DIR
     db_path: str = str(DEFAULT_DB_PATH)
     screenshot_dir: str = str(DEFAULT_SCREENSHOT_DIR)
     key_prefix: str = "RB"
@@ -59,6 +62,15 @@ class RebindConfig:
         if raw.lower() == "auto":
             return str(get_proxy_url() or "").strip()
         return raw
+
+    def resolve_profile_base_dir(self) -> str:
+        """解析分账号持久化目录根路径（跨平台兼容回落到仓库会话目录）。"""
+        return str(
+            resolve_cross_platform_path(
+                self.profile_base_dir,
+                DEFAULT_SESSION_ROOT / "chatgpt_accounts",
+            )
+        )
 
 
 def _resolve_path(raw: str, fallback: Path) -> str:
@@ -89,6 +101,8 @@ def load_config(config_path: str | Path | None = None) -> RebindConfig:
         port=int(raw.get("port", defaults.port)),
         proxy=str(raw.get("proxy", defaults.proxy)).strip(),
         headless=bool(raw.get("headless", defaults.headless)),
+        profile_base_dir=str(raw.get("profile_base_dir", defaults.profile_base_dir)).strip()
+        or defaults.profile_base_dir,
         db_path=_resolve_path(str(raw.get("db_path", "")), DEFAULT_DB_PATH),
         screenshot_dir=_resolve_path(str(raw.get("screenshot_dir", "")), DEFAULT_SCREENSHOT_DIR),
         key_prefix=str(raw.get("key_prefix", defaults.key_prefix)).strip().upper() or defaults.key_prefix,

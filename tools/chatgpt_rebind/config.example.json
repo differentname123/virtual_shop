@@ -3,6 +3,7 @@
   "port": 8092,
   "proxy": "auto",
   "headless": false,
+  "profile_base_dir": "W:\\temp\\chatgpt_accounts",
   "db_path": "logs/chatgpt_rebind.db",
   "screenshot_dir": "logs/chatgpt_rebind_screenshots",
   "key_prefix": "RB",

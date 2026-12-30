@@ -339,6 +339,7 @@ class RebindService:
                 payload,
                 proxy=proxy_url,
                 headless=self.config.headless,
+                profile_base_dir=self.config.resolve_profile_base_dir(),
                 screenshot_dir=self.config.screenshot_dir,
                 max_screenshots=self.config.max_screenshots,
                 email_code_timeout_sec=self.config.email_code_timeout_sec,
