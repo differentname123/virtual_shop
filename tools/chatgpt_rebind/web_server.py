@@ -35,12 +35,16 @@ class CreateRebindTaskBody(BaseModel):
     access_key: str = Field(..., min_length=1, max_length=64)
     old_email: str = Field(..., min_length=3, max_length=160)
     password: str = Field(..., min_length=1, max_length=256)
-    totp_secret: str = Field(..., min_length=6, max_length=128)
+    totp_secret: str = Field(default="", max_length=128)
     new_email: str = Field(..., min_length=3, max_length=160)
 
 
 class SubmitEmailCodeBody(BaseModel):
     code: str = Field(..., min_length=4, max_length=16)
+
+
+class SubmitTotpBody(BaseModel):
+    totp_secret: str = Field(..., min_length=6, max_length=128)
 
 
 def _client_ip(request: Request) -> str:
@@ -145,6 +149,11 @@ def create_app(
     @app.get("/api/tasks/{task_id}")
     async def get_task(task_id: str) -> dict[str, Any]:
         view = service.get_task(task_id)
+        return {"ok": True, "task": view.to_dict()}
+
+    @app.post("/api/tasks/{task_id}/totp")
+    async def submit_totp(task_id: str, body: SubmitTotpBody) -> dict[str, Any]:
+        view = service.submit_totp(task_id, body.totp_secret)
         return {"ok": True, "task": view.to_dict()}
 
     @app.post("/api/tasks/{task_id}/email-code")

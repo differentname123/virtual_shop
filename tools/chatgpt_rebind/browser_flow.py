@@ -33,6 +33,7 @@ from tools.google_login.totp import resolve_totp_code
 from .config import DEFAULT_PROFILE_BASE_DIR
 
 from .models import (
+    ERR_ACCOUNT_NOT_FOUND,
     ERR_ACCOUNT_UNAVAILABLE,
     ERR_BROWSER_ERROR,
     ERR_CANCELLED,
@@ -51,6 +52,7 @@ from .models import (
     RebindPayload,
     RebindResult,
     WaitEmailCodeCallback,
+    WaitTotpCallback,
     mask_email,
 )
 
@@ -70,6 +72,14 @@ _CLOUDFLARE_HINTS = (
     "performing security verification",
     "challenges.cloudflare.com",
     "cf-turnstile",
+)
+_CREATE_ACCOUNT_HINTS = (
+    "创建密码",
+    "设置密码",
+    "创建你的账户",
+    "create a password",
+    "create your account",
+    "sign up for",
 )
 _ACCOUNT_UNAVAILABLE_HINTS = (
     "account has been deactivated",
@@ -142,7 +152,9 @@ _NEW_EMAIL_ERROR_HINTS = (
     "无法使用此电子邮箱",
     "电子邮箱无效",
     "次数过多",
+    "请求过多",
     "请稍后再试",
+    "请稍后重试",
 )
 _EMAIL_CODE_ERROR_HINTS = (
     "invalid",
@@ -174,8 +186,9 @@ _EDIT_EMAIL_MODAL_HINTS = (
     "send verification email",
 )
 
-# 新邮箱 6 位验证码最多允许重填次数；去掉会在填错码时无限死循环挂起浏览器
+# 新邮箱 6 位验证码与在线补填 2FA 最多允许重试次数；去掉会在填错码时无限死循环挂起浏览器
 MAX_EMAIL_CODE_RETRIES = 3
+MAX_2FA_INTERACTIVE_RETRIES = 3
 
 
 def get_account_profile_dir(
@@ -279,6 +292,10 @@ def classify_page_state(
 
     # 3. 认证域 auth.openai.com
     if host.endswith("auth.openai.com"):
+        # 防误建空号：如果用户输错了原邮箱，OpenAI“登录或注册”会跳去创建新号页，必须第一时间拦截
+        if "/create-account" in path or any(h in combined for h in _CREATE_ACCOUNT_HINTS):
+            return "auth_create_account"
+
         if has_password_input or "/log-in/password" in path:
             return "auth_password"
 
@@ -575,41 +592,35 @@ def _find_primary_submit(container: Any) -> Any:
     return None
 
 
-def _click_edit_email_button(page: Any) -> bool:
-    """在 /settings/account 页面定位并点击“更改电子邮箱”铅笔按钮。"""
-    direct = _first_visible(
-        page,
-        (
-            'button[aria-label*="更改电子邮箱"]',
-            'button[aria-label*="Change email"]',
-            'button[aria-label*="Edit email"]',
-            'button:has-text("更改电子邮箱")',
-            'button:has-text("Change email")',
-        ),
-        timeout_ms=800,
-    )
-    if direct is not None:
-        try:
-            if direct.is_disabled():
-                return False
-            direct.click()
-            return True
-        except Exception:
-            pass
+_DANGEROUS_BUTTON_HINTS = ("删除", "delete", "remove", "注销", "关闭账户", "取消套餐")
 
-    # 兜底：按包含“电子邮箱/Email”的行容器查找行内按钮
-    row_selectors = (
-        'div:has(> div:has-text("电子邮箱")) button',
-        'div:has(> div:has-text("Email")) button',
+
+def _click_edit_email_button(page: Any, *, wait_sec: float = 8.0) -> bool:
+    """在 /settings/account 页面严格精确等待并点击“更改电子邮箱”按钮（严禁模糊兜底误触删除账户）。"""
+    exact_selectors = (
+        'button[aria-label*="更改电子邮箱"]',
+        'button[aria-label*="Change email"]',
+        'button[aria-label*="Edit email"]',
+        'button:text-is("更改电子邮箱")',
+        'button:text-is("Change email")',
     )
-    for sel in row_selectors:
-        try:
-            btn = page.locator(sel).last
-            if btn.is_visible(timeout=500) and not btn.is_disabled():
+    deadline = time.monotonic() + max(1.0, float(wait_sec))
+    while time.monotonic() < deadline:
+        btn = _first_visible(page, exact_selectors, timeout_ms=400)
+        if btn is not None:
+            try:
+                if btn.is_disabled():
+                    return False
+                aria = str(btn.get_attribute("aria-label") or "").lower()
+                txt = str(btn.inner_text(timeout=300) or "").lower()
+                combined = f"{aria} {txt}"
+                if any(bad in combined for bad in _DANGEROUS_BUTTON_HINTS):
+                    return False
                 btn.click()
                 return True
-        except Exception:
-            continue
+            except Exception:
+                return False
+        _human_pause(300, 500)
     return False
 
 
@@ -617,9 +628,12 @@ def _run_auth_round(
     page: Any,
     payload: RebindPayload,
     *,
+    totp_state: dict[str, str],
     deadline: float,
     round_label: str,
+    totp_timeout_sec: float,
     on_progress: ProgressCallback,
+    wait_totp: Optional[WaitTotpCallback],
     is_cancelled: CancelCheckCallback,
     screenshot_dir: str,
     max_screenshots: int,
@@ -632,6 +646,10 @@ def _run_auth_round(
     """
     password_submitted = False
     totp_submitted = 0
+    totp_interactive_retries = 0
+    last_totp_code = ""
+    login_btn_clicked = False
+    email_submitted_on_home = False
     email_submitted_in_auth = False
     stagnant_since: Optional[float] = None
     last_logged_state = ""
@@ -652,7 +670,12 @@ def _run_auth_round(
         if state != last_logged_state:
             logger.info("[%s] 当前页面状态=%s url=%s", round_label, state, getattr(page, "url", ""))
             last_logged_state = state
-            stagnant_since = time.monotonic() if state in ("chatgpt_logged_out", "auth_unknown", "unknown") else None
+            if state == "auth_redirecting" and (email_submitted_on_home or email_submitted_in_auth or password_submitted):
+                on_progress(round_label, "正在跳转 OpenAI 安全认证页（视节点速度可能需要 10~60 秒，请耐心等待）…")
+            is_stagnant_state = state in ("auth_unknown", "unknown") or (
+                state == "chatgpt_logged_out" and email_submitted_on_home
+            )
+            stagnant_since = time.monotonic() if is_stagnant_state else None
         elif stagnant_since is not None and (time.monotonic() - stagnant_since) > 35.0:
             shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_stagnant_{state}", max_files=max_screenshots)
             return RebindResult(
@@ -664,6 +687,48 @@ def _run_auth_round(
                 screenshot_path=shot,
                 duration_sec=time.monotonic() - started_at,
             )
+
+        if state == "chatgpt_logged_out":
+            # 统一在状态机内处理首页点击“登录”与弹窗提交邮箱，彻底消除慢网速加载竞态
+            email_input = _first_visible(
+                page,
+                (
+                    '[role="dialog"] input[type="email"]',
+                    '[role="dialog"] input[name="email"]',
+                    '[role="dialog"] input[placeholder*="电子邮箱"]',
+                    '[role="dialog"] input[placeholder*="电子邮件"]',
+                    '[role="dialog"] input[placeholder*="Email"]',
+                ),
+                timeout_ms=350,
+            )
+            if email_input is not None and not email_submitted_on_home:
+                on_progress(round_label, "正在提交原账号邮箱…")
+                dlg = page.locator('[role="dialog"]').last
+                submit_btn = _find_primary_submit(dlg) if dlg.is_visible(timeout=200) else _find_primary_submit(page)
+                _fill_and_submit(email_input, payload.old_email, submit_btn)
+                email_submitted_on_home = True
+                stagnant_since = time.monotonic()
+                _human_pause(1200, 1800)
+                continue
+            if not login_btn_clicked:
+                login_btn = _first_visible(
+                    page,
+                    (
+                        '[data-testid="login-button"]',
+                        'button:text-is("登录")',
+                        'button:text-is("Log in")',
+                        'button:has-text("登录")',
+                        'button:has-text("Log in")',
+                    ),
+                    timeout_ms=600,
+                )
+                if login_btn is not None:
+                    login_btn.click()
+                    login_btn_clicked = True
+                    _human_pause(700, 1100)
+                    continue
+            _human_pause(600, 900)
+            continue
 
         if state in ("chatgpt_logged_in", "chatgpt_settings_account", "verify_email_modal", "edit_email_modal"):
             # 防过渡态误判：确认短暂停顿后仍稳定停留在已登录 ChatGPT 主域
@@ -681,6 +746,18 @@ def _run_auth_round(
                 message="认证页触发 Cloudflare 人机安全验证，已主动停止（卡密未消耗），请更换干净代理节点或稍后重试。",
                 error_code=ERR_CLOUDFLARE_BLOCKED,
                 cloudflare_hit=True,
+                reauth_triggered=reauth_triggered,
+                screenshot_path=shot,
+                duration_sec=time.monotonic() - started_at,
+            )
+
+        if state == "auth_create_account":
+            shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_not_registered", max_files=max_screenshots)
+            return RebindResult(
+                success=False,
+                stage=round_label,
+                message="原账号邮箱未在 OpenAI 注册（官方跳转到了创建新账号页），请核对原账号邮箱是否填错，已自动拦截防误建空号（卡密未消耗）。",
+                error_code=ERR_ACCOUNT_NOT_FOUND,
                 reauth_triggered=reauth_triggered,
                 screenshot_path=shot,
                 duration_sec=time.monotonic() - started_at,
@@ -798,62 +875,112 @@ def _run_auth_round(
                 # 首次提交已发出且未报错，静候官方完成 MFA 校验并跳转回 chatgpt.com，严禁重复点击已提交中的输入框
                 _human_pause(700, 1000)
                 continue
-            if totp_submitted >= 2 and has_2fa_err:
-                shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_wrong_2fa", max_files=max_screenshots)
-                return RebindResult(
-                    success=False,
-                    stage=round_label,
-                    message="2FA 动态验证码未通过校验，请确认 2FA 密钥填写正确（卡密未消耗）。",
-                    error_code=ERR_WRONG_2FA,
-                    reauth_triggered=reauth_triggered,
-                    screenshot_path=shot,
-                    duration_sec=time.monotonic() - started_at,
+
+            current_secret = str(totp_state.get("secret") or "").strip()
+            need_prompt_user = False
+            prompt_reason = ""
+
+            if totp_submitted >= 1 and has_2fa_err:
+                need_prompt_user = True
+                prompt_reason = (
+                    f"刚才提交的 2FA 验证码未通过校验（剩余 {MAX_2FA_INTERACTIVE_RETRIES - totp_interactive_retries} 次机会），"
+                    "请核对后重新输入 32 位 2FA 密钥或最新 6 位动态验证码。"
                 )
-            if totp_submitted == 0 or (totp_submitted == 1 and has_2fa_err):
-                on_progress(round_label, "正在自动计算并提交 2FA 身份验证器验证码…")
-                try:
-                    code, is_direct = resolve_totp_code(payload.totp_secret, min_remaining_sec=6.0)
-                except ValueError as exc:
-                    return RebindResult(
-                        success=False,
-                        stage=round_label,
-                        message=f"2FA 密钥格式无效：{exc}（卡密未消耗）。",
-                        error_code=ERR_WRONG_2FA,
-                        reauth_triggered=reauth_triggered,
-                        duration_sec=time.monotonic() - started_at,
+            elif not current_secret:
+                need_prompt_user = True
+                prompt_reason = "该账号已开启 2FA 双重验证，请在下方补充输入 32 位 2FA 密钥或当前 6 位动态验证码。"
+
+            if need_prompt_user:
+                if wait_totp is None or totp_interactive_retries >= MAX_2FA_INTERACTIVE_RETRIES:
+                    shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_wrong_2fa", max_files=max_screenshots)
+                    msg = (
+                        "该账号已开启 2FA 双重验证，请补充填写 2FA 密钥后重试（卡密未消耗）。"
+                        if not current_secret
+                        else "2FA 动态验证码连续未通过校验，请核对 2FA 密钥后重试（卡密未消耗）。"
                     )
-                if totp_submitted >= 1 and is_direct:
-                    shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_wrong_2fa_direct", max_files=max_screenshots)
                     return RebindResult(
                         success=False,
                         stage=round_label,
-                        message="填写的 6 位 2FA 验证码已失效或有误，建议改填 32 位 2FA 密钥重试（卡密未消耗）。",
+                        message=msg,
                         error_code=ERR_WRONG_2FA,
                         reauth_triggered=reauth_triggered,
                         screenshot_path=shot,
                         duration_sec=time.monotonic() - started_at,
                     )
-                code_input = _first_visible(
-                    page,
-                    (
-                        'input[name="code"]',
-                        'input[autocomplete="one-time-code"]',
-                        'input[inputmode="numeric"]',
-                        'input[type="text"]',
-                    ),
-                    timeout_ms=1000,
+
+                totp_interactive_retries += 1
+                totp_dl = time.time() + max(30.0, float(totp_timeout_sec))
+                supplied = wait_totp(prompt_reason, totp_dl)
+                if is_cancelled():
+                    return RebindResult(
+                        success=False,
+                        stage=round_label,
+                        message="任务已取消（卡密未消耗）。",
+                        error_code=ERR_CANCELLED,
+                        reauth_triggered=reauth_triggered,
+                        duration_sec=time.monotonic() - started_at,
+                    )
+                if not supplied:
+                    shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_2fa_timeout", max_files=max_screenshots)
+                    return RebindResult(
+                        success=False,
+                        stage=round_label,
+                        message="等待补充/重填 2FA 超时，浏览器已自动关闭释放（卡密未消耗）。",
+                        error_code=ERR_WRONG_2FA,
+                        reauth_triggered=reauth_triggered,
+                        screenshot_path=shot,
+                        duration_sec=time.monotonic() - started_at,
+                    )
+                totp_state["secret"] = supplied.strip()
+                current_secret = totp_state["secret"]
+                # 延长总任务截止时间，避免用户思考输入 2FA 挤占后续步骤时间
+                deadline = max(deadline, time.monotonic() + 120.0)
+
+            on_progress(round_label, "正在自动计算并提交 2FA 身份验证器验证码…")
+            try:
+                code, is_direct = resolve_totp_code(current_secret, min_remaining_sec=6.0)
+            except ValueError as exc:
+                totp_state["secret"] = ""
+                if wait_totp is not None and totp_interactive_retries < MAX_2FA_INTERACTIVE_RETRIES:
+                    continue
+                return RebindResult(
+                    success=False,
+                    stage=round_label,
+                    message=f"2FA 密钥格式无效：{exc}（卡密未消耗）。",
+                    error_code=ERR_WRONG_2FA,
+                    reauth_triggered=reauth_triggered,
+                    duration_sec=time.monotonic() - started_at,
                 )
-                if code_input is not None:
-                    try:
-                        if not code_input.is_disabled():
-                            _fill_and_submit(code_input, code, _find_primary_submit(page))
-                            totp_submitted += 1
-                            _human_pause(1600, 2200)
-                            continue
-                    except Exception:
-                        # 提交瞬间页面已开始跳转导致元素卸载属于正常现象，进入下一轮状态检查
-                        _human_pause(700, 1000)
+            # 若用户直接传的 6 位码与刚失败的码完全一致，强制重新让用户提供新码
+            if is_direct and has_2fa_err and code == last_totp_code:
+                totp_state["secret"] = ""
+                continue
+
+            code_input = _first_visible(
+                page,
+                (
+                    'input[name="code"]',
+                    'input[autocomplete="one-time-code"]',
+                    'input[inputmode="numeric"]',
+                    'input[type="text"]',
+                ),
+                timeout_ms=1000,
+            )
+            if code_input is not None:
+                try:
+                    if not code_input.is_disabled():
+                        _fill_and_submit(code_input, code, _find_primary_submit(page))
+                        totp_submitted += 1
+                        last_totp_code = code
+                        # 直接 6 位动态码一次用完即失效，若后续需要重验则重新向用户索取
+                        if is_direct:
+                            totp_state["secret"] = ""
+                        _human_pause(1600, 2200)
                         continue
+                except Exception:
+                    # 提交瞬间页面已开始跳转导致元素卸载属于正常现象，进入下一轮状态检查
+                    _human_pause(700, 1000)
+                    continue
             _human_pause(700, 1000)
             continue
 
@@ -869,6 +996,49 @@ def _run_auth_round(
         screenshot_path=shot,
         duration_sec=time.monotonic() - started_at,
     )
+
+
+def _inspect_logged_in_account(page: Any) -> dict[str, Any]:
+    """在已登录 chatgpt.com 会话内顺手做一次 0.3 秒只读体检（零额外跳转、不触碰 auth.openai.com）。"""
+    try:
+        info = page.evaluate(
+            """async () => {
+                const sResp = await fetch('/api/auth/session', { credentials: 'include' });
+                if (!sResp.ok) return { ok: false };
+                const s = await sResp.json();
+                const out = {
+                    ok: true,
+                    auth_provider: (s && s.authProvider) || '',
+                    plan_type: (s && s.account && s.account.planType) || '',
+                    structure: (s && s.account && s.account.structure) || '',
+                    mfa: Boolean(s && s.user && s.user.mfa),
+                    is_deactivated: false,
+                    has_personal: ((s && s.account && s.account.structure) || '') === 'personal',
+                    sub_expires: '',
+                };
+                if (s && s.accessToken) {
+                    const cResp = await fetch('/backend-api/accounts/check/v4-2023-04-27', {
+                        headers: { Authorization: 'Bearer ' + s.accessToken }
+                    });
+                    if (cResp.ok) {
+                        const cj = await cResp.json();
+                        const accounts = Object.values((cj && cj.accounts) || {});
+                        for (const item of accounts) {
+                            const acc = item && item.account;
+                            const ent = item && item.entitlement;
+                            if (!acc) continue;
+                            if (acc.structure === 'personal') out.has_personal = true;
+                            if (acc.is_deactivated) out.is_deactivated = true;
+                            if (ent && ent.expires_at && !out.sub_expires) out.sub_expires = String(ent.expires_at);
+                        }
+                    }
+                }
+                return out;
+            }"""
+        )
+        return info if isinstance(info, dict) else {"ok": False}
+    except Exception:
+        return {"ok": False}
 
 
 def _submit_new_email_in_modal(page: Any, new_email: str) -> tuple[bool, str, bool]:
@@ -950,18 +1120,20 @@ def execute_rebind(
     payload: RebindPayload,
     *,
     proxy: str = "",
-    headless: bool = False,
+    headless: bool = True,
     profile_base_dir: str = DEFAULT_PROFILE_BASE_DIR,
     screenshot_dir: str = "",
     max_screenshots: int = 50,
+    totp_timeout_sec: float = 180.0,
     email_code_timeout_sec: float = 300.0,
     task_timeout_sec: float = 420.0,
     on_progress: Optional[ProgressCallback] = None,
+    wait_totp: Optional[WaitTotpCallback] = None,
     wait_email_code: Optional[WaitEmailCodeCallback] = None,
     on_code_feedback: Optional[CodeFeedbackCallback] = None,
     is_cancelled: Optional[CancelCheckCallback] = None,
 ) -> RebindResult:
-    """执行一次完整的 ChatGPT 自动登录与免原邮换绑流程（留存分账号持久化目录）。"""
+    """执行一次完整的 ChatGPT 自动登录与免原邮换绑流程（默认无头静默 + 留存分账号持久化目录）。"""
     progress: ProgressCallback = on_progress or (lambda _s, _m: None)
     cancelled: CancelCheckCallback = is_cancelled or (lambda: False)
     feedback: CodeFeedbackCallback = on_code_feedback or (lambda _m: None)
@@ -969,6 +1141,7 @@ def execute_rebind(
     started_at = time.monotonic()
     deadline = started_at + max(60.0, float(task_timeout_sec))
     reauth_triggered = False
+    totp_state: dict[str, str] = {"secret": str(payload.totp_secret or "").strip()}
 
     profile_dir = get_account_profile_dir(payload.old_email, profile_base_dir)
     os.makedirs(profile_dir, exist_ok=True)
@@ -1010,68 +1183,20 @@ def execute_rebind(
                     context.set_default_navigation_timeout(45000)
                     page = context.pages[0] if context.pages else context.new_page()
 
-                    # ---------------- 第 1 阶段：打开首页并提交原账号邮箱 ----------------
+                    # ---------------- 第 1~2 阶段：打开首页并由统一状态机完成全自动登录（含慢网等待/密码/2FA） ----------------
                     progress("login", "正在打开 ChatGPT 登录页面…")
                     page.goto(CHATGPT_HOME_URL, wait_until="domcontentloaded")
-                    _human_pause(1000, 1600)
+                    _human_pause(800, 1200)
 
-                    state, _ = _inspect_page_state(page)
-                    if state == "cloudflare":
-                        shot = _save_debug_screenshot(page, screenshot_dir, "home_cloudflare", max_files=max_screenshots)
-                        return _with_profile(
-                            RebindResult(
-                                success=False,
-                                stage="login",
-                                message="访问 ChatGPT 首页即触发 Cloudflare 人机验证，请更换干净代理节点后重试（卡密未消耗）。",
-                                error_code=ERR_CLOUDFLARE_BLOCKED,
-                                cloudflare_hit=True,
-                                screenshot_path=shot,
-                                duration_sec=time.monotonic() - started_at,
-                            )
-                        )
-
-                    if state == "chatgpt_logged_out":
-                        login_btn = _first_visible(
-                            page,
-                            (
-                                '[data-testid="login-button"]',
-                                'button:has-text("登录")',
-                                'button:has-text("Log in")',
-                            ),
-                            timeout_ms=2000,
-                        )
-                        if login_btn is not None:
-                            login_btn.click()
-                            _human_pause(800, 1300)
-
-                        # 在登录弹窗中输入原账号邮箱并点继续
-                        email_input = _first_visible(
-                            page,
-                            (
-                                '[role="dialog"] input[type="email"]',
-                                '[role="dialog"] input[name="email"]',
-                                '[role="dialog"] input[placeholder*="电子邮箱"]',
-                                '[role="dialog"] input[placeholder*="电子邮件"]',
-                                '[role="dialog"] input[placeholder*="Email"]',
-                                'input[type="email"]',
-                                'input[name="email"]',
-                            ),
-                            timeout_ms=4000,
-                        )
-                        if email_input is not None:
-                            progress("login", "正在提交原账号邮箱…")
-                            dlg = page.locator('[role="dialog"]').last
-                            submit_btn = _find_primary_submit(dlg) if dlg.is_visible(timeout=200) else _find_primary_submit(page)
-                            _fill_and_submit(email_input, payload.old_email, submit_btn)
-                            _human_pause(1400, 2200)
-
-                    # ---------------- 第 2 阶段：完成首次登录鉴权（含密码 + 2FA） ----------------
                     auth_err = _run_auth_round(
                         page,
                         payload,
+                        totp_state=totp_state,
                         deadline=deadline,
                         round_label="login",
+                        totp_timeout_sec=totp_timeout_sec,
                         on_progress=progress,
+                        wait_totp=wait_totp,
                         is_cancelled=cancelled,
                         screenshot_dir=screenshot_dir,
                         max_screenshots=max_screenshots,
@@ -1081,8 +1206,51 @@ def execute_rebind(
                     if auth_err is not None:
                         return _with_profile(auth_err)
 
+                    # ---------------- 第 2.5 阶段：登录后 0.3 秒只读体检（早发现不支持类型，零额外风控） ----------------
+                    health = _inspect_logged_in_account(page)
+                    if health.get("ok"):
+                        logger.info(
+                            "[体检] plan=%s structure=%s auth=%s mfa=%s sub_expires=%s",
+                            health.get("plan_type") or "-",
+                            health.get("structure") or "-",
+                            health.get("auth_provider") or "-",
+                            health.get("mfa"),
+                            health.get("sub_expires") or "-",
+                        )
+                        if health.get("is_deactivated"):
+                            return _with_profile(
+                                RebindResult(
+                                    success=False,
+                                    stage="open_settings",
+                                    message="检测到原账号已处于停用状态，无法换绑邮箱（卡密未消耗）。",
+                                    error_code=ERR_ACCOUNT_UNAVAILABLE,
+                                    duration_sec=time.monotonic() - started_at,
+                                )
+                            )
+                        structure = str(health.get("structure") or "").lower()
+                        if structure and structure != "personal" and not health.get("has_personal"):
+                            return _with_profile(
+                                RebindResult(
+                                    success=False,
+                                    stage="open_settings",
+                                    message="检测到当前账号属于团队/企业工作区，官方不支持自助换绑邮箱（卡密未消耗）。",
+                                    error_code=ERR_EMAIL_EDIT_UNAVAILABLE,
+                                    duration_sec=time.monotonic() - started_at,
+                                )
+                            )
+
                     # ---------------- 第 3 阶段：进入账户设置并发起换绑邮箱 ----------------
                     progress("open_settings", "原账号已登录成功，正在进入账户设置发起换绑…")
+                    if cancelled():
+                        return _with_profile(
+                            RebindResult(
+                                success=False,
+                                stage="open_settings",
+                                message="任务已取消（卡密未消耗）。",
+                                error_code=ERR_CANCELLED,
+                                duration_sec=time.monotonic() - started_at,
+                            )
+                        )
                     page.goto(CHATGPT_ACCOUNT_URL, wait_until="domcontentloaded")
                     _human_pause(1400, 2000)
 
@@ -1156,9 +1324,12 @@ def execute_rebind(
                             reauth_err = _run_auth_round(
                                 page,
                                 payload,
+                                totp_state=totp_state,
                                 deadline=deadline,
                                 round_label="reauth",
+                                totp_timeout_sec=totp_timeout_sec,
                                 on_progress=progress,
+                                wait_totp=wait_totp,
                                 is_cancelled=cancelled,
                                 screenshot_dir=screenshot_dir,
                                 max_screenshots=max_screenshots,
@@ -1167,12 +1338,28 @@ def execute_rebind(
                             )
                             if reauth_err is not None:
                                 return _with_profile(reauth_err)
-                            # 重验完成后通常会直接回到 /settings/account 并自动弹出“验证电子邮箱”弹窗
+                            # 重验完成后刷新等待窗口（避免重验本身耗尽 20s 窗口），并直接检查是否已自动发码或报错
+                            settle_until = min(deadline, time.monotonic() + 15.0)
+                            hit_401 = False
                             _human_pause(1800, 2600)
                             state_after, _ = _inspect_page_state(page)
                             if state_after == "verify_email_modal":
                                 verify_modal_ready = True
                                 break
+                            dlg_after = _inspect_dialog_text(page).lower()
+                            if any(h in dlg_after for h in _NEW_EMAIL_ERROR_HINTS):
+                                shot = _save_debug_screenshot(page, screenshot_dir, "new_email_rejected_after_reauth", max_files=max_screenshots)
+                                return _with_profile(
+                                    RebindResult(
+                                        success=False,
+                                        stage="send_email_code",
+                                        message="官方提示该目标新邮箱不可用（可能已注册、曾注销或受限），请换全新邮箱重试（卡密未消耗）。",
+                                        error_code=ERR_NEW_EMAIL_REJECTED,
+                                        reauth_triggered=reauth_triggered,
+                                        screenshot_path=shot,
+                                        duration_sec=time.monotonic() - started_at,
+                                    )
+                                )
                             # 若尚未自动弹出，趁新鲜登录态再点一次发起换绑
                             if "/settings/account" not in str(page.url).lower():
                                 page.goto(CHATGPT_ACCOUNT_URL, wait_until="domcontentloaded")
@@ -1191,7 +1378,7 @@ def execute_rebind(
                                         duration_sec=time.monotonic() - started_at,
                                     )
                                 )
-                            hit_401 = False
+                            settle_until = min(deadline, time.monotonic() + 15.0)
                             _human_pause(1000, 1500)
                             continue
 

@@ -36,7 +36,9 @@ from .models import (
     STATUS_FAILED,
     STATUS_QUEUED,
     STATUS_RUNNING,
+    STATUS_VERIFYING_2FA,
     STATUS_VERIFYING_EMAIL_CODE,
+    STATUS_WAITING_2FA,
     STATUS_WAITING_EMAIL_CODE,
     TERMINAL_STATUSES,
     TaskView,
@@ -77,9 +79,7 @@ def validate_payload(
         raise RebindServiceError(ERR_INVALID_INPUT, "原账号邮箱格式不正确")
     if not pwd.strip():
         raise RebindServiceError(ERR_INVALID_INPUT, "请填写原账号密码")
-    if not totp:
-        raise RebindServiceError(ERR_INVALID_INPUT, "请填写 2FA 密钥（或 6 位动态验证码）")
-    if not extract_direct_totp_code(totp):
+    if totp and not extract_direct_totp_code(totp):
         try:
             normalize_totp_secret(totp)
         except ValueError as exc:
@@ -109,8 +109,10 @@ class _TaskSession:
         self.new_email_domain = extract_email_domain(new_email)
         self.client_ip = client_ip
         self.lock = threading.Lock()
+        self.totp_event = threading.Event()
         self.code_event = threading.Event()
         self.cancel_event = threading.Event()
+        self.pending_totp: str = ""
         self.pending_code: str = ""
         self.settled: bool = False
         self.view = TaskView(
@@ -134,7 +136,7 @@ class _TaskSession:
                 return
             if status is not None:
                 self.view.status = status
-            elif self.view.status == STATUS_QUEUED:
+            elif self.view.status in (STATUS_QUEUED, STATUS_VERIFYING_2FA):
                 self.view.status = STATUS_RUNNING
             self.view.stage = stage
             self.view.message = message
@@ -142,6 +144,47 @@ class _TaskSession:
                 self.view.status = STATUS_VERIFYING_EMAIL_CODE
                 self.view.code_error = ""
             self.view.updated_at = time.time()
+
+    def set_waiting_totp(self, reason: str, expires_at: float) -> None:
+        with self.lock:
+            if self.view.status in TERMINAL_STATUSES:
+                return
+            self.pending_totp = ""
+            self.totp_event.clear()
+            self.view.status = STATUS_WAITING_2FA
+            self.view.stage = "waiting_2fa"
+            self.view.message = reason
+            self.view.totp_error = reason
+            self.view.totp_expires_at = expires_at
+            self.view.updated_at = time.time()
+
+    def provide_totp(self, secret_or_code: str) -> None:
+        with self.lock:
+            if self.view.status != STATUS_WAITING_2FA:
+                raise RebindServiceError(ERR_INVALID_INPUT, "当前阶段暂不需要重新输入 2FA", http_status=409)
+            self.pending_totp = secret_or_code
+            self.view.totp_error = ""
+            self.view.totp_expires_at = 0.0
+            self.view.status = STATUS_VERIFYING_2FA
+            self.view.stage = "login"
+            self.view.message = "已收到 2FA 信息，正在自动提交验证…"
+            self.view.updated_at = time.time()
+            self.totp_event.set()
+
+    def wait_for_totp(self, reason: str, deadline_wall: float) -> Optional[str]:
+        self.set_waiting_totp(reason, deadline_wall)
+        while not self.cancel_event.is_set():
+            remaining = deadline_wall - time.time()
+            if remaining <= 0:
+                return None
+            if self.totp_event.wait(timeout=min(0.5, remaining)):
+                with self.lock:
+                    val = self.pending_totp
+                    self.pending_totp = ""
+                    self.totp_event.clear()
+                if val:
+                    return val
+        return None
 
     def set_waiting_code(self, expires_at: float) -> None:
         with self.lock:
@@ -190,6 +233,7 @@ class _TaskSession:
 
     def cancel(self) -> None:
         self.cancel_event.set()
+        self.totp_event.set()
         self.code_event.set()
 
     def finish(self, result: RebindResult, *, key_consumed: bool) -> None:
@@ -204,6 +248,7 @@ class _TaskSession:
             self.view.message = result.message
             self.view.error_code = result.error_code
             self.view.key_consumed = key_consumed
+            self.view.totp_expires_at = 0.0
             self.view.code_expires_at = 0.0
             self.view.updated_at = time.time()
 
@@ -292,6 +337,23 @@ class RebindService:
             raise RebindServiceError(ERR_INVALID_INPUT, "未找到该换绑任务（可能已过期或服务已重启）", http_status=404)
         return session.snapshot()
 
+    def submit_totp(self, task_id: str, raw_secret_or_code: str) -> TaskView:
+        cleaned = str(raw_secret_or_code or "").strip()
+        if not cleaned:
+            raise RebindServiceError(ERR_INVALID_INPUT, "请填写 32 位 2FA 密钥或当前 6 位动态验证码")
+        if not extract_direct_totp_code(cleaned):
+            try:
+                normalize_totp_secret(cleaned)
+            except ValueError as exc:
+                raise RebindServiceError(ERR_INVALID_INPUT, f"2FA 密钥格式有误：{exc}") from exc
+
+        with self._lock:
+            session = self._sessions.get(str(task_id or "").strip())
+        if session is None:
+            raise RebindServiceError(ERR_INVALID_INPUT, "未找到该换绑任务", http_status=404)
+        session.provide_totp(cleaned)
+        return session.snapshot()
+
     def submit_email_code(self, task_id: str, raw_code: str) -> TaskView:
         cleaned = re.sub(r"[\s\-]+", "", str(raw_code or "").strip())
         if not _CODE_6_RE.fullmatch(cleaned):
@@ -342,9 +404,11 @@ class RebindService:
                 profile_base_dir=self.config.resolve_profile_base_dir(),
                 screenshot_dir=self.config.screenshot_dir,
                 max_screenshots=self.config.max_screenshots,
+                totp_timeout_sec=self.config.totp_timeout_sec,
                 email_code_timeout_sec=self.config.email_code_timeout_sec,
                 task_timeout_sec=self.config.task_timeout_sec,
                 on_progress=lambda stage, msg: session.set_progress(stage, msg),
+                wait_totp=lambda reason, dl: session.wait_for_totp(reason, dl),
                 wait_email_code=lambda _email, dl: session.wait_for_code(dl),
                 on_code_feedback=lambda msg: session.set_code_error(msg),
                 is_cancelled=lambda: session.cancel_event.is_set(),

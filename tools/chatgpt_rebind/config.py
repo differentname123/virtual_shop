@@ -32,8 +32,8 @@ class RebindConfig:
     port: int = 8092
     # "auto"=读取仓库全局代理配置；""=直连不走代理；显式 "http://..." 或 "socks5://..." 则强制走指定代理
     proxy: str = "auto"
-    # 本地首测默认 False（显示真实 Chrome 窗口，便于观察且风控更低）；稳定后可改为 True 后台静默运行
-    headless: bool = False
+    # 默认 True（--headless=new 后台零窗口静默运行，完全不抢占宿主机前台操作）；仅需肉眼排错时可改为 False
+    headless: bool = True
     # 分账号持久化浏览器目录根路径（与 google_login 一致，按原账号邮箱生成独立子目录，方便事后手动打开调试）
     profile_base_dir: str = DEFAULT_PROFILE_BASE_DIR
     db_path: str = str(DEFAULT_DB_PATH)
@@ -47,6 +47,8 @@ class RebindConfig:
     max_queued: int = 6
     # 单张卡密允许失败重试的最大次数；去掉会让失效/异常账号无限占用本机浏览器与代理资源
     default_max_attempts: int = 5
+    # 等待用户在线补填/重填 2FA 的超时（秒）；去掉会导致用户漏填 2FA 后关闭网页使 Chrome 进程长期挂死
+    totp_timeout_sec: float = 180.0
     # 等待用户从新邮箱回填 6 位验证码的超时（秒）；去掉会导致用户关闭网页后 Chrome 进程长期挂死不释放
     email_code_timeout_sec: float = 300.0
     # 单次换绑任务硬超时上限（秒）；去掉会因页面卡死导致槽位永久不释放
@@ -111,6 +113,7 @@ def load_config(config_path: str | Path | None = None) -> RebindConfig:
         max_concurrent=max(1, int(raw.get("max_concurrent", defaults.max_concurrent))),
         max_queued=max(0, int(raw.get("max_queued", defaults.max_queued))),
         default_max_attempts=max(1, int(raw.get("default_max_attempts", defaults.default_max_attempts))),
+        totp_timeout_sec=max(30.0, float(raw.get("totp_timeout_sec", defaults.totp_timeout_sec))),
         email_code_timeout_sec=max(30.0, float(raw.get("email_code_timeout_sec", defaults.email_code_timeout_sec))),
         task_timeout_sec=max(60.0, float(raw.get("task_timeout_sec", defaults.task_timeout_sec))),
         max_screenshots=max(0, int(raw.get("max_screenshots", defaults.max_screenshots))),

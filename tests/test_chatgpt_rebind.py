@@ -15,12 +15,14 @@ from tools.chatgpt_rebind.browser_flow import classify_page_state, get_account_p
 from tools.chatgpt_rebind.config import RebindConfig, load_config
 from tools.chatgpt_rebind.open_profile import _resolve_target_dir
 from tools.chatgpt_rebind.models import (
+    ERR_ACCOUNT_NOT_FOUND,
     ERR_CANCELLED,
     ERR_CLOUDFLARE_BLOCKED,
     ERR_INVALID_INPUT,
     ERR_INVALID_KEY,
     ERR_KEY_COMPLETED,
     ERR_OLD_EMAIL_LOCKED,
+    ERR_WRONG_PASSWORD,
     KEY_STATUS_COMPLETED,
     KEY_STATUS_UNUSED,
     RebindPayload,
@@ -29,6 +31,7 @@ from tools.chatgpt_rebind.models import (
     STATUS_CANCELLED,
     STATUS_COMPLETED,
     STATUS_FAILED,
+    STATUS_WAITING_2FA,
     STATUS_WAITING_EMAIL_CODE,
 )
 from tools.chatgpt_rebind.service import RebindService, validate_payload
@@ -128,7 +131,7 @@ def test_validate_payload_enforces_all_five_fields():
         )
     assert exc2.value.code == ERR_INVALID_INPUT
 
-    # 支持直接传 6 位动态码
+    # 支持直接传 6 位动态码，也支持未开 2FA 的账号留空
     p_direct = validate_payload(
         access_key="RB-1",
         old_email="a@icloud.com",
@@ -137,6 +140,15 @@ def test_validate_payload_enforces_all_five_fields():
         new_email="b@qq.com",
     )
     assert p_direct.totp_secret == "123456"
+
+    p_no_2fa = validate_payload(
+        access_key="RB-1",
+        old_email="a@icloud.com",
+        password="pwd",
+        totp_secret="",
+        new_email="b@qq.com",
+    )
+    assert p_no_2fa.totp_secret == ""
 
 
 # ----------------------------------------------------------------------
@@ -154,6 +166,17 @@ def test_classify_page_state_covers_live_openai_screens():
             has_password_input=True,
         )
         == "cloudflare"
+    )
+    # 未注册邮箱跳转“即可创建你的账户”必须拦截为 auth_create_account（绝不误建空号）
+    assert (
+        classify_page_state(
+            url="https://auth.openai.com/email-verification?auth_page=newacct",
+            title="检查你的收件箱 - OpenAI",
+            body_text="检查你的收件箱\n输入我们刚刚发送至 typo@example.com 的验证码，即可创建你的账户\n使用密码继续",
+            has_code_input=True,
+            has_password_link=True,
+        )
+        == "auth_create_account"
     )
     # 邮箱验证码页（带“使用密码继续”绕行口）
     assert (
@@ -326,10 +349,11 @@ def test_e2e_happy_path_with_wrong_code_retry_and_privacy_check(tmp_path: Path):
 
     app = create_app(cfg, store=store, executor_fn=fake_executor)
     with TestClient(app) as client:
-        # 静态首页 5 栏输入框均存在
+        # 静态首页 5 栏输入框及防刷新自动恢复逻辑均存在
         html = client.get("/").text
         for field_id in ("accessKey", "oldEmail", "password", "totpSecret", "newEmail"):
             assert f'id="{field_id}"' in html
+        assert "resumeSavedTaskIfAny" in html
 
         # 提交 5 栏任务
         resp = client.post(
@@ -528,4 +552,146 @@ def test_account_profile_dir_naming_and_open_profile_resolver(tmp_path: Path):
     assert Path(_resolve_target_dir("2434954452@qq.com", base)).resolve() == Path(pdir).resolve()
     assert Path(_resolve_target_dir("2434954452_qq_com", base)).resolve() == Path(pdir).resolve()
     assert Path(_resolve_target_dir(pdir, base)).resolve() == Path(pdir).resolve()
+
+
+def test_interactive_2fa_supply_and_retry_via_api(tmp_path: Path):
+    cfg = _make_config(tmp_path)
+    store = RebindStore(cfg.db_path)
+    key = store.create_keys(1, prefix="RB", max_attempts=3)[0]
+
+    def fake_executor(payload: RebindPayload, **kw) -> RebindResult:
+        # 模拟用户首填为空 -> 触发 waiting_2fa -> 收到交互补填密钥后成功继续
+        assert payload.totp_secret == ""
+        supplied = kw["wait_totp"]("请补充 2FA 密钥", time.time() + 20.0)
+        assert supplied == VALID_BASE32_SECRET
+        code = kw["wait_email_code"](payload.new_email, time.time() + 20.0)
+        assert code == "654321"
+        return RebindResult(success=True, stage="completed", message="换绑成功")
+
+    app = create_app(cfg, store=store, executor_fn=fake_executor)
+    with TestClient(app) as client:
+        assert "submitTotpRetry" in client.get("/").text
+        r = client.post(
+            "/api/tasks",
+            json={
+                "access_key": key,
+                "old_email": "a@qq.com",
+                "password": "pwd",
+                "totp_secret": "",
+                "new_email": "b@gmail.com",
+            },
+        )
+        assert r.status_code == 200
+        tid = r.json()["task"]["task_id"]
+
+        v_2fa = _wait_until(
+            lambda: (
+                d["task"]
+                if (d := client.get(f"/api/tasks/{tid}").json())["task"]["status"] == STATUS_WAITING_2FA
+                else None
+            )
+        )
+        assert v_2fa is not None
+
+        # 非法格式 2FA 被 400 拦回，不会中断会话
+        bad = client.post(f"/api/tasks/{tid}/totp", json={"totp_secret": "INVALID###"})
+        assert bad.status_code == 400
+
+        # 补填合法 Base32 密钥 -> 继续到达 waiting_email_code
+        ok_totp = client.post(f"/api/tasks/{tid}/totp", json={"totp_secret": VALID_BASE32_SECRET})
+        assert ok_totp.status_code == 200
+        v_email = _wait_until(
+            lambda: (
+                d["task"]
+                if (d := client.get(f"/api/tasks/{tid}").json())["task"]["status"] == STATUS_WAITING_EMAIL_CODE
+                else None
+            )
+        )
+        assert v_email is not None
+
+        assert client.post(f"/api/tasks/{tid}/email-code", json={"code": "654321"}).status_code == 200
+        done = _wait_until(
+            lambda: (
+                d["task"]
+                if (d := client.get(f"/api/tasks/{tid}").json())["task"]["status"] == STATUS_COMPLETED
+                else None
+            )
+        )
+        assert done is not None and done["key_consumed"] is True
+
+
+def test_100_cycles_delete_dir_and_retry_stress(tmp_path: Path):
+    """100 次“删除目录 -> 重试多类异常/成功场景”压测：验证零卡密泄漏、零锁残留、零凭据落盘。"""
+    import shutil
+
+    cfg = _make_config(tmp_path, max_concurrent=2, max_queued=8, default_max_attempts=200)
+    store = RebindStore(cfg.db_path)
+    key = store.create_keys(1, prefix="RB", max_attempts=200)[0]
+    profile_root = tmp_path / "profiles"
+
+    scenario_cycle = [
+        ("wrong_email", ERR_ACCOUNT_NOT_FOUND, False, False),
+        ("wrong_pwd", ERR_WRONG_PASSWORD, False, False),
+        ("cloudflare", ERR_CLOUDFLARE_BLOCKED, True, False),
+        ("old_locked", ERR_OLD_EMAIL_LOCKED, False, True),
+        ("cancel", ERR_CANCELLED, False, False),
+    ]
+
+    def stress_executor(payload: RebindPayload, **kw) -> RebindResult:
+        pdir = Path(get_account_profile_dir(payload.old_email, str(profile_root)))
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "dummy_cookie").write_text("ok", encoding="utf-8")
+        idx = int(payload.new_email.split("@")[0].split("_")[-1])
+        kind, err_code, cf_hit, old_locked = scenario_cycle[idx % len(scenario_cycle)]
+        if kind == "cancel":
+            kw["wait_totp"]("需要 2FA", time.time() + 10.0)
+            return RebindResult(success=False, stage="waiting_2fa", message="cancelled", error_code=ERR_CANCELLED, profile_dir=str(pdir))
+        return RebindResult(
+            success=False,
+            stage="login",
+            message=kind,
+            error_code=err_code,
+            cloudflare_hit=cf_hit,
+            old_email_locked=old_locked,
+            profile_dir=str(pdir),
+        )
+
+    svc = RebindService(cfg, store, executor_fn=stress_executor)
+    try:
+        for i in range(100):
+            # 每轮前删除账号持久化目录模拟冷启动重试
+            pdir = Path(get_account_profile_dir("stress@qq.com", str(profile_root)))
+            if pdir.exists():
+                shutil.rmtree(pdir, ignore_errors=True)
+            t = svc.create_task(
+                access_key=key,
+                old_email="stress@qq.com",
+                password="Secret_Stress_Password_XYZ",
+                totp_secret=VALID_BASE32_SECRET,
+                new_email=f"target_{i}@gmail.com",
+            )
+            if i % len(scenario_cycle) == 4:
+                assert _wait_until(lambda: svc.get_task(t.task_id).status == STATUS_WAITING_2FA)
+                svc.cancel_task(t.task_id)
+            done = _wait_until(
+                lambda: v if (v := svc.get_task(t.task_id)).status in (STATUS_FAILED, STATUS_CANCELLED) else None
+            )
+            assert done is not None and done.key_consumed is False
+            assert pdir.is_dir()
+
+        rec = store.get_key(key)
+        assert rec is not None and rec.status == KEY_STATUS_UNUSED
+        # 100 轮中 20 轮是 cancel（不计失败次），其余 80 轮各计 1 次失败
+        assert rec.attempt_count == 80
+        stats = store.summarize_runs(limit=200)
+        assert stats["total_runs"] == 100
+        assert stats["cloudflare_hits"] == 20
+        assert stats["old_email_locked_hits"] == 20
+    finally:
+        svc.close()
+
+    raw_db = Path(cfg.db_path).read_bytes()
+    assert b"Secret_Stress_Password_XYZ" not in raw_db
+    assert VALID_BASE32_SECRET.encode() not in raw_db
+
 

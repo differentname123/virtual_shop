@@ -416,9 +416,9 @@
         <div class="field">
           <label class="field-label" for="totpSecret">
             <span>4. 2FA 密钥</span>
-            <span class="field-hint">支持 32 位密钥自动算码</span>
+            <span class="field-hint">开了 2FA 必填，未开可留空</span>
           </label>
-          <input id="totpSecret" class="mono" type="text" placeholder="粘贴身份验证器密钥（自动计算 6 位动态码）" required />
+          <input id="totpSecret" class="mono" type="text" placeholder="粘贴身份验证器密钥（未开启 2FA 可留空）" />
         </div>
 
         <div class="field">
@@ -464,6 +464,20 @@
         </div>
       </div>
 
+      <!-- 等待补充/重填 2FA 面板（未填 2FA 或 2FA 校验失败时原会话直接补填） -->
+      <div class="code-panel hidden" id="totpPanel">
+        <p class="code-panel-title">请补充或重新输入 2FA 验证信息</p>
+        <p class="code-panel-desc">
+          <span id="totpPromptText">该账号开启了 2FA，请填入 32 位 2FA 密钥或当前 6 位动态验证码。</span>
+          <span class="countdown" id="totpCountdown"></span>
+        </p>
+        <div class="code-row">
+          <input id="totpRetryInput" class="mono" type="text" placeholder="32 位 2FA 密钥或 6 位动态码" style="font-size:15px;letter-spacing:0.06em;text-align:left;" />
+          <button type="button" class="primary" id="submitTotpBtn">提交 2FA</button>
+        </div>
+        <div class="code-feedback hidden" id="totpFeedback"></div>
+      </div>
+
       <!-- 等待新邮箱 6 位验证码面板 -->
       <div class="code-panel hidden" id="codePanel">
         <p class="code-panel-title">请查收新邮箱并填入 6 位验证码</p>
@@ -495,13 +509,26 @@
 
   <script>
     const $ = (id) => document.getElementById(id);
+    const TASK_STORAGE_KEY = "chatgpt_rebind_active_task_id";
 
     let currentTaskId = "";
     let pollTimer = null;
     let clockTimer = null;
     let taskCreatedAt = 0;
+    let totpExpiresAt = 0;
     let codeExpiresAt = 0;
     let lastStatus = "";
+
+    function saveActiveTaskId(id) {
+      try {
+        if (id) sessionStorage.setItem(TASK_STORAGE_KEY, id);
+        else sessionStorage.removeItem(TASK_STORAGE_KEY);
+      } catch (_) {}
+    }
+
+    function loadActiveTaskId() {
+      try { return sessionStorage.getItem(TASK_STORAGE_KEY) || ""; } catch (_) { return ""; }
+    }
 
     async function loadPublicConfig() {
       try {
@@ -566,6 +593,14 @@
         const sec = Math.max(0, Math.floor(Date.now() / 1000 - taskCreatedAt));
         $("elapsedText").textContent = `已用时 ${sec}s`;
       }
+      if (totpExpiresAt > 0 && lastStatus === "waiting_2fa") {
+        const rem = Math.max(0, Math.floor(totpExpiresAt - Date.now() / 1000));
+        const m = Math.floor(rem / 60);
+        const s = String(rem % 60).padStart(2, "0");
+        $("totpCountdown").textContent = `（剩余 ${m}:${s}）`;
+      } else {
+        $("totpCountdown").textContent = "";
+      }
       if (codeExpiresAt > 0 && lastStatus === "waiting_email_code") {
         const rem = Math.max(0, Math.floor(codeExpiresAt - Date.now() / 1000));
         const m = Math.floor(rem / 60);
@@ -579,6 +614,7 @@
     function renderTask(task) {
       lastStatus = task.status;
       taskCreatedAt = task.created_at || taskCreatedAt;
+      totpExpiresAt = task.totp_expires_at || 0;
       codeExpiresAt = task.code_expires_at || 0;
 
       setSteps(task.status, task.stage);
@@ -587,12 +623,15 @@
       box.classList.remove("ok", "err", "waiting");
 
       const terminal = ["completed", "failed", "cancelled"].includes(task.status);
-      $("statusSpinner").classList.toggle("hidden", terminal || task.status === "waiting_email_code");
+      const waitingInput = task.status === "waiting_email_code" || task.status === "waiting_2fa";
+      $("statusSpinner").classList.toggle("hidden", terminal || waitingInput);
       $("cancelBtn").classList.toggle("hidden", terminal);
       $("resetBtn").classList.toggle("hidden", !terminal);
       $("deliveryBox").classList.toggle("hidden", task.status !== "completed");
 
+      const showTotpPanel = task.status === "waiting_2fa";
       const showCodePanel = task.status === "waiting_email_code";
+      $("totpPanel").classList.toggle("hidden", !showTotpPanel);
       $("codePanel").classList.toggle("hidden", !showCodePanel);
 
       if (task.status === "completed") {
@@ -608,6 +647,13 @@
         box.classList.add("err");
         $("statusTitle").textContent = "任务已取消";
         $("elapsedText").textContent = "卡密未消耗";
+      } else if (task.status === "waiting_2fa") {
+        box.classList.add("waiting");
+        $("statusTitle").textContent = "等待补充/重填 2FA";
+        $("totpPromptText").textContent = task.totp_error || task.message || "请填入 32 位 2FA 密钥或当前 6 位动态验证码。";
+        $("submitTotpBtn").disabled = false;
+      } else if (task.status === "verifying_2fa") {
+        $("statusTitle").textContent = "正在验证 2FA";
       } else if (task.status === "waiting_email_code") {
         box.classList.add("waiting");
         $("statusTitle").textContent = "等待填入新邮箱验证码";
@@ -631,6 +677,7 @@
 
       if (terminal) {
         stopTimers();
+        saveActiveTaskId("");
       }
     }
 
@@ -638,6 +685,14 @@
       if (!currentTaskId) return;
       try {
         const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}`);
+        if (res.status === 404) {
+          stopTimers();
+          saveActiveTaskId("");
+          currentTaskId = "";
+          $("progressCard").classList.add("hidden");
+          $("formCard").classList.remove("hidden");
+          return;
+        }
         const data = await res.json();
         if (data && data.ok && data.task) {
           renderTask(data.task);
@@ -671,6 +726,7 @@
           return;
         }
         currentTaskId = data.task.task_id;
+        saveActiveTaskId(currentTaskId);
         $("emailCodeInput").value = "";
         $("formCard").classList.add("hidden");
         $("progressCard").classList.remove("hidden");
@@ -684,6 +740,45 @@
       } finally {
         $("submitBtn").disabled = false;
         $("submitBtn").textContent = "开始自动换绑";
+      }
+    });
+
+    async function submitTotpRetry() {
+      const val = $("totpRetryInput").value.trim();
+      if (!val) {
+        $("totpFeedback").textContent = "请输入 32 位 2FA 密钥或当前 6 位动态验证码";
+        $("totpFeedback").classList.remove("hidden");
+        return;
+      }
+      $("totpFeedback").classList.add("hidden");
+      $("submitTotpBtn").disabled = true;
+      try {
+        const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/totp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ totp_secret: val }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          $("totpFeedback").textContent = (data && data.message) || "2FA 提交失败";
+          $("totpFeedback").classList.remove("hidden");
+          $("submitTotpBtn").disabled = false;
+          return;
+        }
+        $("totpRetryInput").value = "";
+        renderTask(data.task);
+      } catch (_) {
+        $("totpFeedback").textContent = "网络请求失败，请重试";
+        $("totpFeedback").classList.remove("hidden");
+        $("submitTotpBtn").disabled = false;
+      }
+    }
+
+    $("submitTotpBtn").addEventListener("click", submitTotpRetry);
+    $("totpRetryInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitTotpRetry();
       }
     });
 
@@ -739,6 +834,7 @@
 
     $("resetBtn").addEventListener("click", () => {
       stopTimers();
+      saveActiveTaskId("");
       currentTaskId = "";
       lastStatus = "";
       $("progressCard").classList.add("hidden");
@@ -756,7 +852,30 @@
       } catch (_) {}
     });
 
+    async function resumeSavedTaskIfAny() {
+      const savedId = loadActiveTaskId();
+      if (!savedId) return;
+      try {
+        const res = await fetch(`/api/tasks/${encodeURIComponent(savedId)}`);
+        const data = await res.json();
+        if (!res.ok || !data || !data.ok || !data.task) {
+          saveActiveTaskId("");
+          return;
+        }
+        currentTaskId = savedId;
+        $("formCard").classList.add("hidden");
+        $("progressCard").classList.remove("hidden");
+        renderTask(data.task);
+        if (!["completed", "failed", "cancelled"].includes(data.task.status)) {
+          stopTimers();
+          pollTimer = setInterval(pollTask, 1500);
+          clockTimer = setInterval(updateClocks, 1000);
+        }
+      } catch (_) {}
+    }
+
     loadPublicConfig();
+    resumeSavedTaskIfAny();
   </script>
 </body>
 </html>

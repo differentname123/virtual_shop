@@ -808,9 +808,57 @@ def _has_reusable_totp_secret(raw_secret: str) -> bool:
     return True
 
 
+_TRY_ANOTHER_WAY_TEXTS = (
+    "更多验证方法",
+    "试试其他方式",
+    "尝试其他方式",
+    "更多驗證方法",
+    "試試其他方式",
+    "嘗試其他方式",
+    "Try another way",
+    "More ways to verify",
+)
+
+
+def _try_click_try_another_way(page: Any, from_path: str = "") -> bool:
+    """在 /challenge/dp 等非 TOTP 二次验证页点击「更多验证方法 / Try another way」以切到选择页。"""
+    # 等待按钮 JS 挂载完成再点击，海外代理下跳转选择页常需 3~8s
+    page.wait_for_timeout(500)
+    for txt in _TRY_ANOTHER_WAY_TEXTS:
+        try:
+            for sel in (
+                f'button:has-text("{txt}")',
+                f'a:has-text("{txt}")',
+                f'[role="button"]:has-text("{txt}")',
+            ):
+                loc = page.locator(sel)
+                if loc.count() > 0 and loc.first.is_visible():
+                    loc.first.click(timeout=3000)
+                    reclicked = False
+                    start_t = time.monotonic()
+                    deadline = start_t + 10.0
+                    while time.monotonic() < deadline:
+                        cur_p = _url_path(str(page.url or ""))
+                        if (from_path and from_path not in cur_p) or "/challenge/selection" in cur_p or "/challenge/totp" in cur_p:
+                            return True
+                        if not reclicked and (time.monotonic() - start_t) >= 3.5:
+                            reclicked = True
+                            try:
+                                if loc.count() > 0 and loc.first.is_visible():
+                                    loc.first.click(timeout=2000)
+                            except Exception:
+                                pass
+                        page.wait_for_timeout(250)
+                    return False
+        except Exception:
+            continue
+    return False
+
+
 def _try_click_totp_on_selection_page(page: Any) -> bool:
     """在 /challenge/selection 选择页寻找 Google 固定标识 data-challengetype="6"（身份验证器）并点击。"""
     try:
+        page.wait_for_timeout(400)
         tiles = page.locator('[data-challengetype="6"]')
         cnt = min(int(tiles.count()), 4)
         for idx in range(cnt):
@@ -818,7 +866,11 @@ def _try_click_totp_on_selection_page(page: Any) -> bool:
             if not cand.is_visible():
                 continue
             cand.click(timeout=3000)
-            page.wait_for_timeout(1200)
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if "/challenge/selection" not in _url_path(str(page.url or "")):
+                    return True
+                page.wait_for_timeout(250)
             return True
     except Exception:
         return False
@@ -879,8 +931,8 @@ def _try_submit_totp_on_page(page: Any, totp_secret: str) -> Tuple[bool, str]:
         except Exception as exc:
             return False, f"submit_failed:{type(exc).__name__}"
 
-    # 等待页面离开 /challenge/totp（最多 5s，避免重复提交同一码）
-    leave_deadline = time.monotonic() + 5.0
+    # 等待页面离开 /challenge/totp（海外代理下 Google 校验提交常耗时 6~10s，给足 12s 防止误判未通过）
+    leave_deadline = time.monotonic() + 12.0
     while time.monotonic() < leave_deadline:
         if "/challenge/totp" not in _url_path(str(page.url or "")):
             return True, "left_totp"
@@ -941,6 +993,7 @@ def _obtain_oauth_code(
             last_click_ts = 0.0
             totp_attempts = 0
             selection_totp_clicked = False
+            try_another_way_clicked = False
             ev_mono = start_mono if start_mono is not None else time.monotonic()
 
             while not sess.is_done() and time.time() < deadline:
@@ -962,10 +1015,20 @@ def _obtain_oauth_code(
                 gate = _classify_auth_gate_url(cur_url)
                 if gate is not None:
                     gate_kind, gate_hint = gate
-                    # 若调用方提供了可重复算码的 2FA Base32 密钥，遇到 TOTP 页（或选择页里的验证器项）自动填码通过，无需人工介入
+                    # 若调用方提供了可重复算码的 2FA Base32 密钥，遇到 TOTP 页（或手机弹窗/选择页）自动切入并填码
+                    cur_gate_path = _url_path(cur_url)
+                    if (
+                        gate_kind == "dp"
+                        and _has_reusable_totp_secret(totp_secret)
+                        and not try_another_way_clicked
+                    ):
+                        try_another_way_clicked = True
+                        if _try_click_try_another_way(page, from_path="/challenge/dp"):
+                            _emit_event(on_event, ev_mono, "[桌面] OAuth 遇到手机弹窗但已持有 2FA 密钥，已点击「更多验证方法」切换验证器...")
+                            continue
                     if (
                         gate_kind == "2fa_other"
-                        and "/challenge/selection" in _url_path(cur_url)
+                        and "/challenge/selection" in cur_gate_path
                         and _has_reusable_totp_secret(totp_secret)
                         and not selection_totp_clicked
                     ):
@@ -1798,6 +1861,7 @@ def _extract_qr_link_on_page(
         short_only_seen_at: Optional[float] = None
         verify_totp_attempts = 0
         verify_selection_totp_clicked = False
+        verify_try_another_way_clicked = False
 
         while time.time() < deadline:
             cur_url = str(page.url or "")
@@ -1843,6 +1907,15 @@ def _extract_qr_link_on_page(
                 gate = _classify_auth_gate_url(cur_url)
                 if gate is not None:
                     gate_kind, gate_hint = gate
+                    if (
+                        gate_kind == "dp"
+                        and _has_reusable_totp_secret(totp_secret)
+                        and not verify_try_another_way_clicked
+                    ):
+                        verify_try_another_way_clicked = True
+                        if _try_click_try_another_way(page, from_path="/challenge/dp"):
+                            _emit_event(on_event, start_mono, "[桌面] 验证页遇到手机弹窗但已持有 2FA 密钥，已点击「更多验证方法」切换验证器...")
+                            continue
                     if (
                         gate_kind == "2fa_other"
                         and "/challenge/selection" in cur_path

@@ -13,6 +13,8 @@ from typing import Any, Callable, Optional
 # 任务运行态（前端轮询与服务编排共享的单一真源）
 STATUS_QUEUED = "queued"
 STATUS_RUNNING = "running"
+STATUS_WAITING_2FA = "waiting_2fa"
+STATUS_VERIFYING_2FA = "verifying_2fa"
 STATUS_WAITING_EMAIL_CODE = "waiting_email_code"
 STATUS_VERIFYING_EMAIL_CODE = "verifying_email_code"
 STATUS_COMPLETED = "completed"
@@ -39,6 +41,7 @@ ERR_CLOUDFLARE_BLOCKED = "CLOUDFLARE_BLOCKED"
 ERR_OLD_EMAIL_LOCKED = "OLD_EMAIL_LOCKED"
 ERR_WRONG_PASSWORD = "WRONG_PASSWORD"
 ERR_WRONG_2FA = "WRONG_2FA"
+ERR_ACCOUNT_NOT_FOUND = "ACCOUNT_NOT_FOUND"
 ERR_ACCOUNT_UNAVAILABLE = "ACCOUNT_UNAVAILABLE"
 ERR_EMAIL_EDIT_UNAVAILABLE = "EMAIL_EDIT_UNAVAILABLE"
 ERR_NEW_EMAIL_REJECTED = "NEW_EMAIL_REJECTED"
@@ -98,6 +101,8 @@ class TaskView:
     old_email_masked: str
     new_email: str
     error_code: str = ""
+    totp_error: str = ""
+    totp_expires_at: float = 0.0
     code_error: str = ""
     key_consumed: bool = False
     code_expires_at: float = 0.0
@@ -113,6 +118,8 @@ class TaskView:
             "old_email_masked": self.old_email_masked,
             "new_email": self.new_email,
             "error_code": self.error_code,
+            "totp_error": self.totp_error,
+            "totp_expires_at": self.totp_expires_at,
             "code_error": self.code_error,
             "key_consumed": self.key_consumed,
             "code_expires_at": self.code_expires_at,
@@ -122,6 +129,7 @@ class TaskView:
 
 
 ProgressCallback = Callable[[str, str], None]
+WaitTotpCallback = Callable[[str, float], Optional[str]]
 WaitEmailCodeCallback = Callable[[str, float], Optional[str]]
 CodeFeedbackCallback = Callable[[str], None]
 CancelCheckCallback = Callable[[], bool]

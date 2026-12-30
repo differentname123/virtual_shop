@@ -1655,6 +1655,43 @@ def test_loopback_oauth_server_never_deadlocks_on_idle_chrome_preconnect() -> No
     assert elapsed < 3.0
 
 
+def test_try_click_try_another_way_switches_dp_to_selection() -> None:
+    """When OAuth lands on /challenge/dp with a reusable TOTP secret, clicking '更多验证方法' switches cleanly."""
+
+    class _FakeBtn:
+        def __init__(self, page: Any, match: bool) -> None:
+            self._page = page
+            self._match = match
+
+        def count(self) -> int:
+            return 1 if self._match else 0
+
+        @property
+        def first(self) -> "_FakeBtn":
+            return self
+
+        def is_visible(self) -> bool:
+            return self._match
+
+        def click(self, timeout: int = 3000) -> None:
+            self._page.clicks += 1
+            self._page.url = "https://accounts.google.com/v3/signin/challenge/selection?TL=1"
+
+    class _DpPage(_FakePage):
+        def __init__(self) -> None:
+            super().__init__("https://accounts.google.com/v3/signin/challenge/dp?TL=1")
+            self.clicks = 0
+
+        def locator(self, selector: str) -> Any:
+            return _FakeBtn(self, "更多验证方法" in selector and "button:" in selector)
+
+    dp_page = _DpPage()
+    assert mod._try_click_try_another_way(dp_page, from_path="/challenge/dp") is True
+    assert dp_page.clicks == 1
+    assert "/challenge/selection" in dp_page.url
+
+
+
 
 
 
