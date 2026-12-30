@@ -36,6 +36,7 @@ from tools.google_qr_sms.aipax_qr_verify import (
     is_aipax_global_blocker,
 )
 from tools.google_qr_sms.extractor import ExtractResult, SmsExtractionError, extract_sms_sync
+from tools.google_qr_sms.key_store import DEFAULT_HK_PROXY_URL
 from tools.google_qr_sms.parser import classify_sms_target
 from tools.google_qr_sms.textverified_sender import (
     DEFAULT_ONE_DAY_RENTAL_PRICE,
@@ -51,32 +52,38 @@ from tools.google_qr_sms.textverified_sender import (
 # ==================== 直接改下面参数后点击运行 ====================
 # 【二选一，未使用的那一项请留空 ""】
 # PROFILE_DIR = r"W:\temp\google_checkin_accounts\anafernizaimoj_gmail_com"
-PROFILE_DIR = ""
+PROFILE_DIR = r"W:\temp\google_checkin_accounts\borellinathan9_gmail_com"
 REFRESH_TOKEN = ""                 # 可选：配合 PROFILE_DIR 填入已保存的 Antigravity RT，纯接口先查状态并彻底跳过浏览器 OAuth
 
-SHORT_URL = "g.co/verify/hxnEWJkB"
-# SHORT_URL = ""
+# 或直接粘贴短链接（如 "g.co/verify/xxxxxxxx"）；填短链接时请把 PROFILE_DIR 留空 ""
+SHORT_URL = ""
 
-# 下游短链验证执行器（二选一，随时可切）：
-# - "aipax"：调用 qr.aipax.xyz 独立短链执行器（热读取 logs/aipax_qr_cards.txt 卡密列表，用完自动作废，需香港代理 7892）
-# - "textverified"：原美区实卡方案（手机侧解析短码 + TextVerified 自租/复用美卡，需美区代理 7891）
-QR_EXECUTOR = "textverified"
+# 下游短链验证执行模式（三选一）：
+# - "auto"（推荐默认）：与正式后台一致——先走香港 7892 低成本通道（目录模式最多 3 次，短链模式 1 次），
+#                       不通过或香港卡池耗尽/不可用时，自动切换美区 7891 实卡发信兜底（目录模式最多 2 次，最多新租 1 张卡）
+# - "aipax"：仅走香港 qr.aipax.xyz 通道（热读取 logs/aipax_qr_cards.txt 卡密列表，用完自动作废）
+# - "textverified"：仅走美区 TextVerified 实卡通道（适合明确由美区节点生成、只想直接发美卡的短链）
+QR_EXECUTOR = "auto"
 AIPAX_CARD_CODE = ""               # 留空自动热读取 logs/aipax_qr_cards.txt 有序卡密列表（用完自动作废移除，无需重启）
 AIPAX_REQUIRE_HK_IP = True         # True=提交前强制确认代理出口为香港 HK，防非香港节点白提交
-MAX_AIPAX_RETRIES = 2              # aipax 未扣次失败时，单次运行最多重新拉新二维码重试次数（防无限循环）
+MAX_AIPAX_RETRIES = 2              # 仅单通道 QR_EXECUTOR="aipax" 时生效；"auto" 模式由 HK_MAX_ATTEMPTS 统一控次
 
-PROXY = "http://127.0.0.1:7891"    # 代理端口（aipax 需香港节点；切回 textverified 需美区节点）；直连改为 None
+PROXY = "http://127.0.0.1:7891"    # 美区主代理端口（用于美区兜底或单走 textverified）；直连改为 None
+HK_PROXY: Optional[str] = DEFAULT_HK_PROXY_URL  # 香港低成本专用副端口 7892（"auto" 与 "aipax" 阶段使用）
+HK_MAX_ATTEMPTS = 3                # "auto" 目录模式：香港低成本最多尝试 3 次
+US_MAX_ATTEMPTS = 2                # "auto" 目录模式：美区兜底最多尝试 2 次
 SEND_SMS = True                    # True=拿到短链后立刻执行验证；只想测试取链/解析不发验证改为 False
 STOP_ON_FACE_OPTION = True         # True（默认省费）=检测到「人脸自拍 + 扫码」双选项一验页时立刻暂停并保存截图，不花钱，方便先通知客户自己过人脸一验；如确认要直接走扫码强过改 False
-AUTO_RENT = True                   # 仅 textverified 模式生效：满足确定性条件时自动花 $2.00 租 1 天卡；有疑问自动暂停
-FORCE_RENT_NEW = False              # 仅 textverified 模式生效：跳过所有已有活跃卡，直接新租 1 张新卡（跑完记得按需改回 False）
+PINNED_CARD = ""                   # 留空=正常自动选卡；仅需临时锁定某张在用美卡时填卡号或 ID（非空时绝不换卡不新租）
+AUTO_RENT = True                   # 仅 textverified 阶段生效：满足确定性条件时自动花 $2.00 租 1 天卡；有疑问自动暂停
+FORCE_RENT_NEW = False             # 仅 textverified 阶段生效：跳过所有已有活跃卡，直接新租 1 张新卡（跑完记得按需改回 False）
 RETRY_ON_PHONE_LIMIT = True        # True=检测到失败/号码次数过多时按上限自动重拉二维码重试
 AUTO_CONTINUE_SECOND_VERIFY = True # True=刚过一验（桌面已跳成功页但接口复核仍需二验）时自动再跑 1 轮过二验
 # 安全硬上限：防止代理 IP 或账号风控引发无限重试/连环扣费
 MAX_PHONE_LIMIT_RETRIES = 5
 MAX_FOLLOWUP_VERIFIES = 1
-MAX_NEW_CARDS_PER_RUN = 1          # 付费硬上限：textverified 最多新租 1 张卡；aipax 桌面报错后付费重试也受此上限约束
-EXCLUDE_CARDS: list[str] = []      # 仅 textverified 模式生效：手动额外排除的卡号或租用 ID
+MAX_NEW_CARDS_PER_RUN = 1          # 付费硬上限：美区兜底全程最多新租 1 张卡；aipax 桌面报错后付费重试也受此上限约束
+EXCLUDE_CARDS: list[str] = []      # 仅 textverified 阶段生效：手动额外排除的卡号或租用 ID
 PROBE_TIMEOUT_SEC = 60.0           # OAuth 授权与桌面验证页加载单阶段超时秒数（晚高峰代理慢时 30s 易在加载转圈中误超时，放宽至 60s）
 KEEP_ALIVE_SECONDS = 90            # 发验证后页面保活等待秒数（确认 Google 跳转完成）
 SHOW_BROWSER = True                # True=弹出可见 Chrome 窗口（桌面页肉眼全程可见）；稳定跑量后可改 False 静默运行
@@ -86,7 +93,30 @@ DEBUG = True                       # True=实时打印每一步跳转、点击�
 # =================================================================
 
 VALID_QR_EXECUTORS = frozenset({"aipax", "textverified"})
-DEFAULT_QR_EXECUTOR = QR_EXECUTOR
+# 保持单通道默认执行器契约不变，避免影响 AutoVerifyWorker 等调用方
+DEFAULT_QR_EXECUTOR = "textverified"
+
+_CASCADE_TERMINAL_STATUSES = frozenset(
+    {
+        "face_verify_available",
+        "forbidden",
+        "not_logged_in",
+        "rt_invalid",
+        "oauth_2fa_required",
+        "oauth_reauth_required",
+        "no_verification_needed",
+    }
+)
+_CASCADE_US_STOP_ERRORS = frozenset(
+    {
+        "insufficient_balance",
+        "target_rejected",
+        "uncertain_auto_rent",
+        "missing_credentials",
+        "auth_failed",
+        "suspected_ip_or_env_limit",
+    }
+)
 
 DEFAULT_RUN_LOG_PATH = DEFAULT_LOG_DIR / "google_qr_sms_runs.jsonl"
 DEFAULT_REJECTED_CARDS_PATH = DEFAULT_LOG_DIR / "google_rejected_cards.json"
@@ -345,15 +375,16 @@ def run_once(
     totp_secret: str = "",
     refresh_token: str = "",
     on_refresh_token: Optional[Callable[[str], None]] = None,
-    executor: str = QR_EXECUTOR,
+    executor: str = DEFAULT_QR_EXECUTOR,
     aipax_card_code: str = AIPAX_CARD_CODE,
     aipax_require_hk_ip: bool = AIPAX_REQUIRE_HK_IP,
     max_aipax_retries: int = MAX_AIPAX_RETRIES,
     proxy: Optional[str] = PROXY,
     send_sms: bool = SEND_SMS,
     stop_on_face_option: bool = STOP_ON_FACE_OPTION,
-    auto_rent: bool = AUTO_RENT,
-    force_rent_new: bool = FORCE_RENT_NEW,
+    pinned_card: str = "",
+    auto_rent: bool = True,
+    force_rent_new: bool = False,
     exclude_cards: Sequence[str] = (),
     probe_timeout_sec: float = PROBE_TIMEOUT_SEC,
     keep_alive_seconds: int = KEEP_ALIVE_SECONDS,
@@ -362,11 +393,11 @@ def run_once(
     keep_success_window_open: bool = KEEP_SUCCESS_WINDOW_OPEN,
     finish_hold_seconds: float = FINISH_HOLD_SECONDS,
     debug: bool = DEBUG,
-    retry_on_phone_limit: bool = RETRY_ON_PHONE_LIMIT,
+    retry_on_phone_limit: bool = True,
     max_phone_limit_retries: int = MAX_PHONE_LIMIT_RETRIES,
     auto_continue_second_verify: bool = AUTO_CONTINUE_SECOND_VERIFY,
     max_followup_verifies: int = MAX_FOLLOWUP_VERIFIES,
-    max_new_cards_per_run: int = MAX_NEW_CARDS_PER_RUN,
+    max_new_cards_per_run: int = 1,
     run_log_path: Optional[Path | str] = None,
     rejected_cards_path: Optional[Path | str] = None,
     _probe_fn: Any = None,
@@ -572,12 +603,15 @@ def run_once(
             _log("号码判定: " + ("✅ " if target.textverified_compatible else "⚠️ ") + target.hint)
             if not send_sms:
                 return
+            clean_pinned = str(pinned_card or "").strip()
             send_kwargs: dict[str, Any] = {
-                "auto_rent": round_auto_rent,
+                "auto_rent": False if clean_pinned else round_auto_rent,
                 "exclude_reservation_ids": list(round_exclude),
                 "proxy": proxy,
             }
-            if round_force_rent_new:
+            if clean_pinned:
+                send_kwargs["reservation_id"] = clean_pinned
+            elif round_force_rent_new:
                 send_kwargs["force_rent_new"] = True
             sent = send_fn(
                 res.recipient,
@@ -1116,33 +1150,177 @@ def run_once(
             _log(f"[运行日志已落盘] {target_log} | run_id={run_id}")
 
 
+def run_cascade(
+    *,
+    profile_dir: str = "",
+    short_url: str = "",
+    totp_secret: str = "",
+    refresh_token: str = "",
+    hk_proxy: Optional[str] = HK_PROXY,
+    us_proxy: Optional[str] = PROXY,
+    hk_max_attempts: int = HK_MAX_ATTEMPTS,
+    us_max_attempts: int = US_MAX_ATTEMPTS,
+    aipax_card_code: str = AIPAX_CARD_CODE,
+    aipax_require_hk_ip: bool = AIPAX_REQUIRE_HK_IP,
+    send_sms: bool = SEND_SMS,
+    stop_on_face_option: bool = STOP_ON_FACE_OPTION,
+    pinned_card: str = "",
+    auto_rent: bool = True,
+    force_rent_new: bool = False,
+    exclude_cards: Sequence[str] = (),
+    max_new_cards_per_run: int = 1,
+    _run_once_fn: Optional[Callable[..., tuple[bool, dict[str, Any]]]] = None,
+    **extra_kwargs: Any,
+) -> tuple[bool, dict[str, Any]]:
+    """手动港美两阶段级联入口（薄编排，直接复用 `run_once`）：
+
+    - 目录模式（`PROFILE_DIR`）：先走香港 `7892` 低成本通道最多 `hk_max_attempts`（3）次，
+      不通过或香港通道/卡池不可用时，自动切换美区 `7891` 实卡兜底最多 `us_max_attempts`（2）次（全程累计最多新租 `max_new_cards_per_run` 张卡）；
+    - 短链模式（`SHORT_URL`）：先试香港 `7892` 低成本 1 次（失败不扣次），未通过且未扣次再自动切换美区 `7891` 实卡兜底 1 次。
+    """
+    runner = _run_once_fn or run_once
+    is_short_mode = bool(str(short_url or "").strip()) and not bool(str(profile_dir or "").strip())
+    hk_rounds = 1 if is_short_mode else max(1, int(hk_max_attempts))
+    us_rounds = 1 if is_short_mode else max(1, int(us_max_attempts))
+    active_rt = str(refresh_token or "").strip()
+    last_rec: dict[str, Any] = {}
+
+    # 阶段 1：香港低成本通道（aipax @ 7892）
+    for hk_idx in range(1, hk_rounds + 1):
+        _log(f"[手动级联 · 阶段 1/2 香港低成本] 第 {hk_idx}/{hk_rounds} 次 | proxy={hk_proxy!r}")
+        ok, rec = runner(
+            profile_dir=profile_dir,
+            short_url=short_url,
+            totp_secret=totp_secret,
+            refresh_token=active_rt,
+            executor="aipax",
+            aipax_card_code=aipax_card_code,
+            aipax_require_hk_ip=aipax_require_hk_ip,
+            max_aipax_retries=0,
+            proxy=hk_proxy,
+            send_sms=send_sms,
+            stop_on_face_option=stop_on_face_option,
+            auto_rent=False,
+            force_rent_new=False,
+            retry_on_phone_limit=False,
+            max_new_cards_per_run=1,
+            **extra_kwargs,
+        )
+        last_rec = rec
+        if str(rec.get("refresh_token") or "").strip():
+            active_rt = str(rec["refresh_token"]).strip()
+        if ok:
+            return True, rec
+        final_st = str(rec.get("final_status") or "").strip().lower()
+        err_code = str(rec.get("error_code") or "").strip().lower()
+        if final_st in _CASCADE_TERMINAL_STATUSES or err_code in ("ambiguous_input", "missing_input", "invalid_executor"):
+            return False, rec
+        if is_short_mode and bool(rec.get("aipax_billed")):
+            _log("[手动级联] 短链模式香港通道已扣次，保守停止不再重复切美区。")
+            return False, rec
+        if is_aipax_global_blocker(err_code):
+            _log(f"[手动级联] 香港通道暂不可用（{err_code}），跳过剩余香港尝试，立刻切换美区兜底...")
+            break
+        if hk_idx >= hk_rounds:
+            _log(f"[手动级联] 香港通道 {hk_rounds}/{hk_rounds} 次均未通过，自动切换美区 7891 实卡兜底...")
+
+    # 阶段 2：美区实卡兜底（textverified @ 7891）
+    us_rented_total = 0
+    for us_idx in range(1, us_rounds + 1):
+        rem_cards = max(0, int(max_new_cards_per_run) - us_rented_total)
+        allow_rent = bool(auto_rent and rem_cards > 0 and not str(pinned_card or "").strip())
+        _log(
+            f"[手动级联 · 阶段 2/2 美区实卡兜底] 第 {us_idx}/{us_rounds} 次 "
+            f"| proxy={us_proxy!r} | 允许新租卡={allow_rent} (剩余预算 {rem_cards})"
+        )
+        ok, rec = runner(
+            profile_dir=profile_dir,
+            short_url=short_url,
+            totp_secret=totp_secret,
+            refresh_token=active_rt,
+            executor="textverified",
+            proxy=us_proxy,
+            send_sms=send_sms,
+            stop_on_face_option=stop_on_face_option,
+            pinned_card=pinned_card,
+            auto_rent=allow_rent,
+            force_rent_new=bool(force_rent_new and us_idx == 1 and rem_cards > 0),
+            exclude_cards=exclude_cards,
+            retry_on_phone_limit=False if is_short_mode else True,
+            max_new_cards_per_run=rem_cards,
+            **extra_kwargs,
+        )
+        last_rec = rec
+        us_rented_total += max(0, int(rec.get("new_cards_rented") or 0))
+        if ok:
+            return True, rec
+        final_st = str(rec.get("final_status") or "").strip().lower()
+        err_code = str(rec.get("error_code") or "").strip().lower()
+        if final_st in _CASCADE_TERMINAL_STATUSES or err_code in _CASCADE_US_STOP_ERRORS:
+            return False, rec
+
+    return False, last_rec
+
+
 def main() -> None:
-    ok, _rec = run_once(
-        profile_dir=PROFILE_DIR,
-        short_url=SHORT_URL,
-        refresh_token=REFRESH_TOKEN,
-        executor=QR_EXECUTOR,
-        aipax_card_code=AIPAX_CARD_CODE,
-        aipax_require_hk_ip=AIPAX_REQUIRE_HK_IP,
-        max_aipax_retries=MAX_AIPAX_RETRIES,
-        proxy=PROXY,
-        send_sms=SEND_SMS,
-        stop_on_face_option=STOP_ON_FACE_OPTION,
-        auto_rent=AUTO_RENT,
-        force_rent_new=FORCE_RENT_NEW,
-        exclude_cards=EXCLUDE_CARDS,
-        probe_timeout_sec=PROBE_TIMEOUT_SEC,
-        keep_alive_seconds=KEEP_ALIVE_SECONDS,
-        show_browser=SHOW_BROWSER,
-        keep_success_window_open=KEEP_SUCCESS_WINDOW_OPEN,
-        finish_hold_seconds=FINISH_HOLD_SECONDS,
-        debug=DEBUG,
-        retry_on_phone_limit=RETRY_ON_PHONE_LIMIT,
-        max_phone_limit_retries=MAX_PHONE_LIMIT_RETRIES,
-        auto_continue_second_verify=AUTO_CONTINUE_SECOND_VERIFY,
-        max_followup_verifies=MAX_FOLLOWUP_VERIFIES,
-        max_new_cards_per_run=MAX_NEW_CARDS_PER_RUN,
-    )
+    exec_mode = str(QR_EXECUTOR or "").strip().lower()
+    if exec_mode == "auto":
+        ok, _rec = run_cascade(
+            profile_dir=PROFILE_DIR,
+            short_url=SHORT_URL,
+            refresh_token=REFRESH_TOKEN,
+            hk_proxy=HK_PROXY,
+            us_proxy=PROXY,
+            hk_max_attempts=HK_MAX_ATTEMPTS,
+            us_max_attempts=US_MAX_ATTEMPTS,
+            aipax_card_code=AIPAX_CARD_CODE,
+            aipax_require_hk_ip=AIPAX_REQUIRE_HK_IP,
+            send_sms=SEND_SMS,
+            stop_on_face_option=STOP_ON_FACE_OPTION,
+            pinned_card=PINNED_CARD,
+            auto_rent=AUTO_RENT,
+            force_rent_new=FORCE_RENT_NEW,
+            exclude_cards=EXCLUDE_CARDS,
+            max_new_cards_per_run=MAX_NEW_CARDS_PER_RUN,
+            probe_timeout_sec=PROBE_TIMEOUT_SEC,
+            keep_alive_seconds=KEEP_ALIVE_SECONDS,
+            show_browser=SHOW_BROWSER,
+            keep_success_window_open=KEEP_SUCCESS_WINDOW_OPEN,
+            finish_hold_seconds=FINISH_HOLD_SECONDS,
+            debug=DEBUG,
+            max_phone_limit_retries=MAX_PHONE_LIMIT_RETRIES,
+            auto_continue_second_verify=AUTO_CONTINUE_SECOND_VERIFY,
+            max_followup_verifies=MAX_FOLLOWUP_VERIFIES,
+        )
+    else:
+        effective_proxy = HK_PROXY if exec_mode == "aipax" else PROXY
+        ok, _rec = run_once(
+            profile_dir=PROFILE_DIR,
+            short_url=SHORT_URL,
+            refresh_token=REFRESH_TOKEN,
+            executor=exec_mode,
+            aipax_card_code=AIPAX_CARD_CODE,
+            aipax_require_hk_ip=AIPAX_REQUIRE_HK_IP,
+            max_aipax_retries=MAX_AIPAX_RETRIES,
+            proxy=effective_proxy,
+            send_sms=SEND_SMS,
+            stop_on_face_option=STOP_ON_FACE_OPTION,
+            pinned_card=PINNED_CARD,
+            auto_rent=AUTO_RENT,
+            force_rent_new=FORCE_RENT_NEW,
+            exclude_cards=EXCLUDE_CARDS,
+            probe_timeout_sec=PROBE_TIMEOUT_SEC,
+            keep_alive_seconds=KEEP_ALIVE_SECONDS,
+            show_browser=SHOW_BROWSER,
+            keep_success_window_open=KEEP_SUCCESS_WINDOW_OPEN,
+            finish_hold_seconds=FINISH_HOLD_SECONDS,
+            debug=DEBUG,
+            retry_on_phone_limit=RETRY_ON_PHONE_LIMIT,
+            max_phone_limit_retries=MAX_PHONE_LIMIT_RETRIES,
+            auto_continue_second_verify=AUTO_CONTINUE_SECOND_VERIFY,
+            max_followup_verifies=MAX_FOLLOWUP_VERIFIES,
+            max_new_cards_per_run=MAX_NEW_CARDS_PER_RUN,
+        )
     if not ok:
         raise SystemExit(1)
 

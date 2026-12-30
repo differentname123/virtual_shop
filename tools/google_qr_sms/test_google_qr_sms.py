@@ -6081,6 +6081,88 @@ def test_checkin_intake_audit_traceability(tmp_path: Path) -> None:
     assert by_email["failtrace@gmail.com"]["error_tag"] == "wrong_password"
 
 
+def test_run_cascade_manual_hk3_then_us2_and_short_url_fallback() -> None:
+    """Verify run.py manual `run_cascade` (auto mode):
+    1. PROFILE_DIR mode: runs HK 7892 (aipax) up to 3x -> falls back to US 7891 (textverified) up to 2x with cumulative 1-card cap.
+    2. HK global blocker (e.g. card_unusable) fast-jumps immediately to US without wasting remaining HK rounds.
+    3. Face option stops immediately on HK without touching US.
+    4. SHORT_URL mode: tries HK 1x -> if unbilled fail, falls back to US 1x.
+    """
+    from tools.google_qr_sms.run import DEFAULT_QR_EXECUTOR, QR_EXECUTOR, run_cascade
+
+    assert QR_EXECUTOR == "auto"
+    assert DEFAULT_QR_EXECUTOR == "textverified"
+
+    # 1) PROFILE_DIR: 3 HK transient fails -> US #1 rents 1 card & fails -> US #2 auto_rent=False succeeds
+    calls: list[tuple[str, str, bool, int]] = []
+
+    def fake_once_1(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        calls.append((kw["executor"], kw["proxy"], bool(kw["auto_rent"]), int(kw["max_new_cards_per_run"])))
+        if kw["executor"] == "aipax":
+            return False, {"final_status": "error", "error_code": "verify_failed", "refresh_token": "1//RT_CACHED"}
+        if len([c for c in calls if c[0] == "textverified"]) == 1:
+            return False, {"final_status": "desktop_iap_error", "error_code": "desktop_iap_error", "new_cards_rented": 1}
+        return True, {"final_status": "already_verified", "new_cards_rented": 0}
+
+    ok1, rec1 = run_cascade(
+        profile_dir=r"W:\temp\p1",
+        hk_proxy="http://127.0.0.1:7892",
+        us_proxy="http://127.0.0.1:7891",
+        hk_max_attempts=3,
+        us_max_attempts=2,
+        auto_rent=True,
+        max_new_cards_per_run=1,
+        _run_once_fn=fake_once_1,
+    )
+    assert ok1 is True and rec1["final_status"] == "already_verified"
+    assert calls == [
+        ("aipax", "http://127.0.0.1:7892", False, 1),
+        ("aipax", "http://127.0.0.1:7892", False, 1),
+        ("aipax", "http://127.0.0.1:7892", False, 1),
+        ("textverified", "http://127.0.0.1:7891", True, 1),
+        ("textverified", "http://127.0.0.1:7891", False, 0),
+    ]
+
+    # 2) HK card_unusable -> fast-jumps to US on round 1!
+    calls2: list[str] = []
+
+    def fake_once_2(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        calls2.append(kw["executor"])
+        if kw["executor"] == "aipax":
+            return False, {"final_status": "error", "error_code": "card_unusable"}
+        return True, {"final_status": "already_verified", "new_cards_rented": 0}
+
+    ok2, _ = run_cascade(profile_dir=r"W:\temp\p2", _run_once_fn=fake_once_2)
+    assert ok2 is True and calls2 == ["aipax", "textverified"]
+
+    # 3) Face option on HK -> stops immediately without touching US!
+    calls3: list[str] = []
+
+    def fake_once_3(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        calls3.append(kw["executor"])
+        return False, {"final_status": "face_verify_available", "error_code": "face_verify_available"}
+
+    ok3, rec3 = run_cascade(profile_dir=r"W:\temp\p3", _run_once_fn=fake_once_3)
+    assert ok3 is False and rec3["final_status"] == "face_verify_available" and calls3 == ["aipax"]
+
+    # 4) SHORT_URL mode: HK 1x unbilled fail -> US 1x succeeds
+    calls4: list[tuple[str, str]] = []
+
+    def fake_once_4(**kw: Any) -> tuple[bool, dict[str, Any]]:
+        calls4.append((kw["executor"], kw["proxy"]))
+        if kw["executor"] == "aipax":
+            return False, {"final_status": "error", "error_code": "verify_failed", "aipax_billed": False}
+        return True, {"final_status": "sms_sent", "new_cards_rented": 0}
+
+    ok4, _ = run_cascade(
+        short_url="g.co/verify/TestShort1",
+        hk_proxy="http://127.0.0.1:7892",
+        us_proxy="http://127.0.0.1:7891",
+        _run_once_fn=fake_once_4,
+    )
+    assert ok4 is True and calls4 == [("aipax", "http://127.0.0.1:7892"), ("textverified", "http://127.0.0.1:7891")]
+
+
 
 
 

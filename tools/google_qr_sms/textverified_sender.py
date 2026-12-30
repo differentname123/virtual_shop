@@ -728,31 +728,47 @@ class TextVerifiedSender:
 
         self._require_configured()
 
-        # 显式指定单卡：只走该卡，不换卡不买卡
+        # 显式指定单卡（支持 reservation_id 或纯数字手机号如 "6825515688"）：只走该卡，绝不换卡也不买卡
         explicit_id = str(reservation_id or "").strip()
         if explicit_id:
+            target_res_id = explicit_id
+            target_num = ""
+            is_phone_query = (not any(ch.isalpha() for ch in explicit_id)) and len(_DIGITS_RE.sub("", explicit_id)) >= 7
+            if is_phone_query:
+                pin_tokens = _normalize_exclude_tokens([explicit_id])
+                matched = next(
+                    (c for c in self.list_active_googlesend_rentals() if _card_is_excluded(c, pin_tokens)),
+                    None,
+                )
+                if matched is None:
+                    raise TextVerifiedError(
+                        "no_active_rental",
+                        f"未找到指定的活跃号码 {explicit_id}（已锁定单卡，不换卡也不买新卡）。",
+                    )
+                target_res_id = matched.reservation_id
+                target_num = matched.number
             try:
-                self._send_via_reservation(explicit_id, send_to, clean_body)
+                self._send_via_reservation(target_res_id, send_to, clean_body)
             except TextVerifiedError as exc:
                 if exc.code in ("api_error", "rate_limited"):
                     mapped = _classify_send_http_error(exc.status_code, exc.message)
                     raise TextVerifiedError(
                         mapped,
-                        f"指定卡片 {explicit_id} 发送失败（{mapped}）：{exc.message}",
+                        f"指定卡片 {target_num or target_res_id} 发送失败（{mapped}）：{exc.message}",
                         status_code=exc.status_code,
-                        attempts=(CardAttempt(explicit_id, "", False, error_code=mapped, detail=exc.message),),
+                        attempts=(CardAttempt(target_res_id, target_num, False, error_code=mapped, detail=exc.message),),
                     ) from exc
                 raise
             return SmsDispatchResult(
-                reservation_id=explicit_id,
-                sender_number="",
+                reservation_id=target_res_id,
+                sender_number=target_num,
                 send_to=send_to,
                 recipient_raw=recipient,
                 body=clean_body,
                 target_kind=target.kind,
                 rented_new=False,
                 target_warning=target_warning,
-                attempts=(CardAttempt(reservation_id=explicit_id, number="", ok=True),),
+                attempts=(CardAttempt(reservation_id=target_res_id, number=target_num, ok=True),),
             )
 
         # 逐张尝试当前未排除的活跃卡；若调用方显式要求 force_rent_new=True，则跳过已有卡直接进入新租卡安全闸门
@@ -920,16 +936,18 @@ def send_google_sms(
     recipient: str,
     body: str,
     *,
+    reservation_id: Optional[str] = None,
     auto_rent: bool = True,
     force_rent_new: bool = False,
     exclude_reservation_ids: Optional[Sequence[str]] = None,
     proxy: Optional[str] = None,
 ) -> SmsDispatchResult:
-    """一行直接调用入口：传入 `(目标号码, 短信正文)`，自动逐卡尝试发送并按确定性规则决定是否租新卡。"""
+    """一行直接调用入口：传入 `(目标号码, 短信正文)`，支持锁定单卡或自动逐卡尝试发送。"""
     cfg = load_textverified_config(proxy=proxy)
     return TextVerifiedSender(cfg).send_sms(
         recipient,
         body,
+        reservation_id=reservation_id,
         auto_rent=auto_rent,
         force_rent_new=force_rent_new,
         exclude_reservation_ids=exclude_reservation_ids,
