@@ -586,13 +586,12 @@
 
       <!-- 等待接收短信 -->
       <div id="waitingSection" style="display:none;">
-        <!-- 换号后展示精简 3 步排查，帮用户快速定位是网络环境还是账号风控 -->
+        <!-- 换号后展示精简 2 步排查，帮用户区分网络环境问题与账号风控 -->
         <div id="policyNotice" class="policy-notice">
-          <div class="policy-title">⚠️ 仍提示「无法用于验证」？3 步快速排查</div>
+          <div class="policy-title">⚠️ 仍提示「无法用于验证」？2 步快速排查</div>
           <ul class="policy-list">
             <li><strong>① 换环境：</strong>切换纯净节点 + 无痕窗口，或改用<strong>手机 Gmail App</strong> 验证（最常直接过）。</li>
-            <li><strong>② 看提示：</strong>若显示「尝试失败次数过多」需停手等 24～48h；若要求<strong>扫码发短信</strong>，纯接码无法完成。</li>
-            <li><strong>③ 测账号：</strong>用自己未绑满的 <span class="hl">+86 号</span>点下一步（<span class="hl">能跳到输码页就立刻返回，不输码不会绑定</span>）；若同样秒拒，说明账号/环境被风控，换号无效。</li>
+            <li><strong>② 测账号：</strong>切回中国（<span class="hl">+86</span>），随便换一个国内手机号（<span class="hl">无需收短信、也不会绑定</span>）点「下一步」——只看能否跳到「输入验证码」页：能跳过去就立刻返回（账号正常，继续换号）；若同样直接报「无法用于验证」，说明当前账号/环境已被风控，换任何号都无效。</li>
           </ul>
         </div>
 
@@ -664,7 +663,7 @@
     </div>
 
     <div class="help-notes">
-      <p>1. 仅支持收短信验证码，不支持扫码发短信；选对国家后只粘纯手机号，<span class="hl">不要重复填区号</span>。</p>
+      <p>1. 验证页选对国家后只粘纯手机号，<span class="hl">不要重复填区号</span>。</p>
       <p>2. 未收到或无法验证，满 2 分钟可<span class="hl">免费换他国新号</span>（单号 20 分钟有效）。</p>
       <p>3. 卡密自首次领号起 <span class="hl">1 小时内有效</span>；收到码后永久保存，刷新不丢。</p>
     </div>

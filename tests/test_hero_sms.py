@@ -720,9 +720,9 @@ def test_web_server_reassuring_ui_and_no_cost_leak(tmp_path: Path) -> None:
             home = tc.get("/")
             assert home.status_code == 200
             assert "等待接收短信验证码，收到后将自动显示" in home.text
-            assert "仍提示「无法用于验证」？3 步快速排查" in home.text
-            assert "不输码不会绑定" in home.text
-            assert "不支持扫码发短信" in home.text
+            assert "仍提示「无法用于验证」？2 步快速排查" in home.text
+            assert "无需收短信、也不会绑定" in home.text
+            assert "扫码发短信" not in home.text
             assert "正在向号码资源池申请可用号码" in home.text
             # 未验证卡密前，页面与公开健康接口绝不暴露售后 QQ
             assert "2290583208" not in home.text
