@@ -69,6 +69,7 @@ from tools.google_login.web_server import (
     create_app,
     get_lan_ipv4_addresses,
 )
+from tools.google_qr_sms.admin_live_verify import AdminLiveVerifyManager
 from tools.google_qr_sms.auto_worker import (
     DEFAULT_AUTO_VERIFY_HK_MAX_ATTEMPTS,
     DEFAULT_AUTO_VERIFY_INTERVAL_SEC,
@@ -213,6 +214,15 @@ class AdminRevokeKeyRequest(BaseModel):
     access_key: str
     reason: str = "售后退款作废"
     admin_note: str = ""
+
+
+class AdminLiveActionRequest(BaseModel):
+    type: str
+    x: Optional[float] = None
+    y: Optional[float] = None
+    dy: Optional[float] = None
+    text: str = ""
+    key: str = ""
 
 
 class _IpRateLimiter:
@@ -1464,9 +1474,13 @@ def create_local_admin_app(
     key_store: Optional[CheckinKeyStore] = None,
     *,
     allow_testclient: bool = False,
+    live_verify_manager: Optional[AdminLiveVerifyManager] = None,
 ) -> FastAPI:
     """仅本机 127.0.0.1 可访问的极简审核与凭证上传后台（与公网 8089 物理隔离，拒绝任何反代转发头）。"""
     store = key_store or CheckinKeyStore()
+    live_mgr = live_verify_manager or AdminLiveVerifyManager(store=store, proxy=PROXY)
+    if live_verify_manager is None:
+        atexit.register(live_mgr.shutdown)
     admin_app = FastAPI(title="Google 账号验证 · 本机管理台", docs_url=None, redoc_url=None)
     allowed_peers = {"127.0.0.1", "::1"} | ({"testclient"} if allow_testclient else set())
 
@@ -1621,6 +1635,35 @@ def create_local_admin_app(
                 "updated_at": updated.get("updated_at", ""),
             },
         }
+
+    @admin_app.post("/api/admin/orders/{access_key}/live-verify/start")
+    def admin_start_live_verify(access_key: str) -> JSONResponse:
+        try:
+            snap = live_mgr.start_session(access_key)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return JSONResponse(content={"ok": True, "live": snap}, headers={"Cache-Control": "no-store"})
+
+    @admin_app.get("/api/admin/live-verify/state")
+    def admin_get_live_verify_state() -> JSONResponse:
+        return JSONResponse(
+            content={"ok": True, "live": live_mgr.get_state()},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @admin_app.post("/api/admin/live-verify/action")
+    def admin_push_live_verify_action(req: AdminLiveActionRequest) -> JSONResponse:
+        try:
+            res = live_mgr.push_action(req.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return JSONResponse(content=res, headers={"Cache-Control": "no-store"})
 
     return admin_app
 

@@ -1138,6 +1138,116 @@ class CheckinKeyStore(KeyStore):
             raise
         return True
 
+    def record_manual_live_verify_outcome(
+        self,
+        access_key: str,
+        *,
+        note_line: str = "",
+        proof_image_bytes: Optional[bytes] = None,
+        auto_approve: bool = False,
+        unlock_for_auto_qr: bool = False,
+    ) -> bool:
+        """记录本机后台手动实时过验（如人脸自拍）结果：追加备注、按需附带客户图/标通过，或解锁交回后台自动过二验。"""
+        clean_key = str(access_key or "").strip()
+        if not clean_key:
+            return False
+        clean_line = sanitize_admin_note(note_line)
+        now = _now_iso()
+
+        validated_img: Optional[Tuple[bytes, str]] = None
+        if auto_approve and proof_image_bytes and len(proof_image_bytes) <= MAX_REVIEW_IMAGE_BYTES:
+            ext, _mime = detect_image_format(proof_image_bytes)
+            if ext:
+                validated_img = (proof_image_bytes, ext)
+
+        written_path: Optional[Path] = None
+        try:
+            with self._lock:
+                with self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        row = conn.execute(
+                            """
+                            SELECT review_status, review_image, admin_note, ag_precheck_status, auto_status
+                            FROM access_keys WHERE access_key = ?
+                            """,
+                            (clean_key,),
+                        ).fetchone()
+                        if row is None:
+                            conn.execute("ROLLBACK")
+                            return False
+
+                        cur_review = normalize_review_status(str(row["review_status"] or ""))
+                        can_promote = cur_review in (REVIEW_STATUS_PROCESSING, REVIEW_STATUS_NEED_CONTACT)
+                        existing_note = str(row["admin_note"] or "").strip()
+                        if clean_line:
+                            combined = f"{existing_note}\n{clean_line}" if existing_note else clean_line
+                            if len(combined) > 1000:
+                                combined = combined[-1000:].lstrip()
+                            next_note = sanitize_admin_note(combined)
+                        else:
+                            next_note = existing_note
+
+                        next_review = str(row["review_status"] or "")
+                        next_image = str(row["review_image"] or "").strip()
+                        next_reviewed_at: Optional[str] = None
+                        next_precheck = str(row["ag_precheck_status"] or "").strip()
+                        next_auto_st = str(row["auto_status"] or "").strip()
+
+                        if auto_approve and can_promote:
+                            next_review = REVIEW_STATUS_APPROVED
+                            next_reviewed_at = now
+                            next_auto_st = "done"
+                            if not next_image and validated_img is not None:
+                                img_bytes, ext = validated_img
+                                safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", clean_key)[:48] or "order"
+                                new_filename = f"{safe_prefix}_{int(time.time() * 1000)}_{secrets.token_hex(4)}.{ext}"
+                                self.evidence_dir.mkdir(parents=True, exist_ok=True)
+                                rv_path = self.evidence_dir / new_filename
+                                tmp_path = self.evidence_dir / f".{new_filename}.tmp"
+                                tmp_path.write_bytes(img_bytes)
+                                os.replace(str(tmp_path), str(rv_path))
+                                written_path = rv_path
+                                next_image = new_filename
+                        elif unlock_for_auto_qr:
+                            next_precheck = "qr_ready"
+                            if next_auto_st == "skipped_face":
+                                next_auto_st = ""
+
+                        if next_reviewed_at is not None:
+                            conn.execute(
+                                """
+                                UPDATE access_keys
+                                SET review_status = ?, review_image = ?, admin_note = ?,
+                                    ag_precheck_status = ?, auto_status = ?,
+                                    reviewed_at = ?, updated_at = ?
+                                WHERE access_key = ?
+                                """,
+                                (next_review, next_image, next_note, next_precheck, next_auto_st, next_reviewed_at, now, clean_key),
+                            )
+                        else:
+                            conn.execute(
+                                """
+                                UPDATE access_keys
+                                SET admin_note = ?, ag_precheck_status = ?, auto_status = ?, updated_at = ?
+                                WHERE access_key = ?
+                                """,
+                                (next_note, next_precheck, next_auto_st, now, clean_key),
+                            )
+                        conn.execute("COMMIT")
+                    except Exception:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                        raise
+        except Exception:
+            if written_path is not None:
+                try:
+                    written_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+        return True
+
     def append_evidence_screenshot(
         self,
         access_key: str,

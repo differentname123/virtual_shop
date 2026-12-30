@@ -400,6 +400,113 @@
       color: #475569;
       line-height: 1.5;
     }
+    /* 仅本机后台实时交互验证画布 */
+    .live-verify-card {
+      margin-bottom: 14px;
+      padding: 12px 13px;
+      border-radius: 11px;
+      background: #eff6ff;
+      border: 1.5px solid #93c5fd;
+    }
+    .live-verify-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .live-verify-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: #1e3a8a;
+    }
+    .live-verify-timer {
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      color: #1d4ed8;
+      background: #dbeafe;
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .live-verify-tools {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .live-verify-msg {
+      font-size: 12.5px;
+      line-height: 1.5;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: #ffffff;
+      border: 1px solid #bfdbfe;
+      color: #1e3a8a;
+      margin-bottom: 8px;
+    }
+    .live-verify-msg.is-ok { background: #ecfdf5; border-color: #86efac; color: #166534; }
+    .live-verify-msg.is-err { background: #fef2f2; border-color: #fca5a5; color: #991b1b; }
+    .live-short-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      margin-bottom: 8px;
+      border-radius: 8px;
+      background: #fefce8;
+      border: 1px solid #fde047;
+      font-size: 12.5px;
+    }
+    .live-short-bar code {
+      flex: 1;
+      font-family: ui-monospace, Consolas, monospace;
+      font-weight: 700;
+      color: #854d0e;
+      word-break: break-all;
+    }
+    .live-canvas-wrap {
+      position: relative;
+      width: 100%;
+      background: #0f172a;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid #94a3b8;
+      min-height: 220px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .live-canvas-wrap img {
+      display: block;
+      width: 100%;
+      height: auto;
+      cursor: crosshair;
+      user-select: none;
+    }
+    .live-click-dot {
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      margin: -8px 0 0 -8px;
+      border-radius: 50%;
+      border: 2px solid #ef4444;
+      background: rgba(239, 68, 68, 0.25);
+      pointer-events: none;
+    }
+    .live-input-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .live-input-row input {
+      flex: 1;
+      padding: 6px 9px;
+      font-size: 12.5px;
+      border-radius: 7px;
+      border: 1px solid #cbd5e1;
+    }
     .field { margin-bottom: 12px; }
     .field label {
       display: flex;
@@ -500,10 +607,43 @@
         <div id="order-detail-card" class="detail-card hidden">
           <div class="detail-head">
             <span class="detail-title">当前订单完整信息（点击右侧按钮一键复制）</span>
-            <button id="copy-bundle-btn" type="button" class="copy-mini">一键复制 账号+密码+2FA</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button id="open-live-verify-btn" type="button" class="btn btn-primary btn-xs">打开验证画面（手动扫脸）</button>
+              <button id="copy-bundle-btn" type="button" class="copy-mini">一键复制 账号+密码+2FA</button>
+            </div>
           </div>
           <div id="detail-grid" class="detail-grid"></div>
           <div id="detail-submeta" class="detail-submeta"></div>
+        </div>
+
+        <div id="live-verify-card" class="live-verify-card hidden">
+          <div class="live-verify-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span id="live-verify-title" class="live-verify-title">在线手动验证画面</span>
+              <span id="live-verify-timer" class="live-verify-timer">最长 10 分钟</span>
+            </div>
+            <div class="live-verify-tools">
+              <button id="live-back-btn" type="button" class="copy-mini">后退</button>
+              <button id="live-reload-btn" type="button" class="copy-mini">刷新</button>
+              <button id="live-capture-btn" type="button" class="copy-mini">手动截证</button>
+              <button id="live-stop-btn" type="button" class="btn btn-danger btn-xs">关闭会话</button>
+            </div>
+          </div>
+          <div id="live-verify-msg" class="live-verify-msg">正在准备画面...</div>
+          <div id="live-short-bar" class="live-short-bar hidden">
+            <span>识别到短链：</span>
+            <code id="live-short-url"></code>
+            <button id="live-copy-short-btn" type="button" class="copy-mini">复制短链</button>
+          </div>
+          <div id="live-canvas-wrap" class="live-canvas-wrap">
+            <span id="live-canvas-placeholder" style="color:#cbd5e1;font-size:13px;">正在启动浏览器并加载验证页面...</span>
+            <img id="live-canvas" class="hidden" alt="实时验证画面（直接点击操作）" draggable="false" />
+          </div>
+          <div class="live-input-row">
+            <input id="live-type-input" type="text" placeholder="可选：如需在页面输入文字，在此输入后点发送（滚轮可直接在画面上滚动）" />
+            <button id="live-type-btn" type="button" class="copy-mini">发送文字</button>
+            <button id="live-enter-btn" type="button" class="copy-mini">回车</button>
+          </div>
         </div>
 
         <div id="evidence-gallery-card" class="evidence-gallery-card hidden">
@@ -600,6 +740,24 @@
     const detailGrid = document.getElementById("detail-grid");
     const detailSubmeta = document.getElementById("detail-submeta");
     const copyBundleBtn = document.getElementById("copy-bundle-btn");
+    const openLiveVerifyBtn = document.getElementById("open-live-verify-btn");
+    const liveVerifyCard = document.getElementById("live-verify-card");
+    const liveVerifyTitle = document.getElementById("live-verify-title");
+    const liveVerifyTimer = document.getElementById("live-verify-timer");
+    const liveVerifyMsg = document.getElementById("live-verify-msg");
+    const liveShortBar = document.getElementById("live-short-bar");
+    const liveShortUrlEl = document.getElementById("live-short-url");
+    const liveCopyShortBtn = document.getElementById("live-copy-short-btn");
+    const liveCanvasWrap = document.getElementById("live-canvas-wrap");
+    const liveCanvasPlaceholder = document.getElementById("live-canvas-placeholder");
+    const liveCanvas = document.getElementById("live-canvas");
+    const liveBackBtn = document.getElementById("live-back-btn");
+    const liveReloadBtn = document.getElementById("live-reload-btn");
+    const liveCaptureBtn = document.getElementById("live-capture-btn");
+    const liveStopBtn = document.getElementById("live-stop-btn");
+    const liveTypeInput = document.getElementById("live-type-input");
+    const liveTypeBtn = document.getElementById("live-type-btn");
+    const liveEnterBtn = document.getElementById("live-enter-btn");
     const internalShotCard = document.getElementById("internal-shot-card");
     const internalShotImg = document.getElementById("internal-shot-img");
     const internalShotOpen = document.getElementById("internal-shot-open");
@@ -765,6 +923,11 @@
         `受理时间：${timeStr || "-"}`,
       ];
       detailSubmeta.textContent = parts.join(" ｜ ");
+      const hasDir = Boolean(order.profile_dir_exists);
+      openLiveVerifyBtn.disabled = !hasDir;
+      openLiveVerifyBtn.title = hasDir ? "在后台启动实时交互画面，直接点击扫脸或核验并自动截证" : "该订单暂无本地登录目录，无法启动验证画面";
+      const isFaceOrder = order.ag_precheck_status === "face_ready" || order.auto_status === "skipped_face";
+      openLiveVerifyBtn.textContent = isFaceOrder ? "打开验证画面（人脸一验）" : "打开验证画面（手动过验）";
       detailCard.classList.remove("hidden");
     }
 
@@ -1158,8 +1321,196 @@
       }
     });
 
+    // ==================== 仅本机后台：在线手动实时验证画布 ====================
+    let livePollTimer = null;
+    let liveLastActive = false;
+    let liveLastCaptured = 0;
+    let liveLastFrameSeq = -1;
+    let liveViewportW = 1280;
+    let liveViewportH = 800;
+
+    function formatLiveCountdown(sec) {
+      const s = Math.max(0, Number(sec || 0));
+      const mm = String(Math.floor(s / 60)).padStart(2, "0");
+      const ss = String(s % 60).padStart(2, "0");
+      return `剩余 ${mm}:${ss}`;
+    }
+
+    function applyLiveState(live) {
+      if (!live || live.status === "idle") {
+        if (livePollTimer) {
+          clearInterval(livePollTimer);
+          livePollTimer = null;
+        }
+        liveLastActive = false;
+        return;
+      }
+      liveVerifyCard.classList.remove("hidden");
+      liveViewportW = Number(live.viewport_w || 1280);
+      liveViewportH = Number(live.viewport_h || 800);
+      liveVerifyTitle.textContent = `在线验证画面 · ${live.email || live.access_key || ""}`;
+      liveVerifyTimer.textContent = live.active ? formatLiveCountdown(live.remaining_sec) : (live.outcome ? `已结束(${live.outcome})` : "已结束");
+
+      liveVerifyMsg.textContent = live.message || "运行中...";
+      liveVerifyMsg.className = "live-verify-msg";
+      if (["verified_ok", "step1_passed_need_qr", "already_ok"].includes(live.outcome)) {
+        liveVerifyMsg.classList.add("is-ok");
+      } else if (["error", "disabled", "forbidden", "timeout"].includes(live.outcome)) {
+        liveVerifyMsg.classList.add("is-err");
+      }
+
+      if (live.short_url) {
+        liveShortUrlEl.textContent = live.short_url;
+        liveShortBar.classList.remove("hidden");
+      } else {
+        liveShortBar.classList.add("hidden");
+      }
+
+      if (live.frame_b64 && live.frame_seq !== liveLastFrameSeq) {
+        liveLastFrameSeq = live.frame_seq;
+        liveCanvas.src = `data:image/jpeg;base64,${live.frame_b64}`;
+        liveCanvas.classList.remove("hidden");
+        liveCanvasPlaceholder.classList.add("hidden");
+      } else if (!live.frame_b64) {
+        liveCanvas.classList.add("hidden");
+        liveCanvasPlaceholder.classList.remove("hidden");
+      }
+
+      const controlsDisabled = !live.active;
+      liveBackBtn.disabled = controlsDisabled;
+      liveReloadBtn.disabled = controlsDisabled;
+      liveCaptureBtn.disabled = controlsDisabled;
+      liveTypeBtn.disabled = controlsDisabled;
+      liveEnterBtn.disabled = controlsDisabled;
+      liveStopBtn.textContent = live.active ? "关闭会话" : "隐藏面板";
+
+      const capNow = Number(live.captured_count || 0);
+      const justFinished = liveLastActive && !live.active;
+      const gotNewShot = capNow > liveLastCaptured;
+      liveLastActive = Boolean(live.active);
+      liveLastCaptured = capNow;
+
+      if (justFinished || gotNewShot) {
+        loadOrders(true, { keepStatus: true });
+      }
+      if (!live.active && livePollTimer) {
+        clearInterval(livePollTimer);
+        livePollTimer = null;
+      }
+    }
+
+    async function pollLiveState() {
+      try {
+        const resp = await fetch("/api/admin/live-verify/state", { cache: "no-store" });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.live) {
+          applyLiveState(data.live);
+        }
+      } catch (_err) {
+      }
+    }
+
+    function ensureLivePolling() {
+      if (livePollTimer) return;
+      livePollTimer = setInterval(pollLiveState, 450);
+    }
+
+    async function sendLiveAction(payload) {
+      try {
+        await fetch("/api/admin/live-verify/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      } catch (_err) {
+      }
+    }
+
+    openLiveVerifyBtn.addEventListener("click", async () => {
+      if (!selectedOrder || !selectedOrder.access_key) return;
+      openLiveVerifyBtn.disabled = true;
+      liveLastFrameSeq = -1;
+      liveLastCaptured = 0;
+      liveVerifyCard.classList.remove("hidden");
+      liveCanvas.classList.add("hidden");
+      liveCanvasPlaceholder.classList.remove("hidden");
+      liveVerifyMsg.className = "live-verify-msg";
+      liveVerifyMsg.textContent = "正在启动验证画面，请稍候...";
+      try {
+        const resp = await fetch(`/api/admin/orders/${encodeURIComponent(selectedOrder.access_key)}/live-verify/start`, {
+          method: "POST",
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          liveVerifyMsg.className = "live-verify-msg is-err";
+          liveVerifyMsg.textContent = data.detail || "启动实时验证画面失败";
+          pollLiveState();
+          return;
+        }
+        applyLiveState(data.live);
+        ensureLivePolling();
+      } catch (_err) {
+        liveVerifyMsg.className = "live-verify-msg is-err";
+        liveVerifyMsg.textContent = "请求异常，请确认本机服务运行中";
+      } finally {
+        if (selectedOrder) openLiveVerifyBtn.disabled = !selectedOrder.profile_dir_exists;
+      }
+    });
+
+    liveCanvas.addEventListener("click", (e) => {
+      if (!liveLastActive) return;
+      const rect = liveCanvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const dot = document.createElement("div");
+      dot.className = "live-click-dot";
+      dot.style.left = `${e.clientX - rect.left}px`;
+      dot.style.top = `${e.clientY - rect.top}px`;
+      liveCanvasWrap.appendChild(dot);
+      setTimeout(() => dot.remove(), 350);
+      sendLiveAction({ type: "click", x: Math.round(rx * liveViewportW), y: Math.round(ry * liveViewportH) });
+    });
+
+    liveCanvas.addEventListener("wheel", (e) => {
+      if (!liveLastActive) return;
+      e.preventDefault();
+      sendLiveAction({ type: "wheel", dy: Math.round(e.deltaY) });
+    }, { passive: false });
+
+    liveBackBtn.addEventListener("click", () => sendLiveAction({ type: "back" }));
+    liveReloadBtn.addEventListener("click", () => sendLiveAction({ type: "reload" }));
+    liveCaptureBtn.addEventListener("click", () => sendLiveAction({ type: "capture" }));
+    liveStopBtn.addEventListener("click", async () => {
+      if (liveLastActive) {
+        await sendLiveAction({ type: "stop" });
+        setTimeout(pollLiveState, 300);
+      } else {
+        liveVerifyCard.classList.add("hidden");
+      }
+    });
+    liveCopyShortBtn.addEventListener("click", () => copyText(liveShortUrlEl.textContent || "", liveCopyShortBtn));
+    liveTypeBtn.addEventListener("click", () => {
+      const txt = liveTypeInput.value;
+      if (!txt) return;
+      sendLiveAction({ type: "type", text: txt });
+      liveTypeInput.value = "";
+    });
+    liveEnterBtn.addEventListener("click", () => sendLiveAction({ type: "key", key: "Enter" }));
+    liveTypeInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (liveTypeInput.value) {
+          sendLiveAction({ type: "type", text: liveTypeInput.value });
+          liveTypeInput.value = "";
+        }
+        sendLiveAction({ type: "key", key: "Enter" });
+      }
+    });
+
     syncFilterButtons();
     loadOrders(false);
+    pollLiveState();
   </script>
 </body>
 </html>

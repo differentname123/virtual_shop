@@ -1,0 +1,14 @@
+# ChatGPT 自助换绑独立服务内网穿透示例配置（预留给 .top 域名公网部署）
+# 本地测试阶段无需启用；上线时复制为 frpc.toml（已在 .gitignore 中忽略）
+
+serverAddr = "YOUR_VPS_IP"
+serverPort = 7000
+auth.method = "token"
+auth.token = "YOUR_FRP_TOKEN"
+
+[[proxies]]
+name = "chatgpt-rebind-web"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8092
+remotePort = 18092

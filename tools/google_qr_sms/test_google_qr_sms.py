@@ -6172,6 +6172,107 @@ def test_run_cascade_manual_hk3_then_us2_and_short_url_fallback() -> None:
     assert ok4 is True and calls4 == [("aipax", "http://127.0.0.1:7892"), ("textverified", "http://127.0.0.1:7891")]
 
 
+def test_admin_live_verify_single_slot_passthrough_and_db_outcomes(tmp_path: Path) -> None:
+    """Verify localhost-only admin live-verify module:
+    1. Single-slot concurrency (409 on 2nd active session), unrestricted click/type/stop action queue, 10-min cap.
+    2. record_manual_live_verify_outcome:
+       - auto_approve=True attaches customer proof PNG and marks approved/done.
+       - unlock_for_auto_qr=True clears skipped_face & promotes ag_precheck_status to qr_ready so AutoVerifyWorker picks it up!
+    3. Localhost-only middleware rejects forwarded requests with 403.
+    """
+    import threading
+    from tools.google_qr_sms.admin_live_verify import AdminLiveVerifyManager, MAX_LIVE_VERIFY_DURATION_SEC
+    from tools.google_qr_sms.web_server import create_local_admin_app
+
+    assert MAX_LIVE_VERIFY_DURATION_SEC == 600.0
+
+    prof_base = tmp_path / "profiles"
+    store = CheckinKeyStore(
+        db_path=tmp_path / "live_adm.db",
+        evidence_dir=tmp_path / "ev",
+        profile_base_dir=str(prof_base),
+    )
+    k1, k2 = store.create_keys(count=2, max_attempts=5)
+    for k, em in ((k1, "faceok@gmail.com"), (k2, "face2qr@gmail.com")):
+        pdir = prof_base / em.replace("@", "_").replace(".", "_")
+        (pdir / "Default").mkdir(parents=True, exist_ok=True)
+        store.acquire_for_task(k, em, f"t-{k}")
+        store.finish_task(k, f"t-{k}", success=True, message="queued", profile_dir=str(pdir))
+        store.save_antigravity_rt(k, f"1//RT_{k}")
+        store.save_ag_precheck_status(k, "face_ready")
+        store.record_auto_verify_outcome(k, auto_status="skipped_face", note_line="跳过人脸")
+
+    # Initially both are skipped_face / face_ready -> NOT in auto verify queue
+    assert store.list_auto_verify_candidates(max_attempts=5, limit=20) == []
+
+    # Simulated live worker: waits for click + type + stop actions
+    seen_actions: list[dict[str, Any]] = []
+    worker_started = threading.Event()
+
+    def fake_worker(mgr: AdminLiveVerifyManager, ctx: dict[str, Any]) -> None:
+        mgr._update_state(status="streaming", short_url="https://g.co/verify/FaceLive1", message="画面就绪")
+        worker_started.set()
+        while not mgr._stop_event.is_set():
+            try:
+                act = mgr._action_q.get(timeout=0.05)
+                seen_actions.append(act)
+                if act.get("type") == "stop":
+                    break
+            except Exception:
+                pass
+        mgr._update_state(active=False, status="done", outcome="closed", message="已关闭")
+
+    live_mgr = AdminLiveVerifyManager(store=store, proxy="", worker_fn=fake_worker)
+    adm = TestClient(create_local_admin_app(store, allow_testclient=True, live_verify_manager=live_mgr))
+
+    # Proxy header -> 403
+    r_forbid = adm.post(f"/api/admin/orders/{k1}/live-verify/start", headers={"X-Forwarded-For": "1.2.3.4"})
+    assert r_forbid.status_code == 403
+
+    # Start k1 -> 200; concurrent start k2 -> 409 single-slot lock
+    r_start = adm.post(f"/api/admin/orders/{k1}/live-verify/start")
+    assert r_start.status_code == 200 and r_start.json()["live"]["active"] is True
+    assert worker_started.wait(timeout=2.0)
+    assert adm.post(f"/api/admin/orders/{k2}/live-verify/start").status_code == 409
+
+    st_resp = adm.get("/api/admin/live-verify/state").json()["live"]
+    assert st_resp["short_url"] == "https://g.co/verify/FaceLive1"
+    assert 580 <= st_resp["remaining_sec"] <= 600
+
+    # Push click + type + stop
+    assert adm.post("/api/admin/live-verify/action", json={"type": "click", "x": 320, "y": 240}).status_code == 200
+    assert adm.post("/api/admin/live-verify/action", json={"type": "type", "text": "hello"}).status_code == 200
+    assert adm.post("/api/admin/live-verify/action", json={"type": "stop"}).status_code == 200
+    live_mgr.shutdown(wait_sec=2.0)
+    assert any(a["type"] == "click" and a["x"] == 320 and a["y"] == 240 for a in seen_actions)
+    assert any(a["type"] == "type" and a["text"] == "hello" for a in seen_actions)
+
+    # DB Outcome 1: verified_ok -> auto-approves + attaches customer proof PNG
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    assert store.record_manual_live_verify_outcome(
+        k1,
+        note_line="[手动过验] 通过并含邮箱图",
+        proof_image_bytes=png_bytes,
+        auto_approve=True,
+    ) is True
+    info1 = store.inspect_key(k1)
+    assert info1["review_status"] == "approved" and info1["auto_status"] == "done"
+    assert store.get_review_image_bytes(k1, "faceok@gmail.com") is not None
+
+    # DB Outcome 2: step1_passed_need_qr -> clears skipped_face & promotes to qr_ready -> AutoVerifyWorker picks it up!
+    assert store.record_manual_live_verify_outcome(
+        k2,
+        note_line="[手动过验] 一验通过交后台过二验",
+        unlock_for_auto_qr=True,
+    ) is True
+    info2 = store.inspect_key(k2)
+    assert info2["ag_precheck_status"] == "qr_ready" and info2["auto_status"] == ""
+    cands = store.list_auto_verify_candidates(max_attempts=5, limit=20)
+    assert [c["access_key"] for c in cands] == [k2]
+
+
 
 
 
