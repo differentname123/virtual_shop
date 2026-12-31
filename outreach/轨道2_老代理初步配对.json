@@ -223,49 +223,6 @@
       ]
     },
     {
-      "nick": "AI贩子大王",
-      "orders": "0笔",
-      "level": "核心代理",
-      "matches": [
-        {
-          "name": "AI贩子",
-          "plat": "16688",
-          "qq": "651550333",
-          "tg": "",
-          "qgroup": "",
-          "link": "https://www.16688.com.cn/shop/S368031",
-          "id": "41",
-          "src": "992",
-          "chk": "[x]",
-          "textCode": "文本3A"
-        },
-        {
-          "name": "AI",
-          "plat": "16688",
-          "qq": "2607503435",
-          "tg": "",
-          "qgroup": "",
-          "link": "https://www.16688.com.cn/shop/S772705",
-          "id": "736",
-          "src": "992",
-          "chk": "[ ]",
-          "textCode": "文本3B"
-        },
-        {
-          "name": "AI贩子大王",
-          "plat": "16688",
-          "qq": "2912883162",
-          "tg": "",
-          "qgroup": "1047558954",
-          "link": "https://www.16688.com.cn/shop/S153296",
-          "id": "V107",
-          "src": "120v",
-          "chk": "[ ]",
-          "textCode": "3A"
-        }
-      ]
-    },
-    {
       "nick": "靠谱AI",
       "orders": "0笔",
       "level": "核心代理",

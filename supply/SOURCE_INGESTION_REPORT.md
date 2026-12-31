@@ -1,6 +1,6 @@
 # 上游数据源横向对比与监测档案 (`SOURCE_INGESTION_REPORT.md`)
 
-> **自动更新时间（UTC）**：`2026-12-31T03:11:38+00:00`  
+> **自动更新时间（UTC）**：`2026-12-31T04:38:55+00:00`  
 > **数据库**：`virtual_shop`（商品集合 `supply_offers` / 状态集合 `supply_sources` / 运行审计 `supply_runs`）  
 > **复盘日志**：`logs/supply_sync.log`（可读摘要，自动滚动） · `logs/supply_runs.jsonl`（逐轮逐源结构化明细）
 
@@ -8,9 +8,9 @@
 
 ## 一、总体快照与最近拉取复盘
 
-- **已入库活跃商品总数（`supply_offers`, `active=True`）**：**189041** 条（累计含下线 561752 条）
+- **已入库活跃商品总数（`supply_offers`, `active=True`）**：**189027** 条（累计含下线 561766 条）
 - **已纳入运行监控源数**：**78** 个（已配置 `ENABLED_SOURCES`：**78** 个 | 全库已注册适配器 **298** 个）
-- **在库原始类目分布**：`ai_subscription`: 130095 / `account_goods`: 24508 / `ai_api`: 20345 / `digital_goods`: 9927 / `streaming_shared`: 2653 / `software`: 1213 / `game_giftcard`: 287 / `knowledge_course`: 13
+- **在库原始类目分布**：`ai_subscription`: 130100 / `account_goods`: 24508 / `ai_api`: 20344 / `digital_goods`: 9914 / `streaming_shared`: 2648 / `software`: 1213 / `game_giftcard`: 287 / `knowledge_course`: 13
 
 ### 最近运行批次对比（`supply_runs`）
 
@@ -108,7 +108,7 @@
 | ★ `xinghaopu` | [星号铺 (xinghaopu.com)](https://xinghaopu.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 577 (-1) | 577 | 18530ms | CNY: 0.07 ~ 1029 (577条) | CNY: 0.07 ~ 1029 (577条) |
 | ★ `linshou` | [临手 AI (linshou.me)](https://linshou.me) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 13 (+0) | 13 | 15051ms | CNY: 0.1 ~ 700 (13条) | CNY: 0.1 ~ 700 (13条) |
 | ★ `faka_16688` | [16688 卡网货源广场 (16688.com.cn)](https://www.16688.com.cn) | 分区1 · `resale_api` | `faka_16688_square_sync` | 否 | `error` | 0 | 4064 | 482577ms | - | 状态异常=error: connect_error: URLError: <urlopen error [WinError 10054] 远程主机强迫关闭了一个现有... |
-| ★ `ldxp` | [链动小铺货源广场 (wzyp.cn)](https://wzyp.cn) | 分区1 · `resale_api` | `ldxp_square_sync` | 否 | `partial` | 6859 (+3) | 6967 | 428329ms | - | 广场/发现商家=1359 \| 商品拉取=834/843(跳过近期=0, 失败=9) \| 新店铺档案=0/1 \| 模型提码=0(验真=0, 新增商家=0) |
+| ★ `ldxp` | [链动小铺货源广场 (wzyp.cn)](https://wzyp.cn) | 分区1 · `resale_api` | `ldxp_square_sync` | 否 | `partial` | 6833 (-26) | 6953 | 441234ms | - | 广场/发现商家=1359 \| 商品拉取=833/842(跳过近期=0, 失败=9) \| 新店铺档案=0/1 \| 模型提码=0(验真=0, 新增商家=0) |
 
 ---
 
@@ -1267,13 +1267,13 @@
 ### `ldxp` — 链动小铺货源广场 (wzyp.cn)
 
 - **官网**：https://wzyp.cn | **定位**：`resale_api` / `isolated_grey` | **需代理**：`False` | **需密钥**：`True`
-- **最近拉取**：`2026-12-31T01:31:32+00:00` | **状态**：`partial` (HTTP `-`) | **方式**：`ldxp_square_sync` | **耗时**：`428329 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2026-12-31T01:31:32+00:00` | 最近失败 `2026-12-28T11:04:14+00:00`
-- **数量**：本轮抓到 **6859** 条（较上轮 +3），库内活跃 **6967** 条（本轮过期下线 2 条）
+- **最近拉取**：`2026-12-31T04:38:54+00:00` | **状态**：`partial` (HTTP `-`) | **方式**：`ldxp_square_sync` | **耗时**：`441234 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2026-12-31T04:38:54+00:00` | 最近失败 `2026-12-28T11:04:14+00:00`
+- **数量**：本轮抓到 **6833** 条（较上轮 -26），库内活跃 **6953** 条（本轮过期下线 33 条）
 - **价格与币种**：-
 - **类目**：-
 - **字段真实覆盖率**：
-- **采集实况**：广场/发现商家=1359 | 商品拉取=834/843(跳过近期=0, 失败=9) | 新店铺档案=0/1 | 模型提码=0(验真=0, 新增商家=0)
+- **采集实况**：广场/发现商家=1359 | 商品拉取=833/842(跳过近期=0, 失败=9) | 新店铺档案=0/1 | 模型提码=0(验真=0, 新增商家=0)
 - **源头背景说明**：需配置本机商户后台 Merchant-Token（localStorage['auth-token']），支持拉取货源广场全部商家名片与商品。
 
 ---
