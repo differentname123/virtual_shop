@@ -349,6 +349,79 @@ def test_ranker_pins_top_large_sample_within_budget_and_falls_back_cleanly() -> 
         ]
 
 
+def test_ranker_uses_real_in_stock_map_price_over_catalog_min() -> None:
+    """还原 2026-12-31 丹麦线上实盘契约：prices.min=$0.1625 但 map 实际最低有货价 $0.3059 > $0.30 时必须过滤，
+    严禁空占 #1 大样本置顶位导致真正有货的波兰被挤到安哥拉后面。
+    """
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/stubs/handler_api.php" and req.url.params.get("action") == "getCountries":
+            return httpx.Response(
+                200,
+                json={
+                    "172": {"id": 172, "eng": "Denmark", "chn": "丹麦", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "15": {"id": 15, "eng": "Poland", "chn": "波兰", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "76": {"id": 76, "eng": "Angola", "chn": "安哥拉", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                    "34": {"id": 34, "eng": "Estonia", "chn": "爱沙尼亚", "rus": "", "visible": 1, "retry": 1, "rent": 0},
+                },
+            )
+        if req.url.path == "/api/v1/stats/deliverability":
+            if req.url.params.get("successCount") == "low":
+                return httpx.Response(200, json={"data": {"go": []}})
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "go": [
+                            {"country": 172, "successRate": 95.8},  # 虚标 prices.min=0.1625，实际 map 最低 0.3059
+                            {"country": 15, "successRate": 69.7},   # 真正 <=$0.30 有货的大样本第一名 -> 应置顶
+                            {"country": 76, "successRate": 66.7},   # 同 60~70% 档更便宜 $0.13
+                            {"country": 34, "successRate": 68.2},   # map 全部 0 库存 -> 应滤除
+                        ]
+                    }
+                },
+            )
+        if req.url.path == "/api/v1/activations/offers/sms":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "go": {
+                            "172": {
+                                "prices": {"default": 0.125, "retail": 0.1625, "min": 0.1625},
+                                "counts": {"total": 9832, "defaultPrice": 0},
+                                "map": {"0.3059": 82, "0.3247": 8679},
+                            },
+                            "15": {
+                                "prices": {"default": 0.155, "retail": 0.2015, "min": 0.2015},
+                                "counts": {"total": 598783, "defaultPrice": 10089},
+                                "map": {"0.2015": 27211, "0.2672": 316615},
+                            },
+                            "76": {
+                                "prices": {"default": 0.10, "retail": 0.13, "min": 0.13},
+                                "counts": {"total": 104851, "defaultPrice": 10089},
+                                "map": {"0.1300": 11530, "0.2027": 12030},
+                            },
+                            "34": {
+                                "prices": {"min": 0.195},
+                                "counts": {"total": 50},
+                                "map": {"0.195": 0, "0.25": 0},
+                            },
+                        }
+                    }
+                },
+            )
+        return httpx.Response(404, text="BAD_ACTION")
+
+    plans = _sample_plans()
+    with _make_mock_client(handler) as client:
+        entries = build_ranked_entries(client, plans["google"])
+        assert [(e.rank, e.route.country_id, e.min_price) for e in entries] == [
+            (1, 15, 0.2015),
+            (2, 76, 0.13),
+        ]
+
+
 def test_service_uses_tiered_cheapest_first_and_falls_through(tmp_path: Path) -> None:
     """验证买号首号优先大样本池第一名，买不到自动按原 10% 分组低价优先顺序顺延。"""
     clock = [1_700_000_000]

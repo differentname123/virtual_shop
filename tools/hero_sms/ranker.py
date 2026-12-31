@@ -65,32 +65,39 @@ def _extract_offer_map(payload: Any, service: str) -> dict[int, dict[str, Any]]:
 
 
 def _parse_offer_price_and_stock(info: dict[str, Any]) -> tuple[float | None, int]:
-    """从 REST v1 offers 单国对象中解析 (最低价USD, 总库存)。"""
+    """从 REST v1 offers 单国对象中解析 (真实最低有货价USD, 总库存)。
+
+    Hero-SMS 实证契约：prices.min 仅是目录理论起步价，可能对应 0 库存（counts.defaultPrice=0）；
+    实际可购买的最低价必须优先取 map 中 count>0 的最小报价，map 缺失时再回退 prices 字段。
+    """
     prices = info.get("prices") if isinstance(info.get("prices"), dict) else {}
     counts = info.get("counts") if isinstance(info.get("counts"), dict) else {}
     price_map = info.get("map") if isinstance(info.get("map"), dict) else {}
 
-    stock = 0
-    if counts.get("total") is not None:
-        stock = int(counts["total"])
-    elif price_map:
-        stock = sum(int(v) for v in price_map.values() if isinstance(v, (int, float)) and v > 0)
-
-    min_price: float | None = None
-    for key in ("min", "default", "retail"):
-        if prices.get(key) is not None:
-            min_price = float(prices[key])
-            break
-    if min_price is None and price_map:
-        valid_prices: list[float] = []
+    valid_prices: list[float] = []
+    if price_map:
         for p_str, cnt in price_map.items():
             try:
                 if int(cnt) > 0:
                     valid_prices.append(float(p_str))
             except (ValueError, TypeError):
                 continue
-        if valid_prices:
-            min_price = min(valid_prices)
+
+    stock = 0
+    if price_map and not valid_prices:
+        # 已返回价格阶梯但所有档位均无库存时，直接按无货跳过
+        stock = 0
+    elif counts.get("total") is not None:
+        stock = int(counts["total"])
+    elif price_map:
+        stock = max(int(v) for v in price_map.values() if isinstance(v, (int, float)) and v > 0)
+
+    min_price: float | None = min(valid_prices) if valid_prices else None
+    if min_price is None:
+        for key in ("min", "default", "retail"):
+            if prices.get(key) is not None:
+                min_price = float(prices[key])
+                break
 
     return min_price, stock
 

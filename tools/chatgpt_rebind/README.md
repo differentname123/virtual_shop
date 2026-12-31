@@ -71,4 +71,7 @@ res = execute_login(
 
 - **改登录/换绑流程**：只改 `browser_flow.py`，无需动卡密、前端或服务编排；
 - **接入第三方上游兜底**：实现与 `execute_rebind` 同签名的执行函数，在 `service.py` 注入或失败切换即可；
-- **挂 `.top` 公网域名**：参考 `tunnel/frpc.example.toml` 复制为 `tunnel/frpc.toml` 并映射到云端 Nginx 即可。
+- **挂 `.top` 公网域名（首尔服务器中转转发架构）**：
+  - 链路：`客户浏览器 -> Cloudflare HTTPS (rebind.easyeverything.top) -> 首尔 Nginx :80 -> 首尔 frps 127.0.0.1:18092 <-(TLS 7000)-> 本机 frpc -> 本机 127.0.0.1:8092`；
+  - 本机已通过 `tools/chatgpt_rebind/tunnel/frpc.toml`（已忽略不入 git）与 `run.py` 内置隧道守护器自动拉起并复用 `tools/google_login/tunnel/frpc.exe`；
+  - 首尔服务器首次中转配置直接执行 `bash /root/virtual_shop/tools/chatgpt_rebind/deploy/setup_seoul_relay.sh --token "<与本机frpc.toml一致的token>"` 并在腾讯云控制台放行 TCP `7000` 即可。

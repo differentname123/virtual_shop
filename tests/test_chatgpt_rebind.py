@@ -1333,3 +1333,55 @@ def test_store_closes_sqlite_connections_cleanly_and_execute_login_handles_launc
     )
     assert res.success is False and res.stage == "browser_error"
 
+
+def test_tunnel_supervisor_config_detection_and_clean_stop(tmp_path: Path):
+    import io
+    from tools.chatgpt_rebind.web_server import TunnelSupervisor
+
+    fake_exe = tmp_path / "frpc.exe"
+    fake_cfg = tmp_path / "frpc.toml"
+    sup_missing = TunnelSupervisor(exe_path=fake_exe, config_path=fake_cfg, public_url="https://rebind.easyeverything.top")
+    assert sup_missing.is_configured() is False
+    assert sup_missing.start() is False
+
+    fake_exe.write_bytes(b"exe")
+    fake_cfg.write_text("serverAddr = '43.131.225.155'\n", encoding="utf-8")
+
+    started_cmds = []
+    terminated = []
+
+    class _FakeProc:
+        def __init__(self):
+            self._alive = True
+            self.stdout = io.StringIO("start proxy success\n")
+
+        def poll(self):
+            return None if self._alive else 0
+
+        def terminate(self):
+            self._alive = False
+            terminated.append(True)
+
+        def wait(self, timeout=None):
+            self._alive = False
+            return 0
+
+    def fake_popen(cmd, **_kw):
+        started_cmds.append(cmd)
+        return _FakeProc()
+
+    sup = TunnelSupervisor(
+        exe_path=fake_exe,
+        config_path=fake_cfg,
+        public_url="https://rebind.easyeverything.top",
+        restart_delay_sec=5.0,
+        popen_fn=fake_popen,
+    )
+    assert sup.is_configured() is True
+    assert sup.start() is True
+    assert _wait_until(lambda: len(started_cmds) == 1)
+    sup.stop()
+    assert started_cmds[0][0] == str(fake_exe)
+    assert started_cmds[0][-1] == str(fake_cfg)
+
+

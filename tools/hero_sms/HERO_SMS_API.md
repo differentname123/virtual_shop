@@ -102,6 +102,7 @@ GET /stubs/handler_api.php?action=setStatus&api_key={KEY}&id={activationId}&stat
   GET /api/v1/activations/offers/sms?services=go&countries=15,117,39,36
   Authorization: ApiKey {KEY}
   ```
+  - **2026-12-31 实盘防坑**：`prices.min` 只是目录理论起步价，可能对应 0 库存（`counts.defaultPrice=0`）；例如丹麦曾出现 `prices.min=0.1625` 但实际有货阶梯 `map` 最低价为 `0.3059`。判断预算上限是否可买**必须优先取 `map` 中 `count > 0` 的最小价格**。
 - **单国家分运营商报价**：
   ```http
   GET /api/v1/activations/offers/sms/services/go/countries/15/operators
