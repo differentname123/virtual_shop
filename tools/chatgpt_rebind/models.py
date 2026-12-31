@@ -37,7 +37,9 @@ ERR_KEY_VOIDED = "KEY_VOIDED"
 ERR_KEY_BUSY = "KEY_BUSY"
 ERR_KEY_MAX_ATTEMPTS = "KEY_MAX_ATTEMPTS"
 ERR_QUEUE_FULL = "QUEUE_FULL"
-# 人机验证页持续观察至总任务时限仍未放行的超时错误码（遇到 CF 不再立即返回此码；Fail-Closed 不消耗卡密）
+ERR_ACCOUNT_BUSY = "ACCOUNT_BUSY"
+ERR_RATE_LIMITED = "RATE_LIMITED"
+# 人机验证页超过单段观察上限仍未放行的错误码（不消耗卡密、不扣尝试次数）
 ERR_CLOUDFLARE_BLOCKED = "CLOUDFLARE_BLOCKED"
 ERR_OLD_EMAIL_LOCKED = "OLD_EMAIL_LOCKED"
 ERR_WRONG_PASSWORD = "WRONG_PASSWORD"
@@ -52,6 +54,16 @@ ERR_TASK_TIMEOUT = "TASK_TIMEOUT"
 ERR_CANCELLED = "CANCELLED"
 ERR_BROWSER_ERROR = "BROWSER_ERROR"
 
+# 基础设施/风控/超时类错误（非客户账号或输入错误）：释放卡密且不扣减客户重试次数
+INFRA_ERROR_CODES = frozenset(
+    {
+        ERR_CLOUDFLARE_BLOCKED,
+        ERR_BROWSER_ERROR,
+        ERR_TASK_TIMEOUT,
+        "INTERNAL_ERROR",
+    }
+)
+
 
 class RebindServiceError(Exception):
     """对外可展示的确定性业务错误（不吞错、带明确错误码与 HTTP 状态）。"""
@@ -65,13 +77,14 @@ class RebindServiceError(Exception):
 
 @dataclass(frozen=True)
 class RebindPayload:
-    """前端 5 栏独立输入规范化后的执行载荷（仅存内存，严禁落盘）。"""
+    """前端表单规范化后的执行载荷（完整信息仅留存本机后台库供兜底接管，严禁对外接口回传）。"""
 
     access_key: str
     old_email: str
     password: str
     totp_secret: str
     new_email: str
+    contact_qq: str = ""
 
 
 @dataclass(frozen=True)

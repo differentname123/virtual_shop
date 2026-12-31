@@ -32,7 +32,7 @@ from patchright.sync_api import sync_playwright
 
 from core.paths import DEFAULT_SESSION_ROOT, resolve_cross_platform_path
 from tools._browser_lock import USER_DATA_LOCK_TIMEOUT_SEC, UserDataDirLockTimeoutError, _user_data_dir_lock
-from tools.google_login.totp import resolve_totp_code
+from tools.google_login.totp import get_totp_code
 
 from .config import DEFAULT_PROFILE_BASE_DIR
 
@@ -112,7 +112,11 @@ _WRONG_2FA_HINTS = (
     "wrong code",
     "验证码无效",
     "代码无效",
+    "代码不正确",
+    "无效代码",
+    "无效的代码",
     "验证码不正确",
+    "验证码错误",
     "验证码已过期",
 )
 _AUTH_2FA_HINTS = (
@@ -209,6 +213,8 @@ MAX_2FA_INTERACTIVE_RETRIES = 3
 HUMAN_VERIFY_FIRST_CLICK_DELAY_SEC = 8.0
 HUMAN_VERIFY_CLICK_INTERVAL_SEC = 12.0
 HUMAN_VERIFY_MAX_CLICKS_PER_EPISODE = 5
+# 单段连续人机验证默认止损上限（秒）；去掉会导致卡死的人机验证占满整单 420s 拖垮全站 2 路并发槽位
+DEFAULT_CLOUDFLARE_TIMEOUT_SEC = 120.0
 
 # 登录表单幂等重试与状态确认窗口（秒）：
 # 慢网络 / CF 放行后页面可能回跳到原表单，一次性布尔开关会导致不再重新输入而死等；但无间隔重发又会打断在途请求。
@@ -216,6 +222,12 @@ HUMAN_VERIFY_MAX_CLICKS_PER_EPISODE = 5
 AUTH_EMAIL_RETRY_COOLDOWN_SEC = 15.0
 AUTH_PASSWORD_RETRY_COOLDOWN_SEC = 20.0
 AUTH_2FA_RETRY_COOLDOWN_SEC = 25.0
+# 提交 2FA 后的报错静默观察窗（秒）：实测 OpenAI 校验 2FA 跳回主页需 4~10s，期间上次失败留下的红字尚未卸载；
+# 去掉该缓冲窗会在用户改填正确密钥后 1.6s 立即把旧红字当成新报错，把已成功的登录强行卡死。
+AUTH_2FA_ERR_GRACE_SEC = 10.0
+# 401 二次重验等待离开设置页的耐心窗口（秒）：真机实测 change_email/begin 返回 401 后，网页需约 4.8s 才跳去 auth.openai.com；
+# 去掉该窗口会让重验循环看到尚未关闭的编辑邮箱弹窗就误判“重验已完成”，继而强行跳回设置页打断官方重验。
+REAUTH_LEAVE_WAIT_SEC = 12.0
 MAX_PASSWORD_LINK_CLICKS = 6
 # 无“使用密码继续”入口时需持续确认才判原邮箱锁定：实测 `/email-verification` 渲染延迟可达 10~20s，
 # 1.5s 就判死会把正常慢加载或 CF 回跳误判为永久风控锁；20s 上限避免真锁死时无限挂起。
@@ -597,7 +609,6 @@ def _inspect_page_state(page: Any) -> tuple[str, str]:
                 'input[inputmode="numeric"]',
                 'input[placeholder*="验证码"]',
                 'input[placeholder*="Code"]',
-                'input[type="text"]',
             ),
         ),
         has_login_button=_has_visible(page, _LOGIN_BUTTON_SELECTORS),
@@ -963,15 +974,20 @@ def _wait_for_human_verification(
     max_screenshots: int,
     started_at: float,
     reauth_triggered: bool,
+    cloudflare_timeout_sec: float = DEFAULT_CLOUDFLARE_TIMEOUT_SEC,
+    run_stats: Optional[dict[str, Any]] = None,
 ) -> Optional[RebindResult]:
     """非登录循环（进入设置页/发码等待期）遇到 Cloudflare 时的统一观察等待入口。
 
-    页面离开 CF 返回 None；用户取消或到达总任务 deadline 仍停留在 CF 时返回终态 RebindResult。
+    页面离开 CF 返回 None；用户取消或超过单段人机验证上限/总任务时限仍停留在 CF 时返回终态 RebindResult。
     """
+    if run_stats is not None:
+        run_stats["cloudflare_hit"] = True
     _save_debug_screenshot(page, screenshot_dir, f"{stage_label}_human_verify", max_files=max_screenshots)
     tracker: dict[str, float] = {}
+    cf_deadline = min(deadline, time.monotonic() + max(15.0, float(cloudflare_timeout_sec)))
     on_progress(stage_label, "遇到 Cloudflare 人机安全验证，正在持续观察等待自动通过（如要求确认将自动点击）…")
-    while time.monotonic() < deadline:
+    while time.monotonic() < cf_deadline:
         if is_cancelled():
             return RebindResult(
                 success=False,
@@ -994,7 +1010,7 @@ def _wait_for_human_verification(
             on_progress(stage_label, msg)
         _human_pause(1200, 1800)
 
-    # 边界复核：deadline 刚到时页面可能恰好已放行，再确认一次不误杀
+    # 边界复核：止损时限刚到时页面可能恰好已放行，再确认一次不误杀
     state, _ = _inspect_page_state(page)
     if state != "cloudflare":
         return None
@@ -1002,7 +1018,7 @@ def _wait_for_human_verification(
     return RebindResult(
         success=False,
         stage=stage_label,
-        message="人机安全验证持续等待至任务总时限仍未自动放行（卡密未消耗），已保存现场截图；可稍后重试或更换更干净的代理出口。",
+        message="人机安全验证超过观察上限仍未放行（卡密未消耗、不计失败次数），请稍后重试或更换代理出口。",
         error_code=ERR_CLOUDFLARE_BLOCKED,
         cloudflare_hit=True,
         reauth_triggered=reauth_triggered,
@@ -1033,6 +1049,27 @@ def _fetch_session_email(context: Any) -> tuple[int, str]:
         return 0, ""
 
 
+def _is_2fa_submitting(page: Any) -> bool:
+    """判断 2FA 提交按钮或输入框是否仍处于提交转圈/禁用态，避免在途校验期误读旧报错。"""
+    try:
+        submit_btn = _find_primary_submit(page)
+        if submit_btn is not None and submit_btn.is_disabled():
+            return True
+    except Exception:
+        pass
+    try:
+        code_input = _first_visible(
+            page,
+            ('input[name="code"]', 'input[autocomplete="one-time-code"]', 'input[inputmode="numeric"]'),
+            timeout_ms=150,
+        )
+        if code_input is not None and code_input.is_disabled():
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _run_auth_round(
     page: Any,
     payload: RebindPayload,
@@ -1049,16 +1086,25 @@ def _run_auth_round(
     started_at: float,
     reauth_triggered: bool,
     run_stats: Optional[dict[str, Any]] = None,
+    cloudflare_timeout_sec: float = DEFAULT_CLOUDFLARE_TIMEOUT_SEC,
+    require_auth_visit: bool = False,
 ) -> Optional[RebindResult]:
     """完成一轮 auth.openai.com 身份认证（用于首次登录及换绑 401 重鉴权）。
 
-    成功回到 chatgpt.com 已登录态时返回 None；遇到明确账号级硬错误（密码错/未注册/持续锁死无密码口）返回终态 RebindResult。
-    Cloudflare / 人机验证页只做持续观察、等待与按需点击确认，绝不单独因此中途停止；仅受 `deadline` 与取消信号约束。
+    成功回到 chatgpt.com 已登录态时返回 None；遇到明确账号级硬错误返回终态 RebindResult。
+    - `require_auth_visit=True`（401 二次重验）：必须先观察到页面离开设置页进入 `auth_*` / `cloudflare`，
+      之后再回到已登录态才算重验完成，彻底杜绝“弹窗还没来得及跳走就提前宣布重验完成”。
+    - Cloudflare 人机验证按 `cloudflare_timeout_sec` 单段止损，避免死锁风控页拖垮并发槽位。
     """
     stats = run_stats if run_stats is not None else {}
     stats.setdefault("cloudflare_hit", False)
+    effective_deadline = max(float(deadline), float(stats.get("deadline") or 0.0))
+    stats["deadline"] = effective_deadline
     cf_tracker: dict[str, float] = {}
     in_cf_episode = False
+    cf_episode_started_at: Optional[float] = None
+    saw_auth_or_cf = False
+    reauth_leave_wait_since: Optional[float] = None
 
     # 用“上次动作时间戳 + 冷却”替代一次性布尔开关：CF/慢跳转把页面退回原表单时可自动恢复输入，又不会高频重发
     last_login_btn_click_at = 0.0
@@ -1076,7 +1122,7 @@ def _run_auth_round(
     last_email_lock_hb_at = 0.0
     last_logged_state = ""
 
-    while time.monotonic() < deadline:
+    while time.monotonic() < effective_deadline:
         if is_cancelled():
             return RebindResult(
                 success=False,
@@ -1107,6 +1153,10 @@ def _run_auth_round(
 
         now = time.monotonic()
         low_body = body_text.lower()
+        if state.startswith("auth_") or state == "cloudflare":
+            saw_auth_or_cf = True
+            reauth_leave_wait_since = None
+
         if state != last_logged_state:
             logger.info("[%s] 当前页面状态=%s url=%s", round_label, state, getattr(page, "url", ""))
             if in_cf_episode and state != "cloudflare":
@@ -1121,14 +1171,33 @@ def _run_auth_round(
             email_locked_since = None
 
         if state == "cloudflare":
-            # 遇到人机验证：绝不主动停止。清掉普通页面停滞计时，持续观察/等待自动放行或按需点击确认。
+            # 遇到人机验证：清掉普通停滞计时，持续观察/按需点击确认，但受单段止损上限约束防止拖垮并发槽位
             stats["cloudflare_hit"] = True
             stagnant_since = None
             email_locked_since = None
             if not in_cf_episode:
                 in_cf_episode = True
+                cf_episode_started_at = now
                 _save_debug_screenshot(page, screenshot_dir, f"{round_label}_human_verify_enter", max_files=max_screenshots)
-                logger.info("[%s] 遇到人机安全验证，进入持续观察模式（不主动终止）", round_label)
+                logger.info("[%s] 遇到人机安全验证，进入持续观察模式（单段上限 %.0fs）", round_label, cloudflare_timeout_sec)
+            if cf_episode_started_at is not None and (now - cf_episode_started_at) >= max(15.0, float(cloudflare_timeout_sec)):
+                try:
+                    recheck_cf, _ = _inspect_page_state(page)
+                except Exception:
+                    recheck_cf = "cloudflare"
+                if recheck_cf != "cloudflare":
+                    continue
+                shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_cf_timeout", max_files=max_screenshots)
+                return RebindResult(
+                    success=False,
+                    stage=round_label,
+                    message="人机安全验证超过观察上限仍未放行（卡密未消耗、不计失败次数），请稍后重试或更换代理出口。",
+                    error_code=ERR_CLOUDFLARE_BLOCKED,
+                    cloudflare_hit=True,
+                    reauth_triggered=reauth_triggered,
+                    screenshot_path=shot,
+                    duration_sec=time.monotonic() - started_at,
+                )
             cf_msg = _tick_human_verification(page, cf_tracker)
             if cf_msg:
                 on_progress(round_label, cf_msg)
@@ -1137,6 +1206,7 @@ def _run_auth_round(
 
         # 已离开 CF 页面
         in_cf_episode = False
+        cf_episode_started_at = None
         cf_tracker.clear()
 
         # 普通未预期状态停滞检测：若页面仍有可见 Cloudflare 组件则不算死停滞，继续交给人机验证策略观察
@@ -1198,6 +1268,19 @@ def _run_auth_round(
             continue
 
         if state in _LOGGED_IN_STATES:
+            if require_auth_visit and not saw_auth_or_cf:
+                # 401 二次重验：官方跳转存在 3~5 秒延迟，尚未离开设置页前绝不能误判重验已完成
+                if state == "verify_email_modal":
+                    return None
+                if reauth_leave_wait_since is None:
+                    reauth_leave_wait_since = now
+                    on_progress(round_label, "已收到官方二次验证要求，正在等待页面跳转到身份验证页…")
+                if (now - reauth_leave_wait_since) < REAUTH_LEAVE_WAIT_SEC:
+                    _human_pause(600, 900)
+                    continue
+                logger.info("[%s] 等待 %.1fs 后页面仍未离开 %s，交回上层复核弹窗状态", round_label, REAUTH_LEAVE_WAIT_SEC, state)
+                return None
+
             # 防过渡态误判：确认短暂停顿后仍稳定停留在已登录 ChatGPT 主域
             _human_pause(900, 1200)
             try:
@@ -1365,13 +1448,16 @@ def _run_auth_round(
         if state == "auth_2fa":
             has_2fa_err = any(h in low_body for h in _WRONG_2FA_HINTS)
             elapsed_since_totp = (now - last_totp_submit_at) if last_totp_submit_at > 0 else 1e9
+            in_err_grace = totp_submitted >= 1 and (
+                elapsed_since_totp < AUTH_2FA_ERR_GRACE_SEC or _is_2fa_submitting(page)
+            )
             stale_totp_stuck = (
                 totp_submitted >= 1
                 and not has_2fa_err
                 and elapsed_since_totp >= AUTH_2FA_RETRY_COOLDOWN_SEC
             )
-            if totp_submitted >= 1 and not has_2fa_err and not stale_totp_stuck:
-                # 刚提交完且未报错，静候官方完成 MFA 校验并跳回 chatgpt.com，避免过早重复点击打断提交
+            if totp_submitted >= 1 and (in_err_grace or (not has_2fa_err and not stale_totp_stuck)):
+                # 刚提交完处于校验缓冲期或按钮仍在转圈：耐心等官方完成 MFA 校验，绝不把上次残留红字当新失败
                 _human_pause(700, 1000)
                 continue
 
@@ -1382,30 +1468,31 @@ def _run_auth_round(
             if totp_submitted >= 1 and has_2fa_err:
                 need_prompt_user = True
                 prompt_reason = (
-                    f"刚才提交的 2FA 验证码未通过校验（剩余 {MAX_2FA_INTERACTIVE_RETRIES - totp_interactive_retries} 次机会），"
-                    "请核对后重新输入 32 位 2FA 密钥或最新 6 位动态验证码。"
+                    f"刚才计算的 2FA 验证码未通过校验（剩余 {MAX_2FA_INTERACTIVE_RETRIES - totp_interactive_retries} 次机会），"
+                    "请核对并重新输入完整的 16~32 位 2FA 固定密钥（不支持 6 位临时动态码）。"
                 )
-            elif stale_totp_stuck and totp_submitted >= 5:
-                # 自动 TOTP 连续提交 5 次后仍卡在 2FA 页，转人工核对一次，防止无意义烧满总超时
+            elif stale_totp_stuck and totp_submitted >= 2:
+                # 自动 TOTP 连续提交 2 次后仍卡在 2FA 页，及时转用户核对密钥，防止无意义空耗超时
                 need_prompt_user = True
-                prompt_reason = "自动提交的 2FA 验证码多次后页面仍未跳转，请核对并重新输入最新 6 位动态验证码或正确 2FA 密钥。"
+                prompt_reason = "自动提交的 2FA 验证码多次后页面仍未跳转，请核对并重新输入正确的 16~32 位 2FA 固定密钥。"
             elif not current_secret:
                 need_prompt_user = True
-                prompt_reason = "该账号已开启 2FA 双重验证，请在下方补充输入 32 位 2FA 密钥或当前 6 位动态验证码。"
+                prompt_reason = "该账号已开启 2FA 双重验证，请在下方补充完整的 16~32 位 2FA 固定密钥（不支持 6 位临时动态码）。"
 
             if need_prompt_user:
                 if wait_totp is None or totp_interactive_retries >= MAX_2FA_INTERACTIVE_RETRIES:
                     shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_wrong_2fa", max_files=max_screenshots)
                     msg = (
-                        "该账号已开启 2FA 双重验证，请补充填写 2FA 密钥后重试（卡密未消耗）。"
+                        "该账号已开启 2FA 双重验证，请补充填写完整的 2FA 固定密钥后重试（卡密未消耗）。"
                         if not current_secret
-                        else "2FA 动态验证码连续未通过校验，请核对 2FA 密钥后重试（卡密未消耗）。"
+                        else "2FA 固定密钥连续校验未通过，请核对密钥后重试（卡密未消耗）。"
                     )
                     return RebindResult(
                         success=False,
                         stage=round_label,
                         message=msg,
                         error_code=ERR_WRONG_2FA,
+                        cloudflare_hit=bool(stats.get("cloudflare_hit")),
                         reauth_triggered=reauth_triggered,
                         screenshot_path=shot,
                         duration_sec=time.monotonic() - started_at,
@@ -1413,13 +1500,16 @@ def _run_auth_round(
 
                 totp_interactive_retries += 1
                 totp_dl = time.time() + max(30.0, float(totp_timeout_sec))
+                wait_started = time.monotonic()
                 supplied = wait_totp(prompt_reason, totp_dl)
+                wait_elapsed = max(0.0, time.monotonic() - wait_started)
                 if is_cancelled():
                     return RebindResult(
                         success=False,
                         stage=round_label,
                         message="任务已取消（卡密未消耗）。",
                         error_code=ERR_CANCELLED,
+                        cloudflare_hit=bool(stats.get("cloudflare_hit")),
                         reauth_triggered=reauth_triggered,
                         duration_sec=time.monotonic() - started_at,
                     )
@@ -1428,20 +1518,22 @@ def _run_auth_round(
                     return RebindResult(
                         success=False,
                         stage=round_label,
-                        message="等待补充/重填 2FA 超时，浏览器已自动关闭释放（卡密未消耗）。",
+                        message="等待补充/重填 2FA 固定密钥超时，浏览器已自动关闭释放（卡密未消耗）。",
                         error_code=ERR_WRONG_2FA,
+                        cloudflare_hit=bool(stats.get("cloudflare_hit")),
                         reauth_triggered=reauth_triggered,
                         screenshot_path=shot,
                         duration_sec=time.monotonic() - started_at,
                     )
                 totp_state["secret"] = supplied.strip()
                 current_secret = totp_state["secret"]
-                # 延长总任务截止时间，避免用户思考输入 2FA 挤占后续步骤时间
-                deadline = max(deadline, time.monotonic() + 120.0)
+                # 同步顺延外层总任务截止时间，避免用户寻找并补充 2FA 密钥挤占后续换绑步骤时间
+                effective_deadline = max(effective_deadline + wait_elapsed, time.monotonic() + 120.0)
+                stats["deadline"] = effective_deadline
 
             on_progress(round_label, "正在自动计算并提交 2FA 身份验证器验证码…")
             try:
-                code, is_direct = resolve_totp_code(current_secret, min_remaining_sec=6.0)
+                code = get_totp_code(current_secret, min_remaining_sec=6.0)
             except ValueError as exc:
                 totp_state["secret"] = ""
                 if wait_totp is not None and totp_interactive_retries < MAX_2FA_INTERACTIVE_RETRIES:
@@ -1451,17 +1543,13 @@ def _run_auth_round(
                     stage=round_label,
                     message=f"2FA 密钥格式无效：{exc}（卡密未消耗）。",
                     error_code=ERR_WRONG_2FA,
+                    cloudflare_hit=bool(stats.get("cloudflare_hit")),
                     reauth_triggered=reauth_triggered,
                     duration_sec=time.monotonic() - started_at,
                 )
-            # 若用户直接传的 6 位码与刚失败的码完全一致，强制重新让用户提供新码
-            if is_direct and has_2fa_err and code == last_totp_code:
-                totp_state["secret"] = ""
-                continue
-            # 自动密钥模式下若与上次提交的仍是同一个 30s 窗口内的码且页面未跳转，等下一个 TOTP 窗口出新码再交，防同码连刷
+            # 若与上次提交的是同一个 30s 窗口内的相同码且页面未跳转，等进入下一个 TOTP 窗口再交，防同码连刷
             if (
-                not is_direct
-                and not need_prompt_user
+                not need_prompt_user
                 and code == last_totp_code
                 and last_totp_submit_at > 0
                 and (time.monotonic() - last_totp_submit_at) < 32.0
@@ -1475,7 +1563,8 @@ def _run_auth_round(
                     'input[name="code"]',
                     'input[autocomplete="one-time-code"]',
                     'input[inputmode="numeric"]',
-                    'input[type="text"]',
+                    'input[placeholder*="验证码"]',
+                    'input[placeholder*="Code"]',
                 ),
                 timeout_ms=1000,
             )
@@ -1486,9 +1575,6 @@ def _run_auth_round(
                         totp_submitted += 1
                         last_totp_submit_at = time.monotonic()
                         last_totp_code = code
-                        # 直接 6 位动态码一次用完即失效，若后续需要重验则重新向用户索取
-                        if is_direct:
-                            totp_state["secret"] = ""
                         _human_pause(1600, 2200)
                         continue
                 except Exception:
@@ -1534,13 +1620,14 @@ def _run_auth_round(
 
 
 def _inspect_logged_in_account(page: Any) -> dict[str, Any]:
-    """在已登录 chatgpt.com 会话内顺手做一次 0.3 秒只读体检（零额外跳转、不触碰 auth.openai.com）。"""
+    """在已登录 chatgpt.com 会话内顺手做一次只读体检（含官方换绑资格接口 `/change_email/eligibility`，零额外跳转）。"""
     try:
         info = page.evaluate(
             """async () => {
                 const sResp = await fetch('/api/auth/session', { credentials: 'include' });
                 if (!sResp.ok) return { ok: false };
                 const s = await sResp.json();
+                const currentAccId = (s && s.account && s.account.id) || '';
                 const out = {
                     ok: true,
                     auth_provider: (s && s.authProvider) || '',
@@ -1550,23 +1637,40 @@ def _inspect_logged_in_account(page: Any) -> dict[str, Any]:
                     is_deactivated: false,
                     has_personal: ((s && s.account && s.account.structure) || '') === 'personal',
                     sub_expires: '',
+                    eligible: null,
+                    eligibility_type: '',
                 };
                 if (s && s.accessToken) {
-                    const cResp = await fetch('/backend-api/accounts/check/v4-2023-04-27', {
-                        headers: { Authorization: 'Bearer ' + s.accessToken }
-                    });
-                    if (cResp.ok) {
-                        const cj = await cResp.json();
-                        const accounts = Object.values((cj && cj.accounts) || {});
-                        for (const item of accounts) {
-                            const acc = item && item.account;
-                            const ent = item && item.entitlement;
-                            if (!acc) continue;
-                            if (acc.structure === 'personal') out.has_personal = true;
-                            if (acc.is_deactivated) out.is_deactivated = true;
-                            if (ent && ent.expires_at && !out.sub_expires) out.sub_expires = String(ent.expires_at);
+                    const authHeaders = { Authorization: 'Bearer ' + s.accessToken };
+                    try {
+                        const eResp = await fetch('/backend-api/accounts/change_email/eligibility', {
+                            headers: authHeaders
+                        });
+                        if (eResp.ok) {
+                            const ej = await eResp.json();
+                            if (typeof ej.eligible === 'boolean') out.eligible = ej.eligible;
+                            if (ej.eligibility_type) out.eligibility_type = String(ej.eligibility_type);
                         }
-                    }
+                    } catch (_) {}
+                    try {
+                        const cResp = await fetch('/backend-api/accounts/check/v4-2023-04-27', {
+                            headers: authHeaders
+                        });
+                        if (cResp.ok) {
+                            const cj = await cResp.json();
+                            const accounts = Object.values((cj && cj.accounts) || {});
+                            for (const item of accounts) {
+                                const acc = item && item.account;
+                                const ent = item && item.entitlement;
+                                if (!acc) continue;
+                                if (acc.structure === 'personal') out.has_personal = true;
+                                // 仅检查个人主账号或当前工作区是否停用，严禁把历史上已过期的旧 Team 工作区误杀成主号停用
+                                const isPrimary = acc.structure === 'personal' || (currentAccId && acc.account_id === currentAccId);
+                                if (isPrimary && acc.is_deactivated) out.is_deactivated = true;
+                                if (ent && ent.expires_at && !out.sub_expires) out.sub_expires = String(ent.expires_at);
+                            }
+                        }
+                    } catch (_) {}
                 }
                 return out;
             }"""
@@ -1693,6 +1797,7 @@ def _ensure_logged_in(
     started_at: float,
     run_stats: dict[str, Any],
     round_label: str = "login",
+    cloudflare_timeout_sec: float = DEFAULT_CLOUDFLARE_TIMEOUT_SEC,
 ) -> Optional[RebindResult]:
     """唯一的“浏览器会话登录编排”入口：把已启动的 `page` 登录到目标账号并核验会话邮箱，返回 None 表示成功。
 
@@ -1715,7 +1820,7 @@ def _ensure_logged_in(
             page,
             payload,
             totp_state=totp_state,
-            deadline=deadline,
+            deadline=float(run_stats.get("deadline", deadline)),
             round_label=round_label,
             totp_timeout_sec=totp_timeout_sec,
             on_progress=on_progress,
@@ -1726,6 +1831,7 @@ def _ensure_logged_in(
             started_at=started_at,
             reauth_triggered=False,
             run_stats=run_stats,
+            cloudflare_timeout_sec=cloudflare_timeout_sec,
         )
         if auth_err is not None:
             return auth_err
@@ -1767,6 +1873,7 @@ def execute_login(
     screenshot_dir: str = "",
     max_screenshots: int = 50,
     totp_timeout_sec: float = 180.0,
+    cloudflare_timeout_sec: float = DEFAULT_CLOUDFLARE_TIMEOUT_SEC,
     task_timeout_sec: float = 420.0,
     on_progress: Optional[ProgressCallback] = None,
     wait_totp: Optional[WaitTotpCallback] = None,
@@ -1782,9 +1889,19 @@ def execute_login(
     started_at = time.monotonic()
     deadline = started_at + max(60.0, float(task_timeout_sec))
     totp_state: dict[str, str] = {"secret": str(payload.totp_secret or "").strip()}
-    run_stats: dict[str, Any] = {"cloudflare_hit": False}
+    run_stats: dict[str, Any] = {"cloudflare_hit": False, "deadline": deadline}
+    last_shot = ""
 
     profile_dir = get_account_profile_dir(payload.old_email, profile_base_dir)
+    if cancelled():
+        return RebindResult(
+            success=False,
+            stage="launching",
+            message="任务已取消。",
+            error_code=ERR_CANCELLED,
+            profile_dir=profile_dir,
+            duration_sec=round(time.monotonic() - started_at, 2),
+        )
     os.makedirs(profile_dir, exist_ok=True)
 
     try:
@@ -1793,6 +1910,7 @@ def execute_login(
         with _user_data_dir_lock(profile_dir, timeout=USER_DATA_LOCK_TIMEOUT_SEC):
             with sync_playwright() as pw:
                 context = pw.chromium.launch_persistent_context(**launch_kwargs)
+                page: Any = None
                 try:
                     context.set_default_timeout(30000)
                     context.set_default_navigation_timeout(45000)
@@ -1812,6 +1930,7 @@ def execute_login(
                         max_screenshots=max_screenshots,
                         started_at=started_at,
                         run_stats=run_stats,
+                        cloudflare_timeout_sec=cloudflare_timeout_sec,
                     )
                     if login_err is not None:
                         return _with_profile_dir(login_err, profile_dir)
@@ -1824,6 +1943,10 @@ def execute_login(
                         duration_sec=round(time.monotonic() - started_at, 2),
                         profile_dir=profile_dir,
                     )
+                except Exception:
+                    if page is not None:
+                        last_shot = _save_debug_screenshot(page, screenshot_dir, "login_browser_error", max_files=max_screenshots)
+                    raise
                 finally:
                     try:
                         context.close()
@@ -1840,7 +1963,6 @@ def execute_login(
         )
     except Exception as exc:
         logger.exception("[异常] 仅登录执行器发生未预期错误: %s", type(exc).__name__)
-        shot = _save_debug_screenshot(page, screenshot_dir, "login_browser_error", max_files=max_screenshots) if page is not None else ""
         return RebindResult(
             success=False,
             stage="browser_error",
@@ -1848,7 +1970,7 @@ def execute_login(
             error_code=ERR_BROWSER_ERROR,
             cloudflare_hit=bool(run_stats.get("cloudflare_hit")),
             profile_dir=profile_dir,
-            screenshot_path=shot,
+            screenshot_path=last_shot,
             duration_sec=round(time.monotonic() - started_at, 2),
         )
 
@@ -1863,6 +1985,7 @@ def execute_rebind(
     max_screenshots: int = 50,
     totp_timeout_sec: float = 180.0,
     email_code_timeout_sec: float = 300.0,
+    cloudflare_timeout_sec: float = DEFAULT_CLOUDFLARE_TIMEOUT_SEC,
     task_timeout_sec: float = 420.0,
     on_progress: Optional[ProgressCallback] = None,
     wait_totp: Optional[WaitTotpCallback] = None,
@@ -1879,8 +2002,30 @@ def execute_rebind(
     deadline = started_at + max(60.0, float(task_timeout_sec))
     reauth_triggered = False
     totp_state: dict[str, str] = {"secret": str(payload.totp_secret or "").strip()}
+    run_stats: dict[str, Any] = {"cloudflare_hit": False, "deadline": deadline}
 
     profile_dir = get_account_profile_dir(payload.old_email, profile_base_dir)
+
+    def _with_profile(res: RebindResult) -> RebindResult:
+        # 统一补齐 profile_dir、cloudflare_hit 与 reauth_triggered，杜绝任何出口漏传风控统计
+        return replace(
+            res,
+            profile_dir=res.profile_dir or profile_dir,
+            cloudflare_hit=bool(res.cloudflare_hit or run_stats.get("cloudflare_hit")),
+            reauth_triggered=bool(res.reauth_triggered or reauth_triggered),
+        )
+
+    if cancelled():
+        return _with_profile(
+            RebindResult(
+                success=False,
+                stage="launching",
+                message="任务已取消（卡密未消耗）。",
+                error_code=ERR_CANCELLED,
+                duration_sec=time.monotonic() - started_at,
+            )
+        )
+
     os.makedirs(profile_dir, exist_ok=True)
     logger.info(
         "[开始] 自动换绑 old=%s -> new=%s dir=%s headless=%s proxy=%s",
@@ -1890,9 +2035,6 @@ def execute_rebind(
         headless,
         "set" if proxy else "direct",
     )
-
-    def _with_profile(res: RebindResult) -> RebindResult:
-        return _with_profile_dir(res, profile_dir)
 
     try:
         progress("launching", "正在启动分账号独立浏览器环境…")
@@ -1907,7 +2049,6 @@ def execute_rebind(
                     page = context.pages[0] if context.pages else context.new_page()
 
                     # ---------------- 第 1~2 阶段：登录原账号并核验会话邮箱（与 execute_login 共用唯一编排入口） ----------------
-                    login_run_stats: dict[str, Any] = {"cloudflare_hit": False}
                     login_err = _ensure_logged_in(
                         context,
                         page,
@@ -1921,20 +2062,24 @@ def execute_rebind(
                         screenshot_dir=screenshot_dir,
                         max_screenshots=max_screenshots,
                         started_at=started_at,
-                        run_stats=login_run_stats,
+                        run_stats=run_stats,
+                        cloudflare_timeout_sec=cloudflare_timeout_sec,
                     )
+                    deadline = float(run_stats.get("deadline", deadline))
                     if login_err is not None:
                         return _with_profile(login_err)
 
-                    # ---------------- 第 2.5 阶段：登录后 0.3 秒只读体检（早发现不支持类型，零额外风控） ----------------
+                    # ---------------- 第 2.5 阶段：登录后只读体检（优先使用官方 change_email/eligibility 资格接口） ----------------
                     health = _inspect_logged_in_account(page)
                     if health.get("ok"):
                         logger.info(
-                            "[体检] plan=%s structure=%s auth=%s mfa=%s sub_expires=%s",
+                            "[体检] plan=%s structure=%s auth=%s mfa=%s eligible=%s elig_type=%s sub_expires=%s",
                             health.get("plan_type") or "-",
                             health.get("structure") or "-",
                             health.get("auth_provider") or "-",
                             health.get("mfa"),
+                            health.get("eligible"),
+                            health.get("eligibility_type") or "-",
                             health.get("sub_expires") or "-",
                         )
                         if health.get("is_deactivated"):
@@ -1947,8 +2092,18 @@ def execute_rebind(
                                     duration_sec=time.monotonic() - started_at,
                                 )
                             )
+                        if health.get("eligible") is False:
+                            return _with_profile(
+                                RebindResult(
+                                    success=False,
+                                    stage="open_settings",
+                                    message="官方接口检测当前账号暂不支持自助更换邮箱（可能为团队/企业工作区或第三方快捷登录账号）（卡密未消耗）。",
+                                    error_code=ERR_EMAIL_EDIT_UNAVAILABLE,
+                                    duration_sec=time.monotonic() - started_at,
+                                )
+                            )
                         structure = str(health.get("structure") or "").lower()
-                        if structure and structure != "personal" and not health.get("has_personal"):
+                        if health.get("eligible") is None and structure and structure != "personal" and not health.get("has_personal"):
                             return _with_profile(
                                 RebindResult(
                                     success=False,
@@ -1989,6 +2144,8 @@ def execute_rebind(
                             max_screenshots=max_screenshots,
                             started_at=started_at,
                             reauth_triggered=reauth_triggered,
+                            cloudflare_timeout_sec=cloudflare_timeout_sec,
+                            run_stats=run_stats,
                         )
                         if cf_err is not None:
                             return _with_profile(cf_err)
@@ -2010,6 +2167,8 @@ def execute_rebind(
                                 max_screenshots=max_screenshots,
                                 started_at=started_at,
                                 reauth_triggered=reauth_triggered,
+                                cloudflare_timeout_sec=cloudflare_timeout_sec,
+                                run_stats=run_stats,
                             )
                             if cf_err is not None:
                                 return _with_profile(cf_err)
@@ -2058,6 +2217,8 @@ def execute_rebind(
                                 max_screenshots=max_screenshots,
                                 started_at=started_at,
                                 reauth_triggered=True,
+                                cloudflare_timeout_sec=cloudflare_timeout_sec,
+                                run_stats=run_stats,
                             )
                             if cf_err is not None:
                                 return _with_profile(cf_err)
@@ -2082,7 +2243,11 @@ def execute_rebind(
                                 max_screenshots=max_screenshots,
                                 started_at=started_at,
                                 reauth_triggered=True,
+                                run_stats=run_stats,
+                                cloudflare_timeout_sec=cloudflare_timeout_sec,
+                                require_auth_visit=True,
                             )
+                            deadline = float(run_stats.get("deadline", deadline))
                             if reauth_err is not None:
                                 return _with_profile(reauth_err)
                             # 重验完成后刷新等待窗口（避免重验本身耗尽 20s 窗口），并直接检查是否已自动发码或报错
@@ -2109,22 +2274,44 @@ def execute_rebind(
                                 )
                             # 若尚未自动弹出，趁新鲜登录态再点一次发起换绑
                             if "/settings/account" not in str(page.url).lower():
-                                page.goto(CHATGPT_ACCOUNT_URL, wait_until="domcontentloaded")
+                                try:
+                                    page.goto(CHATGPT_ACCOUNT_URL, wait_until="domcontentloaded", timeout=45000)
+                                except Exception as exc:
+                                    logger.info("[重验后] 返回账户设置导航暂态异常(%s)，继续观察", type(exc).__name__)
                                 _human_pause(1000, 1500)
-                            ok2, err_msg2, _ = _submit_new_email_in_modal(page, payload.new_email)
+                            state_retry, _ = _inspect_page_state(page)
+                            if state_retry == "cloudflare":
+                                cf_err = _wait_for_human_verification(
+                                    page,
+                                    stage_label="send_email_code",
+                                    deadline=deadline,
+                                    on_progress=progress,
+                                    is_cancelled=cancelled,
+                                    screenshot_dir=screenshot_dir,
+                                    max_screenshots=max_screenshots,
+                                    started_at=started_at,
+                                    reauth_triggered=reauth_triggered,
+                                    cloudflare_timeout_sec=cloudflare_timeout_sec,
+                                    run_stats=run_stats,
+                                )
+                                if cf_err is not None:
+                                    return _with_profile(cf_err)
+                            ok2, err_msg2, hit_401_again = _submit_new_email_in_modal(page, payload.new_email)
                             if not ok2:
                                 shot = _save_debug_screenshot(page, screenshot_dir, "begin_retry_failed", max_files=max_screenshots)
+                                err_code2 = ERR_EMAIL_EDIT_UNAVAILABLE if "按钮" in err_msg2 else ERR_NEW_EMAIL_REJECTED
                                 return _with_profile(
                                     RebindResult(
                                         success=False,
                                         stage="send_email_code",
                                         message=f"{err_msg2}（卡密未消耗）。",
-                                        error_code=ERR_NEW_EMAIL_REJECTED,
+                                        error_code=err_code2,
                                         reauth_triggered=reauth_triggered,
                                         screenshot_path=shot,
                                         duration_sec=time.monotonic() - started_at,
                                     )
                                 )
+                            hit_401 = hit_401_again
                             settle_until = min(deadline, time.monotonic() + 15.0)
                             _human_pause(1000, 1500)
                             continue
@@ -2300,7 +2487,7 @@ def execute_rebind(
                         if attempt < MAX_EMAIL_CODE_RETRIES and (
                             v_status in (400, 401, 422) or any(h in dlg_text for h in _EMAIL_CODE_ERROR_HINTS)
                         ):
-                            feedback(f"验证码未通过（第 {attempt}/{MAX_EMAIL_CODE_RETRIES} 次），请核对新邮箱最新 6 位数字后重新提交。")
+                            feedback(f"验证码未通过（第 {attempt}/{MAX_EMAIL_CODE_RETRIES} 次），请核对新邮箱最新 6 位数字后重填；如新邮箱填错或收不到，点下方按钮换新邮箱重发（不扣次）。")
                             continue
 
                         shot = _save_debug_screenshot(page, screenshot_dir, "verify_failed", max_files=max_screenshots)

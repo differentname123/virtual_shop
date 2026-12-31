@@ -405,7 +405,9 @@
 
 #### C. ACG-Faka 独立母站 / 垂直源头（去重后 8 个主源头 + 1 个补品备选）
 
-> **统一协议**（开源仓库 https://github.com/lizhipay/acg-faka）：目标站注册充余额拿 `app_id` / `app_key`；`POST /shared/commodity/items` 拉开放对接商品、`POST /shared/commodity/trade` 余额自动下单、`POST /shared/commodity/query` & `queryByRequest` 查单；源码 `dockedCommodity()` 硬门控 `api_status === 1`。
+> **统一协议**（开源仓库 https://github.com/lizhipay/acg-faka，**`2026-12-30` 线上实测补齐真实契约**）：目标站注册后在后台「开放平台」配置出口 IP 白名单、用绑定邮箱验证码启用 API 并拿 `app_id` / `app_key`（普通会员即可免费开启，全套 12 个 `/shared/*` 接口免 Cookie/CSRF/验证码）；签名严格遵循 PHP `ksort` → 仅删 `""` 保留 `0` → `http_build_query` → 拼 `&key=密钥` → `urldecode` → 小写 MD5（绝不发送 `app_key`）；源码 `dockedCommodity()` 硬门控 `api_status === 1`（充钱前必先调 `POST /shared/commodity/items` 验证目标 SKU 在 `data[].children[]` 内）。
+> **实测高危避坑清单（6 条）**：① 公开详情接口入参为 `?commodityId=<id>`（非 `id`），隐藏库存真实数字在 `stock_raw`；② **分站批发表倒挂陷阱**：实测 `xiaotiaowaai.com/item/629` 单买 `num=1~4` 为 `¥14.29/张`，一旦单笔 `num>=5` 立即触发继承自母站的旧批发表暴涨至 `¥15.79/张`（`50` 张 `¥15.59`、`500` 张 `¥15.29`），**程序采购必须恒定单笔 `num=1`**；③ `POST /shared/commodity/trade` 必传 `device=0`、`card_id=0`、绝不传 `reservation_confirm=1`（防无货被扣成预订单），且 `request_no` 严限 `<=19` 字符（推荐确定性 18 位纯数字）；④ **订单号大小写差异**：`trade` 返回驼峰 `data.tradeNo`、`query` 入参传驼峰 `tradeNo`，而 `queryByRequest` 入参传下划线 `request_no` 且返回下划线 `data.trade_no`（仅 `found=true && status=1 && delivery_status=1` 才代表已出卡）；⑤ **连续 7 天无 `code=200` 成功调用自动关闭 API**：必须配每日一次 `POST /shared/authentication/connect` 心跳（同时返回真实 `balance`，硬币不可用于 API 余额付款）；⑥ 连续分块请求偶发读超时，客户端建议显式携带 `Connection: close`。
+> **好存系 `item/629`（`code=31DFD993A23E8DDB`）实测补录**：同系 26+ 分站共享同一 `/shared/*` 协议与库存池，当前低价首选分站为 **小跳蛙AI**（https://xiaotiaowaai.com/item/629 ，普客 `¥14.29` / 优选代理 `¥13.90` / 钻石合伙人 `¥13.50`，7 条在线充值通道正常；次低 `502ai.vip` / `abogain.de5.net` `¥14.30`；接口透出母站底价档位 `AI代理 ¥14.00` / `AI合伙人 ¥13.00`）；其下游核销站 https://antigravity.88888888ai.com/ 实测为无广告/无引流联系方式的纯净工具站，开放 5 个无验证码纯 JSON 接口（`GET /api/site`、`POST /api/card`、`/api/submit`[支持短链与渠道二账密+Base32 2FA]、`/api/cancel`、`/api/swap`）。
 
 | 站点名称 | 直达链接 | 品类与去重核验说明 | 实测接口状态 |
 | :--- | :--- | :--- | :--- |

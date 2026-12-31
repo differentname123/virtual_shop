@@ -1,0 +1,341 @@
+{
+  "updated_at": "2026-12-31 06:34:33",
+  "rules": {
+    "min_interval_hours": 24,
+    "rotate_angle": true,
+    "verify_retention": true,
+    "hard_blacklist": [
+      "AI贩子大王",
+      "180HEPAS",
+      "S153296",
+      "M69460231",
+      "2912883162",
+      "1047558954"
+    ]
+  },
+  "ALLOW_DAILY": {
+    "tg:mouliai": {
+      "key": "tg:mouliai",
+      "platform": "tg",
+      "name": "牟利ai",
+      "members": 20762,
+      "note": "超高活AI大群,开放分享,发后4分钟组内搜dhgwkh核验真留存",
+      "verified_at": "2026-12-31 02:45:02",
+      "last_posted_at": "2026-12-31 02:45:02",
+      "last_angle": "angle2_避坑省心",
+      "post_count": 1
+    },
+    "tg:dianfangai": {
+      "key": "tg:dianfangai",
+      "platform": "tg",
+      "name": "殿方ai交流群",
+      "members": 2775,
+      "note": "高活AI开放群,发后双勾+组内搜dhgwkh核验真留存",
+      "verified_at": "2026-12-31 03:01:06",
+      "last_posted_at": "2026-12-31 03:01:06",
+      "last_angle": "angle3_现货日更",
+      "post_count": 1
+    },
+    "tg:gkai88": {
+      "key": "tg:gkai88",
+      "platform": "tg",
+      "name": "源头 GPT plus 交流群",
+      "members": 657,
+      "note": "开放AI货源交流群,发后双勾核验真留存",
+      "verified_at": "2026-12-31 03:06:42",
+      "last_posted_at": "2026-12-31 03:06:42",
+      "last_angle": "angle4_极简直给",
+      "post_count": 1
+    },
+    "tg:pianyiai": {
+      "key": "tg:pianyiai",
+      "platform": "tg",
+      "name": "便宜ai汇总交流群",
+      "members": 1358,
+      "note": "开放AI汇总群,发后双勾核验真留存",
+      "verified_at": "2026-12-31 03:14:01",
+      "last_posted_at": "2026-12-31 03:14:01",
+      "last_angle": "angle2_避坑省心",
+      "post_count": 1
+    },
+    "tg:ai_tool_lowprice": {
+      "key": "tg:ai_tool_lowprice",
+      "platform": "tg",
+      "name": "AI工具低价订阅 + 教程交流社群",
+      "members": 623,
+      "note": "开放AI订阅交流群,发后双勾核验真留存",
+      "verified_at": "2026-12-31 03:22:33",
+      "last_posted_at": "2026-12-31 03:22:33",
+      "last_angle": "angle3_现货日更",
+      "post_count": 1
+    },
+    "tg:yasuostores": {
+      "key": "tg:yasuostores",
+      "platform": "tg",
+      "name": "YaSuoStore交流群",
+      "members": 1099,
+      "note": "高活开放AI交流群,发后双勾核验真留存",
+      "verified_at": "2026-12-31 03:55:00",
+      "last_posted_at": "2026-12-31 03:55:00",
+      "last_angle": "angle4_极简直给",
+      "post_count": 1
+    },
+    "tg:aihaotan_group": {
+      "key": "tg:aihaotan_group",
+      "platform": "tg",
+      "name": "AI号探交流群",
+      "members": 141,
+      "note": "AI号探开放交流群,发后双勾核验真留存",
+      "verified_at": "2026-12-31 04:04:41",
+      "last_posted_at": "2026-12-31 04:04:41",
+      "last_angle": "angle2_避坑省心",
+      "post_count": 1
+    },
+    "qq:ai_jiaoliu_9": {
+      "key": "qq:ai_jiaoliu_9",
+      "platform": "qq",
+      "name": "AI交流9群",
+      "members": 200,
+      "note": "开放QQ交流群,无防链秒撤,星期日发帖3日留存+本次04:08换角度复投留存",
+      "verified_at": "2026-12-31 04:10:54",
+      "last_posted_at": "2026-12-31 04:10:54",
+      "last_angle": "angle2_避坑省心",
+      "post_count": 1
+    },
+    "tg:jisu_ai": {
+      "key": "tg:jisu_ai",
+      "platform": "tg",
+      "name": "极速AI",
+      "members": 607,
+      "note": "开放AI交流群,星期日发帖+本次04:25换角度复投双勾核验留存",
+      "verified_at": "2026-12-31 04:27:45",
+      "last_posted_at": "2026-12-31 04:27:45",
+      "last_angle": "angle3_现货日更",
+      "post_count": 1
+    },
+    "tg:mia_claude": {
+      "key": "tg:mia_claude",
+      "platform": "tg",
+      "name": "Mia Claude 批发交流群",
+      "members": 429,
+      "note": "开放AI批发交流群,发后双勾核验真留存",
+      "verified_at": "2026-12-31 04:37:08",
+      "last_posted_at": "2026-12-31 04:37:08",
+      "last_angle": "angle4_极简直给",
+      "post_count": 1
+    },
+    "tg:kcmwkdho": {
+      "key": "tg:kcmwkdho",
+      "platform": "tg",
+      "name": "GPT-Plus群（链动）",
+      "members": 119,
+      "note": "链动专属开放群,12-28发帖+本次04:41换角度复投双勾核验留存",
+      "verified_at": "2026-12-31 04:43:24",
+      "last_posted_at": "2026-12-31 04:43:24",
+      "last_angle": "angle2_避坑省心",
+      "post_count": 1
+    },
+    "yisamai": {
+      "key": "yisamai",
+      "platform": "tg",
+      "name": "Yisamai通知群",
+      "members": 121,
+      "note": "Sun+Dec31 persisted 100%",
+      "verified_at": "2026-12-31 05:20:43",
+      "last_posted_at": "2026-12-31 05:20:43",
+      "last_angle": "angle3_stock",
+      "post_count": 1
+    },
+    "gunian_ai": {
+      "key": "gunian_ai",
+      "platform": "tg",
+      "name": "顾念AI圈",
+      "members": 13,
+      "note": "Dec28 post still at bottom, open but low traffic",
+      "verified_at": "2026-12-31 06:09:45"
+    },
+    "aibuyuanto": {
+      "key": "aibuyuanto",
+      "platform": "tg",
+      "name": "ai不源头|AI账号现货群",
+      "members": 255,
+      "note": "Sun+Dec31 persisted 100%",
+      "verified_at": "2026-12-31 06:18:14",
+      "last_posted_at": "2026-12-31 06:18:14",
+      "last_angle": "angle4_direct",
+      "post_count": 1
+    },
+    "ai_dabai": {
+      "key": "ai_dabai",
+      "platform": "tg",
+      "name": "AI大白杂货铺官方群",
+      "members": 26,
+      "note": "Sun persisted 100%, small 26-member shop group",
+      "verified_at": "2026-12-31 06:26:59"
+    }
+  },
+  "OWNER_DM_ONLY": {
+    "tg:gexinggexingmu": {
+      "key": "tg:gexinggexingmu",
+      "platform": "tg",
+      "name": "个性个性（GEXINGGEXING）AI交流群",
+      "members": 8874,
+      "note": "实测发https外链4秒内被群机器人自动删除(群内仅纯文本/@),已降级禁公屏发链",
+      "verified_at": "2026-12-31 02:54:13"
+    },
+    "tg:dhbdkk": {
+      "key": "tg:dhbdkk",
+      "platform": "tg",
+      "name": "gpt claude gork ai代充源头 | 交流群",
+      "members": 10699,
+      "note": "管理员限制普通成员发言(restricted),禁公屏",
+      "verified_at": "2026-12-31 04:20:15"
+    },
+    "qq:ai_jiaoliu_20": {
+      "key": "qq:ai_jiaoliu_20",
+      "platform": "qq",
+      "name": "AI交流20群",
+      "members": 199,
+      "note": "实测04:48发链接被Q群管家自动撤回,已降级禁公屏",
+      "verified_at": "2026-12-31 04:50:47"
+    },
+    "tg:ip_static_l": {
+      "key": "tg:ip_static_l",
+      "platform": "tg",
+      "name": "静态Ip住宅IP(招代理)",
+      "members": 4339,
+      "note": "全员禁言,置顶有双向售后Bot @isp_611_bot (已05:04发话术A双勾送达)",
+      "verified_at": "2026-12-31 05:00:17"
+    },
+    "tg:woxp66": {
+      "key": "tg:woxp66",
+      "platform": "tg",
+      "name": "玩偶小铺抽奖交流",
+      "members": 10561,
+      "note": "群规明确禁aff/禁链接/禁广告,绝不公屏发",
+      "verified_at": "2026-12-31 05:00:17"
+    },
+    "tg:ai66888i": {
+      "key": "tg:ai66888i",
+      "platform": "tg",
+      "name": "JZ的GPT代充交流群",
+      "members": 7012,
+      "note": "admins restricted messaging",
+      "verified_at": "2026-12-31 05:18:20"
+    },
+    "xinghe_gpt": {
+      "key": "xinghe_gpt",
+      "platform": "tg",
+      "name": "星河GPT代充",
+      "members": 5037,
+      "note": "welcome says 本群禁广 + captcha; @xinghegpt_bot already sent",
+      "verified_at": "2026-12-31 05:23:27"
+    },
+    "xinghegpt_group": {
+      "key": "xinghegpt_group",
+      "platform": "tg",
+      "name": "星河GPT代充2",
+      "members": 1079,
+      "note": "same owner as xinghe_gpt, no ads",
+      "verified_at": "2026-12-31 05:23:27"
+    },
+    "xmkami": {
+      "key": "xmkami",
+      "platform": "tg",
+      "name": "熊猫GPT-AI订阅源头交流群",
+      "members": 3510,
+      "note": "admins restricted messaging",
+      "verified_at": "2026-12-31 05:32:21"
+    },
+    "wishtoken_group": {
+      "key": "wishtoken_group",
+      "platform": "tg",
+      "name": "码愿唯一交流群",
+      "members": 861,
+      "note": "join math captcha (never solve); QQ group 1065568670 available",
+      "verified_at": "2026-12-31 05:36:43"
+    },
+    "aiaiaishare": {
+      "key": "aiaiaishare",
+      "platform": "tg",
+      "name": "自营AI交流群",
+      "members": 1269,
+      "note": "Sending messages is not allowed; applied to QQ group 595160548",
+      "verified_at": "2026-12-31 05:46:43"
+    },
+    "smalbanana999": {
+      "key": "smalbanana999",
+      "platform": "tg",
+      "name": "SmallBanana交流群",
+      "members": 1404,
+      "note": "admins restricted messaging; ldxp shop FPG7WKL2",
+      "verified_at": "2026-12-31 05:49:11"
+    },
+    "dageerai": {
+      "key": "dageerai",
+      "platform": "tg",
+      "name": "大个儿Ai源头交流群",
+      "members": 658,
+      "note": "Text not allowed",
+      "verified_at": "2026-12-31 06:04:03"
+    },
+    "hwyw66666": {
+      "key": "hwyw66666",
+      "platform": "tg",
+      "name": "阿涛交流群",
+      "members": 464,
+      "note": "Text not allowed",
+      "verified_at": "2026-12-31 06:06:45"
+    },
+    "yimousapi": {
+      "key": "yimousapi",
+      "platform": "tg",
+      "name": "以墨Ai交流群",
+      "members": 847,
+      "note": "admins restricted messaging; @yimoapi_bot & contact@ymocode.com sent",
+      "verified_at": "2026-12-31 06:34:33"
+    }
+  },
+  "BLOCKED": {
+    "xuebao2333": {
+      "key": "xuebao2333",
+      "platform": "tg",
+      "name": "雪豹AI交流",
+      "members": 4957,
+      "note": "Message for 1 Star (paid)",
+      "verified_at": "2026-12-31 05:28:49"
+    },
+    "kk168faka": {
+      "key": "kk168faka",
+      "platform": "tg",
+      "name": "KK的GPT交流群",
+      "members": 4048,
+      "note": "inaccessible / removed from group",
+      "verified_at": "2026-12-31 05:30:30"
+    },
+    "openwell88": {
+      "key": "openwell88",
+      "platform": "tg",
+      "name": "AI手搓信息站",
+      "members": 2036,
+      "note": "inaccessible / removed from group",
+      "verified_at": "2026-12-31 05:33:34"
+    },
+    "yikavcchk": {
+      "key": "yikavcchk",
+      "platform": "tg",
+      "name": "易卡虚拟卡AI订阅交流群",
+      "members": 812,
+      "note": "Group Help join math quiz captcha (never solve)",
+      "verified_at": "2026-12-31 05:52:55"
+    },
+    "desolate_message": {
+      "key": "desolate_message",
+      "platform": "tg",
+      "name": "Desolate交流群",
+      "members": 901,
+      "note": "inaccessible / removed from group",
+      "verified_at": "2026-12-31 06:31:30"
+    }
+  }
+}

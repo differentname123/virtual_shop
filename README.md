@@ -4,6 +4,7 @@
 
 - 最高工程与 AI 协作准则：[`AGENTS.md`](./AGENTS.md)
 - 产品本质、商业闭环与四层业务蓝图：[`BLUEPRINT.md`](./BLUEPRINT.md)
+- 四积木模块化采购与白标履约架构指南：[`fulfillment/ARCHITECTURE.md`](./fulfillment/ARCHITECTURE.md)
 - 上游货源与承接渠道实证清单：[`supply/UPSTREAM_SOURCES.md`](./supply/UPSTREAM_SOURCES.md)
 - 双平台（链动小铺 / 16688）货源排名、审核与运营实证手册：[`channels/PLATFORM_OPERATIONS_PLAYBOOK.md`](./channels/PLATFORM_OPERATIONS_PLAYBOOK.md)
 - 高频脆弱服务底层原理与开源验活哨兵手册：[`supply/FRAGILE_SERVICES_LIVENESS_MAP.md`](./supply/FRAGILE_SERVICES_LIVENESS_MAP.md)
@@ -50,6 +51,8 @@ virtual_shop/
 ├── gateway/                    # Layer 3: 公开意图承接与转化网关层（前端展示 + SEO/JSON-LD + 外跳统计）
 ├── telemetry/                  # Layer 4: 按日浏览与外跳转化统计层（MongoDB telemetry_daily）
 ├── workbench/                  # 本地内部运营工作台（仅限本机 127.0.0.1:8889：比价/代码生成/毛利巡检/告警）
+├── fulfillment/                # 积木 2 & 3：高熵提货凭证网关（/get、/manage）与纯粹多源聚合采购引擎（adapters/）
+│   └── ARCHITECTURE.md         # 四积木彻底解耦架构规范、接入/退场执行手册与标杆协议验收清单
 ├── channels/                   # 双平台（16688 / 链动小铺）统一货架运维底座（建品/改价/急停下架/自动补码/代理开关）
 │   └── PLATFORM_OPERATIONS_PLAYBOOK.md # 双平台搜索排序底层公式（含链动 sort 顶格技巧）、审核红线与运营实证手册
 ├── prompts/                    # 全仓 LLM 提示词模板单一真源（严禁硬编码在业务代码里）
@@ -80,12 +83,13 @@ virtual_shop/
 
 1. **`core/` 保持绝对中立，禁止反向依赖**：
    - `core/`（含 `core/ai/`）**严禁**导入 `supply/`、`catalog/`、`gateway/`、`telemetry/`、`workbench/` 或 `tools/`。
-2. **主业务四层保持单向依赖，严禁混入 `tools/` 或 `workbench/`**：
+2. **主业务四层与履约层保持单向依赖，严禁混入 `tools/` 或 `workbench/`**：
    - 依赖方向严格单向：`supply` $\rightarrow$ `catalog` $\rightarrow$ `gateway`（`gateway` 可写 `telemetry`；下层可调用 `core/`，绝不逆向污染上层）；
+   - `fulfillment/` 作为纯粹的提货凭证与多源聚合采购底座（详见 [`fulfillment/ARCHITECTURE.md`](./fulfillment/ARCHITECTURE.md)），可单向依赖 `core/` 与 `catalog/`，**严禁反向导入 `tools/`、`workbench/` 或塞入具体商品的外部核销逻辑**；
    - `channels/` 作为渠道卖货货架运维外设层，可单向依赖 `core/` 并只读复用 `supply/` 的登录凭证与传输 helper，严禁逆向污染 `supply/`；
    - `supply`/`catalog`/`gateway`/`telemetry` **严禁**反向导入 `workbench/`、`channels/` 或 `tools/`；`workbench/` 仅在本地 `127.0.0.1` 启动，用于运营查价、看告警与生成配置。
-3. **新增独立小工具统一放 `tools/<tool_name>/`**：
-   - 以后每新增一个独立工具（如 2FA 取码器、IP 纯净度检测、某平台核验工具），均在 `tools/` 下建独立子包与独立启动入口，必要时复用 `core/` 或 `tools/_browser_lock.py`，互不耦合。
+3. **新增独立小工具与白标服务壳统一放 `tools/<tool_name>/`**：
+   - 以后每新增一个独立工具（如 2FA 取码器、IP 纯净度检测、某平台核验工具）或**独立无状态白标服务壳（积木 4）**，均在 `tools/` 下建独立子包与独立启动入口，必要时复用 `core/` 或 `tools/_browser_lock.py`；白标服务壳与 `fulfillment/` 零代码依赖（仅靠交付卡片带参链接串联），可随时独立启停与删除。
 4. **LLM 提示词统一放 `prompts/`**：
    - 所有提示词模板集中放入 `prompts/*.md`，通过 `core.ai.render_prompt_template` 与 `core.ai.call_llm_json` 调用。
 

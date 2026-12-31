@@ -131,16 +131,30 @@ def test_validate_payload_enforces_all_five_fields():
         )
     assert exc2.value.code == ERR_INVALID_INPUT
 
-    # 支持直接传 6 位动态码，也支持未开 2FA 的账号留空
-    p_direct = validate_payload(
+    # 6 位临时动态码必须直接拦截（第一性原理：30 秒即过期，绝不妥协放行）
+    with pytest.raises(RebindServiceError) as exc3:
+        validate_payload(
+            access_key="RB-1",
+            old_email="a@icloud.com",
+            password="pwd",
+            totp_secret="123456",
+            new_email="b@qq.com",
+        )
+    assert exc3.value.code == ERR_INVALID_INPUT
+
+    # 兼容粘贴 otpauth:// 导出串并清洗选填联系 QQ
+    p_uri = validate_payload(
         access_key="RB-1",
         old_email="a@icloud.com",
         password="pwd",
-        totp_secret="123456",
+        totp_secret=f"otpauth://totp/OpenAI:a@icloud.com?secret={VALID_BASE32_SECRET}&issuer=OpenAI",
         new_email="b@qq.com",
+        contact_qq=" 123456789 ",
     )
-    assert p_direct.totp_secret == "123456"
+    assert p_uri.totp_secret == VALID_BASE32_SECRET
+    assert p_uri.contact_qq == "123456789"
 
+    # 未开 2FA 的账号允许第一屏留空
     p_no_2fa = validate_payload(
         access_key="RB-1",
         old_email="a@icloud.com",
@@ -349,13 +363,14 @@ def test_e2e_happy_path_with_wrong_code_retry_and_privacy_check(tmp_path: Path):
 
     app = create_app(cfg, store=store, executor_fn=fake_executor)
     with TestClient(app) as client:
-        # 静态首页 5 栏输入框及防刷新自动恢复逻辑均存在
+        # 静态首页 6 栏输入框（含选填联系 QQ）、售后 QQ 展示及跨窗口防刷新自动恢复逻辑均存在
         html = client.get("/").text
-        for field_id in ("accessKey", "oldEmail", "password", "totpSecret", "newEmail"):
+        for field_id in ("accessKey", "oldEmail", "password", "totpSecret", "newEmail", "contactQq"):
             assert f'id="{field_id}"' in html
         assert "resumeSavedTaskIfAny" in html
+        assert "supportQqText" in html
 
-        # 提交 5 栏任务
+        # 提交 6 栏任务
         resp = client.post(
             "/api/tasks",
             json={
@@ -364,6 +379,7 @@ def test_e2e_happy_path_with_wrong_code_retry_and_privacy_check(tmp_path: Path):
                 "password": secret_pwd,
                 "totp_secret": secret_totp,
                 "new_email": "target@qq.com",
+                "contact_qq": "987654321",
             },
         )
         assert resp.status_code == 200
@@ -426,10 +442,15 @@ def test_e2e_happy_path_with_wrong_code_retry_and_privacy_check(tmp_path: Path):
         assert reuse.status_code == 409
         assert reuse.json()["error_code"] == ERR_KEY_COMPLETED
 
-    # 硬核隐私断言：SQLite 原始文件内容绝不能出现密码或 2FA 密钥明文
-    raw_db = Path(cfg.db_path).read_bytes()
-    assert secret_pwd.encode() not in raw_db
-    assert secret_totp.encode() not in raw_db
+    # 单表一行完整留档断言：本机后台库留存完整账密/2FA/QQ 供售后兜底，但对外任务接口绝不回传明文
+    rec = store.get_key(key)
+    assert rec is not None
+    assert rec.old_email == "old_user@icloud.com"
+    assert rec.password == secret_pwd
+    assert rec.totp_secret == secret_totp
+    assert rec.new_email == "target@qq.com"
+    assert rec.completed_new_email == "target@qq.com"
+    assert rec.contact_qq == "987654321"
     assert store.summarize_runs()["succeeded"] == 1
 
 
@@ -470,7 +491,9 @@ def test_cloudflare_and_old_email_locked_do_not_consume_key(tmp_path: Path):
         done1 = _wait_until(lambda: v if (v := svc.get_task(t1.task_id)).status == STATUS_FAILED else None)
         assert done1 is not None and done1.key_consumed is False
         assert store.get_key(key).status == KEY_STATUS_UNUSED
-        assert store.get_key(key).attempt_count == 1
+        # Cloudflare 属于我方网络/风控故障，不扣减客户 5 次重试额度
+        assert store.get_key(key).attempt_count == 0
+        assert store.get_key(key).cloudflare_hit is True
 
         # 同一张卡密可直接重试
         t2 = svc.create_task(
@@ -483,7 +506,8 @@ def test_cloudflare_and_old_email_locked_do_not_consume_key(tmp_path: Path):
         done2 = _wait_until(lambda: v if (v := svc.get_task(t2.task_id)).status == STATUS_FAILED else None)
         assert done2 is not None and done2.key_consumed is False
         assert store.get_key(key).status == KEY_STATUS_UNUSED
-        assert store.get_key(key).attempt_count == 2
+        # 账号级原邮锁死计 1 次尝试
+        assert store.get_key(key).attempt_count == 1
 
         stats = store.summarize_runs()
         assert stats["cloudflare_hits"] == 1
@@ -593,13 +617,17 @@ def test_interactive_2fa_supply_and_retry_via_api(tmp_path: Path):
         )
         assert v_2fa is not None
 
-        # 非法格式 2FA 被 400 拦回，不会中断会话
+        # 非法格式与 6 位临时动态码均被 400 硬拒，不会中断会话
         bad = client.post(f"/api/tasks/{tid}/totp", json={"totp_secret": "INVALID###"})
         assert bad.status_code == 400
+        bad_6 = client.post(f"/api/tasks/{tid}/totp", json={"totp_secret": "123456"})
+        assert bad_6.status_code == 400
+        assert "6 位" in bad_6.json()["message"]
 
-        # 补填合法 Base32 密钥 -> 继续到达 waiting_email_code
+        # 补填合法 Base32 固定密钥 -> 立即落库留档并继续到达 waiting_email_code
         ok_totp = client.post(f"/api/tasks/{tid}/totp", json={"totp_secret": VALID_BASE32_SECRET})
         assert ok_totp.status_code == 200
+        assert store.get_key(key).totp_secret == VALID_BASE32_SECRET
         v_email = _wait_until(
             lambda: (
                 d["task"]
@@ -681,18 +709,17 @@ def test_100_cycles_delete_dir_and_retry_stress(tmp_path: Path):
 
         rec = store.get_key(key)
         assert rec is not None and rec.status == KEY_STATUS_UNUSED
-        # 100 轮中 20 轮是 cancel（不计失败次），其余 80 轮各计 1 次失败
-        assert rec.attempt_count == 80
+        # 100 轮中 20 轮是 cancel、20 轮是 cloudflare（我方风控不扣次数），其余 60 轮账号类失败各计 1 次
+        assert rec.attempt_count == 60
+        assert rec.old_email == "stress@qq.com"
+        assert rec.password == "Secret_Stress_Password_XYZ"
+        assert rec.totp_secret == VALID_BASE32_SECRET
         stats = store.summarize_runs(limit=200)
         assert stats["total_runs"] == 100
         assert stats["cloudflare_hits"] == 20
         assert stats["old_email_locked_hits"] == 20
     finally:
         svc.close()
-
-    raw_db = Path(cfg.db_path).read_bytes()
-    assert b"Secret_Stress_Password_XYZ" not in raw_db
-    assert VALID_BASE32_SECRET.encode() not in raw_db
 
 
 # ----------------------------------------------------------------------
@@ -777,9 +804,11 @@ def _run_scripted_auth_round(monkeypatch, script_states, *, deadline_sec=15.0, o
     monkeypatch.setattr(bf, "_tick_human_verification", fake_tick)
     monkeypatch.setattr(bf, "_save_debug_screenshot", lambda *a, **k: "")
     monkeypatch.setattr(bf, "_human_pause", lambda a=0, b=0: time.sleep(0.01))
-    monkeypatch.setattr(bf, "resolve_totp_code", lambda *a, **k: ("123456", False))
+    monkeypatch.setattr(bf, "get_totp_code", lambda *a, **k: "123456")
+    monkeypatch.setattr(bf, "_is_2fa_submitting", lambda _p: False)
     monkeypatch.setattr(bf, "AUTH_PASSWORD_RETRY_COOLDOWN_SEC", 0.05)
     monkeypatch.setattr(bf, "AUTH_2FA_RETRY_COOLDOWN_SEC", 0.05)
+    monkeypatch.setattr(bf, "AUTH_2FA_ERR_GRACE_SEC", 0.05)
     monkeypatch.setattr(bf, "AUTH_EMAIL_RETRY_COOLDOWN_SEC", 0.05)
     monkeypatch.setattr(bf, "AUTH_EMAIL_LOCKED_CONFIRM_SEC", 0.3)
 
@@ -1045,3 +1074,262 @@ def test_ensure_logged_in_single_source_and_cookie_reset(monkeypatch):
     assert "_ensure_logged_in(" in inspect.getsource(bf.execute_login)
     assert "_ensure_logged_in(" in inspect.getsource(bf.execute_rebind)
     assert "def _relogin_once" not in inspect.getsource(bf.execute_login)
+
+
+# ----------------------------------------------------------------------
+# 9. 本轮实证缺陷回归测试（401 延迟跳转、2FA 旧红字缓冲、并发防重、限流与句柄释放）
+# ----------------------------------------------------------------------
+
+
+def test_reauth_waits_for_delayed_redirect_leaving_settings(monkeypatch):
+    """回归：401 后网页在 edit_email_modal 停留数秒才跳去 auth.openai.com，绝不能提前误判重验完成。"""
+    from tools.chatgpt_rebind import browser_flow as bf
+
+    seq = (
+        ["edit_email_modal"] * 4
+        + ["auth_redirecting", "auth_password", "auth_password", "auth_2fa", "auth_2fa"]
+        + ["chatgpt_settings_account", "chatgpt_settings_account"]
+    )
+    idx = {"i": 0}
+    events: list = []
+
+    def fake_inspect(_page):
+        i = idx["i"]
+        idx["i"] += 1
+        st = seq[min(i, len(seq) - 1)]
+        events.append(("inspect", st))
+        return st, {"auth_password": "输入密码", "auth_2fa": "身份验证器"}.get(st, "")
+
+    monkeypatch.setattr(bf, "_inspect_page_state", fake_inspect)
+    monkeypatch.setattr(
+        bf,
+        "_first_visible",
+        lambda _c, sels, timeout_ms=0: _DummyControl("pwd" if 'input[type="password"]' in sels else "totp", events),
+    )
+    monkeypatch.setattr(bf, "_fill_and_submit", lambda loc, val, sub=None: events.append(("fill", loc.tag, val)))
+    monkeypatch.setattr(bf, "_save_debug_screenshot", lambda *a, **k: "")
+    monkeypatch.setattr(bf, "_human_pause", lambda a=0, b=0: time.sleep(0.01))
+    monkeypatch.setattr(bf, "get_totp_code", lambda *a, **k: "654321")
+    monkeypatch.setattr(bf, "_is_2fa_submitting", lambda _p: False)
+    monkeypatch.setattr(bf, "REAUTH_LEAVE_WAIT_SEC", 5.0)
+    monkeypatch.setattr(bf, "AUTH_2FA_ERR_GRACE_SEC", 0.05)
+
+    res = bf._run_auth_round(
+        _DummyPage(),
+        _make_test_payload(),
+        totp_state={"secret": VALID_BASE32_SECRET},
+        deadline=time.monotonic() + 15.0,
+        round_label="reauth",
+        totp_timeout_sec=10.0,
+        on_progress=lambda s, m: None,
+        wait_totp=None,
+        is_cancelled=lambda: False,
+        screenshot_dir="",
+        max_screenshots=0,
+        started_at=time.monotonic(),
+        reauth_triggered=True,
+        require_auth_visit=True,
+    )
+    assert res is None
+    assert any(e[0] == "fill" and e[1] == "pwd" for e in events)
+    assert any(e[0] == "fill" and e[1] == "totp" for e in events)
+
+
+def test_2fa_stale_error_grace_prevents_premature_reprompt(monkeypatch):
+    """回归：第一次 2FA 失败留有红字，补填正确密钥提交后在官方跳转期内绝不能被旧红字再次弹框卡死。"""
+    from tools.chatgpt_rebind import browser_flow as bf
+
+    submitted: list[str] = []
+    submit_ts: list[float] = []
+    prompts: list[str] = []
+
+    def fake_inspect(_page):
+        if len(submitted) == 0:
+            return "auth_2fa", "查看你的身份验证器应用 验证码"
+        if len(submitted) == 1:
+            return "auth_2fa", "查看你的身份验证器应用 验证码无效"
+        # 第二次提交了正确密钥，模拟 OpenAI 0.25s 后才跳转，期间旧红字仍在 DOM 中
+        if time.monotonic() - submit_ts[-1] < 0.25:
+            return "auth_2fa", "查看你的身份验证器应用 验证码无效"
+        return "chatgpt_logged_in", "ChatGPT 新聊天"
+
+    def fake_wait_totp(reason, _dl):
+        prompts.append(reason)
+        return VALID_BASE32_SECRET
+
+    monkeypatch.setattr(bf, "_inspect_page_state", fake_inspect)
+    monkeypatch.setattr(bf, "_first_visible", lambda *a, **k: _DummyControl("totp", []))
+    monkeypatch.setattr(bf, "_fill_and_submit", lambda loc, val, sub=None: (submitted.append(val), submit_ts.append(time.monotonic())))
+    monkeypatch.setattr(bf, "_save_debug_screenshot", lambda *a, **k: "")
+    monkeypatch.setattr(bf, "_human_pause", lambda a=0, b=0: time.sleep(0.03))
+    monkeypatch.setattr(bf, "get_totp_code", lambda sec, **k: "999999" if sec != VALID_BASE32_SECRET else "123456")
+    monkeypatch.setattr(bf, "_is_2fa_submitting", lambda _p: False)
+    monkeypatch.setattr(bf, "AUTH_2FA_ERR_GRACE_SEC", 0.6)
+
+    started = time.monotonic()
+    stats = {"cloudflare_hit": False, "deadline": started + 10.0}
+    res = bf._run_auth_round(
+        _DummyPage(),
+        RebindPayload("", "tester@qq.com", "pwd", "AAAAAAAAAAAAAAAA", ""),
+        totp_state={"secret": "AAAAAAAAAAAAAAAA"},
+        deadline=started + 10.0,
+        round_label="login",
+        totp_timeout_sec=10.0,
+        on_progress=lambda s, m: None,
+        wait_totp=fake_wait_totp,
+        is_cancelled=lambda: False,
+        screenshot_dir="",
+        max_screenshots=0,
+        started_at=started,
+        reauth_triggered=False,
+        run_stats=stats,
+    )
+    assert res is None
+    assert len(prompts) == 1  # 只弹窗补填了一次，没有被旧红字二次误杀
+    assert submitted == ["999999", "123456"]
+    assert stats["deadline"] >= started + 10.0
+
+
+def test_same_email_dedup_and_queued_cancel_skips_executor(tmp_path: Path):
+    import threading
+
+    cfg = _make_config(tmp_path, max_concurrent=1, max_queued=3)
+    store = RebindStore(cfg.db_path)
+    k1, k2, k3 = store.create_keys(3)
+    blocker = threading.Event()
+    called_keys: list[str] = []
+
+    def fake_exec(payload: RebindPayload, **kw) -> RebindResult:
+        called_keys.append(payload.access_key)
+        if payload.access_key == k1:
+            blocker.wait(timeout=3.0)
+        return RebindResult(success=False, stage="login", message="done", error_code=ERR_WRONG_PASSWORD)
+
+    svc = RebindService(cfg, store, executor_fn=fake_exec)
+    try:
+        t1 = svc.create_task(
+            access_key=k1, old_email="dup@qq.com", password="p", totp_secret="", new_email="n1@gmail.com"
+        )
+        # 同一原账号并发提交立刻 409 拒绝，绝不占槽等 300s 锁
+        with pytest.raises(RebindServiceError) as dup_exc:
+            svc.create_task(
+                access_key=k2, old_email="DUP@qq.com", password="p", totp_secret="", new_email="n2@gmail.com"
+            )
+        assert dup_exc.value.http_status == 409
+
+        # 不同原账号排队后被取消：状态立即变 cancelled 且轮到时绝不调用执行器
+        t3 = svc.create_task(
+            access_key=k3, old_email="other@qq.com", password="p", totp_secret="", new_email="n3@gmail.com"
+        )
+        snap = svc.cancel_task(t3.task_id)
+        assert snap.status == STATUS_CANCELLED
+        blocker.set()
+        assert _wait_until(lambda: svc.get_task(t1.task_id).status == STATUS_FAILED)
+        assert _wait_until(lambda: store.get_key(k3).status == KEY_STATUS_UNUSED)
+        assert called_keys == [k1]
+    finally:
+        svc.close()
+
+
+def test_anti_abuse_rate_limit_bad_key_and_health_protection(tmp_path: Path):
+    cfg = _make_config(tmp_path)
+    store = RebindStore(cfg.db_path)
+    app = create_app(cfg, store=store, write_rate_limit=50, general_rate_limit=50)
+    with TestClient(app) as client:
+        # 1) 公网反代请求 /api/health 绝不暴露内部统计
+        pub_h = client.get("/api/health", headers={"x-forwarded-for": "1.2.3.4"}).json()
+        assert pub_h == {"ok": True}
+        # 本机直连可见完整统计
+        loc_h = client.get("/api/health").json()
+        assert "stats" in loc_h
+
+        # 2) 单 IP 连续输错卡密 10 次后触发 429 冷却防猜码
+        for i in range(10):
+            r = client.post(
+                "/api/tasks",
+                headers={"x-forwarded-for": "9.9.9.9"},
+                json={
+                    "access_key": f"RB-BAD-{i}",
+                    "old_email": "a@qq.com",
+                    "password": "p",
+                    "totp_secret": "",
+                    "new_email": "b@gmail.com",
+                },
+            )
+            assert r.status_code == 404
+        blocked = client.post(
+            "/api/tasks",
+            headers={"x-forwarded-for": "9.9.9.9"},
+            json={
+                "access_key": "RB-BAD-11",
+                "old_email": "a@qq.com",
+                "password": "p",
+                "totp_secret": "",
+                "new_email": "b@gmail.com",
+            },
+        )
+        assert blocked.status_code == 429
+
+    # 3) IP 写限流中间件触发 429
+    app_rl = create_app(cfg, store=store, write_rate_limit=2, general_rate_limit=10)
+    with TestClient(app_rl) as client_rl:
+        for _ in range(2):
+            client_rl.post(
+                "/api/tasks",
+                headers={"x-forwarded-for": "8.8.8.8"},
+                json={
+                    "access_key": "RB-X",
+                    "old_email": "a@qq.com",
+                    "password": "p",
+                    "totp_secret": "",
+                    "new_email": "b@gmail.com",
+                },
+            )
+        rl_resp = client_rl.post(
+            "/api/tasks",
+            headers={"x-forwarded-for": "8.8.8.8"},
+            json={
+                "access_key": "RB-X",
+                "old_email": "a@qq.com",
+                "password": "p",
+                "totp_secret": "",
+                "new_email": "b@gmail.com",
+            },
+        )
+        assert rl_resp.status_code == 429
+        assert "Retry-After" in rl_resp.headers
+
+
+def test_store_closes_sqlite_connections_cleanly_and_execute_login_handles_launch_error(monkeypatch, tmp_path: Path):
+    from tools.chatgpt_rebind import browser_flow as bf
+
+    # 1) 验证 SQLite 文件操作后立即关闭连接句柄（Windows 下直接删除 db 文件不报 WinError 32）
+    db_file = tmp_path / "handle_check.db"
+    st = RebindStore(db_file)
+    k = st.create_keys(1)[0]
+    st.acquire_key(k, "t1", old_email="a@qq.com", password="p", totp_secret=VALID_BASE32_SECRET, new_email="b@qq.com", contact_qq="10001")
+    st.update_key_totp(k, "t1", VALID_BASE32_SECRET)
+    st.settle_key(k, "t1", success=False, error_code=ERR_WRONG_PASSWORD)
+    db_file.unlink()
+    assert not db_file.exists()
+
+    # 2) execute_login 启动浏览器前异常绝不再抛 UnboundLocalError
+    class _BoomPW:
+        def __enter__(self):
+            class _P:
+                class chromium:
+                    @staticmethod
+                    def launch_persistent_context(**_kw):
+                        raise RuntimeError("simulated chrome crash")
+            return _P()
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(bf, "sync_playwright", lambda: _BoomPW())
+    res = bf.execute_login(
+        RebindPayload("", "a@qq.com", "pwd", "", ""),
+        profile_base_dir=str(tmp_path / "profiles"),
+    )
+    assert res.success is False and res.stage == "browser_error"
+

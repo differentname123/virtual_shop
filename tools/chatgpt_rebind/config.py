@@ -51,12 +51,18 @@ class RebindConfig:
     totp_timeout_sec: float = 180.0
     # 等待用户从新邮箱回填 6 位验证码的超时（秒）；去掉会导致用户关闭网页后 Chrome 进程长期挂死不释放
     email_code_timeout_sec: float = 300.0
-    # 单次换绑任务硬超时上限（秒，同时是人机验证观察等待的总时间上限；去掉会因页面卡死导致槽位永久不释放）
+    # 单段连续 Cloudflare 人机验证观察上限（秒）；去掉会导致卡死的风控页白白占满 420s 拖垮全站 2 路并发槽位
+    cloudflare_timeout_sec: float = 120.0
+    # 单次换绑任务硬超时上限（秒）；去掉会因页面卡死导致槽位永久不释放
     task_timeout_sec: float = 420.0
     # 失败调试截图最多保留张数；去掉会导致磁盘日志目录持续膨胀
     max_screenshots: int = 50
     # 首次本地启动数据库无任何卡密时自动生成一张本地测试卡密（生产部署请在 config.local.json 改为 false）
     auto_seed_dev_key: bool = True
+    # 存在 tunnel/frpc.toml 与 frpc.exe 时随主服务自动拉起并守护内网穿透（无配置则静默仅本机运行）
+    auto_start_tunnel: bool = True
+    # 公网访问入口（仅用于隧道就绪时的控制台提示）
+    public_url: str = "https://rebind.easyeverything.top"
 
     def resolve_proxy(self) -> str:
         """显式解析最终传给浏览器的代理地址（"" 表示直连）。"""
@@ -115,7 +121,10 @@ def load_config(config_path: str | Path | None = None) -> RebindConfig:
         default_max_attempts=max(1, int(raw.get("default_max_attempts", defaults.default_max_attempts))),
         totp_timeout_sec=max(30.0, float(raw.get("totp_timeout_sec", defaults.totp_timeout_sec))),
         email_code_timeout_sec=max(30.0, float(raw.get("email_code_timeout_sec", defaults.email_code_timeout_sec))),
+        cloudflare_timeout_sec=max(30.0, float(raw.get("cloudflare_timeout_sec", defaults.cloudflare_timeout_sec))),
         task_timeout_sec=max(60.0, float(raw.get("task_timeout_sec", defaults.task_timeout_sec))),
         max_screenshots=max(0, int(raw.get("max_screenshots", defaults.max_screenshots))),
         auto_seed_dev_key=bool(raw.get("auto_seed_dev_key", defaults.auto_seed_dev_key)),
+        auto_start_tunnel=bool(raw.get("auto_start_tunnel", defaults.auto_start_tunnel)),
+        public_url=str(raw.get("public_url", defaults.public_url)).strip() or defaults.public_url,
     )

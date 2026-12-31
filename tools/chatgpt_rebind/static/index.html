@@ -184,6 +184,11 @@
       color: var(--danger);
       font-size: 13px;
     }
+    .inline-error.info {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
 
     /* 进度条区域 */
     .hidden { display: none !important; }
@@ -321,6 +326,11 @@
       color: var(--danger);
       font-weight: 500;
     }
+    .code-help {
+      margin: 10px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
     .countdown {
       font-size: 12px;
       color: var(--muted);
@@ -372,6 +382,19 @@
     }
     .tips-card li:last-child { margin-bottom: 0; }
     .tips-card strong { color: var(--text); }
+
+    .support-bar {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .support-bar strong { color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   </style>
 </head>
 <body>
@@ -405,7 +428,7 @@
         <div class="field">
           <label class="field-label" for="password">
             <span>3. 原账号密码</span>
-            <span class="field-hint">用完即毁不留底</span>
+            <span class="field-hint">仅用于本次换绑与售后兜底</span>
           </label>
           <div class="input-wrap">
             <input id="password" class="has-toggle" type="password" placeholder="请输入原账号登录密码" required />
@@ -415,10 +438,10 @@
 
         <div class="field">
           <label class="field-label" for="totpSecret">
-            <span>4. 2FA 密钥</span>
-            <span class="field-hint">开了 2FA 必填，未开可留空</span>
+            <span>4. 2FA 固定密钥</span>
+            <span class="field-hint">有 2FA 必填 16~32 位固定密钥（勿填 6 位码），未开可留空</span>
           </label>
-          <input id="totpSecret" class="mono" type="text" placeholder="粘贴身份验证器密钥（未开启 2FA 可留空）" />
+          <input id="totpSecret" class="mono" type="text" placeholder="粘贴身份验证器固定密钥（不支持 6 位动态码，未开可留空）" />
         </div>
 
         <div class="field">
@@ -427,6 +450,14 @@
             <span class="field-hint">必须从未注册过 OpenAI</span>
           </label>
           <input id="newEmail" type="email" placeholder="填入你能收验证码的全新邮箱（如 QQ/Gmail）" required />
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="contactQq">
+            <span>6. 联系 QQ</span>
+            <span class="field-hint">选填 · 建议填写，异常时方便售后主动联系兜底</span>
+          </label>
+          <input id="contactQq" type="text" inputmode="numeric" maxlength="32" placeholder="建议填写您的 QQ 号（选填）" />
         </div>
 
         <button type="submit" class="primary" id="submitBtn">开始自动换绑</button>
@@ -464,16 +495,16 @@
         </div>
       </div>
 
-      <!-- 等待补充/重填 2FA 面板（未填 2FA 或 2FA 校验失败时原会话直接补填） -->
+      <!-- 等待补充/重填 2FA 面板（仅接受完整 16~32 位固定密钥，硬拒 6 位临时动态码） -->
       <div class="code-panel hidden" id="totpPanel">
-        <p class="code-panel-title">请补充或重新输入 2FA 验证信息</p>
+        <p class="code-panel-title">请补充或核对 2FA 固定密钥</p>
         <p class="code-panel-desc">
-          <span id="totpPromptText">该账号开启了 2FA，请填入 32 位 2FA 密钥或当前 6 位动态验证码。</span>
+          <span id="totpPromptText">该账号开启了 2FA，请填入完整的 16~32 位 2FA 固定密钥（不支持 6 位临时动态码）。</span>
           <span class="countdown" id="totpCountdown"></span>
         </p>
         <div class="code-row">
-          <input id="totpRetryInput" class="mono" type="text" placeholder="32 位 2FA 密钥或 6 位动态码" style="font-size:15px;letter-spacing:0.06em;text-align:left;" />
-          <button type="button" class="primary" id="submitTotpBtn">提交 2FA</button>
+          <input id="totpRetryInput" class="mono" type="text" placeholder="完整 16~32 位 2FA 固定密钥（勿填 6 位码）" style="font-size:15px;letter-spacing:0.06em;text-align:left;" />
+          <button type="button" class="primary" id="submitTotpBtn">提交密钥</button>
         </div>
         <div class="code-feedback hidden" id="totpFeedback"></div>
       </div>
@@ -482,14 +513,15 @@
       <div class="code-panel hidden" id="codePanel">
         <p class="code-panel-title">请查收新邮箱并填入 6 位验证码</p>
         <p class="code-panel-desc">
-          验证码已发往 <strong id="codeTargetEmail"></strong>（如收件箱未见请查垃圾箱）。
+          验证码已发往 <strong id="codeTargetEmail"></strong>（请核对邮箱是否拼写正确，收件箱未见请查垃圾箱）。
           <span class="countdown" id="codeCountdown"></span>
         </p>
         <div class="code-row">
-          <input id="emailCodeInput" class="mono" type="text" inputmode="numeric" maxlength="6" placeholder="6 位数字" />
+          <input id="emailCodeInput" class="mono" type="text" inputmode="numeric" maxlength="16" autocomplete="one-time-code" placeholder="粘贴或输入 6 位数字" />
           <button type="button" class="primary" id="submitCodeBtn">提交验证</button>
         </div>
         <div class="code-feedback hidden" id="codeFeedback"></div>
+        <p class="code-help">没收到验证码、验证码过期或发现新邮箱填错了？点击下方「换新邮箱 / 重新发码」即可免费返回修改并重发（卡密不扣次）。</p>
       </div>
 
       <div class="actions-row">
@@ -500,16 +532,22 @@
 
     <div class="card tips-card">
       <ul>
-        <li><strong>保持本页打开</strong>：系统自动登录并发送验证码到你的新邮箱后，请直接在当前页面填入 6 位数字验证码即可完成。</li>
-        <li><strong>仅成功扣次</strong>：遇到密码错误、目标邮箱已注册或官方风控拦截时，卡密不会被消耗，可直接排查后重试。</li>
-        <li><strong>隐私保护</strong>：账号密码与 2FA 密钥仅用于本次换绑流程，任务结束自动销毁不留底。</li>
+        <li><strong>保持本页打开</strong>：系统自动登录并发送验证码到你的新邮箱后，请直接在当前页面填入 6 位数字验证码即可完成；手机切去邮箱看码意外重开链接也会自动恢复进度。</li>
+        <li><strong>仅成功扣次</strong>：遇到密码错误、目标邮箱已注册或网络/风控拦截时，卡密不会被消耗，可直接排查后重试。</li>
+        <li><strong>2FA 须填固定密钥</strong>：开启 2FA 的账号请务必填写完整 16~32 位固定密钥（不支持 6 位临时码），以便自动完成二次重验并在异常时由售后无缝兜底。</li>
       </ul>
+      <div class="support-bar hidden" id="supportBar">
+        <span>遇到卡点或无 2FA 固定密钥？联系售后 QQ：<strong id="supportQqText"></strong></span>
+        <button type="button" class="secondary" id="copySupportQqBtn" style="height:28px;padding:0 10px;font-size:12px;">复制 QQ</button>
+      </div>
     </div>
   </div>
 
   <script>
     const $ = (id) => document.getElementById(id);
-    const TASK_STORAGE_KEY = "chatgpt_rebind_active_task_id";
+    const TASK_STORAGE_KEY = "chatgpt_rebind_active_task_v2";
+    // 仅存脱敏任务编号（不含密码/密钥），15 分钟自动失效，解决手机微信/浏览器切走重开链接丢进度问题
+    const TASK_STORAGE_TTL_MS = 15 * 60 * 1000;
 
     let currentTaskId = "";
     let pollTimer = null;
@@ -518,16 +556,35 @@
     let totpExpiresAt = 0;
     let codeExpiresAt = 0;
     let lastStatus = "";
+    let lastUpdatedAt = 0;
+    let supportQq = "";
+    let returnToNewEmailAfterCancel = false;
 
     function saveActiveTaskId(id) {
       try {
-        if (id) sessionStorage.setItem(TASK_STORAGE_KEY, id);
-        else sessionStorage.removeItem(TASK_STORAGE_KEY);
+        if (id) {
+          localStorage.setItem(TASK_STORAGE_KEY, JSON.stringify({ id, savedAt: Date.now() }));
+        } else {
+          localStorage.removeItem(TASK_STORAGE_KEY);
+        }
       } catch (_) {}
     }
 
     function loadActiveTaskId() {
-      try { return sessionStorage.getItem(TASK_STORAGE_KEY) || ""; } catch (_) { return ""; }
+      try {
+        const raw = localStorage.getItem(TASK_STORAGE_KEY);
+        if (!raw) return "";
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.id || (Date.now() - Number(parsed.savedAt || 0)) > TASK_STORAGE_TTL_MS) {
+          localStorage.removeItem(TASK_STORAGE_KEY);
+          return "";
+        }
+        return String(parsed.id);
+      } catch (_) { return ""; }
+    }
+
+    function isSixDigitCode(val) {
+      return /^\d{6}$/.test(String(val || "").replace(/[\s-]+/g, ""));
     }
 
     async function loadPublicConfig() {
@@ -538,8 +595,22 @@
           document.title = data.site_title;
           $("siteTitle").textContent = data.site_title;
         }
+        if (data && data.support_qq) {
+          supportQq = String(data.support_qq).trim();
+          $("supportQqText").textContent = supportQq;
+          $("supportBar").classList.remove("hidden");
+        }
       } catch (_) {}
     }
+
+    $("copySupportQqBtn").addEventListener("click", async () => {
+      if (!supportQq) return;
+      try {
+        await navigator.clipboard.writeText(supportQq);
+        $("copySupportQqBtn").textContent = "已复制";
+        setTimeout(() => { $("copySupportQqBtn").textContent = "复制 QQ"; }, 1500);
+      } catch (_) {}
+    });
 
     $("togglePwdBtn").addEventListener("click", () => {
       const inp = $("password");
@@ -548,14 +619,23 @@
       $("togglePwdBtn").textContent = show ? "隐藏" : "显示";
     });
 
-    function showFormError(msg) {
+    function withSupportQq(msg) {
+      const text = String(msg || "");
+      if (supportQq && text.includes("联系客服") && !text.includes(supportQq)) {
+        return `${text}（售后 QQ：${supportQq}）`;
+      }
+      return text;
+    }
+
+    function showFormError(msg, isInfo = false) {
       const el = $("formError");
+      el.classList.toggle("info", Boolean(isInfo));
       if (!msg) {
         el.style.display = "none";
         el.textContent = "";
       } else {
         el.style.display = "block";
-        el.textContent = msg;
+        el.textContent = isInfo ? msg : withSupportQq(msg);
       }
     }
 
@@ -612,10 +692,32 @@
     }
 
     function renderTask(task) {
+      if (task.updated_at && task.updated_at < lastUpdatedAt) {
+        return;
+      }
+      const prevStatus = lastStatus;
+      lastUpdatedAt = task.updated_at || lastUpdatedAt;
       lastStatus = task.status;
       taskCreatedAt = task.created_at || taskCreatedAt;
       totpExpiresAt = task.totp_expires_at || 0;
       codeExpiresAt = task.code_expires_at || 0;
+
+      // 在收码阶段点击“换新邮箱/重新发码”后，任务安全取消即一步直达表单并定位到目标新邮箱
+      if (task.status === "cancelled" && returnToNewEmailAfterCancel) {
+        returnToNewEmailAfterCancel = false;
+        stopTimers();
+        saveActiveTaskId("");
+        currentTaskId = "";
+        lastStatus = "";
+        lastUpdatedAt = 0;
+        $("cancelBtn").disabled = false;
+        $("progressCard").classList.add("hidden");
+        $("formCard").classList.remove("hidden");
+        showFormError("已取消刚才的发码（卡密未消耗），请核对或修改「目标新邮箱」后重新提交即可。", true);
+        $("newEmail").focus();
+        $("newEmail").select();
+        return;
+      }
 
       setSteps(task.status, task.stage);
 
@@ -626,6 +728,14 @@
       const waitingInput = task.status === "waiting_email_code" || task.status === "waiting_2fa";
       $("statusSpinner").classList.toggle("hidden", terminal || waitingInput);
       $("cancelBtn").classList.toggle("hidden", terminal);
+      if (!terminal) {
+        if (returnToNewEmailAfterCancel) {
+          $("cancelBtn").textContent = "正在返回修改新邮箱…";
+        } else {
+          $("cancelBtn").textContent =
+            task.status === "waiting_email_code" ? "换新邮箱 / 重新发码（不扣次）" : "取消本次任务";
+        }
+      }
       $("resetBtn").classList.toggle("hidden", !terminal);
       $("deliveryBox").classList.toggle("hidden", task.status !== "completed");
 
@@ -649,9 +759,10 @@
         $("elapsedText").textContent = "卡密未消耗";
       } else if (task.status === "waiting_2fa") {
         box.classList.add("waiting");
-        $("statusTitle").textContent = "等待补充/重填 2FA";
-        $("totpPromptText").textContent = task.totp_error || task.message || "请填入 32 位 2FA 密钥或当前 6 位动态验证码。";
+        $("statusTitle").textContent = "等待补充/核对 2FA 固定密钥";
+        $("totpPromptText").textContent = task.totp_error || task.message || "请填入完整的 16~32 位 2FA 固定密钥（不支持 6 位临时动态码）。";
         $("submitTotpBtn").disabled = false;
+        if (prevStatus !== "waiting_2fa") $("totpRetryInput").focus();
       } else if (task.status === "verifying_2fa") {
         $("statusTitle").textContent = "正在验证 2FA";
       } else if (task.status === "waiting_email_code") {
@@ -665,17 +776,19 @@
         } else {
           $("codeFeedback").classList.add("hidden");
         }
+        if (prevStatus !== "waiting_email_code") $("emailCodeInput").focus();
       } else if (task.status === "verifying_email_code") {
         $("statusTitle").textContent = "正在确认验证码";
       } else {
         $("statusTitle").textContent = "正在自动执行换绑";
       }
 
-      $("statusMsg").textContent = task.message || "";
+      $("statusMsg").textContent = task.status === "failed" ? withSupportQq(task.message || "") : (task.message || "");
       $("metaRow").textContent = `原账号：${task.old_email_masked}  →  目标新邮箱：${task.new_email}`;
       updateClocks();
 
       if (terminal) {
+        returnToNewEmailAfterCancel = false;
         stopTimers();
         saveActiveTaskId("");
       }
@@ -710,7 +823,14 @@
         password: $("password").value,
         totp_secret: $("totpSecret").value.trim(),
         new_email: $("newEmail").value.trim(),
+        contact_qq: $("contactQq").value.trim(),
       };
+
+      if (payload.totp_secret && isSixDigitCode(payload.totp_secret)) {
+        const qqTip = supportQq ? `；没有完整密钥请联系售后 QQ：${supportQq}` : "";
+        showFormError(`不能填写 6 位临时动态码（30 秒即过期），请填写完整的 16~32 位 2FA 固定密钥${qqTip}`);
+        return;
+      }
 
       $("submitBtn").disabled = true;
       $("submitBtn").textContent = "正在提交…";
@@ -745,8 +865,14 @@
 
     async function submitTotpRetry() {
       const val = $("totpRetryInput").value.trim();
+      const qqTip = supportQq ? `；没有完整密钥请联系售后 QQ：${supportQq}` : "";
       if (!val) {
-        $("totpFeedback").textContent = "请输入 32 位 2FA 密钥或当前 6 位动态验证码";
+        $("totpFeedback").textContent = `请填写完整的 16~32 位 2FA 固定密钥（不支持 6 位临时动态码）${qqTip}`;
+        $("totpFeedback").classList.remove("hidden");
+        return;
+      }
+      if (isSixDigitCode(val)) {
+        $("totpFeedback").textContent = `不能填写 6 位临时动态码（30 秒即过期），请填写身份验证器的完整 16~32 位 2FA 固定密钥${qqTip}`;
         $("totpFeedback").classList.remove("hidden");
         return;
       }
@@ -760,11 +886,13 @@
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          $("totpFeedback").textContent = (data && data.message) || "2FA 提交失败";
+          $("totpFeedback").textContent = (data && data.message) || "2FA 固定密钥校验失败，请核对后重试";
           $("totpFeedback").classList.remove("hidden");
           $("submitTotpBtn").disabled = false;
           return;
         }
+        // 把中途补填通过的固定密钥同步回填到表单框，若本单失败点击“返回重新填写”无需再找一遍
+        $("totpSecret").value = val;
         $("totpRetryInput").value = "";
         renderTask(data.task);
       } catch (_) {
@@ -813,6 +941,14 @@
       }
     }
 
+    $("emailCodeInput").addEventListener("input", () => {
+      // 自动清理粘贴时夹带的空格、横杠或非数字，彻底避免带空格的 6 位码被截断成 5 位
+      const clean = $("emailCodeInput").value.replace(/\D/g, "").slice(0, 6);
+      if ($("emailCodeInput").value !== clean) {
+        $("emailCodeInput").value = clean;
+      }
+    });
+
     $("submitCodeBtn").addEventListener("click", submitEmailCode);
     $("emailCodeInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
@@ -823,12 +959,21 @@
 
     $("cancelBtn").addEventListener("click", async () => {
       if (!currentTaskId) return;
+      const fromCodeStep = lastStatus === "waiting_email_code";
+      returnToNewEmailAfterCancel = fromCodeStep;
       $("cancelBtn").disabled = true;
+      if (fromCodeStep) {
+        $("cancelBtn").textContent = "正在返回修改新邮箱…";
+      }
       try {
         await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/cancel`, { method: "POST" });
         await pollTask();
+      } catch (_) {
+        returnToNewEmailAfterCancel = false;
       } finally {
-        $("cancelBtn").disabled = false;
+        if (!returnToNewEmailAfterCancel) {
+          $("cancelBtn").disabled = false;
+        }
       }
     });
 
@@ -837,6 +982,7 @@
       saveActiveTaskId("");
       currentTaskId = "";
       lastStatus = "";
+      lastUpdatedAt = 0;
       $("progressCard").classList.add("hidden");
       $("formCard").classList.remove("hidden");
       showFormError("");

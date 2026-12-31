@@ -1374,6 +1374,13 @@
       } else if (!live.frame_b64) {
         liveCanvas.classList.add("hidden");
         liveCanvasPlaceholder.classList.remove("hidden");
+        if (live.active) {
+          liveCanvasPlaceholder.textContent = live.message || "正在启动浏览器并加载验证页面...";
+        } else {
+          liveCanvasPlaceholder.textContent = live.status === "error"
+            ? "未能加载验证画面（请看上方红字原因，可点「隐藏面板」关闭）"
+            : (live.message || "会话已结束");
+        }
       }
 
       const controlsDisabled = !live.active;
@@ -1433,6 +1440,7 @@
       liveLastCaptured = 0;
       liveVerifyCard.classList.remove("hidden");
       liveCanvas.classList.add("hidden");
+      liveCanvasPlaceholder.textContent = "正在启动浏览器并加载验证页面...";
       liveCanvasPlaceholder.classList.remove("hidden");
       liveVerifyMsg.className = "live-verify-msg";
       liveVerifyMsg.textContent = "正在启动验证画面，请稍候...";

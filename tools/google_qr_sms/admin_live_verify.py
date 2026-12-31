@@ -24,19 +24,24 @@ import time
 from typing import Any, Callable, Dict, Optional
 
 from core.paths import DEFAULT_LOG_DIR
-from tools._browser_lock import _user_data_dir_lock
 from tools.antigravity_verify_link import (
-    _build_chrome_ua,
+    _OAUTH_APPROVE_SELECTORS,
+    AntigravityOAuthSession,
+    _classify_auth_gate_url,
     _classify_desktop_iap_error,
-    _exchange_code,
+    _has_reusable_totp_secret,
     _is_account_disabled_page,
     _is_verified_success_url,
-    _obtain_oauth_code,
+    _try_click_totp_on_selection_page,
+    _try_click_try_another_way,
     _try_open_success_account_popup_and_capture,
+    _try_submit_totp_on_page,
+    _url_path,
     check_cloudcode_status_by_access_token,
     refresh_antigravity_access_token,
 )
 from tools.google_login.key_store import TZ_CN
+from tools.google_login.login import _open_safe_chrome
 from tools.google_qr_sms.key_store import (
     DEFAULT_PROXY_URL,
     CheckinKeyStore,
@@ -46,11 +51,36 @@ from tools.google_qr_sms.profile_sms import validate_profile_dir
 
 MAX_LIVE_VERIFY_DURATION_SEC = 600.0  # 10 分钟硬上限（防止忘记关闭导致长期占用浏览器与目录锁）
 LIVE_VIEWPORT_W = 1280
-LIVE_VIEWPORT_H = 800
+LIVE_VIEWPORT_H = 820
 _FRAME_INTERVAL_SEC = 0.45
 _DETECT_INTERVAL_SEC = 1.2
 _SHORT_URL_RE = re.compile(r"(?:https?://)?g\.co/verify/[A-Za-z0-9_-]{4,64}", re.IGNORECASE)
 DEFAULT_LIVE_SHOT_DIR = DEFAULT_LOG_DIR / "antigravity_verify_screenshots"
+
+
+def _click_first_visible(page: Any, selectors: tuple[str, ...]) -> bool:
+    for sel in selectors:
+        try:
+            loc = page.locator(sel)
+            if loc.count() > 0 and loc.first.is_visible():
+                loc.first.click(timeout=3000)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _sync_page_viewport(page: Any) -> tuple[int, int]:
+    """读取页面当前真实像素视口，确保鼠标点击坐标与实时截图 1:1 精准对齐。"""
+    try:
+        dims = page.evaluate("() => [window.innerWidth || 0, window.innerHeight || 0]")
+        if isinstance(dims, (list, tuple)) and len(dims) == 2:
+            w, h = int(dims[0] or 0), int(dims[1] or 0)
+            if w >= 320 and h >= 240:
+                return w, h
+    except Exception:
+        pass
+    return LIVE_VIEWPORT_W, LIVE_VIEWPORT_H
 
 
 def _extract_short_url(text: str) -> str:
@@ -149,6 +179,7 @@ class AdminLiveVerifyManager:
             raise ValueError(f"本地登录目录不可用：{bad_reason}")
 
         rt = self.store.get_antigravity_rt(clean_key)
+        password = str(order.get("password") or "").strip()
         totp = str(order.get("totp_secret") or "").strip()
 
         with self._lock:
@@ -175,6 +206,7 @@ class AdminLiveVerifyManager:
                 "email": email,
                 "profile_dir": str(valid_dir),
                 "refresh_token": rt,
+                "password": password,
                 "totp_secret": totp,
                 "deadline_mono": deadline_mono,
             }
@@ -198,6 +230,8 @@ class AdminLiveVerifyManager:
 
         with self._lock:
             is_active = bool(self._state.get("active"))
+            cur_vw = int(self._state.get("viewport_w") or LIVE_VIEWPORT_W)
+            cur_vh = int(self._state.get("viewport_h") or LIVE_VIEWPORT_H)
         if not is_active:
             raise RuntimeError("当前没有运行中的验证画面")
 
@@ -206,8 +240,8 @@ class AdminLiveVerifyManager:
 
         payload: Dict[str, Any] = {"type": act_type}
         if act_type == "click":
-            x = max(0, min(LIVE_VIEWPORT_W - 1, int(float(action.get("x") or 0))))
-            y = max(0, min(LIVE_VIEWPORT_H - 1, int(float(action.get("y") or 0))))
+            x = max(0, min(cur_vw - 1, int(float(action.get("x") or 0))))
+            y = max(0, min(cur_vh - 1, int(float(action.get("y") or 0))))
             payload["x"], payload["y"] = x, y
         elif act_type == "wheel":
             payload["dy"] = max(-1200, min(1200, int(float(action.get("dy") or 0))))
@@ -266,6 +300,7 @@ class AdminLiveVerifyManager:
         email = ctx_info["email"]
         profile_dir = Path(ctx_info["profile_dir"])
         active_rt = str(ctx_info.get("refresh_token") or "").strip()
+        password = str(ctx_info.get("password") or "").strip()
         totp_secret = str(ctx_info.get("totp_secret") or "").strip()
         deadline_mono = float(ctx_info["deadline_mono"])
         label = email or profile_dir.name
@@ -275,6 +310,7 @@ class AdminLiveVerifyManager:
         validation_url = ""
         outcome_recorded = False
         error_shot_taken_for_url = ""
+        oauth_sess: Optional[AntigravityOAuthSession] = None
 
         try:
             # 1. 有 RT 时先纯接口 1 秒直查（无需先启动浏览器）
@@ -322,92 +358,66 @@ class AdminLiveVerifyManager:
                 self._update_state(active=False, status="done", outcome="closed", message="已取消启动。")
                 return
 
-            from playwright.sync_api import sync_playwright
-
-            self._update_state(message="正在获取目录锁并启动静默浏览器...")
-            launch_kwargs: Dict[str, Any] = {
-                "user_data_dir": str(profile_dir),
-                "channel": "chrome",
-                "headless": True,
-                "viewport": {"width": LIVE_VIEWPORT_W, "height": LIVE_VIEWPORT_H},
-                "user_agent": _build_chrome_ua(profile_dir),
-            }
-            if self.proxy:
-                launch_kwargs["proxy"] = {"server": self.proxy, "bypass": "127.0.0.1,localhost,::1"}
-
-            with _user_data_dir_lock(str(profile_dir), timeout=10.0):
-                with sync_playwright() as pw:
-                    browser_ctx = pw.chromium.launch_persistent_context(**launch_kwargs)
-                    page = None
+            # 2. 复用 login.py 的 Patchright 隐身正版 Chrome（单一真源，避免 Google 报「此浏览器或应用可能不安全」）
+            self._update_state(message="正在获取目录锁并启动隐身浏览器...")
+            with _open_safe_chrome(
+                str(profile_dir),
+                self.proxy or None,
+                headless=True,
+                lock_timeout_sec=10.0,
+            ) as (_browser_ctx, page):
+                if True:
                     try:
-                        # 2. 若未拿到 validation_url（无 RT 或 RT 失效），在当前浏览器内自动走 OAuth 获取
-                        if not validation_url:
-                            self._update_state(message="该账号暂无有效 RT，正在自动完成 OAuth 授权获取验证链接...")
-                            code, redirect_uri = _obtain_oauth_code(
-                                browser_ctx,
-                                email=email,
-                                label=label,
-                                timeout_sec=60.0,
-                                interactive_wait=False,
-                                save_error_screenshot=True,
-                                screenshot_dir=self.screenshot_dir,
-                                totp_secret=totp_secret,
-                                force_consent=True,
-                                start_mono=start_mono,
+                        phase = "verify"
+                        if validation_url:
+                            self._update_state(message="正在打开谷歌验证页面...")
+                            page.goto(validation_url, wait_until="domcontentloaded", timeout=45000)
+                            page.wait_for_timeout(600)
+                            vw, vh = _sync_page_viewport(page)
+                            self._update_state(
+                                status="streaming",
+                                viewport_w=vw,
+                                viewport_h=vh,
+                                message="验证画面已就绪：直接点击下方画面操作（如点击手机自拍 -> 手机扫码完成自拍），系统会自动检测结果并留证。",
                             )
-                            tok = _exchange_code(code, redirect_uri, self.proxy or None)
-                            active_access_token = str(tok.get("access_token") or "").strip()
-                            new_rt = str(tok.get("refresh_token") or "").strip()
-                            if new_rt:
-                                active_rt = new_rt
-                                self.store.save_antigravity_rt(access_key, active_rt)
-                            api_state, vurl, detail = check_cloudcode_status_by_access_token(
-                                active_access_token, self.proxy or None
+                        else:
+                            # RT 缺失或已失效时，直接在实时画布里打开授权页：第 1 秒就能看见真实画面，
+                            # 系统自动协助续登/填密/填 2FA/点继续，管理员也可随时接手点击，绝不黑屏干等。
+                            phase = "oauth"
+                            oauth_sess = AntigravityOAuthSession(email=email, force_consent=True)
+                            oauth_sess.__enter__()
+
+                            def _intercept_cb(route: Any) -> None:
+                                if oauth_sess is not None and oauth_sess.record_callback_url(route.request.url):
+                                    route.fulfill(
+                                        status=200,
+                                        content_type="text/html; charset=utf-8",
+                                        body="<html><body>OK</body></html>",
+                                    )
+                                    return
+                                route.continue_()
+
+                            page.route(oauth_sess.callback_url_pattern, _intercept_cb)
+                            self._update_state(message="已存 RT 缺失或已失效，正在实时画面中重新授权（请留意下方画面）...")
+                            page.goto(oauth_sess.auth_url, wait_until="domcontentloaded", timeout=45000)
+                            page.wait_for_timeout(600)
+                            vw, vh = _sync_page_viewport(page)
+                            self._update_state(
+                                status="streaming",
+                                viewport_w=vw,
+                                viewport_h=vh,
+                                message="已存 RT 已失效，正在实时画面中自动重新授权（如遇重登/验证您也可直接点击下方画面操作，完成后自动进入验证页）。",
                             )
-                            if api_state == "ok":
-                                ts = _cn_ts()
-                                self.store.record_manual_live_verify_outcome(
-                                    access_key,
-                                    note_line=f"[手动过验 {ts}] 授权后接口检测账号已无需验证（正常可用）。",
-                                )
-                                self._update_state(
-                                    active=False,
-                                    status="done",
-                                    outcome="already_ok",
-                                    message="授权完成，接口检测账号已无需验证（正常可用）。",
-                                )
-                                return
-                            if api_state == "forbidden":
-                                ts = _cn_ts()
-                                self.store.record_manual_live_verify_outcome(
-                                    access_key,
-                                    note_line=f"[手动过验 {ts}] 授权后接口返回账号受限/无权：{str(detail or '')[:120]}",
-                                )
-                                self._update_state(
-                                    active=False,
-                                    status="done",
-                                    outcome="forbidden",
-                                    message=f"接口返回账号受限/无有效许可：{str(detail or '')[:120]}",
-                                )
-                                return
-                            if api_state != "validation_required" or not vurl:
-                                raise RuntimeError(f"未能获取验证入口链接（{api_state}: {detail}）")
-                            validation_url = vurl
-
-                        # 3. 打开验证入口页并进入全权透传实时画面循环
-                        page = browser_ctx.new_page()
-                        page.set_viewport_size({"width": LIVE_VIEWPORT_W, "height": LIVE_VIEWPORT_H})
-                        self._update_state(message="正在打开谷歌验证页面...")
-                        page.goto(validation_url, wait_until="domcontentloaded", timeout=45000)
-                        page.wait_for_timeout(800)
-
-                        self._update_state(
-                            status="streaming",
-                            message="验证画面已就绪：直接点击下方画面操作（如点击手机自拍 -> 手机扫码完成自拍），系统会自动检测结果并留证。",
-                        )
 
                         last_frame_at = 0.0
                         last_detect_at = 0.0
+                        last_oauth_assist_at = 0.0
+                        oauth_confirm_clicked = False
+                        oauth_pwd_submitted = False
+                        oauth_try_another_clicked = False
+                        oauth_sel_totp_clicked = False
+                        oauth_totp_attempts = 0
+                        oauth_last_gate_hint = ""
                         force_frame = True
 
                         while not self._stop_event.is_set() and time.monotonic() < deadline_mono:
@@ -470,12 +480,152 @@ class AdminLiveVerifyManager:
                                     short_u = _extract_short_url(body_txt_quick)
                                 except Exception:
                                     body_txt_quick = ""
+                                vw, vh = _sync_page_viewport(page)
                                 with self._lock:
                                     if b64:
                                         self._state["frame_b64"] = b64
                                         self._state["frame_seq"] = int(self._state.get("frame_seq") or 0) + 1
+                                    self._state["viewport_w"] = vw
+                                    self._state["viewport_h"] = vh
                                     self._state["url"] = cur_url
                                     self._state["short_url"] = short_u
+
+                            # 3c-OAuth. 若当前仍在画布内补授权，持续自动协助并监听回调完成
+                            if phase == "oauth" and oauth_sess is not None:
+                                oauth_sess.record_callback_url(cur_url)
+                                if oauth_sess.is_done():
+                                    self._update_state(message="重新授权已完成，正在换取新 RT 并查询验证入口...")
+                                    tok = oauth_sess.exchange_tokens(proxy=self.proxy or None)
+                                    active_access_token = str(tok.get("access_token") or "").strip()
+                                    new_rt = str(tok.get("refresh_token") or "").strip()
+                                    if new_rt:
+                                        active_rt = new_rt
+                                        self.store.save_antigravity_rt(access_key, active_rt)
+                                    api_state, vurl, detail = check_cloudcode_status_by_access_token(
+                                        active_access_token, self.proxy or None
+                                    )
+                                    ts = _cn_ts()
+                                    if api_state == "ok":
+                                        self.store.record_manual_live_verify_outcome(
+                                            access_key,
+                                            note_line=f"[手动过验 {ts}] 画布内重授完成后接口实测已无需验证（正常可用）。",
+                                        )
+                                        outcome_recorded = True
+                                        self._update_state(
+                                            active=False,
+                                            status="done",
+                                            outcome="already_ok",
+                                            message="✅ 重新授权完成，接口实测该账号当前已无需验证（正常可用）。",
+                                        )
+                                        return
+                                    if api_state == "forbidden":
+                                        self.store.record_manual_live_verify_outcome(
+                                            access_key,
+                                            note_line=f"[手动过验 {ts}] 画布内重授后接口返回账号受限/无权：{str(detail or '')[:120]}",
+                                        )
+                                        outcome_recorded = True
+                                        self._update_state(
+                                            active=False,
+                                            status="done",
+                                            outcome="forbidden",
+                                            message=f"接口返回该账号受限/无有效许可：{str(detail or '')[:120]}",
+                                        )
+                                        return
+                                    if api_state == "validation_required" and vurl:
+                                        validation_url = vurl
+                                        phase = "verify"
+                                        self._update_state(message="重新授权成功！正在自动打开谷歌验证页面...")
+                                        page.goto(validation_url, wait_until="domcontentloaded", timeout=45000)
+                                        page.wait_for_timeout(600)
+                                        force_frame = True
+                                        self._update_state(
+                                            message="验证画面已就绪：直接点击下方画面操作（如点击手机自拍 -> 手机扫码完成自拍），系统会自动检测结果并留证。",
+                                        )
+                                        continue
+                                    raise RuntimeError(f"重新授权后未能获取验证入口链接（{api_state}: {detail}）")
+
+                                # 温和自动推进（节流 1.5s，每步仅自动尝试有限次，避免与管理员手动操作抢焦）
+                                if (now_m - last_oauth_assist_at) >= 1.5:
+                                    last_oauth_assist_at = now_m
+                                    low_u = cur_url.lower()
+                                    cur_p = _url_path(cur_url)
+                                    if "oauthchooseaccount" in low_u or "accountchooser" in low_u:
+                                        clicked_acc = False
+                                        if email:
+                                            clicked_acc = _click_first_visible(page, (f'[data-identifier="{email}"]',))
+                                        if not clicked_acc:
+                                            clicked_acc = _click_first_visible(page, ("[data-identifier]",))
+                                        if clicked_acc:
+                                            force_frame = True
+                                    elif "/confirmidentifier" in cur_p and not oauth_confirm_clicked:
+                                        if _click_first_visible(
+                                            page,
+                                            ("#identifierNext button", "#identifierNext", 'button:has-text("下一步")', 'button:has-text("Next")'),
+                                        ):
+                                            oauth_confirm_clicked = True
+                                            force_frame = True
+                                    elif "/challenge/pwd" in cur_p and password and not oauth_pwd_submitted:
+                                        try:
+                                            pw_loc = page.locator('input[type="password"]:visible')
+                                            if pw_loc.count() > 0:
+                                                pw_loc.first.fill(password)
+                                                page.wait_for_timeout(200)
+                                                if not _click_first_visible(
+                                                    page,
+                                                    ("#passwordNext button", "#passwordNext", 'button:has-text("下一步")', 'button:has-text("Next")'),
+                                                ):
+                                                    pw_loc.first.press("Enter")
+                                                oauth_pwd_submitted = True
+                                                force_frame = True
+                                                self._update_state(message="已自动填入订单密码继续登录，请观察下方实时画面...")
+                                        except Exception:
+                                            pass
+                                    elif (
+                                        "accounts.google.com/signin/oauth" in low_u
+                                        or "accounts.google.com/o/oauth2" in low_u
+                                    ):
+                                        if _click_first_visible(page, _OAUTH_APPROVE_SELECTORS):
+                                            force_frame = True
+                                    else:
+                                        gate = _classify_auth_gate_url(cur_url)
+                                        if gate is not None:
+                                            gate_kind, gate_hint = gate
+                                            if (
+                                                gate_kind in ("dp", "2fa_other", "reauth_other")
+                                                and "/challenge/selection" not in cur_p
+                                                and _has_reusable_totp_secret(totp_secret)
+                                                and not oauth_try_another_clicked
+                                            ):
+                                                oauth_try_another_clicked = True
+                                                if _try_click_try_another_way(page, from_path=cur_p):
+                                                    force_frame = True
+                                            elif (
+                                                gate_kind == "2fa_other"
+                                                and "/challenge/selection" in cur_p
+                                                and _has_reusable_totp_secret(totp_secret)
+                                                and not oauth_sel_totp_clicked
+                                            ):
+                                                oauth_sel_totp_clicked = True
+                                                if _try_click_totp_on_selection_page(page):
+                                                    force_frame = True
+                                            elif (
+                                                gate_kind == "totp"
+                                                and _has_reusable_totp_secret(totp_secret)
+                                                and oauth_totp_attempts < 2
+                                            ):
+                                                oauth_totp_attempts += 1
+                                                self._update_state(message=f"正在自动填入订单 2FA 验证码（第 {oauth_totp_attempts}/2 次）...")
+                                                _try_submit_totp_on_page(page, totp_secret)
+                                                force_frame = True
+                                            else:
+                                                if gate_hint != oauth_last_gate_hint:
+                                                    oauth_last_gate_hint = gate_hint
+                                                    self._update_state(
+                                                        message=f"重授遇到「{gate_hint}」，请直接查看下方实时画面操作，或点击「手动截证 / 关闭会话」。"
+                                                    )
+
+                                page.wait_for_timeout(120)
+                                continue
 
                             # 3c. 定时检测通过 / 停用 / 报错终态
                             if (now_m - last_detect_at) >= _DETECT_INTERVAL_SEC:
@@ -646,15 +796,11 @@ class AdminLiveVerifyManager:
                             ),
                         )
                     finally:
-                        if page is not None:
+                        if oauth_sess is not None:
                             try:
-                                page.close()
+                                oauth_sess.__exit__(None, None, None)
                             except Exception:
                                 pass
-                        try:
-                            browser_ctx.close()
-                        except Exception:
-                            pass
         except Exception as exc:
             checkin_audit_logger.warning(f"[AdminLiveVerify/异常] key={access_key} | {type(exc).__name__}: {exc}")
             self._update_state(

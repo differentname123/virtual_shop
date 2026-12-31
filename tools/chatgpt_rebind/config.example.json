@@ -14,7 +14,10 @@
   "default_max_attempts": 5,
   "totp_timeout_sec": 180,
   "email_code_timeout_sec": 300,
+  "cloudflare_timeout_sec": 120,
   "task_timeout_sec": 420,
   "max_screenshots": 50,
-  "auto_seed_dev_key": true
+  "auto_seed_dev_key": true,
+  "auto_start_tunnel": true,
+  "public_url": "https://rebind.easyeverything.top"
 }
