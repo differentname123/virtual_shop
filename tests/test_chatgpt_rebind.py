@@ -250,6 +250,24 @@ def test_classify_page_state_covers_live_openai_screens():
         )
         == "auth_2fa"
     )
+    # 生产实证：纯 Google / Apple / Microsoft 快捷登录账号会直接跳转第三方登录域，必须秒级拦截而非 45s 超时
+    assert (
+        classify_page_state(
+            url="https://accounts.google.com/v3/signin/identifier?login_hint=user%40gmail.com&app_domain=https%3A%2F%2Fauth.openai.com",
+            title="登录 - Google 账号",
+            body_text="使用 Google 账号登录 继续前往 OpenAI",
+            has_email_input=True,
+        )
+        == "auth_third_party_sso"
+    )
+    assert (
+        classify_page_state(
+            url="https://appleid.apple.com/auth/authorize?client_id=openai",
+            title="Sign in with Apple",
+            body_text="Use your Apple Account to sign in to OpenAI",
+        )
+        == "auth_third_party_sso"
+    )
     # 首页弹出登录弹窗过渡态不能误判为已登录
     assert (
         classify_page_state(

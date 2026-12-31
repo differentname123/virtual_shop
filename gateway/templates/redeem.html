@@ -217,7 +217,7 @@
     </div>
 
     <div class="field">
-      <label for="key-input">提货密钥</label>
+      <label for="key-input">提货密钥（可直接粘贴整段发卡内容或提货链接，自动提取）</label>
       <div class="input-row">
         <input
           id="key-input"
@@ -225,9 +225,10 @@
           type="text"
           autocomplete="off"
           spellcheck="false"
-          placeholder="请输入或粘贴 25 位提货密钥"
+          placeholder="粘贴 25 位提货密钥或整段发卡文案"
           value="{{ initial_key }}"
         >
+        <button id="btn-paste-key" class="btn" type="button" onclick="pasteKey()" style="padding:0 12px;">粘贴</button>
         <button id="btn-check" class="btn" type="button" onclick="checkKey()">查询</button>
       </div>
     </div>
@@ -288,7 +289,25 @@
       if (s.includes('k=') && (s.includes('http://') || s.includes('https://') || s.includes('/get?'))) {
         s = s.split('k=', 2)[1].split('&', 1)[0].split('#', 1)[0].trim();
       }
+      // 兼容买家把 16688 / 链动整段发卡文案粘进来，自动抽出 5x5=25 位高熵密钥
+      const matched = s.toUpperCase().match(/[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}/);
+      if (matched) return matched[0];
       return s.toUpperCase();
+    }
+
+    async function pasteKey() {
+      const input = document.getElementById('key-input');
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          const txt = await navigator.clipboard.readText();
+          if (txt) {
+            input.value = normalizeInputKey(txt);
+            checkKey();
+            return;
+          }
+        }
+      } catch (e) {}
+      input.focus();
     }
 
     function escapeHtml(str) {
@@ -334,15 +353,23 @@
       box.innerHTML = `<div><strong>${escapeHtml(titleText)}</strong></div>${bodyHtml || ''}`;
     }
 
-    function showDelivered(payload, message) {
+    function showDelivered(payload, message, deliveryNote, actionUrl) {
       const safe = escapeHtml(payload);
+      const noteHtml = deliveryNote
+        ? `<div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:#f0fdfa;border:1px solid #99f6e4;color:#115e59;white-space:pre-line;font-size:12.5px;line-height:1.65;"><strong>使用说明</strong><div style="margin-top:4px;">${escapeHtml(deliveryNote)}</div></div>`
+        : '';
+      const actionBtnHtml = actionUrl && /^https?:\/\//i.test(actionUrl)
+        ? `<a class="btn btn-primary" style="height:38px;font-size:13px;width:auto;text-decoration:none;" href="${escapeHtml(actionUrl)}" target="_blank" rel="noopener noreferrer">一键前往在线使用 →</a>`
+        : '';
       const html = `
         <div style="margin-top:4px;">${escapeHtml(message || '提货成功，请妥善保存以下内容：')}</div>
         <div id="delivery-payload" class="payload-box">${safe}</div>
         <div class="payload-actions">
-          <button class="btn" type="button" style="height:36px;font-size:13px;" onclick="copyPayload()">复制全部内容</button>
+          <button id="btn-copy-payload" class="btn" type="button" style="height:38px;font-size:13px;" onclick="copyPayload()">复制卡密内容</button>
+          ${actionBtnHtml}
           <span id="copy-tip" style="font-size:12px;align-self:center;"></span>
         </div>
+        ${noteHtml}
       `;
       showNotice('ok', '提货成功', html);
     }
@@ -350,12 +377,20 @@
     async function copyPayload() {
       const el = document.getElementById('delivery-payload');
       const tip = document.getElementById('copy-tip');
+      const copyBtn = document.getElementById('btn-copy-payload');
       if (!el) return;
       const text = el.textContent || '';
+      const markOk = () => {
+        if (tip) tip.textContent = '已复制到剪贴板';
+        if (copyBtn) {
+          copyBtn.textContent = '✅ 已复制';
+          setTimeout(() => { copyBtn.textContent = '复制卡密内容'; }, 1800);
+        }
+      };
       try {
         if (navigator.clipboard && window.isSecureContext) {
           await navigator.clipboard.writeText(text);
-          if (tip) tip.textContent = '已复制到剪贴板';
+          markOk();
           return;
         }
       } catch (e) {}
@@ -372,7 +407,7 @@
         const ok = document.execCommand('copy');
         document.body.removeChild(ta);
         if (ok) {
-          if (tip) tip.textContent = '已复制到剪贴板';
+          markOk();
           return;
         }
       } catch (e) {}
@@ -407,7 +442,7 @@
         stopAutoPoll();
         renderInputs([]);
         btn.classList.add('hidden');
-        showDelivered(data.delivery_payload || '', data.message);
+        showDelivered(data.delivery_payload || '', data.message, data.delivery_note || '', data.action_url || '');
         return;
       }
       if (data.status === 'PENDING_MANUAL') {
@@ -446,7 +481,10 @@
         return;
       }
       const btnCheck = document.getElementById('btn-check');
-      if (!isAuto) btnCheck.disabled = true;
+      if (!isAuto) {
+        btnCheck.disabled = true;
+        btnCheck.textContent = '查询中…';
+      }
       try {
         const resp = await fetch('/api/redeem/preview?k=' + encodeURIComponent(key));
         if (isAuto && resp.status === 429) {
@@ -458,7 +496,10 @@
       } catch (e) {
         if (!isAuto) showNotice('err', '网络请求失败', '<div style="margin-top:4px;">请检查网络连接后重试。</div>');
       } finally {
-        if (!isAuto) btnCheck.disabled = false;
+        if (!isAuto) {
+          btnCheck.disabled = false;
+          btnCheck.textContent = '查询';
+        }
       }
     }
 
@@ -497,7 +538,7 @@
         if (data.status === 'DELIVERED') {
           btn.classList.add('hidden');
           renderInputs([]);
-          showDelivered(data.delivery_payload || '', data.message);
+          showDelivered(data.delivery_payload || '', data.message, data.delivery_note || '', data.action_url || '');
           return;
         }
         if (data.status === 'PENDING_MANUAL') {

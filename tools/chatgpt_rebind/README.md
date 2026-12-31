@@ -75,3 +75,16 @@ res = execute_login(
   - 链路：`客户浏览器 -> Cloudflare HTTPS (rebind.easyeverything.top) -> 首尔 Nginx :80 -> 首尔 frps 127.0.0.1:18092 <-(TLS 7000)-> 本机 frpc -> 本机 127.0.0.1:8092`；
   - 本机已通过 `tools/chatgpt_rebind/tunnel/frpc.toml`（已忽略不入 git）与 `run.py` 内置隧道守护器自动拉起并复用 `tools/google_login/tunnel/frpc.exe`；
   - 首尔服务器首次中转配置直接执行 `bash /root/virtual_shop/tools/chatgpt_rebind/deploy/setup_seoul_relay.sh --token "<与本机frpc.toml一致的token>"` 并在腾讯云控制台放行 TCP `7000` 即可。
+
+## 2026-12-31 真实上线实证复盘与暂停归档结论
+
+> 本节沉淀 2026-12-31 真实公网跑盘与跨节点/开源源码对照后的硬实证结论，供日后若重启本业务时直接复用，避免重复踩坑：
+
+1. **第三方快捷登录（Google / Apple / Microsoft SSO）拦截**：生产首日即遇到 Gmail 快捷登录账号直接跳离 `auth.openai.com` 至 `accounts.google.com`。已在 `browser_flow.py` 增加 `auth_third_party_sso` 状态秒级拦截并留证，归类 `ERR_EMAIL_EDIT_UNAVAILABLE` 且不扣次。
+2. **OpenAI 服务端原邮箱强风控边界（`email_verification_mode: "login_challenge"`）**：
+   - 当账号被 OpenAI 服务端判定高风险时，即使密码甚至 2FA 均校验通过，仍会强制返回无“使用密码继续”入口的原邮箱 6 位验证码页；
+   - 核查同期活跃开源项目（`gpt-bindflow`、`chatgpt-2fa-rebind-manager` v1.6.0、`chatgpt-account-console`）及 16688 头部同行说明，**全行业均无法在无原邮箱收码权限的情况下绕开服务端 `login_challenge`**（无论浏览器还是纯协议直连）。
+3. **出口 IP 纯净度决定临界号通过率（重要重启前置条件）**：
+   - 本仓库默认 `7890`（首尔腾讯云机房，公开标记 `hosting=true`）及阿里云/Komi 数据中心 IP 均极易推高 OpenAI 风控分或触发 Cloudflare 拦截；仅把浏览器从无头切为有头模式无法解决机房 IP 风控问题。
+   - **若日后重启对外服务，必须先满足两个前提**：① 接入按流量计费的干净海外动态住宅代理池并支持异常换 IP 重试；② 登录后在同会话内直接调用官方 `change_email/eligibility` → `begin` → `verify` 接口，避免跳转设置页触发二次重新验证。
+

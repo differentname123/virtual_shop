@@ -15,6 +15,7 @@ from typing import Any, Mapping, Optional
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
+import anyio
 import uvicorn
 
 from catalog.store import ItemStore, ItemStoreProtocol, StoreError
@@ -118,8 +119,23 @@ def mount_redeem_routes(
     def _cookie_token_for(pwd: str) -> str:
         return hmac.new(pwd.encode("utf-8"), b"virtual_shop_manage_session_v1", hashlib.sha256).hexdigest()
 
+    def _is_explicit_local_no_auth(request: Request) -> bool:
+        """
+        仅当显式开启本地开发免密环境变量（VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH=1）、
+        且请求严格来自本机回环（127.0.0.1 / ::1）且无代理转发头（X-Forwarded-For）时才跳过口令。
+        默认关闭（Fail-Closed），公网与局域网始终强制校验管理口令。
+        """
+        if str(os.environ.get("VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH") or "").strip().lower() not in ("1", "true", "yes"):
+            return False
+        if str(request.headers.get("x-forwarded-for") or "").strip():
+            return False
+        host = str(request.client.host) if (request.client and request.client.host) else ""
+        return host in ("127.0.0.1", "::1")
+
     def _auth_guard(request: Request) -> Optional[JSONResponse]:
         """管理接口统一 Fail-Closed 鉴权守卫：未设密码 503，未登录 401，通过返回 None。"""
+        if _is_explicit_local_no_auth(request):
+            return None
         pwd = _get_manage_password()
         if not pwd:
             return JSONResponse({"ok": False, "error": "服务端未配置管理密码 manage_password"}, status_code=503)
@@ -197,13 +213,14 @@ def mount_redeem_routes(
 
     @app.get("/manage", response_class=HTMLResponse)
     async def manage_page(request: Request) -> HTMLResponse:
+        local_bypass = _is_explicit_local_no_auth(request)
         pwd = _get_manage_password()
-        configured = bool(pwd)
-        authed = configured and (_auth_guard(request) is None)
+        configured = bool(pwd) or local_bypass
+        authed = local_bypass or (configured and (_auth_guard(request) is None))
         resp = templates.TemplateResponse(
             request=request,
             name="manage.html",
-            context={"configured": configured, "authenticated": authed},
+            context={"configured": configured, "authenticated": authed, "local_no_auth": local_bypass},
             status_code=200 if configured else 503,
         )
         resp.headers["X-Robots-Tag"] = "noindex, nofollow"
@@ -396,6 +413,18 @@ def mount_redeem_routes(
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
+    @app.post("/api/manage/products/delete")
+    async def manage_delete_product_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg = ops.delete_product(str((body or {}).get("slug") or ""))
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
     @app.post("/api/manage/sources/save")
     async def manage_save_source_api(request: Request) -> JSONResponse:
         denied = _auth_guard(request)
@@ -407,6 +436,21 @@ def mount_redeem_routes(
             return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg, "binding": binding}, status_code=200 if ok else 400)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/manage/sources/toggle")
+    async def manage_toggle_source_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg, binding = ops.toggle_source_binding(
+                str((body or {}).get("binding_id") or ""),
+                bool((body or {}).get("enabled", True)),
+            )
+            return JSONResponse({"ok": ok, "message": msg, "binding": binding}, status_code=200 if ok else 404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
     @app.post("/api/manage/sources/delete")
     async def manage_delete_source_api(request: Request) -> JSONResponse:
@@ -427,8 +471,58 @@ def mount_redeem_routes(
             return denied
         try:
             body = await request.json()
-            ok, msg, quote = ops.test_binding_quote(str((body or {}).get("binding_id") or ""))
+            ok, msg, quote = await anyio.to_thread.run_sync(
+                ops.test_binding_quote, str((body or {}).get("binding_id") or "")
+            )
             return JSONResponse({"ok": ok, "message": msg, "quote": quote}, status_code=200 if ok else 404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    # ---- 上游供货商账户管理（配置密钥 & 测余额保活） ----
+    @app.get("/api/manage/upstreams")
+    async def manage_upstreams_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        return JSONResponse({"ok": True, "upstreams": ops.list_upstreams_masked()})
+
+    @app.post("/api/manage/upstreams/save")
+    async def manage_save_upstream_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            if not isinstance(body, Mapping):
+                return JSONResponse({"ok": False, "error": "参数格式错误"}, status_code=400)
+            ok, msg = ops.save_upstream(str(body.get("upstream_id") or ""), body, delete=False)
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/manage/upstreams/delete")
+    async def manage_delete_upstream_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg = ops.save_upstream(str((body or {}).get("upstream_id") or ""), {}, delete=True)
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/manage/upstreams/test-balance")
+    async def manage_test_upstream_balance_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg, bal = await anyio.to_thread.run_sync(
+                ops.test_upstream_balance, str((body or {}).get("upstream_id") or "")
+            )
+            return JSONResponse({"ok": ok, "message": msg, "balance": bal}, status_code=200)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 

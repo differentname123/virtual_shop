@@ -20,6 +20,14 @@ WORKBENCH_ENABLED: bool = True
 WORKBENCH_HOST: str = "0.0.0.0"
 WORKBENCH_PORT: int = 8889
 
+# 独立白标核验壳（积木 4：零代码耦合，本地由 run_web.py 顺手一并拉起方便右键一键体验，上线可单独部署）
+ANTIGRAVITY_SHELL_ENABLED: bool = True
+ANTIGRAVITY_SHELL_HOST: str = "127.0.0.1"
+ANTIGRAVITY_SHELL_PORT: int = 8895
+
+# 仅本机 127.0.0.1 直连 /manage 时免输管理密码（局域网/公网访问仍强制口令保护；正式部署请改为 False）
+MANAGE_LOCAL_NO_AUTH: bool = True
+
 # MongoDB 数据库连接（uri 留空时默认沿用 config.local.json 里的账号配置，或直接在此填写）
 MONGODB: dict[str, str] = {
     "uri": "",

@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-脚本 2 · 网页展示与本机运营工作台启动脚本（python run_web.py）。
+脚本 2 · 全站网页与配套服务一键启动脚本（PyCharm 右键运行 run_web.py 即可）。
 
 职责单一：
-- 启动公开普通商品展示前端（http://127.0.0.1:8888，仅读取独立的前台商品库 `products`）
-- 启动仅限本机访问的内部工作台（http://127.0.0.1:8889，用于查看各源实时拉取监控/复盘日志、原始报价与管理前台商品库）
-- 不包含任何后台自动爬虫线程，与定时任务 `run_sync.py` 完全物理独立，互不干扰。
+- 启动公开商品展示前台、买家纯净提货页 `/get` 与店铺管理台 `/manage`（默认 8888；本机 127.0.0.1 直连可按 settings.MANAGE_LOCAL_NO_AUTH 免密体验）
+- 启动内部运营工作台（默认 8889，用于查看拉取监控、原始报价与管理前台商品库）
+- 启动独立白标核验壳（默认 8895，零代码耦合，由本脚本顺手一并拉起方便本地一键启停，上线可单独部署）
+- 停止本脚本（Ctrl+C 或 PyCharm 点击停止按钮）时统一优雅关闭全部端口，不留后台残留进程；
+- 不包含任何后台自动爬虫线程，与定时采集脚本 `run_sync.py` 完全物理独立。
 """
 from __future__ import annotations
 
@@ -66,8 +68,8 @@ def _is_port_available(host: str, port: int) -> bool:
         sock.close()
 
 
-def _start_workbench_thread(*, wb_host: str, wb_port: int) -> Optional[threading.Thread]:
-    """在本地守护线程启动内部查看与管理工作台（严格仅绑定本机回环）。"""
+def _start_workbench_thread(*, wb_host: str, wb_port: int) -> Optional[tuple[uvicorn.Server, threading.Thread]]:
+    """在本地守护线程启动内部查看与管理工作台。"""
     if not getattr(app_settings, "WORKBENCH_ENABLED", True):
         return None
 
@@ -79,17 +81,43 @@ def _start_workbench_thread(*, wb_host: str, wb_port: int) -> Optional[threading
 
     thread = threading.Thread(target=server.run, name="virtual-shop-workbench", daemon=True)
     thread.start()
-    return thread
+    return server, thread
+
+
+def _start_antigravity_shell_thread(*, shell_host: str, shell_port: int) -> Optional[tuple[uvicorn.Server, threading.Thread]]:
+    """在独立守护线程启动无状态白标核验壳（积木 4，与主商城零代码耦合，PyCharm 一键启停）。"""
+    if not getattr(app_settings, "ANTIGRAVITY_SHELL_ENABLED", True):
+        return None
+
+    from tools.antigravity_shell.app import app as shell_app
+
+    config = uvicorn.Config(shell_app, host=shell_host, port=shell_port, log_level="warning")
+    server = uvicorn.Server(config)
+    server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+
+    thread = threading.Thread(target=server.run, name="antigravity-white-label-shell", daemon=True)
+    thread.start()
+    return server, thread
 
 
 def main() -> int:
     configure_console_encoding()
+
+    # 若本地 settings.py 显式开启了本机回环免密体验开关（且外部未覆盖环境变量），仅对 127.0.0.1 直连生效
+    if (
+        "VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH" not in os.environ
+        and bool(getattr(app_settings, "MANAGE_LOCAL_NO_AUTH", False))
+    ):
+        os.environ["VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH"] = "1"
 
     host = os.environ.get("VIRTUAL_SHOP_HOST", getattr(app_settings, "HOST", "127.0.0.1"))
     port = int(os.environ.get("VIRTUAL_SHOP_PORT", str(getattr(app_settings, "PORT", 8888))))
     wb_enabled = bool(getattr(app_settings, "WORKBENCH_ENABLED", True))
     wb_host = str(os.environ.get("VIRTUAL_SHOP_WORKBENCH_HOST", getattr(app_settings, "WORKBENCH_HOST", "127.0.0.1"))).strip() or "127.0.0.1"
     wb_port = int(os.environ.get("VIRTUAL_SHOP_WORKBENCH_PORT", str(getattr(app_settings, "WORKBENCH_PORT", 8889))))
+    shell_enabled = bool(getattr(app_settings, "ANTIGRAVITY_SHELL_ENABLED", True))
+    shell_host = str(os.environ.get("ANTIGRAVITY_SHELL_HOST", getattr(app_settings, "ANTIGRAVITY_SHELL_HOST", "127.0.0.1"))).strip() or "127.0.0.1"
+    shell_port = int(os.environ.get("ANTIGRAVITY_SHELL_PORT", str(getattr(app_settings, "ANTIGRAVITY_SHELL_PORT", 8895))))
 
     if not _is_port_available(host, port):
         print(f"[run_web] 启动失败：公开前台端口 {host}:{port} 已被占用，请先关闭旧的网页进程后再试。", file=sys.stderr)
@@ -97,27 +125,47 @@ def main() -> int:
     if wb_enabled and not _is_port_available(wb_host, wb_port):
         print(f"[run_web] 启动失败：本机工作台端口 {wb_host}:{wb_port} 已被占用，请先关闭旧的网页进程后再试。", file=sys.stderr)
         return 1
+    if shell_enabled and not _is_port_available(shell_host, shell_port):
+        print(f"[run_web] 启动失败：白标核验壳端口 {shell_host}:{shell_port} 已被占用，请先关闭旧的进程后再试。", file=sys.stderr)
+        return 1
 
-    _start_workbench_thread(wb_host=wb_host, wb_port=wb_port)
+    bg_servers: list[tuple[uvicorn.Server, threading.Thread]] = []
+    try:
+        wb_handle = _start_workbench_thread(wb_host=wb_host, wb_port=wb_port)
+        if wb_handle is not None:
+            bg_servers.append(wb_handle)
+        shell_handle = _start_antigravity_shell_thread(shell_host=shell_host, shell_port=shell_port)
+        if shell_handle is not None:
+            bg_servers.append(shell_handle)
 
-    from gateway.app import app as gateway_app
+        from gateway.app import app as gateway_app
 
-    display_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
-    wb_display_host = "127.0.0.1" if wb_host in ("0.0.0.0", "::", "") else wb_host
-    lan_ip = _detect_lan_ipv4() if host in ("0.0.0.0", "::", "") else ""
-    print(f"[run_web] 公开展示前台（本机）：http://{display_host}:{port} (独立展示 products 数据库)")
-    print(f"[run_web] 买家纯净提货页（本机）：http://{display_host}:{port}/get")
-    print(f"[run_web] 密钥改表维护页（本机）：http://{display_host}:{port}/manage")
-    if lan_ip:
-        print(f"[run_web] 📱 同 WiFi 手机访问前台：http://{lan_ip}:{port}")
-        print(f"[run_web] 📱 同 WiFi 手机提货页：http://{lan_ip}:{port}/get")
-        print(f"[run_web] 📱 同 WiFi 手机改表页：http://{lan_ip}:{port}/manage")
-    if wb_enabled:
-        print(f"[run_web] 本机工作台与监控（点击访问）：http://{wb_display_host}:{wb_port}")
-        print(f"[run_web] 履约与密钥工作台（点击访问）：http://{wb_display_host}:{wb_port}/fulfillment")
-        if lan_ip and wb_host in ("0.0.0.0", "::", ""):
-            print(f"[run_web] 📱 同 WiFi 手机工作台：http://{lan_ip}:{wb_port}/fulfillment")
-    uvicorn.run(gateway_app, host=host, port=port)
+        display_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+        wb_display_host = "127.0.0.1" if wb_host in ("0.0.0.0", "::", "") else wb_host
+        shell_display_host = "127.0.0.1" if shell_host in ("0.0.0.0", "::", "") else shell_host
+        lan_ip = _detect_lan_ipv4() if host in ("0.0.0.0", "::", "") else ""
+        print(f"[run_web] 公开展示前台（本机）：http://{display_host}:{port} (独立展示 products 数据库)")
+        print(f"[run_web] 买家纯净提货页（本机）：http://{display_host}:{port}/get")
+        local_no_auth_tip = "（本机免密已开）" if os.environ.get("VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH") == "1" else ""
+        print(f"[run_web] 店铺管理台（本机）：http://{display_host}:{port}/manage {local_no_auth_tip}")
+        if shell_enabled:
+            print(f"[run_web] 独立白标核验壳（本机）：http://{shell_display_host}:{shell_port}")
+        if lan_ip:
+            print(f"[run_web] 📱 同 WiFi 手机访问前台：http://{lan_ip}:{port}")
+            print(f"[run_web] 📱 同 WiFi 手机提货页：http://{lan_ip}:{port}/get")
+            print(f"[run_web] 📱 同 WiFi 手机管理台：http://{lan_ip}:{port}/manage")
+        if wb_enabled:
+            print(f"[run_web] 本机工作台与监控（点击访问）：http://{wb_display_host}:{wb_port}")
+            print(f"[run_web] 履约与密钥工作台（点击访问）：http://{wb_display_host}:{wb_port}/fulfillment")
+            if lan_ip and wb_host in ("0.0.0.0", "::", ""):
+                print(f"[run_web] 📱 同 WiFi 手机工作台：http://{lan_ip}:{wb_port}/fulfillment")
+        uvicorn.run(gateway_app, host=host, port=port)
+    finally:
+        # 停机或启动异常时确定性通知所有伴随子服务退出并等待释放端口
+        for srv, _ in bg_servers:
+            srv.should_exit = True
+        for _, th in bg_servers:
+            th.join(timeout=2.0)
     return 0
 
 

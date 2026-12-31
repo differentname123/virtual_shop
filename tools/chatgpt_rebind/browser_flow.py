@@ -385,6 +385,10 @@ def classify_page_state(
     ):
         return "auth_redirecting"
 
+    # 2.8 第三方快捷登录跳转（2026-12-31 生产实证：Google/Apple/Microsoft SSO 账号提交邮箱后直接跳离 auth.openai.com）
+    if host in ("accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "login.live.com"):
+        return "auth_third_party_sso"
+
     # 3. 认证域 auth.openai.com
     if host.endswith("auth.openai.com"):
         # 防误建空号：如果用户输错了原邮箱，OpenAI“登录或注册”会跳去创建新号页，必须第一时间拦截
@@ -1367,6 +1371,19 @@ def _run_auth_round(
                 return None
             continue
 
+        if state == "auth_third_party_sso":
+            shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_third_party_sso", max_files=max_screenshots)
+            return RebindResult(
+                success=False,
+                stage=round_label,
+                message="检测到该账号属于 Google / Apple / Microsoft 第三方快捷登录账号，OpenAI 官方暂不支持自助更换邮箱（卡密未消耗）。",
+                error_code=ERR_EMAIL_EDIT_UNAVAILABLE,
+                cloudflare_hit=bool(stats.get("cloudflare_hit")),
+                reauth_triggered=reauth_triggered,
+                screenshot_path=shot,
+                duration_sec=time.monotonic() - started_at,
+            )
+
         if state == "auth_create_account":
             shot = _save_debug_screenshot(page, screenshot_dir, f"{round_label}_not_registered", max_files=max_screenshots)
             return RebindResult(
@@ -2296,6 +2313,7 @@ def execute_rebind(
                             ERR_WRONG_PASSWORD: "原密码错误",
                             ERR_WRONG_2FA: "2FA 校验受阻",
                             ERR_ACCOUNT_UNAVAILABLE: "账号停用或受限",
+                            ERR_EMAIL_EDIT_UNAVAILABLE: "第三方快捷登录不支持",
                             ERR_OLD_EMAIL_LOCKED: "官方强锁原邮箱",
                             ERR_CLOUDFLARE_BLOCKED: "人机验证超时",
                         }

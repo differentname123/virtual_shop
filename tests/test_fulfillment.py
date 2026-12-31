@@ -97,6 +97,9 @@ class _FakeItemStore:
     def save_item(self, item: Item) -> None:
         self._items[item.slug] = item
 
+    def delete_item(self, slug: str) -> bool:
+        return self._items.pop(slug, None) is not None
+
 
 class _FakeSupplyStore:
     """仅满足 create_workbench_app 依赖的极简空桩。"""
@@ -677,6 +680,141 @@ class TestUpstreamAdaptersAndSignatures(unittest.TestCase):
         self.assertEqual(buy_res.upstream_order_id, "ACG-999")
         client.close()
 
+    def test_acg_faka_live_contract_fixes_and_redeem_action_url(self) -> None:
+        """回归验证 2026-12-30 实测契约修复（commodityId/stock_raw/children/device=0/18位request_no/tradeNo/connect）与提货动作链接。"""
+        from urllib.parse import parse_qs
+        from fulfillment.adapters.acg_faka import normalize_acg_request_no
+
+        # 1. 确定性 18 位纯数字 request_no（25 位提货密必映射为 <=19 位且稳定复现）
+        req_a = normalize_acg_request_no("A7K9M-2P4XQ-8R3TN-W6V5B-H9C2D", upstream_id="xiaotiaowaai")
+        req_b = normalize_acg_request_no("A7K9M-2P4XQ-8R3TN-W6V5B-H9C2D", upstream_id="xiaotiaowaai")
+        self.assertEqual(req_a, req_b)
+        self.assertTrue(req_a.isdigit() and len(req_a) == 18)
+
+        captured: dict[str, dict[str, list[str]]] = {}
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            path = req.url.path
+            if path == "/user/api/index/commodityDetail":
+                # 必须使用 commodityId 参数而非 id
+                self.assertEqual(req.url.params.get("commodityId"), "629")
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 200,
+                        "data": {
+                            "id": 629,
+                            "name": "反重力扫码",
+                            "code": "31DFD993A23E8DDB",
+                            "price": "14.29",
+                            "stock": "非常多",
+                            "stock_raw": 152,
+                            "stock_state": 4,
+                            "status": 1,
+                        },
+                    },
+                )
+            body = parse_qs(req.content.decode("utf-8"))
+            captured[path] = body
+            # 绝不发送明文 app_key
+            self.assertNotIn("app_key", body)
+            if path == "/shared/commodity/valuation":
+                # 返回钻石合伙人真实实价，优先于公开零售价
+                return httpx.Response(200, json={"code": 200, "data": {"price": "13.50"}})
+            if path == "/shared/authentication/connect":
+                return httpx.Response(200, json={"code": 200, "data": {"shopName": "小跳蛙AI", "balance": "88.50"}})
+            if path == "/shared/commodity/items":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 200,
+                        "data": [
+                            {
+                                "id": 13,
+                                "name": "谷歌会员",
+                                "children": [
+                                    {"id": 629, "code": "31DFD993A23E8DDB", "name": "反重力扫码", "price": "14.29", "stock_raw": 152, "status": 1}
+                                ],
+                            }
+                        ],
+                    },
+                )
+            if path == "/shared/commodity/trade":
+                # 校验恒定 num=1、必传 device=0、18 位纯数字 request_no、无 reservation_confirm
+                self.assertEqual(body.get("num"), ["1"])
+                self.assertEqual(body.get("device"), ["0"])
+                self.assertEqual(body.get("request_no"), [req_a])
+                self.assertNotIn("reservation_confirm", body)
+                return httpx.Response(
+                    200,
+                    json={"code": 200, "data": {"tradeNo": "1232612310001", "amount": "13.50", "secret": "AG-DEMO-8888-9999"}},
+                )
+            if path == "/shared/commodity/query":
+                self.assertEqual(body.get("tradeNo"), ["1232612310001"])
+                return httpx.Response(200, json={"code": 200, "data": {"status": 1, "secret": "AG-DEMO-8888-9999"}})
+            return httpx.Response(404)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        adapter = AcgFakaUpstreamAdapter(
+            "xiaotiaowaai",
+            {"base_url": "https://xiaotiaowaai.com", "app_id": "49668", "app_key": "secret_demo"},
+            http_client=client,
+        )
+
+        # 询价应拿到 stock_raw=152 且 valuation 覆盖真实账号实价 13.50
+        q = adapter.quote("629:31DFD993A23E8DDB")
+        self.assertTrue(q.available)
+        self.assertEqual(q.stock, 152)
+        self.assertEqual(q.unit_price, 13.5)
+
+        # 目录回退应正确解包 data[].children[]
+        q2 = adapter.quote("31DFD993A23E8DDB")
+        self.assertTrue(q2.available)
+        self.assertEqual(q2.unit_price, 13.5)
+
+        # check_balance 应走 /shared/authentication/connect 返回真实余额与店名
+        bal = adapter.check_balance()
+        self.assertTrue(bal.ok)
+        self.assertEqual(bal.balance, 88.5)
+        self.assertEqual(bal.account_name, "小跳蛙AI")
+
+        # 下单返回驼峰 tradeNo 且 query 传驼峰 tradeNo
+        buy = adapter.buy("629:31DFD993A23E8DDB", "A7K9M-2P4XQ-8R3TN-W6V5B-H9C2D")
+        self.assertEqual(buy.outcome, PurchaseOutcome.SUCCESS)
+        self.assertEqual(buy.upstream_order_id, "1232612310001")
+        self.assertEqual(buy.display_text, "AG-DEMO-8888-9999")
+        q_ord = adapter.query_order(upstream_order_id="1232612310001")
+        self.assertEqual(q_ord.outcome, PurchaseOutcome.SUCCESS)
+        client.close()
+
+        # 2. 验证提货页 delivery_note + action_url_template 安全拼接渲染（普通品留空不渲染）
+        store = MemoryFulfillmentStore()
+        item = Item(
+            slug="antigravity-qr",
+            title="反重力扫码过验",
+            price="¥19.90",
+            price_value=19.9,
+            currency="CNY",
+            url="https://www.16688.com.cn/goods/G19307935",
+            delivery_note="请使用美国 IP 获取短链",
+            action_url_template="http://127.0.0.1:8895/?card={secret}",
+        )
+        store.add_local_stock("antigravity-qr", ["AG-TEST-1111-2222"])
+        store.upsert_source_binding(
+            ProductSourceBinding(product_id="antigravity-qr", priority=1, adapter_type="local_stock", remote_sku_id="antigravity-qr", max_cost=0.0)
+        )
+        svc = RedeemService(store, _FakeItemStore([item]), ProcurementEngine(store))
+        gen = svc.generate_keys("antigravity-qr", 1, channel="16688")
+        key_code = gen["codes"][0]
+        res = svc.redeem_key(key_code)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "DELIVERED")
+        self.assertEqual(res["delivery_note"], "请使用美国 IP 获取短链")
+        self.assertEqual(res["action_url"], "http://127.0.0.1:8895/?card=AG-TEST-1111-2222")
+        # 再次查询已交付密钥，幂等回显同样携带 delivery_note 与 action_url
+        prev = svc.preview_key(key_code)
+        self.assertEqual(prev["action_url"], "http://127.0.0.1:8895/?card=AG-TEST-1111-2222")
+
     def test_16688_and_ldxp_adapters_quote_and_fail_closed_buy(self) -> None:
         self.assertEqual(extract_16688_goods_no("https://www.16688.com.cn/shop/abc/goods/G64112613?ref=1"), "G64112613")
         self.assertEqual(extract_ldxp_goods_key("https://wzyp.cn/goods/2kntfp"), "2kntfp")
@@ -925,11 +1063,37 @@ class TestHttpEndpointsAndWorkbenchUI(unittest.TestCase):
             )
             self.assertEqual(r_bind.status_code, 200)
             bid = r_bind.json()["binding"]["binding_id"]
+            # 停用/启用货源绑定
+            r_tog_b = client.post("/api/manage/sources/toggle", json={"binding_id": bid, "enabled": False})
+            self.assertEqual(r_tog_b.status_code, 200)
+            self.assertFalse(r_tog_b.json()["binding"]["enabled"])
             self.assertEqual(client.post("/api/manage/sources/delete", json={"binding_id": bid}).status_code, 200)
 
             r_prods = client.get("/api/manage/products")
             self.assertEqual(r_prods.status_code, 200)
             self.assertGreaterEqual(len(r_prods.json()["products"]), 3)
+
+            # 删除空闲商品应成功
+            r_del_ok = client.post("/api/manage/products/delete", json={"slug": "phone-new-sku"})
+            self.assertEqual(r_del_ok.status_code, 200)
+            self.assertTrue(r_del_ok.json()["ok"])
+
+            # 显式本机免密开关 VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH=1：仅放行无代理头的本机回环，带 X-Forwarded-For 仍必须拒绝
+            prev_env = os.environ.get("VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH")
+            try:
+                os.environ["VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH"] = "1"
+                app_local = create_redeem_app(redeem_service=service, manage_password="my-secret-pwd")
+                c_local = TestClient(app_local, client=("127.0.0.1", 50000))
+                self.assertEqual(c_local.get("/api/manage/summary").status_code, 200)
+                self.assertEqual(
+                    c_local.get("/api/manage/summary", headers={"X-Forwarded-For": "1.2.3.4"}).status_code,
+                    401,
+                )
+            finally:
+                if prev_env is None:
+                    os.environ.pop("VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH", None)
+                else:
+                    os.environ["VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH"] = prev_env
 
             r_mgen = client.post(
                 "/api/manage/keys/generate",

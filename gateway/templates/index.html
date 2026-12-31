@@ -7,7 +7,12 @@
 {% endblock %}
 
 {% block content %}
-{% if category_counts %}
+<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding:11px 14px;background:#f0fdfa;border:1px solid #99f6e4;border-radius:12px;font-size:13px;color:#115e59;">
+  <span>付款收到 25 位提货密钥后，可直接在自助提货中心秒领商品内容，随时凭原密钥找回。</span>
+  <a href="/get" style="font-weight:700;color:#0f766e;text-decoration:none;white-space:nowrap;">前往自助提货中心 →</a>
+</div>
+
+{% if category_counts and (total_all > 4 or selected_category or search_query) %}
 <div class="filters">
   <a class="pill {% if not selected_category %}active{% endif %}"
      href="{{ build_index_url('', search_query, selected_sort, 1) }}">
@@ -24,6 +29,7 @@
 </div>
 {% endif %}
 
+{% if total_all > 4 or selected_category or search_query or selected_sort not in ('default', 'recommended') %}
 <div class="toolbar">
   <div class="toolbar-stats">
     <span>共 <strong>{{ page_result.total }}</strong> 件商品</span>
@@ -47,6 +53,7 @@
        href="{{ build_index_url(selected_category, search_query, 'price_desc', 1) }}">价格从高到低</a>
   </div>
 </div>
+{% endif %}
 
 {% if items %}
 <div class="grid">

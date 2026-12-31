@@ -1,9 +1,21 @@
 # -*- coding: utf-8 -*-
-"""次元发卡（ACG-Faka）官方对接 API 适配器（MD5 ASCII 升序签名，支持询价/自动下单/按单反查）。"""
+"""次元发卡（ACG-Faka）官方对接 API 适配器（MD5 ASCII 升序签名，支持询价/自动下单/按单反查/真余额保活）。
+
+2026-12-30 线上实测契约收敛（所有外部协议怪癖均封装在本适配器边界内，绝不向采购引擎泄漏）：
+1. 签名严格等价官网 PHP 逻辑：移 sign -> 顶层 ksort -> 仅移 ""/None（保留 0）-> http_build_query -> 拼 &key= -> urldecode -> 小写 MD5；
+2. 公开详情入参为 ?commodityId=<id>，库存优先读 stock_raw；已配密钥时优先调 /shared/commodity/valuation(num=1) 拿账号真实等级价；
+3. 目录接口 /shared/commodity/items 按 data[].children[] 解包（兼容扁平数组）；
+4. 下单恒定 num=1（根除分站 num>=5 继承母站批发表倒挂多扣钱）、必传 device=0 与 card_id=0、绝不传 reservation_confirm=1；
+5. 任意长度 request_id 在边界层确定性映射为 18 位纯数字 request_no（满足官方 <=19 字符限制，buy 与 queryByRequest 严格一致）；
+6. 兼容 camelCase tradeNo（trade 返回 / query 入参）与 snake_case trade_no（queryByRequest 返回）；
+7. check_balance() 调用官方 /shared/authentication/connect 返回真实余额（不含硬币），兼作连续 7 天防关闭保活心跳；
+8. 显式携带 Connection: close 规避连续分块传输偶发读超时。
+"""
 from __future__ import annotations
 
 import hashlib
 from typing import Any, Mapping, Optional
+import urllib.parse
 
 import httpx
 
@@ -18,26 +30,61 @@ from fulfillment.schema import BalanceResult, PurchaseOutcome, PurchaseResult, Q
 _LOW_BALANCE_HINTS = ("余额不足", "余额不够", "insufficient", "balance")
 
 
+def _flatten_acg_form_pairs(params: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """按 PHP ksort + http_build_query 规则展开参数：移 sign、仅移 ''/None（保留 0）、支持嵌套 sku[k]=v。"""
+    pairs: list[tuple[str, str]] = []
+    for raw_k in sorted(params.keys(), key=lambda item: str(item).strip()):
+        key = str(raw_k).strip()
+        if not key or key == "sign":
+            continue
+        val = params[raw_k]
+        if val is None or val == "":
+            continue
+        if isinstance(val, Mapping):
+            for sub_k, sub_v in val.items():
+                if sub_v is None:
+                    continue
+                pairs.append((f"{key}[{sub_k}]", str(sub_v)))
+        elif isinstance(val, (list, tuple)):
+            for idx, sub_v in enumerate(val):
+                if sub_v is None:
+                    continue
+                pairs.append((f"{key}[{idx}]", str(sub_v)))
+        else:
+            pairs.append((key, str(val)))
+    return pairs
+
+
 def sign_acg_faka_params(params: Mapping[str, Any], app_key: str) -> str:
     """
-    按 ACG-Faka 官方 Shared API 约定计算签名：
-    1. 移除 sign 字段及空字符串/None 字段；
-    2. 按参数名 ASCII 升序拼接 k1=v1&k2=v2...；
-    3. 末尾拼接 &key={app_key} 并取小写 MD5（app_key 绝不随请求体发送）。
+    按 ACG-Faka 官方 Shared API PHP 文档等价计算签名：
+        unset($data['sign']);
+        ksort($data);
+        foreach ($data as $k => $v) { if ($v === '') unset($data[$k]); }
+        $sign = md5(urldecode(http_build_query($data) . '&key=' . $appKey));
+    app_key 绝不随请求体明文发送。
     """
-    pairs: list[tuple[str, str]] = []
-    for k, v in params.items():
-        key = str(k).strip()
-        if not key or key == "sign" or v is None:
-            continue
-        val = str(v)
-        if val == "":
-            continue
-        pairs.append((key, val))
-    pairs.sort(key=lambda item: item[0])
-    query = "&".join(f"{k}={v}" for k, v in pairs)
-    sign_source = f"{query}&key={app_key}" if query else f"key={app_key}"
-    return hashlib.md5(sign_source.encode("utf-8")).hexdigest()
+    pairs = _flatten_acg_form_pairs(params)
+    encoded_query = urllib.parse.urlencode(pairs)
+    raw_source = f"{encoded_query}&key={app_key}" if encoded_query else f"key={app_key}"
+    decoded_source = urllib.parse.unquote_plus(raw_source)
+    return hashlib.md5(decoded_source.encode("utf-8")).hexdigest()
+
+
+def normalize_acg_request_no(request_id: str, *, upstream_id: str = "") -> str:
+    """
+    将上层任意长度的幂等 request_id（如 25 位提货密钥）确定性收敛为 <=19 字符的纯数字 request_no：
+    - 若本身已是 1~19 位纯数字，直接原样使用；
+    - 否则按 (upstream_id, request_id) 计算 SHA-256 并映射为固定 18 位纯数字（保证 buy 与 queryByRequest 严格一致）。
+    """
+    cleaned = str(request_id or "").strip()
+    if not cleaned:
+        return ""
+    if cleaned.isdigit() and len(cleaned) <= 19:
+        return cleaned
+    seed = f"{str(upstream_id or '').strip()}:{cleaned}".encode("utf-8")
+    digest_int = int(hashlib.sha256(seed).hexdigest()[:16], 16)
+    return f"{digest_int % 10**18:018d}"
 
 
 def _parse_acg_sku_spec(remote_sku_id: str) -> tuple[Optional[int], str, str]:
@@ -59,6 +106,24 @@ def _parse_acg_sku_spec(remote_sku_id: str) -> tuple[Optional[int], str, str]:
     return parse_int(parts[0]), parts[1], ":".join(parts[2:]).strip()
 
 
+def _iter_acg_catalog_items(raw_data: Any) -> list[dict[str, Any]]:
+    """兼容线上分类树 `data[].children[]` 与扁平商品数组 `data[]`。"""
+    if not isinstance(raw_data, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in raw_data:
+        if not isinstance(entry, dict):
+            continue
+        children = entry.get("children")
+        if isinstance(children, list):
+            for child in children:
+                if isinstance(child, dict):
+                    out.append(child)
+        else:
+            out.append(entry)
+    return out
+
+
 class AcgFakaUpstreamAdapter(UpstreamAdapter):
     """次元发卡（ACG-Faka）官方对接接口适配器。"""
 
@@ -66,10 +131,10 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
     display_name = "ACG-Faka 次元发卡（官方 API 自动采购）"
     supports_auto_buy = True
     requires_upstream_config = True
-    sku_hint = "填对接码（如 CODE123），或 '商品ID:对接码'，或 '商品ID:对接码:规格名'"
-    notes = "使用官方 /shared/commodity/trade 与 queryByRequest 协议，MD5 签名；超时会自动按 request_no 反查一次防重复扣款。"
+    sku_hint = "填对接码（如 31DFD993A23E8DDB），或 '商品ID:对接码'（如 629:31DFD993A23E8DDB）"
+    notes = "使用官方 /shared/* 签名协议（恒定单笔 num=1、18位确定性 request_no 防双花、connect 真余额查询与 7 天保活）。"
     config_fields = (
-        {"key": "base_url", "label": "站点根地址", "required": True, "secret": False, "placeholder": "https://faka.example.com"},
+        {"key": "base_url", "label": "站点根地址", "required": True, "secret": False, "placeholder": "https://xiaotiaowaai.com"},
         {"key": "app_id", "label": "对接商户 ID (app_id)", "required": True, "secret": False, "placeholder": "商户后台 app_id"},
         {"key": "app_key", "label": "对接密钥 (app_key)", "required": True, "secret": True, "placeholder": "仅本地签名，绝不发送"},
         {"key": "currency", "label": "币种", "required": False, "secret": False, "placeholder": "默认 CNY"},
@@ -104,7 +169,11 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
         kwargs: dict[str, Any] = {
             "timeout": self._timeout(),
             "follow_redirects": True,
-            "headers": {"User-Agent": "virtual-shop-fulfillment/1.0"},
+            "headers": {
+                "User-Agent": "virtual-shop-fulfillment/1.0",
+                # 显式关闭长连接，规避好存系分站连续分块响应偶发读超时
+                "Connection": "close",
+            },
         }
         if proxy:
             kwargs["proxy"] = proxy
@@ -116,14 +185,19 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
         app_key = str(self.config.get("app_key") or "").strip()
         form = dict(params)
         form["app_id"] = app_id
-        form["sign"] = sign_acg_faka_params(form, app_key)
+        pairs = _flatten_acg_form_pairs(form)
+        sign = sign_acg_faka_params(form, app_key)
+        encoded_body = urllib.parse.urlencode(pairs + [("sign", sign)])
 
         client, should_close = self._make_client()
         try:
             resp = client.post(
                 f"{base}{path}",
-                data=form,
-                headers={"Accept": "application/json"},
+                content=encoded_body.encode("utf-8"),
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
             )
             try:
                 data = resp.json()
@@ -136,22 +210,40 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
             if should_close:
                 client.close()
 
+    def _try_signed_valuation(self, shared_code: str, *, race: str = "") -> Optional[float]:
+        """当已配置 app_id/app_key 时，尝试用签名报价接口拿当前账号真实等级实价（num=1）。"""
+        app_id = str(self.config.get("app_id") or "").strip()
+        app_key = str(self.config.get("app_key") or "").strip()
+        if not app_id or not app_key or not shared_code:
+            return None
+        params: dict[str, Any] = {"code": shared_code, "num": 1, "card_id": 0}
+        if race:
+            params["race"] = race
+        try:
+            status_code, resp, _ = self._signed_post("/shared/commodity/valuation", params)
+        except Exception:
+            return None
+        if status_code != 200 or parse_int(resp.get("code")) != 200:
+            return None
+        data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+        return parse_float(data.get("price"))
+
     def quote(self, remote_sku_id: str) -> QuoteResult:
         base = self._base_url()
         if not base:
             return QuoteResult(available=False, error_code="CONFIG_MISSING", error_msg="未配置 base_url")
 
-        commodity_id, shared_code, _ = _parse_acg_sku_spec(remote_sku_id)
+        commodity_id, shared_code, race = _parse_acg_sku_spec(remote_sku_id)
         if commodity_id is None and not shared_code:
             return QuoteResult(available=False, error_code="INVALID_SKU", error_msg="remote_sku_id 不能为空")
 
-        # 优先使用公开详情接口（无需登录，单次直查）
+        # 1. 优先使用公开详情接口（实测参数名为 commodityId，可拿到 stock_raw 与商品对接码 code）
         if commodity_id is not None:
             client, should_close = self._make_client()
             try:
                 resp = client.get(
                     f"{base}/user/api/index/commodityDetail",
-                    params={"id": commodity_id},
+                    params={"commodityId": commodity_id},
                     headers={"Accept": "application/json"},
                 )
                 payload = resp.json() if resp.status_code == 200 else {}
@@ -163,9 +255,11 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
 
             data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
             if payload.get("code") == 200 and data:
-                return self._build_quote_from_item(data)
+                resolved_code = shared_code or str(data.get("code") or "").strip()
+                signed_price = self._try_signed_valuation(resolved_code, race=race)
+                return self._build_quote_from_item(data, override_price=signed_price)
 
-        # 回退使用签名货源目录接口按 shared_code 精确查找
+        # 2. 回退使用签名货源目录接口按 shared_code 精确查找（支持 data[].children[] 与扁平数组）
         app_id = str(self.config.get("app_id") or "").strip()
         app_key = str(self.config.get("app_key") or "").strip()
         if not app_id or not app_key:
@@ -179,36 +273,57 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
         except Exception as exc:
             return QuoteResult(available=False, error_code="QUOTE_HTTP_ERROR", error_msg=f"对接列表询价异常: {exc}")
 
-        items = resp.get("data") if isinstance(resp.get("data"), list) else []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
+        if parse_int(resp.get("code")) != 200:
+            msg = str(resp.get("msg") or resp.get("message") or "对接目录查询失败").strip()
+            return QuoteResult(available=False, error_code="QUOTE_REJECTED", error_msg=msg)
+
+        for item in _iter_acg_catalog_items(resp.get("data")):
             item_code = str(item.get("shared_code") or item.get("code") or "").strip()
             if shared_code and item_code == shared_code:
-                return self._build_quote_from_item(item)
+                signed_price = self._try_signed_valuation(item_code, race=race)
+                return self._build_quote_from_item(item, override_price=signed_price)
             if commodity_id is not None and parse_int(item.get("id")) == commodity_id:
-                return self._build_quote_from_item(item)
+                signed_price = self._try_signed_valuation(item_code, race=race)
+                return self._build_quote_from_item(item, override_price=signed_price)
         return QuoteResult(
             available=False,
             error_code="SKU_NOT_FOUND",
             error_msg=f"未在 ACG-Faka 中找到对接商品 {remote_sku_id}",
         )
 
-    def _build_quote_from_item(self, item: dict[str, Any]) -> QuoteResult:
-        price = parse_float(
-            item.get("shared_price")
-            if item.get("shared_price") not in (None, "")
-            else (item.get("user_price") if item.get("user_price") not in (None, "") else item.get("price"))
-        )
-        stock = parse_int(
-            item.get("card_count")
-            if item.get("card_count") is not None
-            else item.get("stock")
-        )
+    def _build_quote_from_item(
+        self,
+        item: dict[str, Any],
+        *,
+        override_price: Optional[float] = None,
+    ) -> QuoteResult:
+        if override_price is not None:
+            price: Optional[float] = override_price
+        else:
+            price = parse_float(
+                item.get("shared_price")
+                if item.get("shared_price") not in (None, "")
+                else (
+                    item.get("factory_price")
+                    if item.get("factory_price") not in (None, "")
+                    else (item.get("user_price") if item.get("user_price") not in (None, "") else item.get("price"))
+                )
+            )
+
+        # 隐藏库存（如 stock="非常多"）必须优先读取 stock_raw 真实数字，Fail-Closed 防 0 库存可预定商品被误买
+        stock: Optional[int] = None
+        for sk in ("stock_raw", "card_count", "count", "stock"):
+            if item.get(sk) not in (None, ""):
+                parsed = parse_int(item.get(sk))
+                if parsed is not None:
+                    stock = parsed
+                    break
+
+        stock_state = parse_int(item.get("stock_state"))
         status_val = item.get("status")
-        # ACG-Faka 中 status == 1 通常表示上架
         is_on = True if status_val is None else (str(status_val) in ("1", "true", "True"))
-        available = is_on and (price is not None) and (stock is None or stock > 0)
+        has_spot = (stock is None or stock > 0) and (stock_state is None or stock_state > 0)
+        available = is_on and (price is not None) and has_spot
         return QuoteResult(
             available=available,
             unit_price=price,
@@ -217,7 +332,7 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
             title=str(item.get("name") or "").strip(),
             raw_payload=item,
             error_code="" if available else "OUT_OF_STOCK",
-            error_msg="" if available else "商品已下架或无库存",
+            error_msg="" if available else "商品已下架或无现货库存",
         )
 
     def buy(
@@ -238,7 +353,7 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
                 error_msg="ACG-Faka 缺少 base_url / app_id / app_key 配置",
             )
 
-        _, shared_code, sku_spec = _parse_acg_sku_spec(remote_sku_id)
+        _, shared_code, race = _parse_acg_sku_spec(remote_sku_id)
         if not shared_code:
             return PurchaseResult(
                 outcome=PurchaseOutcome.NOT_CHARGED,
@@ -262,24 +377,30 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
                 currency=q.currency,
             )
 
+        req_no = normalize_acg_request_no(request_id, upstream_id=self.upstream_id)
+        # 恒定单笔 num=1（杜绝分站批发表 num>=5 倒挂涨价），必传 device=0 与 card_id=0，绝不传 reservation_confirm=1
         params: dict[str, Any] = {
             "shared_code": shared_code,
             "num": 1,
-            "request_no": str(request_id),
+            "device": 0,
+            "card_id": 0,
+            "request_no": req_no,
         }
-        if sku_spec:
-            params["sku"] = sku_spec
+        if race:
+            params["race"] = race
         if buyer_input:
             if buyer_input.get("contact"):
                 params["contact"] = buyer_input["contact"]
             for k, v in buyer_input.items():
+                if k in ("reservation_confirm", "num", "device", "app_id", "app_key", "sign"):
+                    continue
                 if k not in params and str(v).strip():
                     params[k] = str(v).strip()
 
         try:
             status_code, resp, raw_text = self._signed_post("/shared/commodity/trade", params)
         except Exception as exc:
-            # 超时/断网时先按 request_no 反查一次，避免盲目判失败或双花
+            # 超时/断网时先按同一 18 位 request_no 反查一次，避免盲目判失败或双花
             recovered = self.query_order(request_id=request_id)
             if recovered.outcome == PurchaseOutcome.SUCCESS:
                 return recovered
@@ -320,10 +441,12 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
     ) -> PurchaseResult:
         if str(request_id or "").strip():
             path = "/shared/commodity/queryByRequest"
-            params: dict[str, Any] = {"request_no": str(request_id).strip()}
+            req_no = normalize_acg_request_no(request_id, upstream_id=self.upstream_id)
+            params: dict[str, Any] = {"request_no": req_no}
         elif str(upstream_order_id or "").strip():
+            # 官方文档明确要求 camelCase: tradeNo
             path = "/shared/commodity/query"
-            params = {"trade_no": str(upstream_order_id).strip()}
+            params = {"tradeNo": str(upstream_order_id).strip()}
         else:
             return PurchaseResult(
                 outcome=PurchaseOutcome.AMBIGUOUS,
@@ -371,6 +494,15 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
             )
 
         data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+        # queryByRequest 返回 found=false 时不能直接视为安全切源（官方文档提醒：未找到不能证明未扣款），保守判 AMBIGUOUS
+        if data.get("found") is False:
+            return PurchaseResult(
+                outcome=PurchaseOutcome.AMBIGUOUS,
+                upstream_order_id=upstream_order_id,
+                error_code="REQUEST_NOT_FOUND",
+                error_msg="按请求号暂未查到订单（按保守策略不自动切源，请人工核对）",
+                raw_payload=data,
+            )
         return self._interpret_trade_data(data, fallback_trade_no=upstream_order_id)
 
     def _interpret_trade_data(
@@ -379,8 +511,34 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
         *,
         fallback_trade_no: str = "",
     ) -> PurchaseResult:
-        trade_no = str(data.get("trade_no") or data.get("order_no") or fallback_trade_no).strip()
+        # 兼容 trade 返回的驼峰 tradeNo 与 queryByRequest 返回的下划线 trade_no
+        trade_no = str(data.get("tradeNo") or data.get("trade_no") or data.get("order_no") or fallback_trade_no).strip()
         cost = parse_float(data.get("amount") or data.get("total_amount") or data.get("price"))
+
+        # 若返回明确携带付款/交付状态，仅在已支付且已发货时放行交付（Fail-Closed）
+        order_status = parse_int(data.get("status"))
+        delivery_status = parse_int(data.get("delivery_status"))
+        if order_status is not None and order_status != 1:
+            return PurchaseResult(
+                outcome=PurchaseOutcome.AMBIGUOUS,
+                upstream_order_id=trade_no,
+                actual_cost=cost,
+                currency=self._currency(),
+                error_code=f"ORDER_STATUS_{order_status}",
+                error_msg=f"上游订单状态为 {order_status}（非已支付），需人工核实",
+                raw_payload=data,
+            )
+        if delivery_status is not None and delivery_status != 1:
+            return PurchaseResult(
+                outcome=PurchaseOutcome.AMBIGUOUS,
+                upstream_order_id=trade_no,
+                actual_cost=cost,
+                currency=self._currency(),
+                error_code=f"DELIVERY_STATUS_{delivery_status}",
+                error_msg=f"上游发货状态为 {delivery_status}（非已发货），需稍后查单核实",
+                raw_payload=data,
+            )
+
         display_text = format_cards_display_text(
             data.get("secret") or data.get("cards") or data.get("card") or data.get("content")
         )
@@ -404,24 +562,28 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
         )
 
     def check_balance(self) -> BalanceResult:
+        """调用官方 POST /shared/authentication/connect 获取真实余额，并兼作 7 天防自动关闭保活心跳。"""
         base = self._base_url()
         app_id = str(self.config.get("app_id") or "").strip()
         app_key = str(self.config.get("app_key") or "").strip()
         if not base or not app_id or not app_key:
             return BalanceResult(ok=False, message="缺少 base_url / app_id / app_key")
         try:
-            status_code, resp, raw_text = self._signed_post("/shared/commodity/items", {})
+            status_code, resp, raw_text = self._signed_post("/shared/authentication/connect", {})
         except Exception as exc:
             return BalanceResult(ok=False, message=f"连通测试异常: {exc}")
         if status_code >= 400 or parse_int(resp.get("code")) != 200:
             msg = str(resp.get("msg") or resp.get("message") or raw_text or f"HTTP {status_code}")
             return BalanceResult(ok=False, message=f"ACG-Faka 鉴权失败: {msg}", raw_payload=resp)
-        items = resp.get("data") if isinstance(resp.get("data"), list) else []
+        data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+        balance = parse_float(data.get("balance"))
+        shop_name = str(data.get("shopName") or data.get("shop_name") or f"app_id={app_id}").strip()
+        bal_part = f"余额 {balance:g} {self._currency()}" if balance is not None else "余额未知"
         return BalanceResult(
             ok=True,
-            balance=None,
+            balance=balance,
             currency=self._currency(),
-            account_name=f"app_id={app_id}",
-            message=f"ACG-Faka 签名鉴权正常，可读取 {len(items)} 个对接商品",
-            raw_payload={"item_count": len(items)},
+            account_name=shop_name,
+            message=f"ACG-Faka 连通正常（{shop_name}，{bal_part}）",
+            raw_payload=data,
         )

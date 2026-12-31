@@ -110,6 +110,22 @@ def build_manual_item(
     if not content:
         content = f"### 商品说明\n\n{summary}"
 
+    delivery_note = str(
+        payload.get("delivery_note")
+        if payload.get("delivery_note") is not None
+        else (existing.delivery_note if existing else "")
+    ).strip()[:1200]
+
+    action_url_template = str(
+        payload.get("action_url_template")
+        if payload.get("action_url_template") is not None
+        else (existing.action_url_template if existing else "")
+    ).strip()
+    if action_url_template:
+        parsed_action = urlsplit(action_url_template)
+        if parsed_action.scheme.lower() not in ("http", "https") or not parsed_action.netloc:
+            return (None, "交付后工具跳转链接模板必须以 http:// 或 https:// 开头且包含有效域名")
+
     # 买家侧如果是加价路线必须隐去源渠道标签，保证与上游脱敏隔离
     source_label = "" if route_type == "markup" else ("推荐官方直达" if route_type == "cps" else "官网直达")
     prev_rank = existing.rank_score if (existing and existing.rank_score > 1500) else 2000.0
@@ -130,6 +146,8 @@ def build_manual_item(
         route_type=route_type,
         fulfill_mode=fulfill_mode,
         required_inputs=required_inputs,
+        delivery_note=delivery_note,
+        action_url_template=action_url_template,
         rank_score=prev_rank,
         updated_at=datetime.now(timezone.utc).isoformat(),
         content=content,

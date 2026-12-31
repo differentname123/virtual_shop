@@ -38,13 +38,13 @@
   {% if item.summary %}
   <p class="detail-sub">{{ item.summary }}</p>
   {% endif %}
-  {% if (item.source_label and item.route_type != 'markup') or item.updated_at %}
+  {% if (item.source_label and item.route_type != 'markup') or (item.updated_at and item.route_type != 'markup') %}
   <div class="detail-meta">
     {% if item.source_label and item.route_type != 'markup' %}
     <span>渠道：{{ item.source_label }}</span>
     {% endif %}
-    {% if item.updated_at %}
-    <span>采集日期：{{ item.updated_at[:10] }}</span>
+    {% if item.updated_at and item.route_type != 'markup' %}
+    <span>更新日期：{{ item.updated_at[:10] }}</span>
     {% endif %}
   </div>
   {% endif %}
@@ -61,10 +61,20 @@
     </div>
 
     {% if item.url %}
-    <div class="desktop-action">
+    <div class="desktop-action" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
       <a class="btn btn-primary" href="/go/{{ item.slug }}">{% if item.route_type == 'markup' %}立即购买{% else %}前往查看{% endif %}</a>
+      {% if item.route_type == 'markup' %}
+      <a href="/get" style="font-size:13px;font-weight:600;color:#0f766e;text-decoration:none;">已有提货密？去提货 →</a>
+      {% endif %}
     </div>
     {% endif %}
+  </div>
+  {% endif %}
+
+  {% if item.route_type == 'markup' %}
+  <div style="margin-top:14px;padding:11px 13px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12.5px;color:#475569;line-height:1.7;">
+    <strong style="color:#0f172a;">购后提货流程（3 步极速完成）：</strong>
+    ① 点击「立即购买」付款获取 25 位提货密钥 → ② 进入 <a href="/get" style="color:#0f766e;font-weight:600;">自助提货中心</a> 输入密钥秒领 → ③ 已领内容随时凭同一密钥找回，不丢单。
   </div>
   {% endif %}
 </section>

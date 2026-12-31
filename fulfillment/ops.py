@@ -10,6 +10,7 @@ from core.config_loader import (
     load_fulfillment_upstreams,
     mask_secret,
     save_fulfillment_settings,
+    save_fulfillment_upstream_config,
 )
 from fulfillment.adapters import ADAPTER_REGISTRY, create_adapter, list_adapter_metadata
 from fulfillment.notify import AlertNotifier
@@ -133,6 +134,8 @@ class FulfillmentOpsService:
                     "route_type": it.route_type or "markup",
                     "fulfill_mode": it.fulfill_mode,
                     "required_inputs": ", ".join(it.required_inputs),
+                    "delivery_note": it.delivery_note,
+                    "action_url_template": it.action_url_template,
                     "content": it.content,
                     "enabled": it.enabled,
                     "stock_available": int(stk.get("available") or 0),
@@ -186,6 +189,100 @@ class FulfillmentOpsService:
         updated = existing.model_copy(update={"enabled": bool(enabled)})
         self.item_store.save_item(updated)
         return True, "已上架" if enabled else "已下架"
+
+    def delete_product(self, slug: str) -> tuple[bool, str]:
+        """安全删除商品（Fail-Closed：存在处理中/待人工订单时拒绝删除，防止孤儿单）。"""
+        if self.item_store is None:
+            return False, "未连接商品数据库"
+        cleaned = str(slug or "").strip()
+        if not cleaned:
+            return False, "商品标识不能为空"
+        locked_keys = self.store.list_keys(product_id=cleaned, status=KeyStatus.LOCKED.value, limit=1)
+        pending_keys = self.store.list_keys(product_id=cleaned, status=KeyStatus.PENDING_MANUAL.value, limit=1)
+        if locked_keys or pending_keys:
+            return False, "该商品仍有「待人工」或「核查中」订单未处理完，请先处理或下架后再删除"
+        if hasattr(self.item_store, "delete_item"):
+            deleted = bool(self.item_store.delete_item(cleaned))
+        else:
+            deleted = False
+        if not deleted:
+            return False, f"未找到商品 {cleaned}"
+        # 同步清理该商品的货源绑定（保留历史订单与已发密钥留证）
+        for b in self.store.list_source_bindings(product_id=cleaned):
+            self.store.delete_source_binding(b.binding_id)
+        return True, f"已删除商品 {cleaned}"
+
+    # ---------------- 上游供货商账户管理（配置密钥 & 测余额保活） ----------------
+
+    def list_upstreams_masked(self) -> list[dict[str, Any]]:
+        """列出本地配置中的上游供货商账户（敏感密钥脱敏展示）。"""
+        secret_keys = {"api_key", "api_secret", "app_key", "token", "cookie", "secret", "password"}
+        out: list[dict[str, Any]] = []
+        for uid, cfg in load_fulfillment_upstreams().items():
+            atype = str(cfg.get("adapter_type") or "").strip()
+            has_secret = any(bool(str(cfg.get(sk) or "").strip()) for sk in secret_keys)
+            masked_secret = ""
+            for sk in ("app_key", "api_secret", "api_key", "token"):
+                if str(cfg.get(sk) or "").strip():
+                    masked_secret = mask_secret(cfg.get(sk))
+                    break
+            out.append(
+                {
+                    "upstream_id": uid,
+                    "adapter_type": atype,
+                    "base_url": str(cfg.get("base_url") or ""),
+                    "app_id": str(cfg.get("app_id") or cfg.get("api_key") or ""),
+                    "currency": str(cfg.get("currency") or "CNY"),
+                    "proxy_url": str(cfg.get("proxy_url") or ""),
+                    "has_secret": has_secret,
+                    "masked_secret": masked_secret,
+                }
+            )
+        return out
+
+    def save_upstream(
+        self,
+        upstream_id: str,
+        fields: Mapping[str, Any],
+        *,
+        delete: bool = False,
+    ) -> tuple[bool, str]:
+        uid = str(upstream_id or "").strip()
+        if not uid:
+            return False, "供货商代号不能为空（如 xiaotiaowaai）"
+        if delete:
+            save_fulfillment_upstream_config(uid, {}, delete=True)
+            return True, f"已删除供货商配置 {uid}"
+        atype = str(fields.get("adapter_type") or "acg_faka").strip()
+        if atype not in ADAPTER_REGISTRY:
+            return False, f"不支持的协议类型：{atype}"
+        clean_fields: dict[str, Any] = {
+            "adapter_type": atype,
+            "base_url": str(fields.get("base_url") or "").strip(),
+            "app_id": str(fields.get("app_id") or "").strip(),
+            "currency": str(fields.get("currency") or "CNY").strip().upper() or "CNY",
+            "proxy_url": str(fields.get("proxy_url") or "").strip(),
+        }
+        # 敏感密钥留空不覆盖既有值
+        for sk in ("app_key", "api_key", "api_secret"):
+            if sk in fields and str(fields.get(sk) or "").strip():
+                clean_fields[sk] = str(fields.get(sk) or "").strip()
+        save_fulfillment_upstream_config(uid, clean_fields, delete=False)
+        return True, f"供货商 {uid} 配置已保存"
+
+    def test_upstream_balance(self, upstream_id: str) -> tuple[bool, str, Optional[dict[str, Any]]]:
+        """实时检测上游供货商连通性与真实余额（兼作 ACG-Faka 连续 7 天防关闭保活心跳）。"""
+        uid = str(upstream_id or "").strip()
+        upstreams = load_fulfillment_upstreams()
+        cfg = dict(upstreams.get(uid) or {})
+        if not cfg:
+            return False, f"未找到供货商 {uid} 的配置", None
+        atype = str(cfg.get("adapter_type") or "acg_faka").strip()
+        if atype not in ADAPTER_REGISTRY:
+            return False, f"未知的协议类型：{atype}", None
+        adapter = create_adapter(atype, upstream_id=uid, config=cfg, store=self.store)
+        bal = adapter.check_balance()
+        return bal.ok, bal.message or ("连通正常" if bal.ok else "检测失败"), bal.model_dump(mode="json")
 
     # ---------------- 货源绑定与实时询价（模块 3 & 4） ----------------
 

@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>__BRAND_NAME__</title>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --card: #ffffff;
+      --text: #111827;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --accent: #0f766e;
+      --accent-hover: #0d5f59;
+      --ok-bg: #ecfdf5;
+      --ok-fg: #065f46;
+      --ok-bd: #a7f3d0;
+      --warn-bg: #fffbeb;
+      --warn-fg: #92400e;
+      --warn-bd: #fde68a;
+      --err-bg: #fef2f2;
+      --err-fg: #991b1b;
+      --err-bd: #fecaca;
+      --info-bg: #eff6ff;
+      --info-fg: #1d4ed8;
+      --info-bd: #bfdbfe;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.6;
+      padding: 24px 16px 40px;
+    }
+    .wrap { max-width: 560px; margin: 0 auto; }
+    .hero { text-align: center; margin-bottom: 18px; }
+    .hero h1 { margin: 0 0 6px; font-size: 22px; font-weight: 800; letter-spacing: -0.01em; }
+    .hero p { margin: 0; font-size: 13px; color: var(--muted); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      margin-bottom: 14px;
+      box-shadow: 0 6px 22px rgba(15, 23, 42, 0.05);
+    }
+    .step-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 0 0 12px;
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .step-no {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: #ccfbf1;
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 800;
+      margin-right: 6px;
+    }
+    .row { display: flex; gap: 8px; align-items: center; }
+    input[type="text"], input[type="password"] {
+      width: 100%;
+      height: 42px;
+      padding: 0 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 14px;
+      color: var(--text);
+      outline: none;
+    }
+    input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 42px;
+      padding: 0 16px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: #f9fafb; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; width: 100%; }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn-danger { color: var(--err-fg); border-color: var(--err-bd); background: var(--err-bg); height: 30px; padding: 0 10px; font-size: 12px; }
+    .btn-small { height: 32px; padding: 0 11px; font-size: 12px; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .spin {
+      display: inline-block; width: 13px; height: 13px;
+      border: 2px solid currentColor; border-right-color: transparent;
+      border-radius: 50%; animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .field { margin-bottom: 11px; }
+    .field label { display: block; font-size: 12.5px; font-weight: 600; color: #374151; margin-bottom: 5px; }
+    .seg { display: flex; gap: 6px; margin-bottom: 12px; background: #f3f4f6; padding: 4px; border-radius: 10px; }
+    .seg button {
+      flex: 1; height: 34px; border: 0; border-radius: 8px; background: transparent;
+      font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer;
+    }
+    .seg button.on { background: #fff; color: var(--text); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08); }
+    .badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700;
+      background: #e5e7eb; color: #374151;
+    }
+    .badge.unused, .badge.success { background: var(--ok-bg); color: var(--ok-fg); }
+    .badge.running, .badge.queued { background: var(--info-bg); color: var(--info-fg); }
+    .badge.used { background: #e0f2fe; color: #0369a1; }
+    .badge.failed, .badge.void { background: var(--err-bg); color: var(--err-fg); }
+    .msg {
+      margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-size: 13px;
+      border: 1px solid var(--border); background: #f9fafb;
+    }
+    .msg.ok { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok-fg); }
+    .msg.warn { background: var(--warn-bg); border-color: var(--warn-bd); color: var(--warn-fg); }
+    .msg.err { background: var(--err-bg); border-color: var(--err-bd); color: var(--err-fg); }
+    .msg.info { background: var(--info-bg); border-color: var(--info-bd); color: var(--info-fg); }
+    .card-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: #f9fafb; border: 1px solid var(--border);
+    }
+    .task {
+      border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 10px; background: #fafafa;
+    }
+    .task-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .task-target { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; word-break: break-all; font-weight: 600; }
+    .task-meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .queue-box {
+      margin-top: 8px; padding: 8px 10px; border-radius: 8px;
+      background: var(--info-bg); color: var(--info-fg); font-size: 12.5px; font-weight: 600;
+    }
+    .guide-box { font-size: 12.5px; color: #374151; line-height: 1.7; }
+    .guide-box ol { margin: 6px 0 0; padding-left: 18px; }
+    .foot { text-align: center; font-size: 12px; color: var(--muted); margin-top: 16px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="hero">
+      <h1>__BRAND_NAME__</h1>
+      <p id="hero-sub">输入卡密，提交验证链接，等待自动完成验证</p>
+    </div>
+
+    <div id="site-banner" class="msg warn hidden" style="margin-bottom:14px;"></div>
+
+    <section class="card">
+      <div class="step-title">
+        <span><span class="step-no">1</span>输入卡密</span>
+        <span id="channel-pill" class="badge hidden"></span>
+      </div>
+      <div class="row">
+        <input id="card-input" class="mono" type="text" autocomplete="off" spellcheck="false" placeholder="请输入卡密，例如 AG-XXXX-XXXX-XXXX">
+        <button id="btn-query" class="btn" type="button">查询</button>
+      </div>
+      <div id="card-info" class="card-bar hidden">
+        <div>
+          <strong id="ci-code" class="mono"></strong>
+          <span id="ci-status" class="badge" style="margin-left:6px;"></span>
+        </div>
+        <button id="btn-swap" class="btn btn-small hidden" type="button">换卡</button>
+      </div>
+      <div id="card-msg" class="msg hidden"></div>
+    </section>
+
+    <section id="form-card" class="card hidden">
+      <div class="step-title">
+        <span><span class="step-no">2</span><span id="form-title">提交验证链接</span></span>
+      </div>
+
+      <div id="method-seg" class="seg hidden">
+        <button type="button" class="on" data-m="link">方式 A：验证短链</button>
+        <button type="button" data-m="account">方式 B：谷歌账密 + 2FA</button>
+      </div>
+
+      <div id="link-fields">
+        <div class="field">
+          <label for="link-input">验证短链（必须为 g.co/verify/... 完整链接）</label>
+          <div class="row">
+            <input id="link-input" class="mono" type="text" placeholder="https://g.co/verify/xxxxxxxx">
+            <button id="btn-paste" class="btn" type="button">粘贴</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="account-fields" class="hidden">
+        <div class="field">
+          <label for="acc-email">谷歌账号邮箱</label>
+          <input id="acc-email" type="text" placeholder="example@gmail.com">
+        </div>
+        <div class="field">
+          <label for="acc-pass">谷歌账号密码</label>
+          <input id="acc-pass" type="password" placeholder="请输入账号密码">
+        </div>
+        <div class="field">
+          <label for="acc-twofa">2FA 密钥（16~32 位 Base32 密钥，非 8 位备用码）</label>
+          <input id="acc-twofa" class="mono" type="text" placeholder="请输入 2FA 验证器密钥">
+        </div>
+        <div class="field">
+          <label for="acc-recovery">辅助邮箱（可选）</label>
+          <input id="acc-recovery" type="text" placeholder="选填">
+        </div>
+      </div>
+
+      <button id="btn-submit" class="btn btn-primary" type="button">提交验证</button>
+      <div id="form-msg" class="msg hidden"></div>
+    </section>
+
+    <section id="tasks-card" class="card hidden">
+      <div class="step-title">
+        <span><span class="step-no">3</span>验证进度与记录</span>
+        <span id="auto-refresh" style="font-size:12px;color:var(--accent);font-weight:600;"></span>
+      </div>
+      <div id="tasks-list"></div>
+    </section>
+
+    <section class="card guide-box">
+      <strong>使用说明（提交前必看）</strong>
+      <ol>
+        <li>获取短链时，请确保在 <strong>美国 IP</strong> 环境下打开谷歌无痕模式获取完整的 <code>g.co/verify/...</code> 验证链接。</li>
+        <li>一张卡密仅成功核销一次；若验证失败或在排队中被取消，<strong>卡密会自动恢复为可使用</strong>，可直接换新链接重新提交。</li>
+        <li>验证期间可关闭页面，稍后重新输入同一张卡密即可随时查看结果。</li>
+      </ol>
+    </section>
+
+    <div class="foot">
+      <div>__SUPPORT_HINT__</div>
+    </div>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let currentCard = null;
+    let activeChannel = 1;
+    let siteClosed = false;
+    let submitMethod = 'link';
+    let pollTimer = null;
+
+    function esc(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function show(el, on) { el.classList.toggle('hidden', !on); }
+
+    function setMsg(el, html, kind) {
+      if (!html) {
+        el.className = 'msg hidden';
+        el.innerHTML = '';
+        return;
+      }
+      el.className = 'msg ' + (kind || 'info');
+      el.innerHTML = html;
+    }
+
+    async function callApi(path, body) {
+      const opts = body ? {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      } : { method: 'GET' };
+      const resp = await fetch('/api/' + path, opts);
+      let data;
+      try { data = await resp.json(); } catch (e) { data = { ok: false, error: '网络响应异常，请重试' }; }
+      if (!resp.ok || data.ok === false) {
+        throw new Error(data.error || '请求失败');
+      }
+      return data;
+    }
+
+    function updateChannelUI() {
+      const isCh2 = activeChannel === 2;
+      if (!isCh2 && submitMethod === 'account') submitMethod = 'link';
+      show($('method-seg'), isCh2);
+      $('hero-sub').textContent = isCh2
+        ? '输入卡密，提交验证短链或谷歌账密 + 2FA，等待自动完成验证'
+        : '输入卡密，提交一条 g.co/verify/... 验证短链，等待自动完成验证';
+      const isAcc = submitMethod === 'account' && isCh2;
+      show($('link-fields'), !isAcc);
+      show($('account-fields'), isAcc);
+      $('form-title').textContent = isAcc ? '填写谷歌账号信息' : '提交验证短链';
+      document.querySelectorAll('#method-seg button').forEach((b) => {
+        b.classList.toggle('on', b.dataset.m === submitMethod);
+      });
+    }
+
+    function applySite(d) {
+      siteClosed = !!d.closed;
+      activeChannel = d.active_channel === 2 ? 2 : 1;
+      const pill = $('channel-pill');
+      pill.textContent = siteClosed ? '维护中' : (activeChannel === 2 ? '在线 · 支持短链 / 账密' : '在线 · 短链验证');
+      pill.className = 'badge ' + (siteClosed ? 'failed' : 'unused');
+      show(pill, true);
+      if (siteClosed) {
+        setMsg($('site-banner'), esc(d.notice || '当前通道暂停维护中，请稍后再试'), 'err');
+      } else if (d.enabled === false) {
+        setMsg($('site-banner'), esc(d.notice || '当前通道临时暂停接单，请稍后刷新'), 'warn');
+      } else if (d.notice) {
+        setMsg($('site-banner'), esc(d.notice), 'info');
+      } else {
+        setMsg($('site-banner'), '', '');
+      }
+      $('btn-submit').disabled = siteClosed;
+      $('btn-submit').textContent = siteClosed ? '通道暂停中' : '提交验证';
+      updateChannelUI();
+    }
+
+    function renderCard(d) {
+      currentCard = d;
+      $('card-input').value = d.code || $('card-input').value;
+      show($('card-info'), true);
+      $('ci-code').textContent = d.code || '';
+      $('ci-status').textContent = d.status_text || d.status || '';
+      $('ci-status').className = 'badge ' + (d.status || '');
+      show($('btn-swap'), !!d.swappable);
+
+      const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+      if (d.swapped_to) {
+        setMsg($('card-msg'), `该卡已换为新卡 <b class="mono">${esc(d.swapped_to)}</b>，<a href="#" id="use-swapped">点此切换到新卡 →</a>`, 'warn');
+        const a = $('use-swapped');
+        if (a) a.onclick = (ev) => { ev.preventDefault(); queryCard(d.swapped_to, false); };
+      } else if (d.status === 'used') {
+        setMsg($('card-msg'), '该卡密已成功完成验证，已使用完毕。', 'ok');
+      } else if (d.status === 'void') {
+        setMsg($('card-msg'), d.refunded ? '该卡密已退款作废，无法继续使用。' : '该卡密已作废，如有疑问请联系客服。', 'err');
+      } else if (d.status === 'running') {
+        setMsg($('card-msg'), '任务已提交，正在排队或验证中，页面每 6 秒自动刷新进度。', 'info');
+      } else if (tasks.length && tasks[0].status === 'failed') {
+        setMsg($('card-msg'), '上次验证未通过，卡密已自动恢复为可用，请核对后重新提交。', 'warn');
+      } else {
+        setMsg($('card-msg'), '卡密有效，可在下方提交验证。', 'ok');
+      }
+
+      updateChannelUI();
+      show($('form-card'), d.status === 'unused');
+      show($('tasks-card'), tasks.length > 0);
+      $('tasks-list').innerHTML = tasks.map((t) => {
+        const q = t.queue;
+        const qHtml = q
+          ? (q.stage === 'run'
+            ? '<div class="queue-box">已轮到您，正在执行验证，请稍候…</div>'
+            : `<div class="queue-box">当前排队中，前面还有 ${esc(q.ahead ?? 0)} 单（可关闭页面稍后用卡密回查）</div>`)
+          : '';
+        const msgHtml = t.message
+          ? `<div style="margin-top:6px;font-size:12.5px;color:${t.status === 'success' ? 'var(--ok-fg)' : (t.status === 'failed' ? 'var(--err-fg)' : 'var(--muted)')};">${esc(t.message)}</div>`
+          : '';
+        const cancelBtn = t.cancelable
+          ? `<button class="btn btn-danger" type="button" data-cancel="${esc(t.id)}">取消排队</button>`
+          : '';
+        return `
+          <div class="task">
+            <div class="task-head">
+              <span class="task-target">${esc(t.target || t.link || '')}</span>
+              <span class="badge ${esc(t.status || '')}">${esc(t.status_text || t.status || '')}</span>
+              <span style="flex:1;"></span>
+              ${cancelBtn}
+            </div>
+            <div class="task-meta">#${esc(t.id)} · 提交于 ${esc(t.created_at || '')}${t.finished_at ? ' · 结束于 ' + esc(t.finished_at) : ''}</div>
+            ${qHtml}
+            ${msgHtml}
+          </div>
+        `;
+      }).join('');
+
+      document.querySelectorAll('[data-cancel]').forEach((btn) => {
+        btn.onclick = () => cancelTask(Number(btn.dataset.cancel), btn);
+      });
+
+      clearTimeout(pollTimer);
+      const isActive = tasks.some((t) => t.status === 'queued' || t.status === 'running');
+      $('auto-refresh').textContent = isActive ? '自动刷新中' : '';
+      if (isActive && d.code) {
+        pollTimer = setTimeout(() => queryCard(d.code, true), 6000);
+      }
+    }
+
+    async function queryCard(codeOverride, silent) {
+      const code = String(codeOverride ?? $('card-input').value).trim();
+      if (!code) {
+        setMsg($('card-msg'), '请输入卡密后再查询', 'err');
+        return;
+      }
+      $('card-input').value = code;
+      const btn = $('btn-query');
+      if (!silent) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> 查询中…'; }
+      try {
+        const d = await callApi('card', { card: code });
+        renderCard(d);
+        if (!silent) setMsg($('form-msg'), '', '');
+      } catch (e) {
+        if (!silent) {
+          currentCard = null;
+          show($('card-info'), false);
+          show($('form-card'), false);
+          show($('tasks-card'), false);
+          setMsg($('card-msg'), esc(e.message), 'err');
+        } else {
+          pollTimer = setTimeout(() => queryCard(code, true), 10000);
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '查询';
+      }
+    }
+
+    async function submitVerify() {
+      if (!currentCard || !currentCard.code) return;
+      if (siteClosed) {
+        setMsg($('form-msg'), '当前通道暂停维护中，请稍后再试', 'err');
+        return;
+      }
+      let payload;
+      if (submitMethod === 'account' && activeChannel === 2) {
+        const email = $('acc-email').value.trim();
+        const password = $('acc-pass').value;
+        const twofa = $('acc-twofa').value.trim();
+        const recovery = $('acc-recovery').value.trim();
+        if (!email || !password || !twofa) {
+          setMsg($('form-msg'), '请填写完整谷歌邮箱、密码与 2FA 密钥', 'err');
+          return;
+        }
+        payload = { card: currentCard.code, method: 'account', email, password, twofa, recovery };
+      } else {
+        const link = $('link-input').value.trim();
+        if (!link) {
+          setMsg($('form-msg'), '请粘贴完整的 g.co/verify/... 验证短链', 'err');
+          return;
+        }
+        payload = { card: currentCard.code, method: 'link', link };
+      }
+
+      const btn = $('btn-submit');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spin"></span> 提交中…';
+      try {
+        const d = await callApi('submit', payload);
+        $('link-input').value = '';
+        $('acc-email').value = '';
+        $('acc-pass').value = '';
+        $('acc-twofa').value = '';
+        $('acc-recovery').value = '';
+        setMsg($('form-msg'), '', '');
+        renderCard(d);
+      } catch (e) {
+        setMsg($('form-msg'), esc(e.message), 'err');
+      } finally {
+        btn.disabled = siteClosed;
+        btn.textContent = siteClosed ? '通道暂停中' : '提交验证';
+      }
+    }
+
+    async function cancelTask(taskId, btn) {
+      if (!currentCard || !confirm('确定取消该排队任务吗？取消后卡密会自动恢复可用。')) return;
+      btn.disabled = true;
+      try {
+        const d = await callApi('cancel', { card: currentCard.code, task: taskId });
+        renderCard(d);
+      } catch (e) {
+        alert(e.message);
+        btn.disabled = false;
+      }
+    }
+
+    async function swapCard() {
+      if (!currentCard || !confirm('确认换卡？换卡后会生成新卡密，原卡立即作废，每张卡仅可换一次。')) return;
+      const btn = $('btn-swap');
+      btn.disabled = true;
+      try {
+        const d = await callApi('swap', { card: currentCard.code });
+        alert('换卡成功！新卡密：' + (d.code || '') + '，请妥善保存。');
+        renderCard(d);
+      } catch (e) {
+        alert(e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    document.querySelectorAll('#method-seg button').forEach((b) => {
+      b.onclick = () => {
+        if (b.dataset.m === 'account' && activeChannel !== 2) return;
+        submitMethod = b.dataset.m;
+        updateChannelUI();
+      };
+    });
+    $('btn-query').onclick = () => queryCard(null, false);
+    $('btn-submit').onclick = submitVerify;
+    $('btn-swap').onclick = swapCard;
+    $('card-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') queryCard(null, false); });
+    $('link-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitVerify(); });
+    $('btn-paste').onclick = async () => {
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (txt) $('link-input').value = txt.trim();
+      } catch (e) {
+        $('link-input').focus();
+      }
+    };
+
+    window.addEventListener('DOMContentLoaded', async () => {
+      try {
+        const site = await callApi('site');
+        applySite(site);
+      } catch (e) {}
+      const params = new URLSearchParams(window.location.search);
+      const urlCard = (params.get('card') || '').trim();
+      if (urlCard) {
+        $('card-input').value = urlCard;
+        queryCard(urlCard, false);
+      }
+    });
+  </script>
+</body>
+</html>

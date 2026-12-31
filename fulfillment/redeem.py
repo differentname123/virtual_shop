@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any, Optional
+from urllib.parse import quote as url_quote
 
 from catalog.store import ItemStoreProtocol
 from channels.base import generate_redeem_codes
@@ -29,6 +30,19 @@ def normalize_key_code(raw: str) -> str:
         part = text.split("k=", 1)[1]
         text = part.split("&", 1)[0].split("#", 1)[0].strip()
     return text.upper()
+
+
+def render_action_url(template: str, secret: str) -> str:
+    """将交付后的卡密安全 URL 编码注入可选工具页跳转模板（普通商品留空则不返回）。"""
+    tpl = str(template or "").strip()
+    if not tpl or not tpl.lower().startswith(("http://", "https://")):
+        return ""
+    cleaned_secret = str(secret or "").strip()
+    if "{secret}" in tpl:
+        if not cleaned_secret:
+            return ""
+        return tpl.replace("{secret}", url_quote(cleaned_secret, safe=""))
+    return tpl
 
 
 def _lookup_catalog_item(item_store: Any, slug: str) -> Any:
@@ -155,10 +169,14 @@ class RedeemService:
         }
 
         if key.status == KeyStatus.DELIVERED:
+            delivery_note = str(getattr(item, "delivery_note", "") or "").strip() if item else ""
+            action_url = render_action_url(getattr(item, "action_url_template", "") if item else "", key.delivery_payload)
             base_resp.update(
                 {
                     "can_redeem": False,
                     "delivery_payload": key.delivery_payload,
+                    "delivery_note": delivery_note,
+                    "action_url": action_url,
                     "redeemed_at": key.redeemed_at.isoformat() if key.redeemed_at else "",
                     "message": "该密钥已完成提货，以下为您之前领取的商品内容：",
                 }
@@ -228,12 +246,17 @@ class RedeemService:
         product_title = item.title if item else existing.product_id
 
         # 已交付 / 已作废 / 人工处理中 / 处理中：直接幂等响应，绝不触发采购
+        delivery_note = str(getattr(item, "delivery_note", "") or "").strip() if item else ""
+        action_tpl = str(getattr(item, "action_url_template", "") or "").strip() if item else ""
+
         if existing.status == KeyStatus.DELIVERED:
             return {
                 "ok": True,
                 "status": KeyStatus.DELIVERED.value,
                 "product_title": product_title,
                 "delivery_payload": existing.delivery_payload,
+                "delivery_note": delivery_note,
+                "action_url": render_action_url(action_tpl, existing.delivery_payload),
                 "redeemed_at": existing.redeemed_at.isoformat() if existing.redeemed_at else "",
                 "message": "提货成功（已为您原样展示此前领取的商品内容）",
             }
@@ -305,6 +328,8 @@ class RedeemService:
                         "status": KeyStatus.DELIVERED.value,
                         "product_title": product_title,
                         "delivery_payload": latest.delivery_payload,
+                        "delivery_note": delivery_note,
+                        "action_url": render_action_url(action_tpl, latest.delivery_payload),
                         "message": "提货成功",
                     }
                 if latest.status == KeyStatus.PENDING_MANUAL:
@@ -370,6 +395,8 @@ class RedeemService:
                 "status": KeyStatus.DELIVERED.value,
                 "product_title": product_title,
                 "delivery_payload": fulfillment.display_text,
+                "delivery_note": delivery_note,
+                "action_url": render_action_url(action_tpl, fulfillment.display_text),
                 "message": "提货成功，请妥善保存以下商品信息（刷新本页仍可随时找回）：",
             }
 

@@ -38,6 +38,8 @@ class Item(BaseModel):
     enabled: bool = True
     fulfill_mode: str = "auto"
     required_inputs: list[str] = Field(default_factory=list)
+    delivery_note: str = ""
+    action_url_template: str = ""
 
     @field_validator("fulfill_mode", mode="before")
     @classmethod
@@ -142,13 +144,18 @@ class Item(BaseModel):
             raise ValueError("tags 必须是列表")
         return [str(item).strip() for item in value if str(item).strip()]
 
-    @field_validator("url", mode="before")
+    @field_validator("url", "action_url_template", mode="before")
     @classmethod
     def _validate_url(cls, value: Any) -> str:
         text = "" if value is None else str(value).strip()
         if text and not text.startswith(("http://", "https://")):
-            raise ValueError("url 必须以 http:// 或 https:// 开头")
+            raise ValueError("链接必须以 http:// 或 https:// 开头")
         return text
+
+    @field_validator("delivery_note", mode="before")
+    @classmethod
+    def _strip_delivery_note(cls, value: Any) -> str:
+        return "" if value is None else str(value).strip()[:1200]
 
 
 def item_from_doc(doc: Mapping[str, Any]) -> Item:
