@@ -1,0 +1,1255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
+  <title>本机专用 · ChatGPT 换绑状态管理台</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #dbe3ee;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #1d4ed8;
+      --primary-hover: #1e40af;
+      --ok-bg: #ecfdf5;
+      --ok-text: #047857;
+      --warn-bg: #fffbeb;
+      --warn-text: #b45309;
+      --err-bg: #fef2f2;
+      --err-text: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap {
+      max-width: 1240px;
+      margin: 0 auto;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .topbar h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 800;
+    }
+    .stat-strip {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .stat-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 700;
+      color: #334155;
+    }
+    .stat-pill.is-err { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+    .stat-pill.is-run { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+    .stat-pill.is-ok { background: #ecfdf5; border-color: #86efac; color: #047857; }
+    .local-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: #dcfce7;
+      color: #166534;
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid #86efac;
+    }
+
+    /* 顶部可展开：任意卡密查询与注销面板（支持对从未提交过的库存卡密退款作废） */
+    .quick-void-drawer {
+      background: var(--card);
+      border: 1.5px solid #fecaca;
+      border-radius: 14px;
+      padding: 15px 16px;
+      margin-bottom: 14px;
+      box-shadow: 0 4px 16px rgba(185, 28, 28, 0.06);
+    }
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .drawer-title {
+      font-size: 14.5px;
+      font-weight: 800;
+      color: #991b1b;
+    }
+    .drawer-grid {
+      display: grid;
+      grid-template-columns: minmax(220px, 1.1fr) minmax(180px, 0.9fr) minmax(220px, 1.2fr) auto;
+      gap: 8px;
+      align-items: center;
+    }
+    @media (max-width: 960px) {
+      .drawer-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    .drawer-chips {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    .drawer-info {
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: 9px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      font-size: 12.5px;
+      line-height: 1.65;
+    }
+    .drawer-banner {
+      margin-top: 8px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .drawer-banner.is-ok { background: var(--ok-bg); color: var(--ok-text); border: 1px solid #86efac; }
+    .drawer-banner.is-err { background: var(--err-bg); color: var(--err-text); border: 1px solid #fca5a5; }
+
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(360px, 0.98fr) minmax(420px, 1.18fr);
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: minmax(0, 1fr); }
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .panel-title {
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .seg-btn {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #475569;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .seg-btn.is-active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+    .auto-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .search-row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    input[type="text"], select, textarea {
+      width: 100%;
+      padding: 8px 11px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      font-size: 13.5px;
+      font-family: inherit;
+      color: var(--text);
+      background: #fafcff;
+      outline: none;
+    }
+    textarea { resize: vertical; min-height: 68px; line-height: 1.5; }
+    input[type="text"]:focus, select:focus, textarea:focus {
+      background: #fff;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+    }
+    .btn {
+      padding: 8px 13px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-secondary { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+    .btn-secondary:hover:not(:disabled) { background: #e2e8f0; }
+    .btn-danger { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+    .btn-danger:hover:not(:disabled) { background: #fee2e2; }
+    .btn-danger-solid { background: #dc2626; color: #ffffff; }
+    .btn-danger-solid:hover:not(:disabled) { background: #b91c1c; }
+    .btn-xs { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .copy-mini {
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #1e293b;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .copy-mini:hover { border-color: var(--primary); color: var(--primary); }
+    .copy-mini.is-copied { border-color: #16a34a; background: #ecfdf5; color: #15803d; }
+
+    .order-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 78vh;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .order-item {
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      background: #fff;
+      cursor: pointer;
+      transition: border-color 0.14s, background 0.14s;
+    }
+    .order-item:hover { border-color: #93c5fd; background: #f8fbff; }
+    .order-item.is-active { border-color: var(--primary); background: #eff6ff; }
+    .order-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .order-email { font-weight: 700; font-size: 13.5px; word-break: break-all; }
+    .order-arrow { font-size: 12.5px; color: #334155; margin-top: 2px; word-break: break-all; }
+    .order-key { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: #475569; margin-top: 2px; }
+    .order-meta { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
+    .order-qq-hi { color: #047857; font-weight: 700; }
+    .order-err-preview {
+      font-size: 12px;
+      color: #991b1b;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      border-radius: 6px;
+      padding: 4px 7px;
+      margin-top: 5px;
+      word-break: break-word;
+      line-height: 1.45;
+    }
+    .order-note-preview {
+      font-size: 12px;
+      color: #92400e;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 6px;
+      padding: 4px 7px;
+      margin-top: 5px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.45;
+    }
+
+    .tag {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .tag-running { background: #eff6ff; color: #1d4ed8; border: 1px solid #93c5fd; }
+    .tag-warn { background: var(--warn-bg); color: var(--warn-text); border: 1px solid #fcd34d; }
+    .tag-err { background: var(--err-bg); color: var(--err-text); border: 1px solid #fca5a5; }
+    .tag-ok { background: var(--ok-bg); color: var(--ok-text); border: 1px solid #6ee7b7; }
+    .tag-muted { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+    .tag-qq { background: #dcfce7; color: #166534; border: 1px solid #86efac; margin-left: 4px; }
+    .tag-ev { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; margin-left: 4px; }
+    .tag-dir-ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .tag-dir-miss { background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; }
+
+    .detail-empty {
+      color: var(--muted);
+      font-size: 13.5px;
+      padding: 28px 12px;
+      text-align: center;
+    }
+    .detail-card {
+      padding: 12px 13px;
+      border-radius: 11px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      margin-bottom: 12px;
+    }
+    .detail-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .detail-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .detail-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .detail-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 7px 9px;
+      min-width: 0;
+    }
+    .detail-row.is-qq {
+      background: #ecfdf5;
+      border-color: #6ee7b7;
+    }
+    .detail-row.is-err {
+      background: #fef2f2;
+      border-color: #fecaca;
+    }
+    .detail-label {
+      width: 78px;
+      flex-shrink: 0;
+      font-size: 12px;
+      font-weight: 700;
+      color: #475569;
+    }
+    .detail-val {
+      flex: 1;
+      min-width: 0;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 12.5px;
+      color: #0f172a;
+      word-break: break-all;
+      user-select: text;
+    }
+    .detail-val.is-plain { font-family: inherit; }
+    .detail-val.is-empty { font-family: inherit; color: #94a3b8; user-select: none; }
+    .totp-live-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 7px;
+      background: #eff6ff;
+      border: 1px solid #93c5fd;
+      color: #1d4ed8;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 12.5px;
+      font-weight: 800;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .detail-submeta {
+      margin-top: 8px;
+      font-size: 12px;
+      color: #475569;
+      line-height: 1.6;
+    }
+
+    /* 关键节点留痕证据画廊（防扯皮：与 8090 风格完全统一） */
+    .evidence-card {
+      margin-bottom: 12px;
+      padding: 11px 12px;
+      border-radius: 11px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+    }
+    .evidence-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .evidence-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .evidence-strip {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+    }
+    .evidence-item {
+      flex: 0 0 176px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      background: #ffffff;
+      padding: 6px;
+      text-decoration: none;
+      color: inherit;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .evidence-item:hover {
+      border-color: var(--primary);
+      box-shadow: 0 3px 10px rgba(29, 78, 216, 0.12);
+    }
+    .evidence-item img {
+      display: block;
+      width: 100%;
+      height: 106px;
+      object-fit: cover;
+      border-radius: 5px;
+      background: #f1f5f9;
+      margin-bottom: 5px;
+    }
+    .evidence-item-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: #1e293b;
+      line-height: 1.3;
+      word-break: break-word;
+    }
+    .evidence-item-time {
+      font-size: 10.5px;
+      color: #64748b;
+      margin-top: 2px;
+    }
+    .shot-card {
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: #fffbeb;
+      border: 1px solid #fcd34d;
+    }
+    .shot-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #92400e;
+    }
+    .shot-card img {
+      display: block;
+      width: 100%;
+      max-height: 240px;
+      object-fit: contain;
+      border-radius: 7px;
+      background: #ffffff;
+      border: 1px solid #fde68a;
+    }
+
+    /* 暖黄色内部备注与卡密注销区（仅本机后台可见） */
+    .admin-note-box {
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 11px;
+      padding: 11px 12px;
+      margin-bottom: 10px;
+    }
+    .admin-note-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #92400e;
+    }
+    .admin-note-box textarea {
+      background: #ffffff;
+      border-color: #fcd34d;
+    }
+    .admin-note-box textarea:focus {
+      border-color: #d97706;
+      box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.14);
+    }
+    .void-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 9px 11px;
+      border-radius: 10px;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+    }
+    .void-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+      min-width: 200px;
+    }
+    .void-bar select {
+      width: auto;
+      min-width: 140px;
+      padding: 5px 8px;
+      font-size: 12.5px;
+      background: #ffffff;
+      border-color: #fca5a5;
+    }
+    .ops-msg {
+      margin-top: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ok-text);
+    }
+    .ops-msg.is-err { color: var(--err-text); }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="topbar-left">
+        <h1>ChatGPT 邮箱换绑 · 本机状态管理台</h1>
+        <div class="stat-strip">
+          <span id="stat-unsuccessful" class="stat-pill is-err">未成功 0</span>
+          <span id="stat-active" class="stat-pill is-run">进行中 0</span>
+          <span id="stat-completed" class="stat-pill is-ok">已成功 0</span>
+          <span id="stat-stock" class="stat-pill">剩余库存 0</span>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span class="local-pill">仅本机 127.0.0.1 可访问 · 公网物理隔离</span>
+        <button id="toggle-quick-void-btn" type="button" class="btn btn-danger btn-xs">卡密查询 / 注销</button>
+      </div>
+    </div>
+
+    <!-- 可折叠：按任意卡密查询状态与注销（专用于退款但客户从未上过网页的库存卡密） -->
+    <div id="quick-void-drawer" class="quick-void-drawer hidden">
+      <div class="drawer-head">
+        <span class="drawer-title">任意卡密查询与注销（支持对从未提交过的库存卡密直接退款作废）</span>
+        <button id="close-quick-void-btn" type="button" class="btn btn-secondary btn-xs">收起</button>
+      </div>
+      <div class="drawer-grid">
+        <input id="qv-key" type="text" placeholder="粘贴卡密，例如 RB-XXXX-XXXX-XXXX" autocomplete="off" />
+        <input id="qv-reason" type="text" value="售后退款作废" placeholder="作废原因" />
+        <input id="qv-note" type="text" placeholder="可选备注（订单号 / 买家说明，仅后台可见）" />
+        <div style="display:flex;gap:6px;">
+          <button id="qv-inspect-btn" type="button" class="btn btn-secondary btn-xs">查询状态</button>
+          <button id="qv-void-btn" type="button" class="btn btn-danger-solid btn-xs">确认注销</button>
+        </div>
+      </div>
+      <div class="drawer-chips">
+        <span style="font-size:12px;color:#64748b;">快捷原因：</span>
+        <button type="button" class="btn btn-secondary btn-xs qv-chip" data-reason="售后退款作废">售后退款作废</button>
+        <button type="button" class="btn btn-secondary btn-xs qv-chip" data-reason="换发新码作废">换发新码作废</button>
+        <button type="button" class="btn btn-secondary btn-xs qv-chip" data-reason="测试卡密作废">测试卡密作废</button>
+      </div>
+      <div id="qv-info" class="drawer-info hidden"></div>
+      <div id="qv-banner" class="drawer-banner hidden"></div>
+    </div>
+
+    <div class="layout">
+      <!-- 左栏：按接入时间倒序的记录列表（默认只看未成功） -->
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">接入记录（最新在前）</span>
+          <div class="filter-bar">
+            <button id="tab-unsuccessful" type="button" class="seg-btn is-active">未成功</button>
+            <button id="tab-completed" type="button" class="seg-btn">已成功</button>
+            <button id="tab-all" type="button" class="seg-btn">全部</button>
+            <label class="auto-toggle">
+              <input id="auto-refresh-chk" type="checkbox" checked />
+              5s刷新
+            </label>
+            <button id="refresh-btn" type="button" class="btn btn-secondary btn-xs">刷新</button>
+          </div>
+        </div>
+        <div class="search-row">
+          <input id="search-input" type="text" placeholder="筛选：原邮箱 / 新邮箱 / 卡密 / QQ / 原因 / 备注..." />
+        </div>
+        <div id="record-list" class="order-list">加载中...</div>
+      </div>
+
+      <!-- 右栏：账号详情 + 关键节点证据画廊 + 内部备注 + 卡密注销 -->
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">账号完整信息与留痕证据</span>
+          <span id="last-sync-text" style="font-size:12px;color:#64748b;"></span>
+        </div>
+
+        <div id="detail-empty" class="detail-empty">点击左侧任意记录查看完整账号信息、留痕截图、备注与卡密操作</div>
+
+        <div id="detail-wrap" class="hidden">
+          <div class="detail-card">
+            <div class="detail-head">
+              <span class="detail-title">一键复制账号资料</span>
+              <button id="copy-bundle-btn" type="button" class="copy-mini">一键复制 账密+2FA+新邮箱</button>
+            </div>
+            <div id="detail-grid" class="detail-grid"></div>
+            <div id="detail-submeta" class="detail-submeta"></div>
+          </div>
+
+          <!-- 关键节点证据画廊（防扯皮核心：按节点顺序展示完整现场截图） -->
+          <div id="evidence-card" class="evidence-card hidden">
+            <div class="evidence-head">
+              <span id="evidence-title" class="evidence-title">关键节点留痕证据（仅本机后台可见）</span>
+              <span style="font-size:11.5px;color:#64748b;">点击任意截图新窗口看大图</span>
+            </div>
+            <div id="evidence-strip" class="evidence-strip"></div>
+          </div>
+
+          <!-- 兼容历史记录的单张调试截图兜底（仅当无证据画廊时显示） -->
+          <div id="shot-card" class="shot-card hidden">
+            <div class="shot-head">
+              <span>最新排查截图（仅本机可见）</span>
+              <a id="shot-open" href="#" target="_blank" rel="noopener" class="copy-mini" style="text-decoration:none;">新窗口看大图</a>
+            </div>
+            <img id="shot-img" alt="排查截图预览" />
+          </div>
+
+          <!-- 内部备注（仅本机后台可见，绝不展示给客户） -->
+          <div class="admin-note-box">
+            <div class="admin-note-head">
+              <span>内部备注（仅本机后台可见，不展示给客户）</span>
+              <button id="save-note-btn" type="button" class="btn btn-primary btn-xs">保存备注</button>
+            </div>
+            <textarea id="note-input" placeholder="记录处理进展、订单号或沟通情况（如：已加 QQ 协助核对密码 / 客户确认退款待作废）"></textarea>
+            <div id="ops-msg" class="ops-msg"></div>
+          </div>
+
+          <!-- 当前卡密快捷注销区（已成功核销卡密自动隐藏） -->
+          <div id="void-bar" class="void-bar hidden">
+            <div class="void-bar-left">
+              <span style="font-size:12.5px;font-weight:700;color:#991b1b;">注销原因：</span>
+              <select id="void-reason-select">
+                <option value="售后退款作废">售后退款作废</option>
+                <option value="换发新码作废">换发新码作废</option>
+                <option value="测试卡密作废">测试卡密作废</option>
+              </select>
+            </div>
+            <button id="void-key-btn" type="button" class="btn btn-danger-solid btn-xs">注销 / 作废此卡密</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    let currentCategory = "unsuccessful"; // 默认展示未成功
+    let allRecords = [];
+    let selectedCode = "";
+    let selectedRecord = null;
+    let lastQuickInspected = null;
+    let pollTimer = null;
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[c]));
+    }
+
+    function statusTagHtml(rec) {
+      const tone = rec.display_tone || "muted";
+      const cls = ({
+        running: "tag-running",
+        warn: "tag-warn",
+        err: "tag-err",
+        ok: "tag-ok",
+      }[tone]) || "tag-muted";
+      return `<span class="tag ${cls}">${escapeHtml(rec.display_status || rec.status || "-")}</span>`;
+    }
+
+    async function copyText(text, btn) {
+      const val = String(text || "");
+      if (!val) return;
+      let ok = false;
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(val);
+          ok = true;
+        } catch (_) {}
+      }
+      if (!ok) {
+        const ta = document.createElement("textarea");
+        ta.value = val;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { ok = document.execCommand("copy"); } catch (_) {}
+        document.body.removeChild(ta);
+      }
+      if (ok && btn) {
+        if (!btn.dataset.orig) btn.dataset.orig = btn.textContent;
+        btn.textContent = "已复制 ✓";
+        btn.classList.add("is-copied");
+        if (btn._t) clearTimeout(btn._t);
+        btn._t = setTimeout(() => {
+          btn.textContent = btn.dataset.orig || "复制";
+          btn.classList.remove("is-copied");
+        }, 1400);
+      }
+    }
+
+    function renderList() {
+      const q = ($("search-input").value || "").trim().toLowerCase();
+      const filtered = allRecords.filter((r) => {
+        if (!q) return true;
+        return [
+          r.code,
+          r.old_email,
+          r.new_email,
+          r.completed_new_email,
+          r.contact_qq,
+          r.display_status,
+          r.last_error,
+          r.last_error_code,
+          r.note,
+        ].some((v) => String(v || "").toLowerCase().includes(q));
+      });
+
+      if (!filtered.length) {
+        const hint = currentCategory === "unsuccessful"
+          ? "当前没有未成功的接入记录"
+          : (currentCategory === "completed" ? "暂无已成功记录" : "暂无匹配记录");
+        $("record-list").innerHTML = `<div style="color:#64748b;font-size:13px;padding:16px;text-align:center;">${hint}</div>`;
+        return;
+      }
+
+      $("record-list").innerHTML = filtered.map((r) => {
+        const activeCls = r.code === selectedCode ? " is-active" : "";
+        const titleEmail = r.old_email || (r.status === "voided" ? "（未绑定账号 · 已注销）" : "（未填原邮箱）");
+        const targetEmail = r.completed_new_email || r.new_email || "";
+        const qqBadge = r.contact_qq ? `<span class="tag tag-qq">有QQ</span>` : "";
+        const evCnt = Number(r.evidence_count || 0);
+        const evBadge = evCnt > 0 ? `<span class="tag tag-ev">留证×${evCnt}</span>` : "";
+        const qqText = r.contact_qq
+          ? `<span class="order-qq-hi">QQ: ${escapeHtml(r.contact_qq)}</span>`
+          : `QQ: 未留`;
+        const arrowLine = targetEmail
+          ? `<div class="order-arrow">→ ${escapeHtml(targetEmail)}</div>`
+          : "";
+        const errLine = (r.status !== "completed" && r.last_error)
+          ? `<div class="order-err-preview">${escapeHtml(r.last_error)}</div>`
+          : "";
+        const noteLine = r.note
+          ? `<div class="order-note-preview">备注：${escapeHtml(r.note)}</div>`
+          : "";
+        const timeText = r.status === "completed" && r.completed_at_text
+          ? r.completed_at_text
+          : (r.updated_at_text || "-");
+
+        return `
+          <div class="order-item${activeCls}" data-code="${escapeHtml(r.code)}">
+            <div class="order-row-top">
+              <span class="order-email">${escapeHtml(titleEmail)}</span>
+              <span>${statusTagHtml(r)}${qqBadge}${evBadge}</span>
+            </div>
+            ${arrowLine}
+            <div class="order-key">${escapeHtml(r.code)}</div>
+            <div class="order-meta">${qqText} ｜ 已试 ${Number(r.attempt_count || 0)}/${Number(r.max_attempts || 0)} 次 ｜ ${escapeHtml(timeText)}</div>
+            ${errLine}
+            ${noteLine}
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderDetail(rec, opts = {}) {
+      if (!rec) {
+        $("detail-empty").classList.remove("hidden");
+        $("detail-wrap").classList.add("hidden");
+        return;
+      }
+      $("detail-empty").classList.add("hidden");
+      $("detail-wrap").classList.remove("hidden");
+
+      const rows = [
+        {
+          label: "当前状态",
+          value: `${rec.display_status}（已试 ${Number(rec.attempt_count || 0)}/${Number(rec.max_attempts || 0)} 次）`,
+          plain: true,
+          noCopy: true,
+          extraHtml: statusTagHtml(rec),
+        },
+        { label: "卡密", value: rec.code || "" },
+        { label: "原账号邮箱", value: rec.old_email || "" },
+        { label: "原账号密码", value: rec.password || "" },
+        {
+          label: "2FA 密钥",
+          value: rec.totp_secret || "",
+          totpCode: rec.totp_code || "",
+          totpRem: Number(rec.totp_remaining_sec || 0),
+        },
+        {
+          label: rec.status === "completed" ? "已交付邮箱" : "目标新邮箱",
+          value: rec.completed_new_email || rec.new_email || "",
+        },
+        {
+          label: "客户 QQ",
+          value: rec.contact_qq || "",
+          rowClass: rec.contact_qq ? "is-qq" : "",
+        },
+      ];
+
+      if (rec.status !== "completed" && (rec.last_error || rec.last_error_code)) {
+        const errText = rec.last_error
+          ? (rec.last_error_code ? `${rec.last_error}（${rec.last_error_code}）` : rec.last_error)
+          : rec.last_error_code;
+        rows.push({
+          label: rec.status === "voided" ? "注销原因" : "受阻原因",
+          value: errText,
+          plain: true,
+          rowClass: "is-err",
+        });
+      }
+
+      if (rec.profile_dir) {
+        rows.push({
+          label: "本地目录",
+          value: rec.profile_dir,
+          extraHtml: rec.profile_dir_exists
+            ? `<span class="tag tag-dir-ok">目录存在</span>`
+            : `<span class="tag tag-dir-miss">未建目录</span>`,
+        });
+      }
+
+      const grid = $("detail-grid");
+      grid.innerHTML = "";
+      rows.forEach((r) => {
+        const rowEl = document.createElement("div");
+        rowEl.className = `detail-row${r.rowClass ? " " + r.rowClass : ""}`;
+
+        const lb = document.createElement("span");
+        lb.className = "detail-label";
+        lb.textContent = r.label;
+        rowEl.appendChild(lb);
+
+        const valEl = document.createElement("span");
+        valEl.className = r.value
+          ? (`detail-val${r.plain ? " is-plain" : ""}`)
+          : "detail-val is-empty";
+        valEl.textContent = r.value || "未填";
+        rowEl.appendChild(valEl);
+
+        if (r.totpCode) {
+          const pill = document.createElement("span");
+          pill.className = "totp-live-pill";
+          pill.textContent = `${r.totpCode} · ${r.totpRem}s`;
+          rowEl.appendChild(pill);
+
+          const copyCodeBtn = document.createElement("button");
+          copyCodeBtn.type = "button";
+          copyCodeBtn.className = "copy-mini";
+          copyCodeBtn.textContent = "复制动态码";
+          copyCodeBtn.addEventListener("click", () => copyText(r.totpCode, copyCodeBtn));
+          rowEl.appendChild(copyCodeBtn);
+        }
+
+        if (r.extraHtml) {
+          const span = document.createElement("span");
+          span.innerHTML = r.extraHtml;
+          rowEl.appendChild(span);
+        }
+
+        if (r.value && !r.noCopy) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "copy-mini";
+          btn.textContent = "复制";
+          btn.addEventListener("click", () => copyText(r.value, btn));
+          rowEl.appendChild(btn);
+        }
+
+        grid.appendChild(rowEl);
+      });
+
+      const metaParts = [`最近接入：${rec.updated_at_text || "-"}`];
+      if (rec.completed_at_text) metaParts.push(`完成时间：${rec.completed_at_text}`);
+      if (rec.last_stage) metaParts.push(`最后阶段：${rec.last_stage}`);
+      if (rec.cloudflare_hit) metaParts.push("曾触发 CF");
+      if (rec.reauth_triggered) metaParts.push("曾触发重验");
+      if (rec.client_ip) metaParts.push(`来源 IP：${rec.client_ip}`);
+      $("detail-submeta").textContent = metaParts.join(" ｜ ");
+
+      // 关键节点证据画廊
+      const evItems = Array.isArray(rec.evidence_gallery) ? rec.evidence_gallery : [];
+      if (evItems.length > 0) {
+        $("evidence-title").textContent = `关键节点留痕证据（共 ${evItems.length} 张 · 仅本机后台可见）`;
+        $("evidence-strip").innerHTML = evItems.map((it) => {
+          const url = `/api/admin/records/${encodeURIComponent(rec.code)}/evidence/${encodeURIComponent(it.id)}`;
+          const t = String(it.created_at || "").slice(5, 19);
+          return `
+            <a class="evidence-item" href="${url}" target="_blank" rel="noopener">
+              <img src="${url}" alt="${escapeHtml(it.label)}" />
+              <div class="evidence-item-label">${escapeHtml(it.label)}</div>
+              <div class="evidence-item-time">${escapeHtml(t)}</div>
+            </a>
+          `;
+        }).join("");
+        $("evidence-card").classList.remove("hidden");
+        $("shot-card").classList.add("hidden");
+      } else {
+        $("evidence-card").classList.add("hidden");
+        $("evidence-strip").innerHTML = "";
+        if (rec.has_screenshot) {
+          const url = `/api/admin/records/${encodeURIComponent(rec.code)}/screenshot?t=${rec.updated_at || Date.now()}`;
+          $("shot-img").src = url;
+          $("shot-open").href = url;
+          $("shot-card").classList.remove("hidden");
+        } else {
+          $("shot-card").classList.add("hidden");
+          $("shot-img").removeAttribute("src");
+        }
+      }
+
+      if (!opts.preserveNoteInput) {
+        $("note-input").value = rec.note || "";
+        $("ops-msg").textContent = "";
+        $("ops-msg").className = "ops-msg";
+      }
+
+      const canVoid = rec.status !== "completed" && rec.status !== "voided";
+      $("void-bar").classList.toggle("hidden", !canVoid);
+    }
+
+    function selectRecord(rec, opts = {}) {
+      selectedCode = rec ? rec.code : "";
+      selectedRecord = rec || null;
+      renderDetail(selectedRecord, opts);
+      renderList();
+    }
+
+    function syncTabs(counts) {
+      $("tab-unsuccessful").classList.toggle("is-active", currentCategory === "unsuccessful");
+      $("tab-completed").classList.toggle("is-active", currentCategory === "completed");
+      $("tab-all").classList.toggle("is-active", currentCategory === "all");
+      if (counts) {
+        $("tab-unsuccessful").textContent = `未成功 (${counts.unsuccessful || 0})`;
+        $("tab-completed").textContent = `已成功 (${counts.completed || 0})`;
+        $("tab-all").textContent = `全部 (${counts.all_engaged || 0})`;
+        $("stat-unsuccessful").textContent = `未成功 ${counts.unsuccessful || 0}`;
+        $("stat-active").textContent = `进行中 ${counts.active || 0}`;
+        $("stat-completed").textContent = `已成功 ${counts.completed || 0}`;
+        $("stat-stock").textContent = `剩余库存 ${counts.unused_stock || 0}`;
+      }
+    }
+
+    async function loadRecords(isAuto = false) {
+      if (!isAuto) $("refresh-btn").disabled = true;
+      try {
+        const resp = await fetch(`/api/admin/records?category=${encodeURIComponent(currentCategory)}&limit=200`, {
+          cache: "no-store",
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          $("record-list").innerHTML = `<div style="color:#b91c1c;font-size:13px;padding:12px;">加载失败，请确认本机服务运行中</div>`;
+          return;
+        }
+        allRecords = Array.isArray(data.records) ? data.records : [];
+        syncTabs(data.counts);
+        $("last-sync-text").textContent = `已更新 ${new Date().toTimeString().slice(0, 8)}`;
+
+        const editingNote = document.activeElement === $("note-input");
+        if (selectedCode) {
+          const found = allRecords.find((r) => r.code === selectedCode);
+          if (found) {
+            selectRecord(found, { preserveNoteInput: isAuto || editingNote });
+            return;
+          }
+        }
+        if (allRecords.length > 0) {
+          selectRecord(allRecords[0]);
+        } else {
+          selectRecord(null);
+        }
+      } catch (_) {
+        if (!isAuto) {
+          $("record-list").innerHTML = `<div style="color:#b91c1c;font-size:13px;padding:12px;">无法连接本机管理服务</div>`;
+        }
+      } finally {
+        if (!isAuto) $("refresh-btn").disabled = false;
+      }
+    }
+
+    function setCategory(cat) {
+      if (currentCategory === cat) return;
+      currentCategory = cat;
+      selectedCode = "";
+      selectedRecord = null;
+      syncTabs();
+      loadRecords(false);
+    }
+
+    $("tab-unsuccessful").addEventListener("click", () => setCategory("unsuccessful"));
+    $("tab-completed").addEventListener("click", () => setCategory("completed"));
+    $("tab-all").addEventListener("click", () => setCategory("all"));
+    $("refresh-btn").addEventListener("click", () => loadRecords(false));
+    $("search-input").addEventListener("input", renderList);
+
+    $("record-list").addEventListener("click", (e) => {
+      const item = e.target.closest(".order-item");
+      if (!item) return;
+      const code = item.getAttribute("data-code");
+      const found = allRecords.find((r) => r.code === code);
+      if (found) selectRecord(found);
+    });
+
+    $("copy-bundle-btn").addEventListener("click", () => {
+      if (!selectedRecord) return;
+      const lines = [
+        `卡密: ${selectedRecord.code || ""}`,
+        `原账号: ${selectedRecord.old_email || ""}`,
+        `密码: ${selectedRecord.password || ""}`,
+        `2FA: ${selectedRecord.totp_secret || "无"}`,
+        `新邮箱: ${selectedRecord.completed_new_email || selectedRecord.new_email || ""}`,
+      ];
+      if (selectedRecord.contact_qq) lines.push(`联系QQ: ${selectedRecord.contact_qq}`);
+      copyText(lines.join("\n"), $("copy-bundle-btn"));
+    });
+
+    $("save-note-btn").addEventListener("click", async () => {
+      if (!selectedRecord) return;
+      $("save-note-btn").disabled = true;
+      try {
+        const resp = await fetch(`/api/admin/records/${encodeURIComponent(selectedRecord.code)}/note`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ note: $("note-input").value }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          $("ops-msg").textContent = data.detail || "备注保存失败";
+          $("ops-msg").className = "ops-msg is-err";
+          return;
+        }
+        $("ops-msg").textContent = "内部备注已保存（仅本机后台可见）";
+        $("ops-msg").className = "ops-msg";
+        await loadRecords(true);
+      } catch (_) {
+        $("ops-msg").textContent = "请求失败";
+        $("ops-msg").className = "ops-msg is-err";
+      } finally {
+        $("save-note-btn").disabled = false;
+      }
+    });
+
+    $("void-key-btn").addEventListener("click", async () => {
+      if (!selectedRecord) return;
+      const reason = $("void-reason-select").value || "售后退款作废";
+      const note = $("note-input").value.trim();
+      const tip = `确认注销/作废卡密 ${selectedRecord.code}？\n注销后客户将无法再使用此卡密。\n原因：${reason}${note ? "\n备注：" + note : ""}`;
+      if (!confirm(tip)) return;
+      $("void-key-btn").disabled = true;
+      try {
+        const resp = await fetch(`/api/admin/records/${encodeURIComponent(selectedRecord.code)}/void`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reason, note }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          $("ops-msg").textContent = data.detail || "注销失败";
+          $("ops-msg").className = "ops-msg is-err";
+          return;
+        }
+        $("ops-msg").textContent = "卡密已注销作废（立即生效）";
+        $("ops-msg").className = "ops-msg";
+        await loadRecords(false);
+      } catch (_) {
+        $("ops-msg").textContent = "请求失败";
+        $("ops-msg").className = "ops-msg is-err";
+      } finally {
+        $("void-key-btn").disabled = false;
+      }
+    });
+
+    // ==================== 顶部快捷：任意卡密查询与注销 ====================
+    function showQvBanner(msg, isErr) {
+      $("qv-banner").textContent = msg;
+      $("qv-banner").className = `drawer-banner ${isErr ? "is-err" : "is-ok"}`;
+      $("qv-banner").classList.remove("hidden");
+    }
+
+    function renderQvInfo(k) {
+      $("qv-info").innerHTML = `
+        <div><strong>卡密：</strong>${escapeHtml(k.code)} ${statusTagHtml(k)}</div>
+        <div><strong>原账号：</strong>${escapeHtml(k.old_email || "未使用库存")} ｜ <strong>新邮箱：</strong>${escapeHtml(k.completed_new_email || k.new_email || "-")} ｜ <strong>客户 QQ：</strong>${escapeHtml(k.contact_qq || "未留")}</div>
+        <div><strong>已试次数：</strong>${Number(k.attempt_count || 0)}/${Number(k.max_attempts || 0)} ｜ <strong>备注：</strong>${escapeHtml(k.note || "-")}</div>
+        ${k.last_error ? `<div><strong>当前原因：</strong>${escapeHtml(k.last_error)}</div>` : ""}
+      `;
+      $("qv-info").classList.remove("hidden");
+    }
+
+    async function quickInspectKey() {
+      const val = $("qv-key").value.trim();
+      if (!val) {
+        showQvBanner("请先输入或粘贴卡密", true);
+        return null;
+      }
+      $("qv-banner").classList.add("hidden");
+      $("qv-inspect-btn").disabled = true;
+      try {
+        const resp = await fetch(`/api/admin/keys/inspect?access_key=${encodeURIComponent(val)}`, { cache: "no-store" });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          lastQuickInspected = null;
+          $("qv-info").classList.add("hidden");
+          showQvBanner(data.detail || "未找到该卡密", true);
+          return null;
+        }
+        lastQuickInspected = data.key;
+        renderQvInfo(data.key);
+        return data.key;
+      } catch (_) {
+        showQvBanner("查询失败，请确认本机服务正常运行", true);
+        return null;
+      } finally {
+        $("qv-inspect-btn").disabled = false;
+      }
+    }
+
+    async function quickVoidKey() {
+      const val = $("qv-key").value.trim();
+      if (!val) {
+        showQvBanner("请先输入或粘贴要注销的卡密", true);
+        return;
+      }
+      const info = (lastQuickInspected && lastQuickInspected.code.toUpperCase() === val.toUpperCase())
+        ? lastQuickInspected
+        : await quickInspectKey();
+      if (!info) return;
+      if (info.status === "completed") {
+        showQvBanner("该卡密已完成换绑核销，无法注销作废。", true);
+        return;
+      }
+      const reason = $("qv-reason").value.trim() || "售后退款作废";
+      const note = $("qv-note").value.trim();
+      const tip = `确认注销卡密 ${info.code}？（注销后客户立即无法使用）\n状态：${info.display_status}\n原因：${reason}${note ? "\n备注：" + note : ""}`;
+      if (!confirm(tip)) return;
+
+      $("qv-void-btn").disabled = true;
+      try {
+        const resp = await fetch("/api/admin/keys/void", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ access_key: info.code, reason, note }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          showQvBanner(data.detail || "注销失败", true);
+          return;
+        }
+        lastQuickInspected = data.key;
+        renderQvInfo(data.key);
+        showQvBanner(`已注销卡密 ${data.key.code}（已归入“未成功 → 已作废”，立即生效）`, false);
+        selectedCode = data.key.code;
+        currentCategory = "unsuccessful";
+        await loadRecords(false);
+      } catch (_) {
+        showQvBanner("请求异常", true);
+      } finally {
+        $("qv-void-btn").disabled = false;
+      }
+    }
+
+    $("toggle-quick-void-btn").addEventListener("click", () => {
+      const hidden = $("quick-void-drawer").classList.toggle("hidden");
+      if (!hidden) $("qv-key").focus();
+    });
+    $("close-quick-void-btn").addEventListener("click", () => {
+      $("quick-void-drawer").classList.add("hidden");
+    });
+    $("qv-inspect-btn").addEventListener("click", quickInspectKey);
+    $("qv-void-btn").addEventListener("click", quickVoidKey);
+    $("qv-key").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        quickInspectKey();
+      }
+    });
+    document.querySelectorAll(".qv-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("qv-reason").value = btn.dataset.reason || "售后退款作废";
+      });
+    });
+
+    function syncAutoRefresh() {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if ($("auto-refresh-chk").checked) {
+        pollTimer = setInterval(() => loadRecords(true), 5000);
+      }
+    }
+
+    $("auto-refresh-chk").addEventListener("change", syncAutoRefresh);
+
+    syncTabs();
+    loadRecords(false);
+    syncAutoRefresh();
+  </script>
+</body>
+</html>

@@ -48,16 +48,20 @@ ERR_ACCOUNT_NOT_FOUND = "ACCOUNT_NOT_FOUND"
 ERR_ACCOUNT_UNAVAILABLE = "ACCOUNT_UNAVAILABLE"
 ERR_EMAIL_EDIT_UNAVAILABLE = "EMAIL_EDIT_UNAVAILABLE"
 ERR_NEW_EMAIL_REJECTED = "NEW_EMAIL_REJECTED"
+ERR_UPSTREAM_RATE_LIMITED = "UPSTREAM_RATE_LIMITED"
 ERR_EMAIL_CODE_TIMEOUT = "EMAIL_CODE_TIMEOUT"
 ERR_EMAIL_CODE_FAILED = "EMAIL_CODE_FAILED"
+ERR_VERIFY_UNCERTAIN = "VERIFY_UNCERTAIN"
 ERR_TASK_TIMEOUT = "TASK_TIMEOUT"
 ERR_CANCELLED = "CANCELLED"
 ERR_BROWSER_ERROR = "BROWSER_ERROR"
 
-# 基础设施/风控/超时类错误（非客户账号或输入错误）：释放卡密且不扣减客户重试次数
+# 基础设施/风控/频控/超时类错误（非客户账号或输入错误）：释放卡密且不扣减客户重试次数
 INFRA_ERROR_CODES = frozenset(
     {
         ERR_CLOUDFLARE_BLOCKED,
+        ERR_UPSTREAM_RATE_LIMITED,
+        ERR_VERIFY_UNCERTAIN,
         ERR_BROWSER_ERROR,
         ERR_TASK_TIMEOUT,
         "INTERNAL_ERROR",
@@ -68,11 +72,20 @@ INFRA_ERROR_CODES = frozenset(
 class RebindServiceError(Exception):
     """对外可展示的确定性业务错误（不吞错、带明确错误码与 HTTP 状态）。"""
 
-    def __init__(self, code: str, message: str, *, http_status: int = 400) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        http_status: int = 400,
+        key_verified: bool = False,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.http_status = int(http_status)
+        # Fail-Closed：仅当确认为真实有效卡密时才允许错误响应附带售后 QQ
+        self.key_verified = bool(key_verified)
 
 
 @dataclass(frozen=True)
@@ -144,6 +157,7 @@ class TaskView:
 
 
 ProgressCallback = Callable[[str, str], None]
+EvidenceCallback = Callable[[str, str, bytes], None]
 WaitTotpCallback = Callable[[str, float], Optional[str]]
 WaitEmailCodeCallback = Callable[[str, float], Optional[str]]
 CodeFeedbackCallback = Callable[[str], None]

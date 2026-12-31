@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+import json
 import logging
 import os
 from pathlib import Path
@@ -48,16 +49,18 @@ from .models import (
     ERR_NEW_EMAIL_REJECTED,
     ERR_OLD_EMAIL_LOCKED,
     ERR_TASK_TIMEOUT,
+    ERR_UPSTREAM_RATE_LIMITED,
+    ERR_VERIFY_UNCERTAIN,
     ERR_WRONG_2FA,
     ERR_WRONG_PASSWORD,
     CancelCheckCallback,
     CodeFeedbackCallback,
+    EvidenceCallback,
     ProgressCallback,
     RebindPayload,
     RebindResult,
     WaitEmailCodeCallback,
     WaitTotpCallback,
-    mask_email,
 )
 
 logger = logging.getLogger("chatgpt_rebind.browser")
@@ -153,24 +156,71 @@ _LOGIN_BUTTON_SELECTORS = (
     'button:text-is("登录")',
     'button:text-is("Log in")',
 )
+# 严格区分「目标新邮箱真实不可用」与「OpenAI 发码临时频控（请求过多）」：
+# 临时频控允许自动冷却重试，且绝不能误报成“新邮箱已被注册”或扣减客户重试次数。
+_NEW_EMAIL_RATE_LIMIT_HINTS = (
+    "too many",
+    "rate limit",
+    "次数过多",
+    "请求过多",
+    "请稍后再试",
+    "请稍后重试",
+)
 _NEW_EMAIL_ERROR_HINTS = (
     "already in use",
     "already associated",
     "already registered",
     "cannot use this email",
     "invalid email",
-    "too many",
-    "rate limit",
     "已被使用",
     "已关联",
     "已注册",
     "无法使用此电子邮箱",
     "电子邮箱无效",
-    "次数过多",
-    "请求过多",
-    "请稍后再试",
-    "请稍后重试",
 )
+SEND_EMAIL_RATE_LIMIT_RETRIES = 2
+SEND_EMAIL_RATE_LIMIT_COOLDOWN_SEC = 15.0
+
+
+def classify_new_email_dialog_error(dialog_text: str) -> str:
+    """将编辑邮箱弹窗内的报错归类为 `rate_limit`（瞬态频控）、`rejected`（新邮箱不可用）或空串。"""
+    low = str(dialog_text or "").lower()
+    if any(h in low for h in _NEW_EMAIL_RATE_LIMIT_HINTS):
+        return "rate_limit"
+    if any(h in low for h in _NEW_EMAIL_ERROR_HINTS):
+        return "rejected"
+    return ""
+
+
+def evaluate_email_verify_result(
+    verify_status: int,
+    verify_body: str,
+    *,
+    signout_seen: bool = False,
+    body_text: str = "",
+) -> bool:
+    """新邮箱 6 位码提交后的严格终态判定（Fail-Closed，基于真实 OpenAI 协议实证）。
+
+    真实协议：POST /backend-api/accounts/change_email/verify 返回 HTTP 200 {"success": true}，
+    随后页面弹出「电子邮箱已验证」并触发 POST /api/auth/signout (200)。
+    严禁仅凭页面退回未登录态就判成功，避免会话过期导致的误扣卡密。
+    """
+    status = int(verify_status or 0)
+    if status >= 400:
+        return False
+    if 200 <= status < 300:
+        raw = str(verify_body or "").strip()
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict) and "success" in parsed:
+                    return bool(parsed.get("success") is True)
+            except Exception:
+                pass
+        return True
+    # 极少数情况页面跳转过快未捕获到 verify 响应时，仅认明确的官方成功提示或紧随其后的 signout 200
+    text = str(body_text or "")
+    return bool(signout_seen or "电子邮箱已验证" in text or "email verified" in text.lower())
 _EMAIL_CODE_ERROR_HINTS = (
     "invalid",
     "incorrect",
@@ -471,6 +521,25 @@ def _save_debug_screenshot(page: Any, screenshot_dir: str, tag: str, *, max_file
         return str(path)
     except Exception:
         return ""
+
+
+def _capture_evidence(
+    page: Any,
+    on_evidence: Optional[EvidenceCallback],
+    stage: str,
+    label: str,
+) -> None:
+    """捕获关键业务节点的现场 PNG 留证（只增不扰动主流程，异常静默记录不阻断换绑）。"""
+    if on_evidence is None or page is None:
+        return
+    try:
+        if hasattr(page, "is_closed") and page.is_closed():
+            return
+        img_bytes = page.screenshot(full_page=False)
+        if img_bytes:
+            on_evidence(stage, label, img_bytes)
+    except Exception as exc:
+        logger.info("[留证] 节点截图跳过(%s): %s", stage, type(exc).__name__)
 
 
 def _prune_old_screenshots(out_dir: Path, *, max_files: int) -> None:
@@ -1027,11 +1096,8 @@ def _wait_for_human_verification(
     )
 
 
-def _fetch_session_email(context: Any) -> tuple[int, str]:
-    """通过浏览器上下文携带 Cookie 的 HTTP 通道读取 `/api/auth/session`，返回 `(http_status, email_lower)`。
-
-    不用 `page.evaluate(fetch)`：不依赖渲染进程主线程，且自带 10s 超时，避免导航中 JS 执行环境销毁导致卡死。
-    """
+def _fetch_session_info(context: Any) -> tuple[int, str, str]:
+    """读取 `/api/auth/session`，返回 `(http_status, email_lower, account_id)`。"""
     try:
         resp = context.request.get(
             "https://chatgpt.com/api/auth/session",
@@ -1040,13 +1106,23 @@ def _fetch_session_email(context: Any) -> tuple[int, str]:
         )
         status = int(resp.status)
         if status != 200:
-            return status, ""
+            return status, "", ""
         data = resp.json()
         email = str(((data or {}).get("user") or {}).get("email") or "").strip().lower()
-        return status, email
+        acc_id = str(((data or {}).get("account") or {}).get("id") or "").strip()
+        return status, email, acc_id
     except Exception as exc:
         logger.info("[会话核对] 读取 /api/auth/session 暂态失败(%s)", type(exc).__name__)
-        return 0, ""
+        return 0, "", ""
+
+
+def _fetch_session_email(context: Any) -> tuple[int, str]:
+    """通过浏览器上下文携带 Cookie 的 HTTP 通道读取 `/api/auth/session`，返回 `(http_status, email_lower)`。
+
+    不用 `page.evaluate(fetch)`：不依赖渲染进程主线程，且自带 10s 超时，避免导航中 JS 执行环境销毁导致卡死。
+    """
+    status, email, _acc_id = _fetch_session_info(context)
+    return status, email
 
 
 def _is_2fa_submitting(page: Any) -> bool:
@@ -1630,6 +1706,7 @@ def _inspect_logged_in_account(page: Any) -> dict[str, Any]:
                 const currentAccId = (s && s.account && s.account.id) || '';
                 const out = {
                     ok: true,
+                    account_id: currentAccId,
                     auth_provider: (s && s.authProvider) || '',
                     plan_type: (s && s.account && s.account.planType) || '',
                     structure: (s && s.account && s.account.structure) || '',
@@ -1744,13 +1821,17 @@ def _submit_new_email_in_modal(page: Any, new_email: str) -> tuple[bool, str, bo
     status_code = int(begin_status["status"])
     if status_code == 401:
         return True, "", True
+    if status_code == 429 or status_code >= 500:
+        return False, f"RATE_LIMIT:OpenAI 发送验证码触发临时频控（HTTP {status_code}）", False
     if status_code >= 400 and status_code != 401:
         return False, f"官方拒绝该目标邮箱（HTTP {status_code}），请确认该邮箱从未注册或注销过 OpenAI", False
 
-    # 检查弹窗内是否出现同步报错提示
-    dlg_text = _inspect_dialog_text(page).lower()
-    if any(h in dlg_text for h in _NEW_EMAIL_ERROR_HINTS):
-        return False, "官方提示该新邮箱不可用（可能已注册、已注销或触发频率限制），请更换全新邮箱重试", False
+    # 检查弹窗内是否出现同步报错提示（先判瞬态频控，再判新邮箱不可用）
+    dlg_kind = classify_new_email_dialog_error(_inspect_dialog_text(page))
+    if dlg_kind == "rate_limit":
+        return False, "RATE_LIMIT:OpenAI 提示请求过多，请稍后重试", False
+    if dlg_kind == "rejected":
+        return False, "官方提示该新邮箱不可用（可能已注册、曾注销或受限），请更换全新邮箱重试", False
 
     return True, "", False
 
@@ -1975,6 +2056,91 @@ def execute_login(
         )
 
 
+def _verify_rebind_via_new_email_login(
+    context: Any,
+    page: Any,
+    payload: RebindPayload,
+    *,
+    expected_account_id: str,
+    totp_state: dict[str, str],
+    totp_timeout_sec: float,
+    cloudflare_timeout_sec: float,
+    on_progress: ProgressCallback,
+    on_evidence: Optional[EvidenceCallback],
+    wait_totp: Optional[WaitTotpCallback],
+    is_cancelled: CancelCheckCallback,
+    screenshot_dir: str,
+    max_screenshots: int,
+    started_at: float,
+    run_stats: dict[str, Any],
+    evidence_label: str = "兜底核验已生效",
+) -> str:
+    """仅在验证码提交结果因网络波动不明（或上次提交后重跑发现原邮箱已不存在）时触发的按需兜底核验。
+
+    返回确定性三态之一（Fail-Closed，绝不误判）：
+    - `"confirmed"`：用新邮箱 + 原密码 + 原 2FA 实测登录成功，且会话邮箱（及同账号 ID）完全匹配 -> 100% 确认已换绑生效！
+    - `"not_changed"`：新邮箱被官方判定尚未注册（`ERR_ACCOUNT_NOT_FOUND`）-> 100% 确认尚未换绑！
+    - `"uncertain"`：兜底核验自身遇到风控/网络超时/取消 -> 仍无法确认，严禁误扣卡密，交客户先用新邮箱核对或找售后。
+    """
+    if not payload.new_email:
+        return "uncertain"
+    on_progress("verifying_email_code", "正在进行最终状态核验，请保持在此页面…")
+    try:
+        context.clear_cookies()
+    except Exception:
+        pass
+
+    check_deadline = time.monotonic() + 95.0
+    check_stats: dict[str, Any] = {
+        "cloudflare_hit": bool(run_stats.get("cloudflare_hit")),
+        "deadline": check_deadline,
+    }
+    new_payload = replace(payload, old_email=payload.new_email)
+    login_err = _ensure_logged_in(
+        context,
+        page,
+        new_payload,
+        deadline=check_deadline,
+        totp_state=totp_state,
+        totp_timeout_sec=min(60.0, float(totp_timeout_sec)),
+        on_progress=on_progress,
+        wait_totp=wait_totp,
+        is_cancelled=is_cancelled,
+        screenshot_dir=screenshot_dir,
+        max_screenshots=max_screenshots,
+        started_at=started_at,
+        run_stats=check_stats,
+        round_label="verify_fallback",
+        cloudflare_timeout_sec=min(60.0, float(cloudflare_timeout_sec)),
+    )
+    if check_stats.get("cloudflare_hit"):
+        run_stats["cloudflare_hit"] = True
+
+    if login_err is None:
+        _st, actual_email, actual_acc_id = _fetch_session_info(context)
+        email_ok = actual_email == payload.new_email.strip().lower()
+        acc_ok = (not expected_account_id) or (not actual_acc_id) or (actual_acc_id == expected_account_id)
+        if email_ok and acc_ok:
+            try:
+                page.goto(CHATGPT_ACCOUNT_URL, wait_until="domcontentloaded", timeout=20000)
+                _human_pause(1000, 1400)
+            except Exception:
+                pass
+            _capture_evidence(page, on_evidence, "rebind_fallback_confirmed", evidence_label)
+            return "confirmed"
+        logger.warning(
+            "[兜底核验] 新邮箱登录后账号校验未完全一致: email=%s expected_acc=%s actual_acc=%s",
+            actual_email or "-",
+            expected_account_id or "-",
+            actual_acc_id or "-",
+        )
+        return "uncertain"
+
+    if login_err.error_code == ERR_ACCOUNT_NOT_FOUND:
+        return "not_changed"
+    return "uncertain"
+
+
 def execute_rebind(
     payload: RebindPayload,
     *,
@@ -1987,7 +2153,9 @@ def execute_rebind(
     email_code_timeout_sec: float = 300.0,
     cloudflare_timeout_sec: float = DEFAULT_CLOUDFLARE_TIMEOUT_SEC,
     task_timeout_sec: float = 420.0,
+    prior_verify_uncertain: bool = False,
     on_progress: Optional[ProgressCallback] = None,
+    on_evidence: Optional[EvidenceCallback] = None,
     wait_totp: Optional[WaitTotpCallback] = None,
     wait_email_code: Optional[WaitEmailCodeCallback] = None,
     on_code_feedback: Optional[CodeFeedbackCallback] = None,
@@ -2028,9 +2196,11 @@ def execute_rebind(
 
     os.makedirs(profile_dir, exist_ok=True)
     logger.info(
-        "[开始] 自动换绑 old=%s -> new=%s dir=%s headless=%s proxy=%s",
-        mask_email(payload.old_email),
-        mask_email(payload.new_email),
+        "[开始] 自动换绑 key=%s old=%s -> new=%s has_2fa=%s dir=%s headless=%s proxy=%s",
+        payload.access_key or "-",
+        payload.old_email,
+        payload.new_email,
+        bool(payload.totp_secret),
         profile_dir,
         headless,
         "set" if proxy else "direct",
@@ -2067,10 +2237,75 @@ def execute_rebind(
                     )
                     deadline = float(run_stats.get("deadline", deadline))
                     if login_err is not None:
+                        # 跨重试防卡死保护：若该卡密上次已提交过 6 位验证码（但因断网/崩溃未能确认），
+                        # 本次重跑发现原邮箱已“未注册”，立刻按需核验新邮箱是否其实早已换绑生效！
+                        if login_err.error_code == ERR_ACCOUNT_NOT_FOUND and prior_verify_uncertain:
+                            logger.info(
+                                "[跨重试自愈] 上次提交过验证码且本次原邮箱未注册，改用新邮箱兜底核验 key=%s new=%s",
+                                payload.access_key or "-",
+                                payload.new_email,
+                            )
+                            fb_state = _verify_rebind_via_new_email_login(
+                                context,
+                                page,
+                                payload,
+                                expected_account_id="",
+                                totp_state=totp_state,
+                                totp_timeout_sec=totp_timeout_sec,
+                                cloudflare_timeout_sec=cloudflare_timeout_sec,
+                                on_progress=progress,
+                                on_evidence=on_evidence,
+                                wait_totp=wait_totp,
+                                is_cancelled=cancelled,
+                                screenshot_dir=screenshot_dir,
+                                max_screenshots=max_screenshots,
+                                started_at=started_at,
+                                run_stats=run_stats,
+                                evidence_label="重查确认已换绑",
+                            )
+                            if fb_state == "confirmed":
+                                return _with_profile(
+                                    RebindResult(
+                                        success=True,
+                                        stage="completed",
+                                        message=(
+                                            f"核验确认换绑早已生效！账号登录邮箱已更换为 {payload.new_email}，"
+                                            "原密码与 2FA 密钥不变，请直接使用新邮箱登录。"
+                                        ),
+                                        reauth_triggered=reauth_triggered,
+                                        duration_sec=time.monotonic() - started_at,
+                                    )
+                                )
+                            if fb_state == "uncertain":
+                                _capture_evidence(page, on_evidence, "verify_uncertain", "换绑状态待核实")
+                                return _with_profile(
+                                    RebindResult(
+                                        success=False,
+                                        stage="verify_fallback",
+                                        message=(
+                                            "上次提交验证码后可能已换绑成功，但本次复核遇网络波动无法确认（卡密暂未消耗）。"
+                                            "请先用新邮箱尝试登录核对，如有疑问请联系售后协助。"
+                                        ),
+                                        error_code=ERR_VERIFY_UNCERTAIN,
+                                        reauth_triggered=reauth_triggered,
+                                        duration_sec=time.monotonic() - started_at,
+                                    )
+                                )
+                        _err_labels = {
+                            ERR_ACCOUNT_NOT_FOUND: "原邮箱未注册",
+                            ERR_WRONG_PASSWORD: "原密码错误",
+                            ERR_WRONG_2FA: "2FA 校验受阻",
+                            ERR_ACCOUNT_UNAVAILABLE: "账号停用或受限",
+                            ERR_OLD_EMAIL_LOCKED: "官方强锁原邮箱",
+                            ERR_CLOUDFLARE_BLOCKED: "人机验证超时",
+                        }
+                        if login_err.error_code in _err_labels:
+                            _capture_evidence(page, on_evidence, f"login_{login_err.error_code.lower()}", _err_labels[login_err.error_code])
                         return _with_profile(login_err)
 
                     # ---------------- 第 2.5 阶段：登录后只读体检（优先使用官方 change_email/eligibility 资格接口） ----------------
                     health = _inspect_logged_in_account(page)
+                    original_account_id = str(health.get("account_id") or "").strip() if health.get("ok") else ""
                     if health.get("ok"):
                         logger.info(
                             "[体检] plan=%s structure=%s auth=%s mfa=%s eligible=%s elig_type=%s sub_expires=%s",
@@ -2083,6 +2318,7 @@ def execute_rebind(
                             health.get("sub_expires") or "-",
                         )
                         if health.get("is_deactivated"):
+                            _capture_evidence(page, on_evidence, "account_deactivated", "账号已停用")
                             return _with_profile(
                                 RebindResult(
                                     success=False,
@@ -2093,6 +2329,7 @@ def execute_rebind(
                                 )
                             )
                         if health.get("eligible") is False:
+                            _capture_evidence(page, on_evidence, "ineligible", "账号不支持改邮箱")
                             return _with_profile(
                                 RebindResult(
                                     success=False,
@@ -2104,6 +2341,7 @@ def execute_rebind(
                             )
                         structure = str(health.get("structure") or "").lower()
                         if health.get("eligible") is None and structure and structure != "personal" and not health.get("has_personal"):
+                            _capture_evidence(page, on_evidence, "ineligible_workspace", "工作区不支持改邮箱")
                             return _with_profile(
                                 RebindResult(
                                     success=False,
@@ -2151,6 +2389,8 @@ def execute_rebind(
                             return _with_profile(cf_err)
                         progress("open_settings", "安全验证已通过，继续进入账户设置…")
 
+                    # 留证节点 1：确认已成功登入原账号并看到账户设置页（含原邮箱与套餐信息）
+                    _capture_evidence(page, on_evidence, "account_settings", "已进原账号设置页")
                     progress("send_email_code", f"正在向目标新邮箱 {payload.new_email} 发起验证邮件…")
                     ok, err_msg, hit_401 = _submit_new_email_in_modal(page, payload.new_email)
                     if not ok:
@@ -2173,9 +2413,57 @@ def execute_rebind(
                             if cf_err is not None:
                                 return _with_profile(cf_err)
                             ok, err_msg, hit_401 = _submit_new_email_in_modal(page, payload.new_email)
+                    def _sleep_cancelable(sec: float) -> bool:
+                        until = min(deadline, time.monotonic() + max(0.2, float(sec)))
+                        while time.monotonic() < until:
+                            if cancelled():
+                                return False
+                            time.sleep(min(0.5, max(0.05, until - time.monotonic())))
+                        return not cancelled()
+
+                    rate_limit_retries_used = 0
+                    while not ok and err_msg.startswith("RATE_LIMIT:"):
+                        if rate_limit_retries_used < SEND_EMAIL_RATE_LIMIT_RETRIES and (deadline - time.monotonic()) > 8.0:
+                            rate_limit_retries_used += 1
+                            logger.info(
+                                "[换绑] 官方触发发码频控（%s），冷却 %.0fs 后自动重试 (%d/%d)",
+                                err_msg.split(":", 1)[-1],
+                                SEND_EMAIL_RATE_LIMIT_COOLDOWN_SEC,
+                                rate_limit_retries_used,
+                                SEND_EMAIL_RATE_LIMIT_RETRIES,
+                            )
+                            if not _sleep_cancelable(SEND_EMAIL_RATE_LIMIT_COOLDOWN_SEC):
+                                return _with_profile(
+                                    RebindResult(
+                                        success=False,
+                                        stage="send_email_code",
+                                        message="任务已取消",
+                                        error_code=ERR_CANCELLED,
+                                        duration_sec=time.monotonic() - started_at,
+                                    )
+                                )
+                            ok, err_msg, hit_401 = _submit_new_email_in_modal(page, payload.new_email)
+                            continue
+                        shot = _save_debug_screenshot(page, screenshot_dir, "send_email_rate_limited", max_files=max_screenshots)
+                        return _with_profile(
+                            RebindResult(
+                                success=False,
+                                stage="send_email_code",
+                                message="OpenAI 提示请求过多（发送验证码触发临时频控），卡密未消耗且不计尝试次数，请等待 1~2 分钟后重试。",
+                                error_code=ERR_UPSTREAM_RATE_LIMITED,
+                                screenshot_path=shot,
+                                duration_sec=time.monotonic() - started_at,
+                            )
+                        )
                     if not ok:
                         shot = _save_debug_screenshot(page, screenshot_dir, "begin_rejected", max_files=max_screenshots)
                         err_code = ERR_EMAIL_EDIT_UNAVAILABLE if "按钮" in err_msg else ERR_NEW_EMAIL_REJECTED
+                        _capture_evidence(
+                            page,
+                            on_evidence,
+                            "begin_rejected",
+                            "账号不支持改邮箱" if err_code == ERR_EMAIL_EDIT_UNAVAILABLE else "目标新邮箱被拒",
+                        )
                         return _with_profile(
                             RebindResult(
                                 success=False,
@@ -2249,6 +2537,19 @@ def execute_rebind(
                             )
                             deadline = float(run_stats.get("deadline", deadline))
                             if reauth_err is not None:
+                                _reauth_labels = {
+                                    ERR_WRONG_PASSWORD: "重验原密码错误",
+                                    ERR_WRONG_2FA: "重验 2FA 受阻",
+                                    ERR_OLD_EMAIL_LOCKED: "重验强锁原邮箱",
+                                    ERR_CLOUDFLARE_BLOCKED: "重验人机验证超时",
+                                }
+                                if reauth_err.error_code in _reauth_labels:
+                                    _capture_evidence(
+                                        page,
+                                        on_evidence,
+                                        f"reauth_{reauth_err.error_code.lower()}",
+                                        _reauth_labels[reauth_err.error_code],
+                                    )
                                 return _with_profile(reauth_err)
                             # 重验完成后刷新等待窗口（避免重验本身耗尽 20s 窗口），并直接检查是否已自动发码或报错
                             settle_until = min(deadline, time.monotonic() + 15.0)
@@ -2258,9 +2559,10 @@ def execute_rebind(
                             if state_after == "verify_email_modal":
                                 verify_modal_ready = True
                                 break
-                            dlg_after = _inspect_dialog_text(page).lower()
-                            if any(h in dlg_after for h in _NEW_EMAIL_ERROR_HINTS):
+                            dlg_after_kind = classify_new_email_dialog_error(_inspect_dialog_text(page))
+                            if dlg_after_kind == "rejected":
                                 shot = _save_debug_screenshot(page, screenshot_dir, "new_email_rejected_after_reauth", max_files=max_screenshots)
+                                _capture_evidence(page, on_evidence, "new_email_rejected", "目标新邮箱被拒")
                                 return _with_profile(
                                     RebindResult(
                                         success=False,
@@ -2272,6 +2574,39 @@ def execute_rebind(
                                         duration_sec=time.monotonic() - started_at,
                                     )
                                 )
+                            if dlg_after_kind == "rate_limit":
+                                if rate_limit_retries_used < SEND_EMAIL_RATE_LIMIT_RETRIES and (deadline - time.monotonic()) > 8.0:
+                                    rate_limit_retries_used += 1
+                                    logger.info(
+                                        "[重验后] 官方触发发码频控（请求过多），冷却 %.0fs 后自动重试 (%d/%d)",
+                                        SEND_EMAIL_RATE_LIMIT_COOLDOWN_SEC,
+                                        rate_limit_retries_used,
+                                        SEND_EMAIL_RATE_LIMIT_RETRIES,
+                                    )
+                                    if not _sleep_cancelable(SEND_EMAIL_RATE_LIMIT_COOLDOWN_SEC):
+                                        return _with_profile(
+                                            RebindResult(
+                                                success=False,
+                                                stage="send_email_code",
+                                                message="任务已取消",
+                                                error_code=ERR_CANCELLED,
+                                                reauth_triggered=reauth_triggered,
+                                                duration_sec=time.monotonic() - started_at,
+                                            )
+                                        )
+                                else:
+                                    shot = _save_debug_screenshot(page, screenshot_dir, "send_email_rate_limited_after_reauth", max_files=max_screenshots)
+                                    return _with_profile(
+                                        RebindResult(
+                                            success=False,
+                                            stage="send_email_code",
+                                            message="OpenAI 提示请求过多（发送验证码触发临时频控），卡密未消耗且不计尝试次数，请等待 1~2 分钟后重试。",
+                                            error_code=ERR_UPSTREAM_RATE_LIMITED,
+                                            reauth_triggered=reauth_triggered,
+                                            screenshot_path=shot,
+                                            duration_sec=time.monotonic() - started_at,
+                                        )
+                                    )
                             # 若尚未自动弹出，趁新鲜登录态再点一次发起换绑
                             if "/settings/account" not in str(page.url).lower():
                                 try:
@@ -2298,33 +2633,107 @@ def execute_rebind(
                                     return _with_profile(cf_err)
                             ok2, err_msg2, hit_401_again = _submit_new_email_in_modal(page, payload.new_email)
                             if not ok2:
-                                shot = _save_debug_screenshot(page, screenshot_dir, "begin_retry_failed", max_files=max_screenshots)
-                                err_code2 = ERR_EMAIL_EDIT_UNAVAILABLE if "按钮" in err_msg2 else ERR_NEW_EMAIL_REJECTED
-                                return _with_profile(
-                                    RebindResult(
-                                        success=False,
-                                        stage="send_email_code",
-                                        message=f"{err_msg2}（卡密未消耗）。",
-                                        error_code=err_code2,
-                                        reauth_triggered=reauth_triggered,
-                                        screenshot_path=shot,
-                                        duration_sec=time.monotonic() - started_at,
+                                if err_msg2.startswith("RATE_LIMIT:") and rate_limit_retries_used < SEND_EMAIL_RATE_LIMIT_RETRIES and (deadline - time.monotonic()) > 8.0:
+                                    rate_limit_retries_used += 1
+                                    logger.info(
+                                        "[重验后] 二次发码遇频控，冷却 %.0fs 后自动重试 (%d/%d)",
+                                        SEND_EMAIL_RATE_LIMIT_COOLDOWN_SEC,
+                                        rate_limit_retries_used,
+                                        SEND_EMAIL_RATE_LIMIT_RETRIES,
                                     )
-                                )
+                                    if not _sleep_cancelable(SEND_EMAIL_RATE_LIMIT_COOLDOWN_SEC):
+                                        return _with_profile(
+                                            RebindResult(
+                                                success=False,
+                                                stage="send_email_code",
+                                                message="任务已取消",
+                                                error_code=ERR_CANCELLED,
+                                                reauth_triggered=reauth_triggered,
+                                                duration_sec=time.monotonic() - started_at,
+                                            )
+                                        )
+                                    ok2, err_msg2, hit_401_again = _submit_new_email_in_modal(page, payload.new_email)
+                                if not ok2:
+                                    is_rl = err_msg2.startswith("RATE_LIMIT:")
+                                    shot = _save_debug_screenshot(
+                                        page,
+                                        screenshot_dir,
+                                        "send_email_rate_limited_retry" if is_rl else "begin_retry_failed",
+                                        max_files=max_screenshots,
+                                    )
+                                    err_code2 = (
+                                        ERR_UPSTREAM_RATE_LIMITED
+                                        if is_rl
+                                        else (ERR_EMAIL_EDIT_UNAVAILABLE if "按钮" in err_msg2 else ERR_NEW_EMAIL_REJECTED)
+                                    )
+                                    msg2 = (
+                                        "OpenAI 提示请求过多（发送验证码触发临时频控），卡密未消耗且不计尝试次数，请等待 1~2 分钟后重试。"
+                                        if is_rl
+                                        else f"{err_msg2}（卡密未消耗）。"
+                                    )
+                                    return _with_profile(
+                                        RebindResult(
+                                            success=False,
+                                            stage="send_email_code",
+                                            message=msg2,
+                                            error_code=err_code2,
+                                            reauth_triggered=reauth_triggered,
+                                            screenshot_path=shot,
+                                            duration_sec=time.monotonic() - started_at,
+                                        )
+                                    )
                             hit_401 = hit_401_again
                             settle_until = min(deadline, time.monotonic() + 15.0)
                             _human_pause(1000, 1500)
                             continue
 
-                        dlg_text = _inspect_dialog_text(page).lower()
-                        if any(h in dlg_text for h in _NEW_EMAIL_ERROR_HINTS):
+                        dlg_kind = classify_new_email_dialog_error(_inspect_dialog_text(page))
+                        if dlg_kind == "rejected":
                             shot = _save_debug_screenshot(page, screenshot_dir, "new_email_rejected", max_files=max_screenshots)
+                            _capture_evidence(page, on_evidence, "new_email_rejected", "目标新邮箱被拒")
                             return _with_profile(
                                 RebindResult(
                                     success=False,
                                     stage="send_email_code",
                                     message="官方提示该目标新邮箱不可用（可能已注册、曾注销或受限），请换全新邮箱重试（卡密未消耗）。",
                                     error_code=ERR_NEW_EMAIL_REJECTED,
+                                    reauth_triggered=reauth_triggered,
+                                    screenshot_path=shot,
+                                    duration_sec=time.monotonic() - started_at,
+                                )
+                            )
+                        if dlg_kind == "rate_limit":
+                            if rate_limit_retries_used < SEND_EMAIL_RATE_LIMIT_RETRIES and (deadline - time.monotonic()) > 8.0:
+                                rate_limit_retries_used += 1
+                                logger.info(
+                                    "[换绑] 弹窗提示请求过多，冷却 %.0fs 后自动重发 (%d/%d)",
+                                    SEND_EMAIL_RATE_LIMIT_COOLDOWN_SEC,
+                                    rate_limit_retries_used,
+                                    SEND_EMAIL_RATE_LIMIT_RETRIES,
+                                )
+                                if not _sleep_cancelable(SEND_EMAIL_RATE_LIMIT_COOLDOWN_SEC):
+                                    return _with_profile(
+                                        RebindResult(
+                                            success=False,
+                                            stage="send_email_code",
+                                            message="任务已取消",
+                                            error_code=ERR_CANCELLED,
+                                            reauth_triggered=reauth_triggered,
+                                            duration_sec=time.monotonic() - started_at,
+                                        )
+                                    )
+                                ok_rl, _err_rl, hit_401_rl = _submit_new_email_in_modal(page, payload.new_email)
+                                if ok_rl:
+                                    hit_401 = hit_401_rl
+                                    settle_until = min(deadline, time.monotonic() + 18.0)
+                                    continue
+                            shot = _save_debug_screenshot(page, screenshot_dir, "send_email_rate_limited", max_files=max_screenshots)
+                            return _with_profile(
+                                RebindResult(
+                                    success=False,
+                                    stage="send_email_code",
+                                    message="OpenAI 提示请求过多（发送验证码触发临时频控），卡密未消耗且不计尝试次数，请等待 1~2 分钟后重试。",
+                                    error_code=ERR_UPSTREAM_RATE_LIMITED,
                                     reauth_triggered=reauth_triggered,
                                     screenshot_path=shot,
                                     duration_sec=time.monotonic() - started_at,
@@ -2347,6 +2756,8 @@ def execute_rebind(
                         )
 
                     # ---------------- 第 4 阶段：等待用户回填新邮箱 6 位码并确认换绑 ----------------
+                    # 留证节点 2：官方已确认发出验证码并弹出“验证新邮箱”弹窗（清晰展示目标新邮箱）
+                    _capture_evidence(page, on_evidence, "email_code_sent", "已向新邮箱发码")
                     if wait_email_code is None:
                         return _with_profile(
                             RebindResult(
@@ -2379,6 +2790,7 @@ def execute_rebind(
                             )
                         if not email_code:
                             shot = _save_debug_screenshot(page, screenshot_dir, "email_code_timeout", max_files=max_screenshots)
+                            _capture_evidence(page, on_evidence, "email_code_timeout", "等新邮箱码超时")
                             return _with_profile(
                                 RebindResult(
                                     success=False,
@@ -2392,16 +2804,19 @@ def execute_rebind(
                             )
 
                         progress("verifying_email_code", "正在提交新邮箱验证码并确认换绑…")
-                        verify_resp: dict[str, Any] = {"status": 0, "body": ""}
+                        verify_resp: dict[str, Any] = {"status": 0, "body": "", "signout_ok": False}
 
                         def _on_verify_resp(resp: Any) -> None:
                             try:
-                                if "/accounts/change_email/verify" in str(resp.url):
+                                u = str(resp.url)
+                                if "/accounts/change_email/verify" in u:
                                     verify_resp["status"] = int(resp.status)
                                     try:
                                         verify_resp["body"] = str(resp.text()[:300])
                                     except Exception:
                                         pass
+                                elif "/api/auth/signout" in u and 200 <= int(resp.status) < 300:
+                                    verify_resp["signout_ok"] = True
                             except Exception:
                                 pass
 
@@ -2437,34 +2852,53 @@ def execute_rebind(
                                 )
 
                             _fill_and_submit(code_input, email_code.strip(), verify_btn)
-                            # 等待验证接口返回或自动退出跳回首页
-                            wait_until = time.monotonic() + 12.0
+                            # 等待官方 change_email/verify 接口返回（实测返回 200 {"success":true} 后约 3 秒触发全端 signout）
+                            wait_until = time.monotonic() + 14.0
                             while time.monotonic() < wait_until:
                                 if verify_resp["status"] != 0:
                                     break
-                                cur_state, cur_body = _inspect_page_state(page)
-                                if cur_state == "chatgpt_logged_out" or "电子邮箱已验证" in cur_body or "email verified" in cur_body.lower():
+                                _cur_st, cur_body = _inspect_page_state(page)
+                                if verify_resp["signout_ok"] or "电子邮箱已验证" in cur_body or "email verified" in cur_body.lower():
                                     break
                                 _human_pause(350, 500)
+
+                            v_status = int(verify_resp["status"])
+                            _cur_state, cur_body = _inspect_page_state(page)
+                            verified_ok = evaluate_email_verify_result(
+                                v_status,
+                                str(verify_resp["body"] or ""),
+                                signout_seen=bool(verify_resp["signout_ok"]),
+                                body_text=cur_body,
+                            )
+                            # 留证节点 3（最核心硬凭证）：在退出跳走前立刻截下「电子邮箱已验证」绿色确认同框图！
+                            if verified_ok:
+                                _capture_evidence(page, on_evidence, "rebind_verified", "换绑已确认生效")
+                            # 确认成功但官方 signout 尚在途时，最多补等 4 秒让官方自然完成全设备退出再关浏览器
+                            if verified_ok and not verify_resp["signout_ok"]:
+                                signout_until = time.monotonic() + 4.0
+                                while time.monotonic() < signout_until and not verify_resp["signout_ok"]:
+                                    time.sleep(0.25)
                         finally:
                             try:
                                 page.remove_listener("response", _on_verify_resp)
                             except Exception:
                                 pass
 
-                        v_status = int(verify_resp["status"])
-                        cur_state, cur_body = _inspect_page_state(page)
-                        low_body = cur_body.lower()
-                        verified_ok = (
-                            (200 <= v_status < 300)
-                            or cur_state == "chatgpt_logged_out"
-                            or "电子邮箱已验证" in cur_body
-                            or "email verified" in low_body
+                        logger.info(
+                            "[核验] change_email/verify key=%s new=%s status=%d signout=%s ok=%s body=%s",
+                            payload.access_key or "-",
+                            payload.new_email,
+                            v_status,
+                            bool(verify_resp["signout_ok"]),
+                            verified_ok,
+                            str(verify_resp["body"] or "")[:160],
                         )
                         if verified_ok:
                             logger.info(
-                                "[成功] 换绑完成 new=%s reauth=%s dir=%s duration=%.1fs",
-                                mask_email(payload.new_email),
+                                "[成功] 换绑完成 key=%s old=%s -> new=%s reauth=%s dir=%s duration=%.1fs",
+                                payload.access_key or "-",
+                                payload.old_email,
+                                payload.new_email,
                                 reauth_triggered,
                                 profile_dir,
                                 time.monotonic() - started_at,
@@ -2482,15 +2916,93 @@ def execute_rebind(
                                 )
                             )
 
-                        # 验证码不对：允许在同会话内重填
+                        # 明确验证码不对（4xx 或弹窗红字报错）：确认未生效，直接允许同会话重填，绝不走多余重登
                         dlg_text = _inspect_dialog_text(page).lower()
-                        if attempt < MAX_EMAIL_CODE_RETRIES and (
-                            v_status in (400, 401, 422) or any(h in dlg_text for h in _EMAIL_CODE_ERROR_HINTS)
-                        ):
+                        is_definite_code_error = (
+                            v_status in (400, 401, 422)
+                            or any(h in dlg_text for h in _EMAIL_CODE_ERROR_HINTS)
+                        )
+                        if attempt < MAX_EMAIL_CODE_RETRIES and is_definite_code_error:
                             feedback(f"验证码未通过（第 {attempt}/{MAX_EMAIL_CODE_RETRIES} 次），请核对新邮箱最新 6 位数字后重填；如新邮箱填错或收不到，点下方按钮换新邮箱重发（不扣次）。")
                             continue
 
+                        # 极少数极端兜底：未收到明确 2xx 也未收到明确 4xx/错码（如最后一步网络抖动/5xx/丢包）
+                        if not is_definite_code_error and (v_status == 0 or v_status >= 500):
+                            # 第一层低成本核对（0.5s）：查旧会话是否仍在线——若仍在原邮箱名下则 100% 确定未改
+                            _sess_st, sess_email, _sess_acc = _fetch_session_info(context)
+                            if sess_email and sess_email == payload.old_email.strip().lower():
+                                logger.info(
+                                    "[核验兜底] 虽未捕获 verify 返回，但原邮箱会话仍有效，确认未改密 key=%s",
+                                    payload.access_key or "-",
+                                )
+                                if attempt < MAX_EMAIL_CODE_RETRIES:
+                                    feedback("刚才网络出现波动，验证码未能提交成功，请重新提交一次 6 位验证码。")
+                                    continue
+                            else:
+                                # 第二层终极兜底（仅占 <1% 极端场景）：旧会话已失效或网络中断，直接用新邮箱实测登录确认！
+                                logger.info(
+                                    "[核验兜底] 验证码提交后未获明确回执且旧会话已掉线，启动新邮箱登录兜底核验 key=%s new=%s",
+                                    payload.access_key or "-",
+                                    payload.new_email,
+                                )
+                                fb_state = _verify_rebind_via_new_email_login(
+                                    context,
+                                    page,
+                                    payload,
+                                    expected_account_id=original_account_id,
+                                    totp_state=totp_state,
+                                    totp_timeout_sec=totp_timeout_sec,
+                                    cloudflare_timeout_sec=cloudflare_timeout_sec,
+                                    on_progress=progress,
+                                    on_evidence=on_evidence,
+                                    wait_totp=wait_totp,
+                                    is_cancelled=cancelled,
+                                    screenshot_dir=screenshot_dir,
+                                    max_screenshots=max_screenshots,
+                                    started_at=started_at,
+                                    run_stats=run_stats,
+                                    evidence_label="兜底核验已生效",
+                                )
+                                if fb_state == "confirmed":
+                                    logger.info(
+                                        "[成功/兜底核验] 网络波动后通过新邮箱登录确证换绑已生效 key=%s old=%s -> new=%s",
+                                        payload.access_key or "-",
+                                        payload.old_email,
+                                        payload.new_email,
+                                    )
+                                    return _with_profile(
+                                        RebindResult(
+                                            success=True,
+                                            stage="completed",
+                                            message=(
+                                                f"换绑成功！账号登录邮箱已更换为 {payload.new_email}，"
+                                                "全部旧设备已自动退出登录。原密码与 2FA 密钥不变，请使用新邮箱重新登录。"
+                                            ),
+                                            reauth_triggered=reauth_triggered,
+                                            duration_sec=time.monotonic() - started_at,
+                                        )
+                                    )
+                                if fb_state == "uncertain":
+                                    shot = _save_debug_screenshot(page, screenshot_dir, "verify_uncertain", max_files=max_screenshots)
+                                    _capture_evidence(page, on_evidence, "verify_uncertain", "网络波动待核实")
+                                    return _with_profile(
+                                        RebindResult(
+                                            success=False,
+                                            stage="verifying_email_code",
+                                            message=(
+                                                "验证码已提交，但最后确认时遇到网络波动，您的邮箱可能已换绑成功（本次暂未消耗卡密）。"
+                                                "请先用新邮箱尝试登录核对，如有疑问请联系售后协助。"
+                                            ),
+                                            error_code=ERR_VERIFY_UNCERTAIN,
+                                            reauth_triggered=reauth_triggered,
+                                            screenshot_path=shot,
+                                            duration_sec=time.monotonic() - started_at,
+                                        )
+                                    )
+                                # fb_state == "not_changed"：明确证实新邮箱尚未生效 -> 走下方失败返回（不扣卡密）
+
                         shot = _save_debug_screenshot(page, screenshot_dir, "verify_failed", max_files=max_screenshots)
+                        _capture_evidence(page, on_evidence, "verify_failed", "新邮箱码校验失败")
                         return _with_profile(
                             RebindResult(
                                 success=False,

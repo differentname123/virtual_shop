@@ -33,9 +33,18 @@ from .models import (
     ERR_CANCELLED,
     ERR_INVALID_INPUT,
     ERR_INVALID_KEY,
+    ERR_KEY_BUSY,
+    ERR_KEY_COMPLETED,
+    ERR_KEY_MAX_ATTEMPTS,
+    ERR_KEY_VOIDED,
     ERR_QUEUE_FULL,
     ERR_RATE_LIMITED,
+    ERR_VERIFY_UNCERTAIN,
     INFRA_ERROR_CODES,
+    KEY_STATUS_ACTIVE,
+    KEY_STATUS_COMPLETED,
+    KEY_STATUS_UNUSED,
+    KEY_STATUS_VOIDED,
     RebindPayload,
     RebindResult,
     RebindServiceError,
@@ -187,7 +196,7 @@ class _TaskSession:
             task_id=task_id,
             status=STATUS_QUEUED,
             stage="queued",
-            message="已进入队列，正在分配独立浏览器槽位…",
+            message="已进入处理队列，请稍候…",
             old_email_masked=mask_email(old_email),
             new_email=new_email,
             created_at=now,
@@ -311,7 +320,7 @@ class _TaskSession:
                 self.view.error_code = ERR_CANCELLED
                 self.view.updated_at = time.time()
             elif self.view.status not in TERMINAL_STATUSES:
-                self.view.message = "正在取消任务并安全关闭浏览器…"
+                self.view.message = "正在取消本次任务，请稍候…"
                 self.view.updated_at = time.time()
         self.totp_event.set()
         self.code_event.set()
@@ -423,39 +432,130 @@ class RebindService:
         client_ip: str = "",
     ) -> TaskView:
         self._check_bad_key_rate(client_ip)
-        # 卡密尚未验证通过前绝不在报错里暴露售后 QQ，避免被误判为未验证页面引流
-        payload = validate_payload(
-            access_key=access_key,
-            old_email=old_email,
-            password=password,
-            totp_secret=totp_secret,
-            new_email=new_email,
-            contact_qq=contact_qq,
-            support_qq="",
-        )
+        key = normalize_key(access_key)
+        if not key:
+            raise RebindServiceError(ERR_INVALID_INPUT, "请填写卡密")
+
+        # 先验证卡密是否真实存在：伪造/无效卡密严格零落库、零售后 QQ 露出；
+        # 真实已购卡密若在接入登录前受阻（如填了 6 位 2FA/邮箱写错/超次），则留档归入“未成功”并给出售后 QQ 与留 QQ 入口
+        existing = self.store.get_key(key)
+        if existing is None:
+            self._record_bad_key_hit(client_ip)
+            raise RebindServiceError(
+                ERR_INVALID_KEY,
+                "卡密不存在，请检查是否多空格或输错",
+                http_status=404,
+                key_verified=False,
+            )
+        self._clear_bad_key_hits(client_ip)
+
+        raw_old = str(old_email or "").strip()
+        raw_pwd = str(password or "")
+        raw_totp = str(totp_secret or "").strip()
+        raw_new = str(new_email or "").strip()
+        raw_qq = sanitize_contact_qq(contact_qq)
+
+        def _fail_verified(
+            code: str,
+            message: str,
+            *,
+            http_status: int = 400,
+            record_precheck: bool = True,
+        ) -> None:
+            if record_precheck and existing.status == KEY_STATUS_UNUSED:
+                same_acct = bool(raw_old and existing.old_email and raw_old.lower() == existing.old_email.lower())
+                # 同账号若已留档过有效固定密钥，本次预检填错 2FA 时不覆盖已有固定密钥
+                totp_to_save = "" if (same_acct and existing.totp_secret and code == ERR_INVALID_INPUT) else raw_totp
+                self.store.record_precheck_failure(
+                    key,
+                    old_email=raw_old,
+                    password=raw_pwd,
+                    totp_secret=totp_to_save,
+                    new_email=raw_new,
+                    contact_qq=raw_qq,
+                    error_code=code,
+                    error_message=message,
+                    client_ip=client_ip,
+                )
+                logger.info(
+                    "[预检拦截] key=%s old=%s new=%s err=%s msg=%s ip=%s",
+                    key,
+                    raw_old or "-",
+                    raw_new or "-",
+                    code,
+                    message,
+                    client_ip or "local",
+                )
+            raise RebindServiceError(code, message, http_status=http_status, key_verified=True)
+
+        if existing.status == KEY_STATUS_COMPLETED:
+            _fail_verified(
+                ERR_KEY_COMPLETED,
+                f"该卡密已完成换绑交付（目标邮箱：{existing.completed_new_email or '已绑定'}），无法重复使用",
+                http_status=409,
+                record_precheck=False,
+            )
+        if existing.status == KEY_STATUS_VOIDED:
+            _fail_verified(ERR_KEY_VOIDED, "该卡密已作废，请联系售后核实", http_status=410, record_precheck=False)
+        if existing.status == KEY_STATUS_ACTIVE and existing.active_task_id:
+            _fail_verified(ERR_KEY_BUSY, "该卡密已有换绑任务正在进行中，请勿重复提交", http_status=409, record_precheck=False)
+        if existing.attempt_count >= existing.max_attempts:
+            _fail_verified(
+                ERR_KEY_MAX_ATTEMPTS,
+                f"该卡密失败尝试已达上限（{existing.max_attempts} 次），请联系售后核实处理",
+                http_status=429,
+                record_precheck=True,
+            )
+
+        try:
+            # 表单售后 QQ 由结构化字段统一呈现售后卡片，不在报错正文里重复拼接
+            payload = validate_payload(
+                access_key=key,
+                old_email=raw_old,
+                password=raw_pwd,
+                totp_secret=raw_totp,
+                new_email=raw_new,
+                contact_qq=raw_qq,
+                support_qq="",
+            )
+        except RebindServiceError as exc:
+            _fail_verified(exc.code, exc.message, http_status=exc.http_status, record_precheck=True)
 
         old_lower = payload.old_email.lower()
         max_inflight = self.config.max_concurrent + self.config.max_queued
         # 在同一把锁内原子预占槽位与同原账号互斥，消除并发竞态与 300s 文件锁死等
         with self._lock:
             if self._closed:
-                raise RebindServiceError(ERR_QUEUE_FULL, "服务正在停止，请稍后再试", http_status=503)
+                _fail_verified(ERR_QUEUE_FULL, "服务正在停止，请稍后再试", http_status=503, record_precheck=True)
             if old_lower in self._active_emails:
-                raise RebindServiceError(
+                _fail_verified(
                     ERR_ACCOUNT_BUSY,
                     "该原账号已有换绑任务正在进行中，请等待当前任务完成，勿重复提交",
                     http_status=409,
+                    record_precheck=False,
                 )
             if self._active_count >= max_inflight:
-                raise RebindServiceError(
+                _fail_verified(
                     ERR_QUEUE_FULL,
                     "当前同时换绑人数较多，请等待 1 分钟后再提交",
                     http_status=429,
+                    record_precheck=True,
                 )
             self._active_count += 1
             self._active_emails.add(old_lower)
 
         task_id = uuid.uuid4().hex[:16]
+        # 跨重试自愈信号：在 acquire_key 重置 last_stage 前先读取上次是否已走到提交 6 位码或待核实状态
+        prior_verify_uncertain = bool(
+            existing.old_email
+            and existing.new_email
+            and existing.old_email.strip().lower() == payload.old_email.strip().lower()
+            and existing.new_email.strip().lower() == payload.new_email.strip().lower()
+            and (
+                existing.last_stage == "verifying_email_code"
+                or existing.last_error_code == ERR_VERIFY_UNCERTAIN
+            )
+        )
         profile_dir = get_account_profile_dir(payload.old_email, self.config.resolve_profile_base_dir())
         try:
             acquired = self.store.acquire_key(
@@ -475,19 +575,34 @@ class RebindService:
                 self._active_emails.discard(old_lower)
             if exc.code == ERR_INVALID_KEY:
                 self._record_bad_key_hit(client_ip)
-            raise
+                raise
+            raise RebindServiceError(
+                exc.code,
+                exc.message,
+                http_status=exc.http_status,
+                key_verified=True,
+            ) from exc
         except Exception:
             with self._lock:
                 self._active_count = max(0, self._active_count - 1)
                 self._active_emails.discard(old_lower)
             raise
 
-        self._clear_bad_key_hits(client_ip)
         # 若同原账号重试时用户留空 2FA 但库里已留档过固定密钥，自动续用省去重复填写
         if not payload.totp_secret and acquired.totp_secret:
             payload = replace(payload, totp_secret=acquired.totp_secret)
 
         session = _TaskSession(task_id, payload.access_key, payload.old_email, payload.new_email, client_ip)
+        session.prior_verify_uncertain = prior_verify_uncertain
+        logger.info(
+            "[提交] task=%s key=%s old=%s new=%s has_2fa=%s ip=%s",
+            task_id,
+            payload.access_key,
+            payload.old_email,
+            payload.new_email,
+            bool(payload.totp_secret),
+            client_ip or "local",
+        )
         with self._lock:
             self._sessions[task_id] = session
             self._task_order.append(task_id)
@@ -527,7 +642,50 @@ class RebindService:
 
         session.provide_totp(clean_secret)
         self.store.update_key_totp(session.key_code, session.task_id, clean_secret)
+        logger.info("[补2FA] task=%s key=%s old=%s totp=%s", session.task_id, session.key_code, session.old_email_lower, clean_secret)
         return session.snapshot()
+
+    def submit_contact_qq(self, task_id: str, raw_qq: str) -> TaskView:
+        """允许用户在失败或受阻后补充联系 QQ，直接落库到对应卡密台账便于售后主动联系。"""
+        with self._lock:
+            session = self._sessions.get(str(task_id or "").strip())
+        if session is None:
+            raise RebindServiceError(ERR_INVALID_INPUT, "未找到该换绑任务", http_status=404)
+        clean_qq = sanitize_contact_qq(raw_qq)
+        if not clean_qq or len(clean_qq) < 5:
+            raise RebindServiceError(ERR_INVALID_INPUT, "请填写有效的 QQ 号（至少 5 位）")
+        self.store.update_key_contact_qq(session.key_code, clean_qq)
+        logger.info("[售后QQ] task=%s key=%s old=%s contact_qq=%s", session.task_id, session.key_code, session.old_email_lower, clean_qq)
+        return session.snapshot()
+
+    def submit_contact_qq_by_key(self, access_key: str, raw_qq: str, *, client_ip: str = "") -> str:
+        """允许在未接入登录即受阻时凭有效卡密直接登记联系 QQ（含防猜码限流保护）。"""
+        self._check_bad_key_rate(client_ip)
+        key = normalize_key(access_key)
+        if not key:
+            raise RebindServiceError(ERR_INVALID_INPUT, "请先填写有效卡密")
+        rec = self.store.get_key(key)
+        if rec is None:
+            self._record_bad_key_hit(client_ip)
+            raise RebindServiceError(ERR_INVALID_KEY, "卡密不存在，请检查后重试", http_status=404)
+        self._clear_bad_key_hits(client_ip)
+
+        clean_qq = sanitize_contact_qq(raw_qq)
+        if not clean_qq or len(clean_qq) < 5:
+            raise RebindServiceError(ERR_INVALID_INPUT, "请填写有效的 QQ 号（至少 5 位）", key_verified=True)
+        self.store.update_key_contact_qq(key, clean_qq)
+        logger.info("[售后QQ] key=%s old=%s contact_qq=%s ip=%s", key, rec.old_email or "-", clean_qq, client_ip or "local")
+        return clean_qq
+
+    def get_active_sessions_by_key(self) -> dict[str, TaskView]:
+        """供本机状态管理台叠加展示内存中正在运行的实时任务状态。"""
+        with self._lock:
+            active: dict[str, TaskView] = {}
+            for sess in self._sessions.values():
+                snap = sess.snapshot()
+                if snap.status not in TERMINAL_STATUSES:
+                    active[sess.key_code] = snap
+            return active
 
     def submit_email_code(self, task_id: str, raw_code: str) -> TaskView:
         cleaned = re.sub(r"[\s\-]+", "", str(raw_code or "").strip())
@@ -539,6 +697,8 @@ class RebindService:
         if session is None:
             raise RebindServiceError(ERR_INVALID_INPUT, "未找到该换绑任务", http_status=404)
         session.provide_code(cleaned)
+        # 立即落盘已提交过验证码的标记，即使随后瞬间断电或进程崩溃，下次重试也能自动兜底核验新邮箱
+        self.store.mark_code_submitted(session.key_code, session.task_id)
         return session.snapshot()
 
     def cancel_task(self, task_id: str) -> TaskView:
@@ -598,6 +758,28 @@ class RebindService:
                 }
                 if self._executor_accepts_kwarg("cloudflare_timeout_sec"):
                     exec_kwargs["cloudflare_timeout_sec"] = self.config.cloudflare_timeout_sec
+                if self._executor_accepts_kwarg("prior_verify_uncertain"):
+                    exec_kwargs["prior_verify_uncertain"] = bool(getattr(session, "prior_verify_uncertain", False))
+                if self._executor_accepts_kwarg("on_evidence"):
+                    def _record_evidence(stage: str, label: str, img_bytes: bytes) -> None:
+                        try:
+                            saved = self.store.append_evidence(
+                                session.key_code,
+                                stage=stage,
+                                label=label,
+                                image_bytes=img_bytes,
+                            )
+                            if saved is not None:
+                                logger.info(
+                                    "[留证] key=%s stage=%s label=%s",
+                                    session.key_code,
+                                    saved["stage"],
+                                    saved["label"],
+                                )
+                        except Exception as ev_exc:
+                            logger.warning("[留证异常] key=%s err=%s", session.key_code, type(ev_exc).__name__)
+
+                    exec_kwargs["on_evidence"] = _record_evidence
                 result = self._executor_fn(payload, **exec_kwargs)
         except Exception as exc:
             logger.exception("[服务异常] task=%s err=%s", session.task_id, type(exc).__name__)
@@ -651,6 +833,19 @@ class RebindService:
                 client_ip=session.client_ip,
             )
             session.finish(result, key_consumed=key_consumed)
+            logger.info(
+                "[结束] task=%s key=%s old=%s -> new=%s success=%s stage=%s err=%s consumed=%s duration=%.1fs msg=%s",
+                session.task_id,
+                session.key_code,
+                payload.old_email,
+                payload.new_email,
+                result.success,
+                result.stage,
+                result.error_code or "-",
+                key_consumed,
+                result.duration_sec,
+                result.message,
+            )
             with self._lock:
                 self._active_count = max(0, self._active_count - 1)
                 self._active_emails.discard(session.old_email_lower)

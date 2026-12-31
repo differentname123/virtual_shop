@@ -30,6 +30,9 @@ class RebindConfig:
 
     host: str = "127.0.0.1"
     port: int = 8092
+    # 仅本机可访问的状态管理台（绝不配置 frpc 穿透，与公网 8092 物理隔离）
+    admin_host: str = "127.0.0.1"
+    admin_port: int = 8093
     # "auto"=读取仓库全局代理配置；""=直连不走代理；显式 "http://..." 或 "socks5://..." 则强制走指定代理
     proxy: str = "auto"
     # 默认 True（--headless=new 后台零窗口静默运行，完全不抢占宿主机前台操作）；仅需肉眼排错时可改为 False
@@ -107,6 +110,8 @@ def load_config(config_path: str | Path | None = None) -> RebindConfig:
     return RebindConfig(
         host=str(raw.get("host", defaults.host)).strip() or defaults.host,
         port=int(raw.get("port", defaults.port)),
+        admin_host=str(raw.get("admin_host", defaults.admin_host)).strip() or defaults.admin_host,
+        admin_port=int(raw.get("admin_port", defaults.admin_port)),
         proxy=str(raw.get("proxy", defaults.proxy)).strip(),
         headless=bool(raw.get("headless", defaults.headless)),
         profile_base_dir=str(raw.get("profile_base_dir", defaults.profile_base_dir)).strip()

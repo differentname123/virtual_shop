@@ -40,6 +40,7 @@ def main() -> None:
     )
     print(
         f"ChatGPT 邮箱自助换绑服务已启动: http://{cfg.host}:{cfg.port}\n"
+        f"本机状态管理页（仅本机可访问，未做公网穿透）: http://{cfg.admin_host}:{cfg.admin_port}\n"
         f"公网内网穿透: {tunnel_tip}\n"
         f"当前浏览器模式: {mode}\n"
         f"账号目录根路径: {cfg.resolve_profile_base_dir()}\n"

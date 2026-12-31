@@ -6,13 +6,13 @@
   <title>ChatGPT 邮箱自助换绑</title>
   <style>
     :root {
-      --bg: #f6f7f9;
+      --bg: #f5f7fb;
       --card: #ffffff;
-      --subtle: #f8f9fb;
-      --text: #111827;
-      --muted: #6b7280;
-      --light-muted: #9ca3af;
-      --border: #e5e7eb;
+      --subtle: #f8fafc;
+      --text: #0f172a;
+      --muted: #64748b;
+      --light-muted: #94a3b8;
+      --border: #e2e8f0;
       --accent: #2563eb;
       --accent-hover: #1d4ed8;
       --accent-soft: #eff6ff;
@@ -26,7 +26,7 @@
       --danger: #b91c1c;
       --danger-bg: #fef2f2;
       --danger-border: #fecaca;
-      --radius: 14px;
+      --radius: 16px;
     }
 
     * { box-sizing: border-box; }
@@ -34,23 +34,23 @@
     body {
       margin: 0;
       min-height: 100vh;
-      background: var(--bg);
+      background: radial-gradient(circle at top, #eef4ff 0%, var(--bg) 42%);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
         "Microsoft YaHei", sans-serif;
       line-height: 1.55;
-      padding: 28px 16px 48px;
+      padding: 36px 16px 48px;
       -webkit-font-smoothing: antialiased;
     }
 
     .container {
-      max-width: 520px;
+      max-width: 468px;
       margin: 0 auto;
     }
 
     .header {
       text-align: center;
-      margin-bottom: 20px;
+      margin-bottom: 22px;
     }
     .header h1 {
       margin: 0 0 6px;
@@ -68,23 +68,26 @@
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 20px;
-      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-      margin-bottom: 14px;
+      padding: 24px 22px;
+      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.05);
     }
 
+    .hidden { display: none !important; }
+
+    /* 表单区：极简呼吸感，只保留真正防出错的必要提示 */
     .field {
-      margin-bottom: 14px;
+      margin-bottom: 15px;
     }
     .field:last-of-type {
-      margin-bottom: 18px;
+      margin-bottom: 20px;
     }
 
     .field-label {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 13px;
+      gap: 8px;
+      font-size: 13.5px;
       font-weight: 600;
       color: var(--text);
       margin-bottom: 6px;
@@ -93,6 +96,25 @@
       font-size: 12px;
       font-weight: 400;
       color: var(--muted);
+    }
+    .field-badge {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--success);
+      background: var(--success-bg);
+      border: 1px solid var(--success-border);
+      padding: 1px 8px;
+      border-radius: 999px;
+    }
+    .field-note {
+      margin: 6px 0 0;
+      font-size: 12px;
+      color: var(--warn);
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 8px;
+      padding: 5px 9px;
+      line-height: 1.45;
     }
 
     .input-wrap {
@@ -124,7 +146,7 @@
     }
     input:focus {
       border-color: var(--accent);
-      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.09);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
     }
     input:disabled {
       background: var(--subtle);
@@ -144,45 +166,62 @@
       color: var(--muted);
       cursor: pointer;
     }
-    .toggle-btn:hover { color: var(--text); background: #eef0f4; }
+    .toggle-btn:hover { color: var(--text); background: #eef2f6; }
 
     button.primary {
       width: 100%;
       height: 46px;
       border: none;
-      border-radius: 10px;
+      border-radius: 11px;
       background: var(--accent);
       color: #fff;
       font-size: 15px;
       font-weight: 600;
       cursor: pointer;
-      transition: background-color 0.15s, opacity 0.15s;
+      transition: background-color 0.15s, opacity 0.15s, transform 0.08s;
     }
     button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.primary:active:not(:disabled) { transform: translateY(1px); }
     button.primary:disabled { opacity: 0.55; cursor: not-allowed; }
 
     button.secondary {
       height: 40px;
-      padding: 0 14px;
+      padding: 0 15px;
       border: 1px solid var(--border);
       border-radius: 10px;
-      background: var(--subtle);
+      background: #fff;
       color: var(--text);
       font-size: 13.5px;
       font-weight: 500;
       cursor: pointer;
+      transition: background-color 0.15s, border-color 0.15s;
     }
-    button.secondary:hover:not(:disabled) { background: #eef0f4; }
+    button.secondary:hover:not(:disabled) { background: var(--subtle); border-color: #cbd5e1; }
+    button.secondary:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    button.ghost-link {
+      background: none;
+      border: none;
+      padding: 4px 2px;
+      color: var(--muted);
+      font-size: 13px;
+      cursor: pointer;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    button.ghost-link:hover:not(:disabled) { color: var(--text); }
+    button.ghost-link:disabled { opacity: 0.5; cursor: not-allowed; }
 
     .inline-error {
       display: none;
-      margin-bottom: 14px;
-      padding: 10px 12px;
+      margin-bottom: 16px;
+      padding: 11px 13px;
       border-radius: 10px;
       background: var(--danger-bg);
       border: 1px solid var(--danger-border);
       color: var(--danger);
       font-size: 13px;
+      line-height: 1.5;
     }
     .inline-error.info {
       background: var(--accent-soft);
@@ -190,159 +229,302 @@
       color: var(--accent);
     }
 
-    /* 进度条区域 */
-    .hidden { display: none !important; }
-
-    .steps {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 6px;
-      margin-bottom: 16px;
-    }
-    .step {
-      padding: 8px 6px;
-      border-radius: 9px;
-      background: var(--subtle);
-      border: 1px solid var(--border);
+    /* 运行中视图：零步骤泄密 + 流畅进度动效 + 醒目留页提醒 */
+    .running-center {
       text-align: center;
-      font-size: 12px;
-      color: var(--muted);
-      transition: background-color 0.2s, border-color 0.2s, color 0.2s;
-    }
-    .step.active {
-      background: var(--accent-soft);
-      border-color: var(--accent-border);
-      color: var(--accent);
-      font-weight: 600;
-    }
-    .step.done {
-      background: var(--success-bg);
-      border-color: var(--success-border);
-      color: var(--success);
-      font-weight: 600;
-    }
-    .step.error {
-      background: var(--danger-bg);
-      border-color: var(--danger-border);
-      color: var(--danger);
-      font-weight: 600;
+      padding: 8px 4px 4px;
     }
 
-    .status-box {
-      padding: 14px 15px;
-      border-radius: 12px;
-      background: var(--subtle);
-      border: 1px solid var(--border);
-      margin-bottom: 14px;
-    }
-    .status-box.ok {
-      background: var(--success-bg);
-      border-color: var(--success-border);
-    }
-    .status-box.err {
-      background: var(--danger-bg);
-      border-color: var(--danger-border);
-    }
-    .status-box.waiting {
-      background: var(--accent-soft);
-      border-color: var(--accent-border);
-    }
-
-    .status-head {
+    .pulse-orb {
+      position: relative;
+      width: 58px;
+      height: 58px;
+      margin: 0 auto 16px;
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 6px;
+      justify-content: center;
     }
-    .status-title {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 14.5px;
-      font-weight: 700;
+    .pulse-orb::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      background: rgba(37, 99, 235, 0.14);
+      animation: halo 2s ease-out infinite;
     }
-    .spinner {
-      width: 15px;
-      height: 15px;
-      border: 2px solid #cbd5e1;
+    .pulse-spinner {
+      width: 34px;
+      height: 34px;
+      border: 3px solid #dbeafe;
       border-top-color: var(--accent);
       border-radius: 50%;
-      animation: spin 0.9s linear infinite;
-      flex-shrink: 0;
+      animation: spin 0.85s linear infinite;
+      position: relative;
+      z-index: 1;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
-
-    .status-msg {
-      font-size: 13.5px;
-      color: var(--text);
-      margin: 0;
+    @keyframes halo {
+      0% { transform: scale(0.86); opacity: 0.9; }
+      70% { transform: scale(1.25); opacity: 0; }
+      100% { transform: scale(1.25); opacity: 0; }
     }
 
-    .meta-row {
-      margin-top: 8px;
-      font-size: 12.5px;
-      color: var(--muted);
-    }
-
-    /* 6 位验证码高亮回填区 */
-    .code-panel {
-      padding: 16px;
-      border-radius: 12px;
-      background: #fff;
-      border: 2px solid var(--accent);
-      margin-bottom: 14px;
-    }
-    .code-panel-title {
-      font-size: 14.5px;
-      font-weight: 700;
-      color: var(--accent);
+    .running-title {
       margin: 0 0 6px;
-    }
-    .code-panel-desc {
-      font-size: 13px;
-      color: var(--muted);
-      margin: 0 0 12px;
-    }
-    .code-row {
-      display: flex;
-      gap: 10px;
-    }
-    .code-row input {
-      flex: 1;
-      font-size: 20px;
+      font-size: 17px;
       font-weight: 700;
-      text-align: center;
-      letter-spacing: 0.25em;
+      color: var(--text);
     }
-    .code-row button {
-      width: auto;
-      padding: 0 20px;
-      white-space: nowrap;
+    .running-sub {
+      margin: 0 0 18px;
+      font-size: 13.5px;
+      color: var(--muted);
+      min-height: 21px;
     }
-    .code-feedback {
-      margin-top: 8px;
-      font-size: 12.5px;
-      color: var(--danger);
-      font-weight: 500;
+
+    .progress-track {
+      position: relative;
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      overflow: hidden;
+      margin-bottom: 10px;
     }
-    .code-help {
-      margin: 10px 0 0;
+    .progress-fill {
+      position: relative;
+      height: 100%;
+      width: 14%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2563eb 0%, #3b82f6 55%, #60a5fa 100%);
+      transition: width 0.9s ease;
+      overflow: hidden;
+    }
+    .progress-fill::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0) 0%,
+        rgba(255, 255, 255, 0.45) 50%,
+        rgba(255, 255, 255, 0) 100%
+      );
+      animation: shimmer 1.6s linear infinite;
+    }
+    @keyframes shimmer {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(100%); }
+    }
+
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
       font-size: 12px;
       color: var(--muted);
+      margin-bottom: 18px;
+      font-variant-numeric: tabular-nums;
     }
+    .live-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #22c55e;
+      margin-right: 6px;
+      vertical-align: middle;
+      animation: blink 1.5s ease-in-out infinite;
+    }
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    .stay-callout {
+      text-align: left;
+      padding: 13px 15px;
+      border-radius: 12px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      margin-bottom: 16px;
+    }
+    .stay-callout-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #1e40af;
+      margin: 0 0 3px;
+    }
+    .stay-callout-desc {
+      font-size: 12.5px;
+      color: #1e3a8a;
+      margin: 0;
+      line-height: 1.5;
+    }
+
+    .account-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      width: 100%;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 14px;
+      word-break: break-all;
+    }
+
+    /* 交互输入卡片（补填 2FA / 填新邮箱验证码） */
+    .interactive-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+    .pill-tag {
+      display: inline-flex;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+    }
+    .pill-tag.blue {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+    }
+    .pill-tag.amber {
+      background: var(--warn-bg);
+      color: var(--warn);
+      border: 1px solid var(--warn-border);
+    }
+    .pill-tag.green {
+      background: var(--success-bg);
+      color: var(--success);
+      border: 1px solid var(--success-border);
+    }
+    .pill-tag.red {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border: 1px solid var(--danger-border);
+    }
+
     .countdown {
       font-size: 12px;
       color: var(--muted);
       font-variant-numeric: tabular-nums;
     }
 
+    .panel-title {
+      margin: 0 0 6px;
+      font-size: 17px;
+      font-weight: 700;
+    }
+    .panel-desc {
+      margin: 0 0 16px;
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+    .panel-desc strong { color: var(--text); }
+
+    .code-row {
+      display: flex;
+      gap: 10px;
+    }
+    .code-row input {
+      flex: 1;
+    }
+    .code-row input.big-code {
+      font-size: 22px;
+      font-weight: 700;
+      text-align: center;
+      letter-spacing: 0.28em;
+    }
+    .code-row input.big-code::placeholder {
+      font-size: 14px;
+      font-weight: 400;
+      letter-spacing: 0.04em;
+    }
+    .code-row button {
+      width: auto;
+      padding: 0 20px;
+      white-space: nowrap;
+    }
+
+    .code-feedback {
+      margin-top: 10px;
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      font-size: 12.5px;
+      color: var(--danger);
+      font-weight: 500;
+    }
+
+    .sub-actions {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* 终态结果视图（成功 / 失败 / 取消） */
+    .result-banner {
+      padding: 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .result-banner.ok {
+      background: var(--success-bg);
+      border-color: var(--success-border);
+    }
+    .result-banner.err {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+    }
+    .result-banner.neutral {
+      background: var(--subtle);
+      border-color: var(--border);
+    }
+    .result-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+    .result-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 0;
+    }
+    .result-msg {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text);
+      line-height: 1.55;
+    }
+
     .delivery-box {
-      padding: 14px;
+      padding: 13px 14px;
       border-radius: 10px;
       background: #fff;
       border: 1px solid var(--success-border);
-      margin-top: 10px;
+      margin-top: 12px;
     }
     .delivery-line {
       display: flex;
@@ -351,6 +533,7 @@
       gap: 10px;
       font-size: 13.5px;
       margin-bottom: 8px;
+      word-break: break-all;
     }
     .delivery-note {
       font-size: 12.5px;
@@ -362,183 +545,307 @@
       margin: 0;
     }
 
-    .actions-row {
-      display: flex;
-      justify-content: flex-end;
-      gap: 10px;
+    /* 仅在失败或 2FA 受阻时按需浮现的售后支持卡（含加售后 + 登记联系 QQ） */
+    .support-card {
+      padding: 14px 15px;
+      border-radius: 12px;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
     }
-
-    .tips-card {
-      padding: 14px 18px;
-      font-size: 12.5px;
-      color: var(--muted);
-    }
-    .tips-card ul {
-      margin: 0;
-      padding-left: 18px;
-    }
-    .tips-card li {
-      margin-bottom: 5px;
-    }
-    .tips-card li:last-child { margin-bottom: 0; }
-    .tips-card strong { color: var(--text); }
-
-    .support-bar {
-      margin-top: 10px;
-      padding-top: 10px;
-      border-top: 1px dashed var(--border);
+    .support-qq-bar {
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 10px;
+      margin-top: 8px;
+    }
+    .support-qq-bar button {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .support-card-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text);
+      margin: 0 0 4px;
+    }
+    .support-card-desc {
       font-size: 12.5px;
       color: var(--muted);
+      margin: 0 0 6px;
+      line-height: 1.5;
     }
-    .support-bar strong { color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .support-card-qq {
+      font-size: 13px;
+      color: var(--text);
+      margin: 0;
+    }
+    .support-card-qq strong {
+      color: var(--accent);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 15px;
+    }
+    .done-support-line {
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px dashed var(--border);
+      font-size: 12.5px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .done-support-line strong {
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .support-leave-qq {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+    }
+    .support-leave-label {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin: 0 0 8px;
+    }
+    .support-leave-row {
+      display: flex;
+      gap: 8px;
+    }
+    .support-leave-row input {
+      flex: 1;
+      height: 36px;
+      font-size: 13.5px;
+    }
+    .support-leave-row button {
+      height: 36px;
+      padding: 0 14px;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    .support-leave-msg {
+      margin: 6px 0 0;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .support-leave-msg.ok { color: var(--success); }
+    .support-leave-msg.err { color: var(--danger); }
+
+    .totp-support-line {
+      font-size: 12.5px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .totp-support-line strong {
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .center-footer {
+      text-align: center;
+      margin-top: 6px;
+    }
   </style>
 </head>
 <body>
   <div class="container">
     <div class="header">
       <h1 id="siteTitle">ChatGPT 邮箱自助换绑</h1>
-      <p>无需原邮箱收码，全自动登录并换绑至你的全新邮箱</p>
+      <p>无需原邮箱，全自动换绑至你的全新邮箱</p>
     </div>
 
-    <!-- 5 栏独立输入表单 -->
+    <!-- 1. 极简填表卡片（无底部大段废话、零未验卡引流） -->
     <div class="card" id="formCard">
       <div class="inline-error" id="formError"></div>
 
-      <form id="rebindForm" autocomplete="off">
+      <!-- 仅当有效卡密在接入前受阻时浮现：加售后 QQ + 留下客户 QQ -->
+      <div class="support-card hidden" id="formSupportCard">
+        <p class="support-card-title">放心，卡密未消耗 · 建议先加售后快速协助</p>
+        <p class="support-card-desc">不会填、找不到密钥或遇到报错，联系售后可 1 对 1 协助办理，确实无法办理也可直接退换。</p>
+        <div class="support-qq-bar">
+          <p class="support-card-qq">售后 QQ：<strong id="formSupportQqText"></strong></p>
+          <button type="button" class="secondary" id="copyFormSupportQqBtn" style="height:32px;padding:0 12px;font-size:12.5px;">复制售后 QQ</button>
+        </div>
+        <div class="support-leave-qq">
+          <p class="support-leave-label">不方便马上添加？留下您的 QQ 号，售后将主动联系您处理：</p>
+          <div class="support-leave-row">
+            <input id="formContactQqInput" type="text" inputmode="numeric" maxlength="32" placeholder="请输入您的 QQ 号" />
+            <button type="button" class="secondary" id="submitFormQqBtn">提交登记</button>
+          </div>
+          <p class="support-leave-msg hidden" id="formQqMsg"></p>
+        </div>
+      </div>
+
+      <form id="rebindForm" autocomplete="off" novalidate>
         <div class="field">
           <label class="field-label" for="accessKey">
             <span>1. 卡密</span>
-            <span class="field-hint">仅换绑成功才扣次</span>
+            <span class="field-badge">仅成功扣次</span>
           </label>
-          <input id="accessKey" class="mono" type="text" placeholder="请输入卡密（如 RB-XXXX-XXXX-XXXX）" required />
+          <input id="accessKey" class="mono" type="text" placeholder="请输入卡密" required />
         </div>
 
         <div class="field">
           <label class="field-label" for="oldEmail">
             <span>2. 原账号邮箱</span>
-            <span class="field-hint">当前登录邮箱</span>
           </label>
-          <input id="oldEmail" type="email" placeholder="例如 xxx@icloud.com" required />
+          <input id="oldEmail" type="text" inputmode="email" placeholder="当前登录的 ChatGPT 邮箱" required />
         </div>
 
         <div class="field">
           <label class="field-label" for="password">
             <span>3. 原账号密码</span>
-            <span class="field-hint">仅用于本次换绑与售后兜底</span>
           </label>
-          <div class="input-wrap">
-            <input id="password" class="has-toggle" type="password" placeholder="请输入原账号登录密码" required />
-            <button type="button" class="toggle-btn" id="togglePwdBtn">显示</button>
-          </div>
+          <input id="password" type="text" placeholder="请输入原账号登录密码" required />
         </div>
 
         <div class="field">
           <label class="field-label" for="totpSecret">
-            <span>4. 2FA 固定密钥</span>
-            <span class="field-hint">有 2FA 必填 16~32 位固定密钥（勿填 6 位码），未开可留空</span>
+            <span>4. 2FA 原始密钥</span>
+            <span class="field-hint">未开 2FA 可留空</span>
           </label>
-          <input id="totpSecret" class="mono" type="text" placeholder="粘贴身份验证器固定密钥（不支持 6 位动态码，未开可留空）" />
+          <input id="totpSecret" class="mono" type="text" placeholder="粘贴 16~32 位原始固定密钥" />
+          <p class="field-note">开启 2FA 的账号必填 16~32 位原始固定密钥，不支持 6 位临时动态码。</p>
         </div>
 
         <div class="field">
           <label class="field-label" for="newEmail">
             <span>5. 目标新邮箱</span>
-            <span class="field-hint">必须从未注册过 OpenAI</span>
+            <span class="field-hint">须从未注册过 OpenAI</span>
           </label>
-          <input id="newEmail" type="email" placeholder="填入你能收验证码的全新邮箱（如 QQ/Gmail）" required />
+          <input id="newEmail" type="text" inputmode="email" placeholder="填写你能收验证码的全新邮箱（如 QQ / Gmail）" required />
         </div>
 
-        <div class="field">
-          <label class="field-label" for="contactQq">
-            <span>6. 联系 QQ</span>
-            <span class="field-hint">选填 · 建议填写，异常时方便售后主动联系兜底</span>
-          </label>
-          <input id="contactQq" type="text" inputmode="numeric" maxlength="32" placeholder="建议填写您的 QQ 号（选填）" />
-        </div>
-
-        <button type="submit" class="primary" id="submitBtn">开始自动换绑</button>
+        <button type="submit" class="primary" id="submitBtn">开始换绑</button>
       </form>
     </div>
 
-    <!-- 实时进度与验证码回填卡片 -->
+    <!-- 2. 运行与交互卡片（按当前状态只显示唯一对应界面） -->
     <div class="card hidden" id="progressCard">
-      <div class="steps">
-        <div class="step" id="step1">1. 自动登录</div>
-        <div class="step" id="step2">2. 发起换绑</div>
-        <div class="step" id="step3">3. 填新邮箱码</div>
-        <div class="step" id="step4">4. 换绑完成</div>
+
+      <!-- 2A. 黑盒处理中界面（无步骤拆解、流畅进度条 + 醒目留页提醒） -->
+      <div id="runningView" class="running-center hidden">
+        <div class="pulse-orb">
+          <div class="pulse-spinner"></div>
+        </div>
+        <h2 class="running-title" id="runningTitle">正在为你处理换绑</h2>
+        <p class="running-sub" id="runningSub">系统运行正常，请耐心稍候…</p>
+
+        <div class="progress-track">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+        <div class="progress-meta">
+          <span><span class="live-dot"></span>服务正常处理中</span>
+          <span id="elapsedText">已用时 0s</span>
+        </div>
+
+        <div class="stay-callout">
+          <p class="stay-callout-title">请留在本页面耐心等待，不要关闭</p>
+          <p class="stay-callout-desc">处理通常需要 1～3 分钟，偶尔较慢可能需要几分钟，均属正常情况，请勿中途离开或关闭页面。</p>
+        </div>
+
+        <div class="account-pill" id="runningAccountPill"></div>
+
+        <div class="center-footer">
+          <button type="button" class="ghost-link" id="cancelRunningBtn">取消本次任务（不扣次）</button>
+        </div>
       </div>
 
-      <div class="status-box" id="statusBox">
-        <div class="status-head">
-          <div class="status-title">
-            <span class="spinner" id="statusSpinner"></span>
-            <span id="statusTitle">正在处理中</span>
-          </div>
-          <span class="countdown" id="elapsedText"></span>
-        </div>
-        <p class="status-msg" id="statusMsg">正在启动独立浏览器环境…</p>
-        <div class="meta-row" id="metaRow"></div>
-
-        <div class="delivery-box hidden" id="deliveryBox">
-          <div class="delivery-line">
-            <span>新登录邮箱：<strong id="doneNewEmail"></strong></span>
-            <button type="button" class="secondary" id="copyEmailBtn" style="height:32px;padding:0 10px;font-size:12.5px;">复制邮箱</button>
-          </div>
-          <p class="delivery-note">
-            全部旧设备已自动退出登录。<strong>原密码与 2FA 密钥保持不变</strong>，请务必妥善保存 2FA 密钥，直接使用新邮箱重新登录即可。
-          </p>
-        </div>
-      </div>
-
-      <!-- 等待补充/重填 2FA 面板（仅接受完整 16~32 位固定密钥，硬拒 6 位临时动态码） -->
-      <div class="code-panel hidden" id="totpPanel">
-        <p class="code-panel-title">请补充或核对 2FA 固定密钥</p>
-        <p class="code-panel-desc">
-          <span id="totpPromptText">该账号开启了 2FA，请填入完整的 16~32 位 2FA 固定密钥（不支持 6 位临时动态码）。</span>
+      <!-- 2B. 补填 2FA 原始密钥界面 -->
+      <div id="totpView" class="hidden">
+        <div class="interactive-head">
+          <span class="pill-tag amber">需要验证</span>
           <span class="countdown" id="totpCountdown"></span>
-        </p>
+        </div>
+        <h2 class="panel-title">请填写 2FA 原始固定密钥</h2>
+        <p class="panel-desc" id="totpPromptText">该账号开启了 2FA，请填写 16~32 位原始固定密钥（勿填 6 位临时动态码）。</p>
+
         <div class="code-row">
-          <input id="totpRetryInput" class="mono" type="text" placeholder="完整 16~32 位 2FA 固定密钥（勿填 6 位码）" style="font-size:15px;letter-spacing:0.06em;text-align:left;" />
-          <button type="button" class="primary" id="submitTotpBtn">提交密钥</button>
+          <input id="totpRetryInput" class="mono" type="text" placeholder="粘贴 16~32 位原始固定密钥" />
+          <button type="button" class="primary" id="submitTotpBtn">继续换绑</button>
         </div>
         <div class="code-feedback hidden" id="totpFeedback"></div>
+
+        <div class="sub-actions">
+          <div class="totp-support-line hidden" id="totpSupportLine">
+            <span>找不到原始密钥或需要协助？加售后 QQ：<strong id="totpSupportQqText"></strong>（可协助处理或核实退换）</span>
+            <button type="button" class="secondary" id="copyTotpQqBtn" style="height:26px;padding:0 9px;font-size:12px;">复制</button>
+          </div>
+          <button type="button" class="ghost-link" id="cancelTotpBtn">取消任务（不扣次）</button>
+        </div>
       </div>
 
-      <!-- 等待新邮箱 6 位验证码面板 -->
-      <div class="code-panel hidden" id="codePanel">
-        <p class="code-panel-title">请查收新邮箱并填入 6 位验证码</p>
-        <p class="code-panel-desc">
-          验证码已发往 <strong id="codeTargetEmail"></strong>（请核对邮箱是否拼写正确，收件箱未见请查垃圾箱）。
+      <!-- 2C. 回填新邮箱 6 位验证码界面 -->
+      <div id="codeView" class="hidden">
+        <div class="interactive-head">
+          <span class="pill-tag blue">验证码已发送</span>
           <span class="countdown" id="codeCountdown"></span>
-        </p>
+        </div>
+        <h2 class="panel-title">请输入新邮箱收到的 6 位验证码</h2>
+        <p class="panel-desc">已发往 <strong id="codeTargetEmail"></strong>，未见请检查垃圾箱。</p>
+
         <div class="code-row">
-          <input id="emailCodeInput" class="mono" type="text" inputmode="numeric" maxlength="16" autocomplete="one-time-code" placeholder="粘贴或输入 6 位数字" />
-          <button type="button" class="primary" id="submitCodeBtn">提交验证</button>
+          <input id="emailCodeInput" class="mono big-code" type="text" inputmode="numeric" maxlength="16" autocomplete="one-time-code" placeholder="6 位数字" />
+          <button type="button" class="primary" id="submitCodeBtn">确认完成</button>
         </div>
         <div class="code-feedback hidden" id="codeFeedback"></div>
-        <p class="code-help">没收到验证码、验证码过期或发现新邮箱填错了？点击下方「换新邮箱 / 重新发码」即可免费返回修改并重发（卡密不扣次）。</p>
+
+        <div class="sub-actions">
+          <span class="field-hint">没收到码或新邮箱填错了？</span>
+          <button type="button" class="secondary" id="changeEmailBtn" style="height:34px;font-size:12.5px;">换新邮箱 / 重新发码（不扣次）</button>
+        </div>
       </div>
 
-      <div class="actions-row">
-        <button type="button" class="secondary hidden" id="cancelBtn">取消本次任务</button>
-        <button type="button" class="secondary hidden" id="resetBtn">返回重新填写</button>
-      </div>
-    </div>
+      <!-- 2D. 终态结果界面（成功 / 失败 / 已取消；仅失败时呼出售后支持卡） -->
+      <div id="terminalView" class="hidden">
+        <div class="result-banner" id="resultBanner">
+          <div class="result-head">
+            <h2 class="result-title" id="resultTitle">换绑已完成</h2>
+            <span class="pill-tag" id="resultBadge"></span>
+          </div>
+          <p class="result-msg" id="resultMsg"></p>
 
-    <div class="card tips-card">
-      <ul>
-        <li><strong>保持本页打开</strong>：系统自动登录并发送验证码到你的新邮箱后，请直接在当前页面填入 6 位数字验证码即可完成；手机切去邮箱看码意外重开链接也会自动恢复进度。</li>
-        <li><strong>仅成功扣次</strong>：遇到密码错误、目标邮箱已注册或网络/风控拦截时，卡密不会被消耗，可直接排查后重试。</li>
-        <li><strong>2FA 须填固定密钥</strong>：开启 2FA 的账号请务必填写完整 16~32 位固定密钥（不支持 6 位临时码），以便自动完成二次重验并在异常时由售后无缝兜底。</li>
-      </ul>
-      <div class="support-bar hidden" id="supportBar">
-        <span><span id="supportQqPrefix"></span><strong id="supportQqText"></strong></span>
-        <button type="button" class="secondary" id="copySupportQqBtn" style="height:28px;padding:0 10px;font-size:12px;">复制</button>
+          <div class="delivery-box hidden" id="deliveryBox">
+            <div class="delivery-line">
+              <span>新登录邮箱：<strong id="doneNewEmail"></strong></span>
+              <button type="button" class="secondary" id="copyEmailBtn" style="height:30px;padding:0 10px;font-size:12px;">复制邮箱</button>
+            </div>
+            <p class="delivery-note">
+              旧设备已全部退出登录。<strong>原密码与 2FA 密钥保持不变</strong>，建议现在就使用新邮箱重新登录核对一次。
+            </p>
+            <div class="done-support-line hidden" id="doneSupportLine">
+              <span>如重新登录有任何疑问，随时联系售后 QQ：<strong id="doneSupportQqText"></strong></span>
+              <button type="button" class="secondary" id="copyDoneQqBtn" style="height:28px;padding:0 10px;font-size:12px;">复制 QQ</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 仅失败/取消时展示售后支持卡（加售后 QQ + 登记客户联系 QQ） -->
+        <div class="support-card hidden" id="supportCard">
+          <p class="support-card-title">放心，卡密未消耗 · 建议先加售后快速解决</p>
+          <p class="support-card-desc">多数情况都能帮您顺利处理，在线 1 对 1 协助排查重办；确实无法办理也可直接退换，无需担心。</p>
+          <div class="support-qq-bar">
+            <p class="support-card-qq">售后 QQ：<strong id="supportQqText"></strong></p>
+            <button type="button" class="secondary" id="copySupportQqBtn" style="height:32px;padding:0 12px;font-size:12.5px;">复制售后 QQ</button>
+          </div>
+          <div class="support-leave-qq">
+            <p class="support-leave-label">不方便马上添加？留下您的 QQ 号，售后将主动联系您跟进处理：</p>
+            <div class="support-leave-row">
+              <input id="failContactQqInput" type="text" inputmode="numeric" maxlength="32" placeholder="请输入您的 QQ 号" />
+              <button type="button" class="secondary" id="submitFailQqBtn">提交登记</button>
+            </div>
+            <p class="support-leave-msg hidden" id="failQqMsg"></p>
+          </div>
+        </div>
+
+        <button type="button" class="primary" id="resetBtn">返回重新填写</button>
       </div>
     </div>
   </div>
@@ -546,8 +853,15 @@
   <script>
     const $ = (id) => document.getElementById(id);
     const TASK_STORAGE_KEY = "chatgpt_rebind_active_task_v2";
-    // 仅存脱敏任务编号（不含密码/密钥），15 分钟自动失效，解决手机微信/浏览器切走重开链接丢进度问题
     const TASK_STORAGE_TTL_MS = 15 * 60 * 1000;
+
+    // 黑盒安抚提示：零内部细节泄露，只温和告知保持等待（慢的时候几分钟属正常）
+    const CALM_RUNNING_HINTS = [
+      { afterSec: 0,  text: "系统正在处理中，请留在本页面耐心等待…" },
+      { afterSec: 18, text: "系统运行正常，请不要关闭当前页面…" },
+      { afterSec: 45, text: "仍在持续处理中，偶尔较慢可能需要几分钟，均属正常…" },
+      { afterSec: 95, text: "系统仍在稳定处理中，请继续耐心等待…" },
+    ];
 
     let currentTaskId = "";
     let pollTimer = null;
@@ -558,6 +872,7 @@
     let lastStatus = "";
     let lastUpdatedAt = 0;
     let supportQq = "";
+    let lastVerifiedKey = "";
     let returnToNewEmailAfterCancel = false;
 
     function saveActiveTaskId(id) {
@@ -587,14 +902,20 @@
       return /^\d{6}$/.test(String(val || "").replace(/[\s-]+/g, ""));
     }
 
-    function revealSupportQq(qq) {
+    function captureSupportQq(qq) {
       const clean = String(qq || "").trim();
-      if (!clean) return;
-      supportQq = clean;
-      $("supportQqPrefix").textContent = "遇到卡点或无 2FA 固定密钥？联系售后 QQ：";
-      $("supportQqText").textContent = clean;
-      $("copySupportQqBtn").textContent = "复制 QQ";
-      $("supportBar").classList.remove("hidden");
+      if (clean) {
+        supportQq = clean;
+      }
+    }
+
+    async function copyTextWithFeedback(text, btn, idleLabel) {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "已复制";
+        setTimeout(() => { btn.textContent = idleLabel; }, 1500);
+      } catch (_) {}
     }
 
     async function loadPublicConfig() {
@@ -608,29 +929,129 @@
       } catch (_) {}
     }
 
-    $("copySupportQqBtn").addEventListener("click", async () => {
-      if (!supportQq) return;
-      try {
-        await navigator.clipboard.writeText(supportQq);
-        $("copySupportQqBtn").textContent = "已复制";
-        setTimeout(() => { $("copySupportQqBtn").textContent = "复制 QQ"; }, 1500);
-      } catch (_) {}
+    $("copySupportQqBtn").addEventListener("click", () => {
+      copyTextWithFeedback(supportQq, $("copySupportQqBtn"), "复制售后 QQ");
+    });
+    $("copyFormSupportQqBtn").addEventListener("click", () => {
+      copyTextWithFeedback(supportQq, $("copyFormSupportQqBtn"), "复制售后 QQ");
+    });
+    $("copyDoneQqBtn").addEventListener("click", () => {
+      copyTextWithFeedback(supportQq, $("copyDoneQqBtn"), "复制 QQ");
+    });
+    $("copyTotpQqBtn").addEventListener("click", () => {
+      copyTextWithFeedback(supportQq, $("copyTotpQqBtn"), "复制");
+    });
+    $("copyEmailBtn").addEventListener("click", () => {
+      copyTextWithFeedback($("doneNewEmail").textContent || "", $("copyEmailBtn"), "复制邮箱");
     });
 
-    $("togglePwdBtn").addEventListener("click", () => {
-      const inp = $("password");
-      const show = inp.type === "password";
-      inp.type = show ? "text" : "password";
-      $("togglePwdBtn").textContent = show ? "隐藏" : "显示";
-    });
-
-    function withSupportQq(msg) {
-      const text = String(msg || "");
-      if (supportQq && text.includes("联系客服") && !text.includes(supportQq)) {
-        return `${text}（售后 QQ：${supportQq}）`;
+    function showFormSupportCard(qqText, verifiedKey) {
+      const cleanQq = String(qqText || "").trim();
+      if (!cleanQq) {
+        $("formSupportCard").classList.add("hidden");
+        return;
       }
-      return text;
+      captureSupportQq(cleanQq);
+      lastVerifiedKey = String(verifiedKey || "").trim();
+      $("formSupportQqText").textContent = cleanQq;
+      $("formContactQqInput").value = "";
+      $("formContactQqInput").disabled = false;
+      $("submitFormQqBtn").disabled = false;
+      $("submitFormQqBtn").textContent = "提交登记";
+      $("formQqMsg").classList.add("hidden");
+      $("formSupportCard").classList.remove("hidden");
     }
+
+    async function submitFormContactQq() {
+      const keyVal = lastVerifiedKey || $("accessKey").value.trim();
+      const qq = $("formContactQqInput").value.trim();
+      const msgEl = $("formQqMsg");
+      msgEl.classList.remove("ok", "err", "hidden");
+      if (!keyVal) {
+        msgEl.textContent = "请先填写有效卡密";
+        msgEl.classList.add("err");
+        return;
+      }
+      if (!qq || qq.length < 5) {
+        msgEl.textContent = "请输入正确的 QQ 号";
+        msgEl.classList.add("err");
+        return;
+      }
+      $("submitFormQqBtn").disabled = true;
+      try {
+        const res = await fetch("/api/keys/contact-qq", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ access_key: keyVal, contact_qq: qq }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          msgEl.textContent = (data && data.message) || "提交失败，请重试";
+          msgEl.classList.add("err");
+          $("submitFormQqBtn").disabled = false;
+          return;
+        }
+        msgEl.textContent = "已登记成功，售后会尽快与您联系。";
+        msgEl.classList.add("ok");
+        $("formContactQqInput").disabled = true;
+        $("submitFormQqBtn").textContent = "已提交";
+      } catch (_) {
+        msgEl.textContent = "网络异常，请重试";
+        msgEl.classList.add("err");
+        $("submitFormQqBtn").disabled = false;
+      }
+    }
+
+    $("submitFormQqBtn").addEventListener("click", submitFormContactQq);
+    $("formContactQqInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitFormContactQq();
+      }
+    });
+
+    async function submitFailContactQq() {
+      if (!currentTaskId) return;
+      const qq = $("failContactQqInput").value.trim();
+      const msgEl = $("failQqMsg");
+      msgEl.classList.remove("ok", "err", "hidden");
+      if (!qq || qq.length < 5) {
+        msgEl.textContent = "请输入正确的 QQ 号";
+        msgEl.classList.add("err");
+        return;
+      }
+      $("submitFailQqBtn").disabled = true;
+      try {
+        const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/contact-qq`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ contact_qq: qq }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          msgEl.textContent = (data && data.message) || "提交失败，请重试";
+          msgEl.classList.add("err");
+          $("submitFailQqBtn").disabled = false;
+          return;
+        }
+        msgEl.textContent = "已登记成功，售后会尽快与您联系。";
+        msgEl.classList.add("ok");
+        $("failContactQqInput").disabled = true;
+        $("submitFailQqBtn").textContent = "已提交";
+      } catch (_) {
+        msgEl.textContent = "网络异常，请重试";
+        msgEl.classList.add("err");
+        $("submitFailQqBtn").disabled = false;
+      }
+    }
+
+    $("submitFailQqBtn").addEventListener("click", submitFailContactQq);
+    $("failContactQqInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitFailContactQq();
+      }
+    });
 
     function showFormError(msg, isInfo = false) {
       const el = $("formError");
@@ -640,31 +1061,7 @@
         el.textContent = "";
       } else {
         el.style.display = "block";
-        el.textContent = isInfo ? msg : withSupportQq(msg);
-      }
-    }
-
-    function setSteps(status, stage) {
-      const s = [$("step1"), $("step2"), $("step3"), $("step4")];
-      s.forEach((el) => el.classList.remove("active", "done", "error"));
-
-      if (status === "completed") {
-        s.forEach((el) => el.classList.add("done"));
-        return;
-      }
-
-      let idx = 0;
-      if (stage === "open_settings" || stage === "send_email_code" || stage === "reauth") {
-        idx = 1;
-      } else if (stage === "waiting_email_code" || stage === "verifying_email_code") {
-        idx = 2;
-      }
-
-      for (let i = 0; i < idx; i++) s[i].classList.add("done");
-      if (status === "failed" || status === "cancelled") {
-        s[idx].classList.add("error");
-      } else {
-        s[idx].classList.add("active");
+        el.textContent = String(msg);
       }
     }
 
@@ -673,16 +1070,39 @@
       if (clockTimer) { clearInterval(clockTimer); clockTimer = null; }
     }
 
+    function computeSmoothProgressPct(elapsedSec, status) {
+      if (status === "queued") return 12;
+      if (status === "verifying_email_code") return 92;
+      if (status === "verifying_2fa") return Math.min(82, 48 + elapsedSec * 0.4);
+      // 平滑对数收敛曲线：适配 1~3 分钟等待节奏，持续推进永不卡死也不虚报 100%
+      const pct = 14 + 74 * (1 - Math.exp(-Math.max(0, elapsedSec) / 85));
+      return Math.min(88, Math.max(14, Math.round(pct)));
+    }
+
+    function pickCalmHint(elapsedSec, status) {
+      if (status === "queued") return "已进入处理队列，马上开始处理…";
+      if (status === "verifying_2fa") return "正在核验 2FA 原始密钥，请稍候…";
+      if (status === "verifying_email_code") return "正在确认验证码并完成换绑，马上就好…";
+      let chosen = CALM_RUNNING_HINTS[0].text;
+      for (const item of CALM_RUNNING_HINTS) {
+        if (elapsedSec >= item.afterSec) chosen = item.text;
+      }
+      return chosen;
+    }
+
     function updateClocks() {
-      if (taskCreatedAt > 0 && !["completed", "failed", "cancelled"].includes(lastStatus)) {
+      const isRunningView = ["queued", "running", "verifying_2fa", "verifying_email_code"].includes(lastStatus);
+      if (taskCreatedAt > 0 && isRunningView) {
         const sec = Math.max(0, Math.floor(Date.now() / 1000 - taskCreatedAt));
         $("elapsedText").textContent = `已用时 ${sec}s`;
+        $("progressFill").style.width = `${computeSmoothProgressPct(sec, lastStatus)}%`;
+        $("runningSub").textContent = pickCalmHint(sec, lastStatus);
       }
       if (totpExpiresAt > 0 && lastStatus === "waiting_2fa") {
         const rem = Math.max(0, Math.floor(totpExpiresAt - Date.now() / 1000));
         const m = Math.floor(rem / 60);
         const s = String(rem % 60).padStart(2, "0");
-        $("totpCountdown").textContent = `（剩余 ${m}:${s}）`;
+        $("totpCountdown").textContent = `剩余 ${m}:${s}`;
       } else {
         $("totpCountdown").textContent = "";
       }
@@ -690,9 +1110,15 @@
         const rem = Math.max(0, Math.floor(codeExpiresAt - Date.now() / 1000));
         const m = Math.floor(rem / 60);
         const s = String(rem % 60).padStart(2, "0");
-        $("codeCountdown").textContent = `剩余填写时间 ${m}:${s}`;
+        $("codeCountdown").textContent = `剩余 ${m}:${s}`;
       } else {
         $("codeCountdown").textContent = "";
+      }
+    }
+
+    function showOnlySubView(viewId) {
+      for (const id of ["runningView", "totpView", "codeView", "terminalView"]) {
+        $(id).classList.toggle("hidden", id !== viewId);
       }
     }
 
@@ -707,7 +1133,7 @@
       totpExpiresAt = task.totp_expires_at || 0;
       codeExpiresAt = task.code_expires_at || 0;
 
-      // 在收码阶段点击“换新邮箱/重新发码”后，任务安全取消即一步直达表单并定位到目标新邮箱
+      // 在收码页点击“换新邮箱/重新发码”后，安全取消即直达表单定位目标新邮箱
       if (task.status === "cancelled" && returnToNewEmailAfterCancel) {
         returnToNewEmailAfterCancel = false;
         stopTimers();
@@ -715,88 +1141,134 @@
         currentTaskId = "";
         lastStatus = "";
         lastUpdatedAt = 0;
-        $("cancelBtn").disabled = false;
+        $("changeEmailBtn").disabled = false;
+        $("changeEmailBtn").textContent = "换新邮箱 / 重新发码（不扣次）";
         $("progressCard").classList.add("hidden");
         $("formCard").classList.remove("hidden");
-        showFormError("已取消刚才的发码（卡密未消耗），请核对或修改「目标新邮箱」后重新提交即可。", true);
+        showFormError("已取消本次发码（卡密未消耗），修改「目标新邮箱」后重新提交即可。", true);
         $("newEmail").focus();
         $("newEmail").select();
         return;
       }
 
-      setSteps(task.status, task.stage);
-
-      const box = $("statusBox");
-      box.classList.remove("ok", "err", "waiting");
-
       const terminal = ["completed", "failed", "cancelled"].includes(task.status);
-      const waitingInput = task.status === "waiting_email_code" || task.status === "waiting_2fa";
-      $("statusSpinner").classList.toggle("hidden", terminal || waitingInput);
-      $("cancelBtn").classList.toggle("hidden", terminal);
-      if (!terminal) {
-        if (returnToNewEmailAfterCancel) {
-          $("cancelBtn").textContent = "正在返回修改新邮箱…";
+
+      if (terminal) {
+        showOnlySubView("terminalView");
+        const banner = $("resultBanner");
+        const badge = $("resultBadge");
+        banner.classList.remove("ok", "err", "neutral");
+        badge.classList.remove("green", "red", "amber", "blue");
+        $("deliveryBox").classList.add("hidden");
+        $("supportCard").classList.add("hidden");
+
+        if (task.status === "completed") {
+          banner.classList.add("ok");
+          badge.classList.add("green");
+          badge.textContent = "卡密已核销";
+          $("resultTitle").textContent = "换绑已完成";
+          $("resultMsg").textContent = "你的账号邮箱已成功更换。";
+          $("doneNewEmail").textContent = task.new_email;
+          if (supportQq) {
+            $("doneSupportQqText").textContent = supportQq;
+            $("doneSupportLine").classList.remove("hidden");
+          } else {
+            $("doneSupportLine").classList.add("hidden");
+          }
+          $("deliveryBox").classList.remove("hidden");
+          $("resetBtn").textContent = "继续换绑其他账号";
+        } else if (task.status === "failed") {
+          banner.classList.add("err");
+          badge.classList.add("green");
+          badge.textContent = "卡密未消耗";
+          $("resultTitle").textContent = "本次未能完成换绑";
+          $("resultMsg").textContent = task.message || "本次未完成换绑（卡密未消耗），请稍后重试。";
+          $("resetBtn").textContent = "返回修改重试";
+          if (supportQq) {
+            $("supportQqText").textContent = supportQq;
+            $("failContactQqInput").value = "";
+            $("failContactQqInput").disabled = false;
+            $("submitFailQqBtn").disabled = false;
+            $("submitFailQqBtn").textContent = "提交登记";
+            $("failQqMsg").classList.add("hidden");
+            $("supportCard").classList.remove("hidden");
+          }
         } else {
-          $("cancelBtn").textContent =
-            task.status === "waiting_email_code" ? "换新邮箱 / 重新发码（不扣次）" : "取消本次任务";
+          banner.classList.add("neutral");
+          badge.classList.add("green");
+          badge.textContent = "卡密未消耗";
+          $("resultTitle").textContent = "任务已取消";
+          $("resultMsg").textContent = "本次任务已安全取消，卡密未消耗，可随时重新提交。";
+          $("resetBtn").textContent = "返回重新填写";
+          if (supportQq) {
+            $("supportQqText").textContent = supportQq;
+            $("failContactQqInput").value = "";
+            $("failContactQqInput").disabled = false;
+            $("submitFailQqBtn").disabled = false;
+            $("submitFailQqBtn").textContent = "提交登记";
+            $("failQqMsg").classList.add("hidden");
+            $("supportCard").classList.remove("hidden");
+          }
         }
+
+        returnToNewEmailAfterCancel = false;
+        stopTimers();
+        saveActiveTaskId("");
+        return;
       }
-      $("resetBtn").classList.toggle("hidden", !terminal);
-      $("deliveryBox").classList.toggle("hidden", task.status !== "completed");
 
-      const showTotpPanel = task.status === "waiting_2fa";
-      const showCodePanel = task.status === "waiting_email_code";
-      $("totpPanel").classList.toggle("hidden", !showTotpPanel);
-      $("codePanel").classList.toggle("hidden", !showCodePanel);
-
-      if (task.status === "completed") {
-        box.classList.add("ok");
-        $("statusTitle").textContent = "换绑已完成";
-        $("doneNewEmail").textContent = task.new_email;
-        $("elapsedText").textContent = "卡密已核销";
-      } else if (task.status === "failed") {
-        box.classList.add("err");
-        $("statusTitle").textContent = "本次换绑未完成";
-        $("elapsedText").textContent = "卡密未消耗";
-      } else if (task.status === "cancelled") {
-        box.classList.add("err");
-        $("statusTitle").textContent = "任务已取消";
-        $("elapsedText").textContent = "卡密未消耗";
-      } else if (task.status === "waiting_2fa") {
-        box.classList.add("waiting");
-        $("statusTitle").textContent = "等待补充/核对 2FA 固定密钥";
-        $("totpPromptText").textContent = task.totp_error || task.message || "请填入完整的 16~32 位 2FA 固定密钥（不支持 6 位临时动态码）。";
+      if (task.status === "waiting_2fa") {
+        showOnlySubView("totpView");
+        $("totpPromptText").textContent = task.totp_error || "该账号开启了 2FA，请填写 16~32 位原始固定密钥（勿填 6 位临时动态码）。";
         $("submitTotpBtn").disabled = false;
-        if (prevStatus !== "waiting_2fa") $("totpRetryInput").focus();
-      } else if (task.status === "verifying_2fa") {
-        $("statusTitle").textContent = "正在验证 2FA";
-      } else if (task.status === "waiting_email_code") {
-        box.classList.add("waiting");
-        $("statusTitle").textContent = "等待填入新邮箱验证码";
+        $("cancelTotpBtn").disabled = false;
+        if (supportQq) {
+          $("totpSupportQqText").textContent = supportQq;
+          $("totpSupportLine").classList.remove("hidden");
+        } else {
+          $("totpSupportLine").classList.add("hidden");
+        }
+        if (prevStatus !== "waiting_2fa") {
+          $("totpFeedback").classList.add("hidden");
+          $("totpRetryInput").focus();
+        }
+        updateClocks();
+        return;
+      }
+
+      if (task.status === "waiting_email_code") {
+        showOnlySubView("codeView");
         $("codeTargetEmail").textContent = task.new_email;
         $("submitCodeBtn").disabled = false;
+        if (!returnToNewEmailAfterCancel) {
+          $("changeEmailBtn").disabled = false;
+          $("changeEmailBtn").textContent = "换新邮箱 / 重新发码（不扣次）";
+        }
         if (task.code_error) {
           $("codeFeedback").textContent = task.code_error;
           $("codeFeedback").classList.remove("hidden");
         } else {
           $("codeFeedback").classList.add("hidden");
         }
-        if (prevStatus !== "waiting_email_code") $("emailCodeInput").focus();
+        if (prevStatus !== "waiting_email_code") {
+          $("emailCodeInput").focus();
+        }
+        updateClocks();
+        return;
+      }
+
+      // 其余均为黑盒处理中状态（queued / running / verifying_2fa / verifying_email_code）
+      showOnlySubView("runningView");
+      if (task.status === "verifying_2fa") {
+        $("runningTitle").textContent = "正在验证 2FA 密钥";
       } else if (task.status === "verifying_email_code") {
-        $("statusTitle").textContent = "正在确认验证码";
+        $("runningTitle").textContent = "正在完成最后确认";
       } else {
-        $("statusTitle").textContent = "正在自动执行换绑";
+        $("runningTitle").textContent = "正在为你处理换绑";
       }
-
-      $("statusMsg").textContent = task.status === "failed" ? withSupportQq(task.message || "") : (task.message || "");
-      $("metaRow").textContent = `原账号：${task.old_email_masked}  →  目标新邮箱：${task.new_email}`;
+      $("runningAccountPill").textContent = `原账号：${task.old_email_masked}  →  新邮箱：${task.new_email}`;
+      $("cancelRunningBtn").disabled = false;
       updateClocks();
-
-      if (terminal) {
-        returnToNewEmailAfterCancel = false;
-        stopTimers();
-        saveActiveTaskId("");
-      }
     }
 
     async function pollTask() {
@@ -813,7 +1285,7 @@
         }
         const data = await res.json();
         if (data && data.ok && data.task) {
-          revealSupportQq(data.support_qq);
+          captureSupportQq(data.support_qq);
           renderTask(data.task);
         }
       } catch (_) {}
@@ -822,6 +1294,7 @@
     $("rebindForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       showFormError("");
+      $("formSupportCard").classList.add("hidden");
 
       const payload = {
         access_key: $("accessKey").value.trim(),
@@ -829,12 +1302,11 @@
         password: $("password").value,
         totp_secret: $("totpSecret").value.trim(),
         new_email: $("newEmail").value.trim(),
-        contact_qq: $("contactQq").value.trim(),
       };
 
-      if (payload.totp_secret && isSixDigitCode(payload.totp_secret)) {
-        const qqTip = supportQq ? `；没有完整密钥请联系售后 QQ：${supportQq}` : "";
-        showFormError(`不能填写 6 位临时动态码（30 秒即过期），请填写完整的 16~32 位 2FA 固定密钥${qqTip}`);
+      if (!payload.access_key) {
+        showFormError("请填写卡密");
+        $("accessKey").focus();
         return;
       }
 
@@ -849,11 +1321,14 @@
         const data = await res.json();
         if (!res.ok || !data.ok) {
           showFormError((data && data.message) || "提交失败，请检查填写内容");
+          if (data && data.support_qq) {
+            showFormSupportCard(data.support_qq, payload.access_key);
+          }
           return;
         }
         currentTaskId = data.task.task_id;
         saveActiveTaskId(currentTaskId);
-        revealSupportQq(data.support_qq);
+        captureSupportQq(data.support_qq);
         $("emailCodeInput").value = "";
         $("formCard").classList.add("hidden");
         $("progressCard").classList.remove("hidden");
@@ -862,24 +1337,23 @@
         stopTimers();
         pollTimer = setInterval(pollTask, 1500);
         clockTimer = setInterval(updateClocks, 1000);
-      } catch (err) {
-        showFormError("无法连接本地服务，请确认服务正在运行");
+      } catch (_) {
+        showFormError("连接服务失败，请稍后重试");
       } finally {
         $("submitBtn").disabled = false;
-        $("submitBtn").textContent = "开始自动换绑";
+        $("submitBtn").textContent = "开始换绑";
       }
     });
 
     async function submitTotpRetry() {
       const val = $("totpRetryInput").value.trim();
-      const qqTip = supportQq ? `；没有完整密钥请联系售后 QQ：${supportQq}` : "";
       if (!val) {
-        $("totpFeedback").textContent = `请填写完整的 16~32 位 2FA 固定密钥（不支持 6 位临时动态码）${qqTip}`;
+        $("totpFeedback").textContent = "请填写 16~32 位原始 2FA 固定密钥（不支持 6 位临时动态码）。";
         $("totpFeedback").classList.remove("hidden");
         return;
       }
       if (isSixDigitCode(val)) {
-        $("totpFeedback").textContent = `不能填写 6 位临时动态码（30 秒即过期），请填写身份验证器的完整 16~32 位 2FA 固定密钥${qqTip}`;
+        $("totpFeedback").textContent = "不能填写 6 位临时动态码，请填写 16~32 位原始 2FA 固定密钥。";
         $("totpFeedback").classList.remove("hidden");
         return;
       }
@@ -893,15 +1367,14 @@
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          $("totpFeedback").textContent = (data && data.message) || "2FA 固定密钥校验失败，请核对后重试";
+          $("totpFeedback").textContent = (data && data.message) || "2FA 固定密钥格式有误，请核对后重试";
           $("totpFeedback").classList.remove("hidden");
           $("submitTotpBtn").disabled = false;
           return;
         }
-        // 把中途补填通过的固定密钥同步回填到表单框，若本单失败点击“返回重新填写”无需再找一遍
         $("totpSecret").value = val;
         $("totpRetryInput").value = "";
-        revealSupportQq(data.support_qq);
+        captureSupportQq(data.support_qq);
         renderTask(data.task);
       } catch (_) {
         $("totpFeedback").textContent = "网络请求失败，请重试";
@@ -941,7 +1414,7 @@
           return;
         }
         $("emailCodeInput").value = "";
-        revealSupportQq(data.support_qq);
+        captureSupportQq(data.support_qq);
         renderTask(data.task);
       } catch (_) {
         $("codeFeedback").textContent = "网络请求失败，请重试";
@@ -951,7 +1424,6 @@
     }
 
     $("emailCodeInput").addEventListener("input", () => {
-      // 自动清理粘贴时夹带的空格、横杠或非数字，彻底避免带空格的 6 位码被截断成 5 位
       const clean = $("emailCodeInput").value.replace(/\D/g, "").slice(0, 6);
       if ($("emailCodeInput").value !== clean) {
         $("emailCodeInput").value = clean;
@@ -966,25 +1438,26 @@
       }
     });
 
-    $("cancelBtn").addEventListener("click", async () => {
+    async function triggerCancel({ backToNewEmail = false } = {}) {
       if (!currentTaskId) return;
-      const fromCodeStep = lastStatus === "waiting_email_code";
-      returnToNewEmailAfterCancel = fromCodeStep;
-      $("cancelBtn").disabled = true;
-      if (fromCodeStep) {
-        $("cancelBtn").textContent = "正在返回修改新邮箱…";
+      returnToNewEmailAfterCancel = backToNewEmail;
+      $("cancelRunningBtn").disabled = true;
+      $("cancelTotpBtn").disabled = true;
+      $("changeEmailBtn").disabled = true;
+      if (backToNewEmail) {
+        $("changeEmailBtn").textContent = "正在返回修改新邮箱…";
       }
       try {
         await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/cancel`, { method: "POST" });
         await pollTask();
       } catch (_) {
         returnToNewEmailAfterCancel = false;
-      } finally {
-        if (!returnToNewEmailAfterCancel) {
-          $("cancelBtn").disabled = false;
-        }
       }
-    });
+    }
+
+    $("cancelRunningBtn").addEventListener("click", () => triggerCancel({ backToNewEmail: false }));
+    $("cancelTotpBtn").addEventListener("click", () => triggerCancel({ backToNewEmail: false }));
+    $("changeEmailBtn").addEventListener("click", () => triggerCancel({ backToNewEmail: true }));
 
     $("resetBtn").addEventListener("click", () => {
       stopTimers();
@@ -994,17 +1467,8 @@
       lastUpdatedAt = 0;
       $("progressCard").classList.add("hidden");
       $("formCard").classList.remove("hidden");
+      $("formSupportCard").classList.add("hidden");
       showFormError("");
-    });
-
-    $("copyEmailBtn").addEventListener("click", async () => {
-      const text = $("doneNewEmail").textContent || "";
-      if (!text) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        $("copyEmailBtn").textContent = "已复制";
-        setTimeout(() => { $("copyEmailBtn").textContent = "复制邮箱"; }, 1500);
-      } catch (_) {}
     });
 
     async function resumeSavedTaskIfAny() {
@@ -1018,7 +1482,7 @@
           return;
         }
         currentTaskId = savedId;
-        revealSupportQq(data.support_qq);
+        captureSupportQq(data.support_qq);
         $("formCard").classList.add("hidden");
         $("progressCard").classList.remove("hidden");
         renderTask(data.task);

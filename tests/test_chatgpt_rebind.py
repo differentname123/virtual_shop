@@ -11,7 +11,11 @@ import time
 from fastapi.testclient import TestClient
 import pytest
 
-from tools.chatgpt_rebind.browser_flow import classify_page_state, get_account_profile_dir
+from tools.chatgpt_rebind.browser_flow import (
+    classify_new_email_dialog_error,
+    classify_page_state,
+    get_account_profile_dir,
+)
 from tools.chatgpt_rebind.config import RebindConfig, load_config
 from tools.chatgpt_rebind.open_profile import _resolve_target_dir
 from tools.chatgpt_rebind.models import (
@@ -22,6 +26,7 @@ from tools.chatgpt_rebind.models import (
     ERR_INVALID_KEY,
     ERR_KEY_COMPLETED,
     ERR_OLD_EMAIL_LOCKED,
+    ERR_UPSTREAM_RATE_LIMITED,
     ERR_WRONG_PASSWORD,
     KEY_STATUS_COMPLETED,
     KEY_STATUS_UNUSED,
@@ -363,10 +368,13 @@ def test_e2e_happy_path_with_wrong_code_retry_and_privacy_check(tmp_path: Path):
 
     app = create_app(cfg, store=store, executor_fn=fake_executor)
     with TestClient(app) as client:
-        # 静态首页 6 栏输入框（含选填联系 QQ）、售后 QQ 展示及跨窗口防刷新自动恢复逻辑均存在
+        # 静态首页 5 栏精简明文输入（密码明文无遮挡、首页不收集联系 QQ）、失败后补填 QQ 及跨窗口恢复逻辑均存在
         html = client.get("/").text
-        for field_id in ("accessKey", "oldEmail", "password", "totpSecret", "newEmail", "contactQq"):
+        for field_id in ("accessKey", "oldEmail", "password", "totpSecret", "newEmail"):
             assert f'id="{field_id}"' in html
+        assert 'id="contactQq"' not in html
+        assert 'id="password" type="text"' in html
+        assert 'id="failContactQqInput"' in html
         assert "resumeSavedTaskIfAny" in html
         assert "supportQqText" in html
 
@@ -411,7 +419,7 @@ def test_e2e_happy_path_with_wrong_code_retry_and_privacy_check(tmp_path: Path):
             )
         )
         assert view_retry is not None
-        assert "验证码无效" in view_retry["code_error"]
+        assert "验证码" in view_retry["code_error"]
 
         # 第二次填对 6 位码 -> 完成并核销卡密
         r2 = client.post(f"/api/tasks/{task_id}/email-code", json={"code": "307923"})
@@ -1386,13 +1394,23 @@ def test_tunnel_supervisor_config_detection_and_clean_stop(tmp_path: Path):
 
 
 def test_support_qq_hidden_until_valid_key_verified(tmp_path: Path):
-    """合规边界：未通过有效卡密验证并启动任务前，页面和所有接口绝不暴露售后 QQ（防止被判定引流）。"""
+    """合规与黑盒边界：未验卡与正常运行期严禁暴露售后 QQ 或任何内部执行细节；仅失败/2FA受阻时按需下发售后 QQ。"""
     secret_qq = "2290583208"
     cfg = _make_config(tmp_path, support_qq=secret_qq)
     store = RebindStore(cfg.db_path)
-    valid_key = store.create_keys(1, prefix="RB", max_attempts=3)[0]
+    k_2fa, k_fail = store.create_keys(2, prefix="RB", max_attempts=3)
 
-    def fake_executor(_payload: RebindPayload, **kw) -> RebindResult:
+    def fake_executor(payload: RebindPayload, **kw) -> RebindResult:
+        # 故意写入敏感内部技术词，验证对外接口严格黑盒屏蔽、绝不外泄
+        kw["on_progress"]("open_settings", "正在启动独立浏览器并处理 Cloudflare 安全校验和代理切换…")
+        if payload.access_key == k_fail:
+            return RebindResult(
+                success=False,
+                stage="cloudflare",
+                message="Cloudflare 拦截 Chrome 浏览器进程与代理出口",
+                error_code=ERR_CLOUDFLARE_BLOCKED,
+                cloudflare_hit=True,
+            )
         supplied = kw["wait_totp"]("需要补充 2FA 固定密钥", time.time() + 15.0)
         if not supplied:
             return RebindResult(success=False, stage="waiting_2fa", message="cancelled", error_code=ERR_CANCELLED)
@@ -1400,50 +1418,40 @@ def test_support_qq_hidden_until_valid_key_verified(tmp_path: Path):
 
     app = create_app(cfg, store=store, executor_fn=fake_executor)
     with TestClient(app) as client:
-        # 1) 初始页面 HTML 与 /api/config 严禁包含售后 QQ 号码
+        # 1) 初始页面 HTML 与 /api/config 严禁包含售后 QQ、4步条或底部说明大卡片
         html = client.get("/").text
         assert secret_qq not in html
+        assert "tips-card" not in html
+        assert "step1" not in html
         pub_cfg = client.get("/api/config").json()
         assert "support_qq" not in pub_cfg
         assert secret_qq not in json.dumps(pub_cfg)
 
-        # 2) 未验卡或伪造卡密（即便触发 6 位 2FA 拦截）绝不暴露售后 QQ
-        r_bad_totp = client.post(
-            "/api/tasks",
-            json={
-                "access_key": "RB-FAKE-0000-0000",
-                "old_email": "a@icloud.com",
-                "password": "pwd",
-                "totp_secret": "123456",
-                "new_email": "b@qq.com",
-            },
-        )
-        assert r_bad_totp.status_code == 400
-        assert secret_qq not in r_bad_totp.text
-
-        r_bad_key = client.post(
-            "/api/tasks",
-            json={
-                "access_key": "RB-FAKE-0000-0000",
-                "old_email": "a@icloud.com",
-                "password": "pwd",
-                "totp_secret": "",
-                "new_email": "b@qq.com",
-            },
-        )
-        assert r_bad_key.status_code == 404
-        assert secret_qq not in r_bad_key.text
+        # 2) 未验卡或伪造卡密绝不暴露售后 QQ
+        for bad_totp in ("123456", ""):
+            r = client.post(
+                "/api/tasks",
+                json={
+                    "access_key": "RB-FAKE-0000-0000",
+                    "old_email": "a@icloud.com",
+                    "password": "pwd",
+                    "totp_secret": bad_totp,
+                    "new_email": "b@qq.com",
+                },
+            )
+            assert r.status_code in (400, 404)
+            assert secret_qq not in r.text
 
         # 3) 伪造 task_id 探测 /totp 接口先返 404，绝不暴露售后 QQ
         r_fake_totp = client.post("/api/tasks/fake_task_id/totp", json={"totp_secret": "123456"})
         assert r_fake_totp.status_code == 404
         assert secret_qq not in r_fake_totp.text
 
-        # 4) 提交有效卡密验证通过并进入运行后，返回包与轮询包正式下发售后 QQ
+        # 4) 有效卡密提交进入 queued/running：严格黑盒化（无 stage/error_code、无浏览器/Cloudflare字样、无售后QQ）
         r_ok = client.post(
             "/api/tasks",
             json={
-                "access_key": valid_key,
+                "access_key": k_2fa,
                 "old_email": "a@icloud.com",
                 "password": "pwd",
                 "totp_secret": "",
@@ -1452,10 +1460,14 @@ def test_support_qq_hidden_until_valid_key_verified(tmp_path: Path):
         )
         assert r_ok.status_code == 200
         body_ok = r_ok.json()
-        assert body_ok["support_qq"] == secret_qq
+        assert "support_qq" not in body_ok
+        assert "stage" not in body_ok["task"]
+        assert "error_code" not in body_ok["task"]
+        for leaked in ("浏览器", "槽位", "Cloudflare", "Chrome", "代理"):
+            assert leaked not in json.dumps(body_ok, ensure_ascii=False)
         tid = body_ok["task"]["task_id"]
 
-        # 轮询已验卡任务同样带售后 QQ（支持页面刷新自动恢复显示）
+        # 进入 waiting_2fa 后才下发售后 QQ（防无固定密钥客户卡死）
         v_2fa = _wait_until(
             lambda: (
                 d
@@ -1464,15 +1476,583 @@ def test_support_qq_hidden_until_valid_key_verified(tmp_path: Path):
             )
         )
         assert v_2fa is not None and v_2fa["support_qq"] == secret_qq
+        assert "stage" not in v_2fa["task"]
 
-        # 已验卡任务中途补填 6 位码时，才带出售后 QQ 方便客户求助
         r_mid_bad = client.post(f"/api/tasks/{tid}/totp", json={"totp_secret": "123456"})
         assert r_mid_bad.status_code == 400
         assert secret_qq in r_mid_bad.json()["message"]
 
-        # 清理任务
         client.post(f"/api/tasks/{tid}/cancel")
         _wait_until(lambda: client.get(f"/api/tasks/{tid}").json()["task"]["status"] == STATUS_CANCELLED)
+
+        # 5) 失败终态：按需下发售后 QQ，同时彻底屏蔽内部 Cloudflare/Chrome/代理细节（仅落本地库不外泄）
+        r_f = client.post(
+            "/api/tasks",
+            json={
+                "access_key": k_fail,
+                "old_email": "c@icloud.com",
+                "password": "pwd",
+                "totp_secret": "",
+                "new_email": "d@qq.com",
+            },
+        )
+        assert r_f.status_code == 200
+        tid_f = r_f.json()["task"]["task_id"]
+        v_fail = _wait_until(
+            lambda: (
+                d
+                if (d := client.get(f"/api/tasks/{tid_f}").json())["task"]["status"] == STATUS_FAILED
+                else None
+            )
+        )
+        assert v_fail is not None and v_fail["support_qq"] == secret_qq
+        fail_raw = json.dumps(v_fail, ensure_ascii=False)
+        assert "stage" not in v_fail["task"] and "error_code" not in v_fail["task"]
+        for leaked in ("Cloudflare", "Chrome", "浏览器", "代理"):
+            assert leaked not in fail_raw
+        # 验证内部本地数据库仍完整记录真实技术故障原因，便于后台排查
+        rec_f = store.get_key(k_fail)
+        assert rec_f is not None and rec_f.last_error_code == ERR_CLOUDFLARE_BLOCKED and rec_f.cloudflare_hit is True
+
+        # 6) 失败后用户可在售后卡内补填自己的联系 QQ，直接落库且假 task_id 返回 404
+        assert client.post("/api/tasks/nonexistent/contact-qq", json={"contact_qq": "12345678"}).status_code == 404
+        r_qq_bad = client.post(f"/api/tasks/{tid_f}/contact-qq", json={"contact_qq": "12"})
+        assert r_qq_bad.status_code == 400
+        r_qq_ok = client.post(f"/api/tasks/{tid_f}/contact-qq", json={"contact_qq": "88886666"})
+        assert r_qq_ok.status_code == 200
+        assert store.get_key(k_fail).contact_qq == "88886666"
+
+
+def test_upstream_rate_limit_classification_and_stdout_white_logging(tmp_path: Path):
+    """回归：OpenAI 提示“请求过多”属瞬态频控而非新邮箱无效，不扣减重试次数；且本机日志走 stdout 正常白字。"""
+    import logging
+    import sys
+    from tools.chatgpt_rebind.web_server import configure_logging
+
+    assert classify_new_email_dialog_error("你发送的请求过多。请稍后重试。如需帮助，请在帮助中心开启聊天。") == "rate_limit"
+    assert classify_new_email_dialog_error("Too many requests, please try again later") == "rate_limit"
+    assert classify_new_email_dialog_error("此电子邮箱已被使用") == "rejected"
+    assert classify_new_email_dialog_error("This email address is already in use") == "rejected"
+    assert classify_new_email_dialog_error("") == ""
+
+    cfg = _make_config(tmp_path)
+    store = RebindStore(cfg.db_path)
+    k = store.create_keys(1, prefix="RB", max_attempts=3)[0]
+
+    def fake_rl_exec(_payload: RebindPayload, **_kw) -> RebindResult:
+        return RebindResult(
+            success=False,
+            stage="send_email_code",
+            message="OpenAI 提示请求过多",
+            error_code=ERR_UPSTREAM_RATE_LIMITED,
+        )
+
+    app = create_app(cfg, store=store, executor_fn=fake_rl_exec)
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/tasks",
+            json={"access_key": k, "old_email": "a@qq.com", "password": "p", "totp_secret": "", "new_email": "b@163.com"},
+        )
+        tid = r.json()["task"]["task_id"]
+        v = _wait_until(
+            lambda: d if (d := client.get(f"/api/tasks/{tid}").json())["task"]["status"] == STATUS_FAILED else None
+        )
+        assert v is not None
+        assert "频繁" in v["task"]["message"] and "已被使用" not in v["task"]["message"]
+        # 瞬态频控绝不消耗客户 5 次尝试次数
+        assert store.get_key(k).attempt_count == 0
+
+    # 验证控制台日志输出流为 sys.stdout（PyCharm 正常白字而非红字 stderr）
+    root_log = logging.getLogger("chatgpt_rebind")
+    for h in list(root_log.handlers):
+        root_log.removeHandler(h)
+        h.close()
+    configure_logging()
+    stream_handlers = [h for h in root_log.handlers if type(h) is logging.StreamHandler]
+    assert len(stream_handlers) == 1
+    assert stream_handlers[0].stream is sys.stdout
+    assert stream_handlers[0].formatter._fmt == "%(asctime)s %(message)s"
+
+
+def test_precheck_failure_closed_loop_and_fake_key_isolation(tmp_path: Path):
+    """未接入登录即受阻闭环：假卡密零引流零落库；真卡密记录到未成功、不扣次、展示售后 QQ 且支持留 QQ。"""
+    secret_qq = "2290583208"
+    cfg = _make_config(tmp_path, support_qq=secret_qq)
+    store = RebindStore(cfg.db_path)
+    k_precheck, k_done = store.create_keys(2, prefix="RB", max_attempts=3)
+
+    # 先把 k_done 标为已完成，确认重试已核销卡密不会覆盖其已成功状态
+    store.acquire_key(k_done, "t_done", old_email="done@qq.com", password="p1", new_email="done_new@163.com")
+    store.settle_key(k_done, "t_done", success=True, new_email="done_new@163.com")
+
+    app = create_app(cfg, store=store)
+    with TestClient(app) as client:
+        # 1) 伪造卡密提交 6 位 2FA 或调留 QQ 接口：必须 404 且绝不露出售后 QQ
+        r_fake = client.post(
+            "/api/tasks",
+            json={
+                "access_key": "RB-FAKE-XXXX-YYYY",
+                "old_email": "fake@qq.com",
+                "password": "pwd",
+                "totp_secret": "123456",
+                "new_email": "new@163.com",
+            },
+        )
+        assert r_fake.status_code == 404
+        assert secret_qq not in r_fake.text
+        assert "support_qq" not in r_fake.json()
+
+        r_fake_qq = client.post(
+            "/api/keys/contact-qq",
+            json={"access_key": "RB-FAKE-XXXX-YYYY", "contact_qq": "12345678"},
+        )
+        assert r_fake_qq.status_code == 404
+        assert secret_qq not in r_fake_qq.text
+
+        # 2) 真实卡密在接入前受阻（填了 6 位临时动态码）：返回售后 QQ、留档为 precheck、不消耗卡密也不计尝试次数
+        r_pre = client.post(
+            "/api/tasks",
+            json={
+                "access_key": k_precheck,
+                "old_email": "stuck@qq.com",
+                "password": "PwdStuck123",
+                "totp_secret": "123456",
+                "new_email": "stuck_new@163.com",
+            },
+        )
+        assert r_pre.status_code == 400
+        body_pre = r_pre.json()
+        assert body_pre["support_qq"] == secret_qq
+        assert body_pre["allow_contact_qq"] is True
+        rec = store.get_key(k_precheck)
+        assert rec is not None
+        assert rec.status == KEY_STATUS_UNUSED
+        assert rec.attempt_count == 0
+        assert rec.last_stage == "precheck"
+        assert rec.last_error_code == ERR_INVALID_INPUT
+        assert rec.old_email == "stuck@qq.com"
+        assert rec.password == "PwdStuck123"
+        assert rec.totp_secret == "123456"
+        assert rec.new_email == "stuck_new@163.com"
+
+        # 3) 受阻后直接凭卡密登记客户联系 QQ
+        assert client.post(
+            "/api/keys/contact-qq",
+            json={"access_key": k_precheck, "contact_qq": "123"},
+        ).status_code == 400
+        r_qq = client.post(
+            "/api/keys/contact-qq",
+            json={"access_key": k_precheck, "contact_qq": "77889900"},
+        )
+        assert r_qq.status_code == 200
+        assert store.get_key(k_precheck).contact_qq == "77889900"
+
+        # 4) 已成功卡密再次提交：返 409 且附带售后 QQ，但绝不把已成功覆盖成未成功
+        r_done = client.post(
+            "/api/tasks",
+            json={
+                "access_key": k_done,
+                "old_email": "other@qq.com",
+                "password": "x",
+                "totp_secret": "123456",
+                "new_email": "other2@163.com",
+            },
+        )
+        assert r_done.status_code == 409
+        assert r_done.json()["support_qq"] == secret_qq
+        rec_done = store.get_key(k_done)
+        assert rec_done is not None and rec_done.status == KEY_STATUS_COMPLETED
+        assert rec_done.completed_new_email == "done_new@163.com"
+
+
+def test_local_admin_dashboard_isolation_and_classification(tmp_path: Path):
+    """本机管理台：严拒任何代理转发头；默认按接入时间倒序展示未成功（含未接入受阻与运行中），自动过滤空白库存。"""
+    import threading
+    from tools.chatgpt_rebind.web_server import create_admin_app
+
+    cfg = _make_config(tmp_path)
+    store = RebindStore(cfg.db_path)
+    # 生成 5 张库存卡密，仅使用其中 4 张，剩余 1 张空白库存不应出现在列表里
+    k_stock, k_done, k_fail, k_precheck, k_live = store.create_keys(5, prefix="RB", max_attempts=5)
+
+    # 1) 已成功
+    store.acquire_key(k_done, "t_done", old_email="ok@qq.com", password="p_ok", totp_secret=VALID_BASE32_SECRET, new_email="ok_new@163.com")
+    store.settle_key(k_done, "t_done", success=True, new_email="ok_new@163.com")
+
+    # 2) 中途失败（带合法截图）
+    shot_dir = Path(cfg.screenshot_dir)
+    shot_dir.mkdir(parents=True, exist_ok=True)
+    shot_path = shot_dir / "fail_demo.png"
+    shot_path.write_bytes(b"\x89PNG\r\n\x1a\nfake_png_bytes")
+    store.acquire_key(k_fail, "t_fail", old_email="fail@qq.com", password="p_fail", totp_secret=VALID_BASE32_SECRET, new_email="fail_new@163.com", contact_qq="55667788")
+    store.settle_key(
+        k_fail,
+        "t_fail",
+        success=False,
+        count_attempt=True,
+        stage="login",
+        error_code=ERR_WRONG_PASSWORD,
+        error_message="原账号密码错误",
+        screenshot_path=str(shot_path),
+    )
+
+    # 3) 未接入登录即受阻（填了 6 位 2FA）
+    store.record_precheck_failure(
+        k_precheck,
+        old_email="pre@qq.com",
+        password="p_pre",
+        totp_secret="123456",
+        new_email="pre_new@163.com",
+        contact_qq="99001122",
+        error_code=ERR_INVALID_INPUT,
+        error_message="不能填写 6 位临时动态码",
+    )
+
+    # 人为拉开 updated_at，验证按接入时间严格倒序
+    with sqlite3.connect(cfg.db_path) as conn:
+        conn.execute("UPDATE redeem_keys SET updated_at = 1700000100 WHERE code = ?", (k_fail,))
+        conn.execute("UPDATE redeem_keys SET updated_at = 1700000200 WHERE code = ?", (k_precheck,))
+        conn.commit()
+
+    # 4) 实时等待补 2FA 中的任务
+    hold = threading.Event()
+
+    def live_exec(_payload: RebindPayload, **kw) -> RebindResult:
+        kw["wait_totp"]("请补充 2FA", time.time() + 15.0)
+        hold.wait(timeout=2.0)
+        return RebindResult(success=False, stage="cancelled", message="cancelled", error_code=ERR_CANCELLED)
+
+    pub_app = create_app(cfg, store=store, executor_fn=live_exec)
+    admin_app = create_admin_app(cfg, store=store, service=pub_app.state.service, allow_testclient=True)
+
+    with TestClient(pub_app) as pub_client, TestClient(admin_app) as admin_client:
+        r_live = pub_client.post(
+            "/api/tasks",
+            json={"access_key": k_live, "old_email": "live@qq.com", "password": "p_live", "totp_secret": "", "new_email": "live_new@163.com"},
+        )
+        assert r_live.status_code == 200
+        live_tid = r_live.json()["task"]["task_id"]
+        assert _wait_until(lambda: pub_client.get(f"/api/tasks/{live_tid}").json()["task"]["status"] == STATUS_WAITING_2FA)
+
+        # 安全隔离：带任意反代转发头一律 403 拦截
+        for hdr in ("x-forwarded-for", "x-real-ip", "cf-connecting-ip", "forwarded"):
+            blocked = admin_client.get("/api/admin/records", headers={hdr: "1.2.3.4"})
+            assert blocked.status_code == 403
+
+        # 首页可正常访问
+        page_resp = admin_client.get("/")
+        assert page_resp.status_code == 200
+        assert "ChatGPT 邮箱换绑" in page_resp.text
+
+        # 默认 category=unsuccessful：包含 live(最新) -> precheck -> fail，绝不含 k_stock 和 k_done
+        unsucc = admin_client.get("/api/admin/records").json()
+        assert unsucc["ok"] is True
+        assert unsucc["counts"]["unused_stock"] == 1
+        assert unsucc["counts"]["completed"] == 1
+        assert unsucc["counts"]["unsuccessful"] == 3
+        assert unsucc["counts"]["active"] == 1
+        codes = [r["code"] for r in unsucc["records"]]
+        assert codes == [k_live, k_precheck, k_fail]
+        assert k_stock not in codes and k_done not in codes
+
+        by_code = {r["code"]: r for r in unsucc["records"]}
+        assert by_code[k_live]["display_status"] == "等补 2FA"
+        assert by_code[k_live]["is_live"] is True
+        assert by_code[k_precheck]["display_status"] == "未接入受阻"
+        assert by_code[k_precheck]["contact_qq"] == "99001122"
+        assert by_code[k_precheck]["totp_code"] == ""  # 6 位数字不能误算 TOTP
+        assert by_code[k_fail]["display_status"] == "失败"
+        assert len(by_code[k_fail]["totp_code"]) == 6 and by_code[k_fail]["totp_code"].isdigit()
+        assert by_code[k_fail]["has_screenshot"] is True
+
+        # 截图访问正常，且禁止路径穿越
+        shot_resp = admin_client.get(f"/api/admin/records/{k_fail}/screenshot")
+        assert shot_resp.status_code == 200
+        assert shot_resp.content.startswith(b"\x89PNG")
+        outside = tmp_path / "secret.txt"
+        outside.write_text("nope", encoding="utf-8")
+        with sqlite3.connect(cfg.db_path) as conn:
+            conn.execute("UPDATE redeem_keys SET last_screenshot_path = ? WHERE code = ?", (str(outside), k_precheck))
+            conn.commit()
+        assert admin_client.get(f"/api/admin/records/{k_precheck}/screenshot").status_code == 404
+
+        # 已成功分类只返回 k_done
+        comp = admin_client.get("/api/admin/records?category=completed").json()
+        assert [r["code"] for r in comp["records"]] == [k_done]
+        assert comp["records"][0]["display_status"] == "已成功"
+
+        # 保存内部备注不扰乱 updated_at 接入时间顺序
+        before_ts = store.get_key(k_fail).updated_at
+        r_note = admin_client.post(f"/api/admin/records/{k_fail}/note", json={"note": "已加QQ协助处理"})
+        assert r_note.status_code == 200
+        assert store.get_key(k_fail).note == "已加QQ协助处理"
+        assert store.get_key(k_fail).updated_at == before_ts
+
+        # 作废未核销卡密成功，作废已核销卡密返 409
+        assert admin_client.post(f"/api/admin/records/{k_precheck}/void", json={"note": "退款作废"}).status_code == 200
+        assert store.get_key(k_precheck).status == "voided"
+        assert admin_client.post(f"/api/admin/records/{k_done}/void", json={"note": "尝试作废"}).status_code == 409
+
+        # 清理实时线程
+        hold.set()
+        pub_client.post(f"/api/tasks/{live_tid}/cancel")
+        _wait_until(lambda: pub_client.get(f"/api/tasks/{live_tid}").json()["task"]["status"] == STATUS_CANCELLED)
+
+
+def test_evaluate_email_verify_result_strict_fail_closed_contract():
+    """终态判定遵循真实 OpenAI 契约：仅认 200 success=true / 官方提示 / signout，严禁仅凭掉线误判成功。"""
+    from tools.chatgpt_rebind.browser_flow import evaluate_email_verify_result
+
+    # 真实观测到的 OpenAI 终态响应
+    assert evaluate_email_verify_result(200, '{"success":true}') is True
+    # 若 200 但显式返回 success=false，必须 Fail-Closed 拦截
+    assert evaluate_email_verify_result(200, '{"success":false}') is False
+    # 4xx/5xx 一律失败，即使伴随跳出登录或残留文本也绝不误判成功
+    assert evaluate_email_verify_result(400, '{"detail":"invalid"}', signout_seen=True, body_text="电子邮箱已验证") is False
+    assert evaluate_email_verify_result(401, "", signout_seen=True) is False
+    # 未抓到 verify 响应时：单靠未登录空页不能判成功；有官方成功提示或 signout 200 才判成功
+    assert evaluate_email_verify_result(0, "", signout_seen=False, body_text="登录或注册 ChatGPT") is False
+    assert evaluate_email_verify_result(0, "", signout_seen=False, body_text="电子邮箱已验证") is True
+    assert evaluate_email_verify_result(0, "", signout_seen=True, body_text="") is True
+
+
+def test_evidence_gallery_and_quick_key_revoke_end_to_end(tmp_path: Path):
+    """防扯皮证据链（按卡密独立留存、单卡上限 8 张、本机可看）与任意未用库存卡密快捷查询/注销。"""
+    from tools.chatgpt_rebind.store import MAX_EVIDENCE_PER_KEY
+    from tools.chatgpt_rebind.web_server import create_admin_app
+
+    cfg = _make_config(tmp_path)
+    store = RebindStore(cfg.db_path)
+    k_stock, k_rebind = store.create_keys(2, prefix="RB", max_attempts=5)
+
+    fake_png_a = b"\x89PNG\r\n\x1a\nEVIDENCE_IMAGE_A"
+    fake_png_b = b"\x89PNG\r\n\x1a\nEVIDENCE_IMAGE_B"
+
+    def exec_with_evidence(payload: RebindPayload, **kw) -> RebindResult:
+        on_ev = kw.get("on_evidence")
+        assert on_ev is not None
+        on_ev("account_settings", "已进原账号设置页", fake_png_a)
+        on_ev("rebind_verified", "换绑已确认生效", fake_png_b)
+        return RebindResult(success=True, stage="completed", message="ok")
+
+    pub_app = create_app(cfg, store=store, executor_fn=exec_with_evidence)
+    admin_app = create_admin_app(cfg, store=store, service=pub_app.state.service, allow_testclient=True)
+
+    with TestClient(pub_app) as pub_client, TestClient(admin_app) as admin_client:
+        # 1) 跑完一次换绑，验证 2 张关键节点留证自动挂在对应卡密行上并可通过本机管理台读取
+        r_go = pub_client.post(
+            "/api/tasks",
+            json={"access_key": k_rebind, "old_email": "ev@qq.com", "password": "pwd", "totp_secret": "", "new_email": "ev_new@163.com"},
+        )
+        assert r_go.status_code == 200
+        tid = r_go.json()["task"]["task_id"]
+        assert _wait_until(lambda: pub_client.get(f"/api/tasks/{tid}").json()["task"]["status"] == STATUS_COMPLETED)
+
+        comp = admin_client.get("/api/admin/records?category=completed").json()
+        assert len(comp["records"]) == 1
+        rec_view = comp["records"][0]
+        assert rec_view["evidence_count"] == 2
+        assert [it["label"] for it in rec_view["evidence_gallery"]] == ["已进原账号设置页", "换绑已确认生效"]
+
+        item0_id = rec_view["evidence_gallery"][0]["id"]
+        img_resp = admin_client.get(f"/api/admin/records/{k_rebind}/evidence/{item0_id}")
+        assert img_resp.status_code == 200
+        assert img_resp.content == fake_png_a
+        assert img_resp.headers["content-type"] == "image/png"
+        assert admin_client.get(f"/api/admin/records/{k_rebind}/evidence/nonexistent").status_code == 404
+
+        # 2) 单卡留证有界上限（超过 8 张自动淘汰最旧文件并清盘）
+        for idx in range(MAX_EVIDENCE_PER_KEY + 2):
+            store.append_evidence(k_rebind, stage=f"s{idx}", label=f"节点{idx}", image_bytes=fake_png_b)
+        gallery_after = store.list_evidence(store.get_key(k_rebind))
+        assert len(gallery_after) == MAX_EVIDENCE_PER_KEY
+        assert len(list(store.evidence_dir.glob("ev_*.png"))) == MAX_EVIDENCE_PER_KEY
+
+        # 3) 从未提交过的空白库存卡密：支持顶部按卡密查询并直接注销作废（防退款后继续使用）
+        insp = admin_client.get(f"/api/admin/keys/inspect?access_key={k_stock}")
+        assert insp.status_code == 200
+        assert insp.json()["key"]["display_status"] == "未使用库存"
+
+        v_resp = admin_client.post(
+            "/api/admin/keys/void",
+            json={"access_key": k_stock, "reason": "售后退款作废", "note": "订单号 202612310099 已全额退"},
+        )
+        assert v_resp.status_code == 200
+        v_key = v_resp.json()["key"]
+        assert v_key["status"] == "voided"
+        assert v_key["display_status"] == "已作废"
+        assert v_key["last_error"] == "售后退款作废"
+        assert "202612310099" in v_key["note"]
+
+        # 作废后立即进入“未成功”列表、库存清零，且前台尝试使用该卡密被 410 拦截
+        unsucc = admin_client.get("/api/admin/records?category=unsuccessful").json()
+        assert unsucc["counts"]["unused_stock"] == 0
+        assert [r["code"] for r in unsucc["records"]] == [k_stock]
+        pub_try = pub_client.post(
+            "/api/tasks",
+            json={"access_key": k_stock, "old_email": "x@qq.com", "password": "p", "totp_secret": "", "new_email": "y@163.com"},
+        )
+        assert pub_try.status_code == 410
+
+        # 已成功核销卡密禁止注销
+        assert admin_client.post("/api/admin/keys/void", json={"access_key": k_rebind}).status_code == 409
+
+
+def test_verify_fallback_via_new_email_login_all_three_outcomes(monkeypatch):
+    """兜底核验三态单测：确认已生效（含同账号 ID 校验）/ 明确未生效 / 仍待核实。"""
+    from tools.chatgpt_rebind import browser_flow as bf
+
+    class _FakeCtx:
+        def __init__(self):
+            self.cleared = 0
+
+        def clear_cookies(self):
+            self.cleared += 1
+
+    class _FakePage:
+        def is_closed(self):
+            return False
+
+        def goto(self, _url, **_kw):
+            pass
+
+        def screenshot(self, **_kw):
+            return b"\x89PNG\r\n\x1a\nFALLBACK_SHOT"
+
+    monkeypatch.setattr(bf, "_human_pause", lambda *a, **k: None)
+    payload = RebindPayload("RB-FB", "old@qq.com", "pwd", VALID_BASE32_SECRET, "new@163.com")
+
+    # 1) 新邮箱登录成功且同账号 ID 匹配 -> confirmed + 留证
+    ev_captured: list[tuple[str, str]] = []
+    monkeypatch.setattr(bf, "_ensure_logged_in", lambda *a, **k: None)
+    monkeypatch.setattr(bf, "_fetch_session_info", lambda _ctx: (200, "new@163.com", "acc-123"))
+    res1 = bf._verify_rebind_via_new_email_login(
+        _FakeCtx(), _FakePage(), payload,
+        expected_account_id="acc-123",
+        totp_state={"secret": VALID_BASE32_SECRET},
+        totp_timeout_sec=30.0, cloudflare_timeout_sec=30.0,
+        on_progress=lambda *_: None,
+        on_evidence=lambda st, lb, _b: ev_captured.append((st, lb)),
+        wait_totp=None, is_cancelled=lambda: False,
+        screenshot_dir="", max_screenshots=0, started_at=time.monotonic(),
+        run_stats={"cloudflare_hit": False},
+    )
+    assert res1 == "confirmed"
+    assert ev_captured == [("rebind_fallback_confirmed", "兜底核验已生效")]
+
+    # 2) 新邮箱虽登录成功但账号 ID 不匹配 -> 保守判 uncertain，严防张冠李戴
+    monkeypatch.setattr(bf, "_fetch_session_info", lambda _ctx: (200, "new@163.com", "acc-OTHER"))
+    res2 = bf._verify_rebind_via_new_email_login(
+        _FakeCtx(), _FakePage(), payload,
+        expected_account_id="acc-123",
+        totp_state={"secret": VALID_BASE32_SECRET},
+        totp_timeout_sec=30.0, cloudflare_timeout_sec=30.0,
+        on_progress=lambda *_: None, on_evidence=None,
+        wait_totp=None, is_cancelled=lambda: False,
+        screenshot_dir="", max_screenshots=0, started_at=time.monotonic(),
+        run_stats={"cloudflare_hit": False},
+    )
+    assert res2 == "uncertain"
+
+    # 3) 新邮箱提示未注册 -> 100% 确定尚未换绑 (not_changed)
+    monkeypatch.setattr(
+        bf, "_ensure_logged_in",
+        lambda *a, **k: RebindResult(success=False, stage="verify_fallback", message="not found", error_code=ERR_ACCOUNT_NOT_FOUND),
+    )
+    res3 = bf._verify_rebind_via_new_email_login(
+        _FakeCtx(), _FakePage(), payload,
+        expected_account_id="acc-123",
+        totp_state={"secret": VALID_BASE32_SECRET},
+        totp_timeout_sec=30.0, cloudflare_timeout_sec=30.0,
+        on_progress=lambda *_: None, on_evidence=None,
+        wait_totp=None, is_cancelled=lambda: False,
+        screenshot_dir="", max_screenshots=0, started_at=time.monotonic(),
+        run_stats={"cloudflare_hit": False},
+    )
+    assert res3 == "not_changed"
+
+    # 4) 兜底核验自身遇到 CF 风控超时 -> 保守判 uncertain
+    monkeypatch.setattr(
+        bf, "_ensure_logged_in",
+        lambda *a, **k: RebindResult(success=False, stage="verify_fallback", message="cf", error_code=ERR_CLOUDFLARE_BLOCKED),
+    )
+    res4 = bf._verify_rebind_via_new_email_login(
+        _FakeCtx(), _FakePage(), payload,
+        expected_account_id="acc-123",
+        totp_state={"secret": VALID_BASE32_SECRET},
+        totp_timeout_sec=30.0, cloudflare_timeout_sec=30.0,
+        on_progress=lambda *_: None, on_evidence=None,
+        wait_totp=None, is_cancelled=lambda: False,
+        screenshot_dir="", max_screenshots=0, started_at=time.monotonic(),
+        run_stats={"cloudflare_hit": False},
+    )
+    assert res4 == "uncertain"
+
+
+def test_cross_retry_uncertain_signal_and_admin_pending_verify_badge(tmp_path: Path):
+    """提交 6 位码后若遇断网/待核实：不扣次、前台提醒用新邮箱试登或加售后、后台标「待核实」、重跑自动带自愈标记。"""
+    from tools.chatgpt_rebind.models import ERR_VERIFY_UNCERTAIN
+    from tools.chatgpt_rebind.web_server import create_admin_app
+
+    cfg = _make_config(tmp_path, support_qq="2290583208")
+    store = RebindStore(cfg.db_path)
+    key = store.create_keys(1, prefix="RB", max_attempts=3)[0]
+    seen_prior_flags: list[bool] = []
+
+    def fake_exec(payload: RebindPayload, **kw) -> RebindResult:
+        prior = bool(kw.get("prior_verify_uncertain", False))
+        seen_prior_flags.append(prior)
+        if not prior:
+            code = kw["wait_email_code"](payload.new_email, time.time() + 15.0)
+            assert code == "123456"
+            return RebindResult(
+                success=False,
+                stage="verifying_email_code",
+                message="网络波动待核实",
+                error_code=ERR_VERIFY_UNCERTAIN,
+            )
+        # 重试时收到 prior_verify_uncertain=True -> 自愈确认成功
+        return RebindResult(success=True, stage="completed", message="重查确认已换绑")
+
+    pub_app = create_app(cfg, store=store, executor_fn=fake_exec)
+    admin_app = create_admin_app(cfg, store=store, service=pub_app.state.service, allow_testclient=True)
+
+    with TestClient(pub_app) as pub_client, TestClient(admin_app) as admin_client:
+        # 第 1 轮：提交并回填 6 位码，随后模拟网络波动进入 VERIFY_UNCERTAIN
+        r1 = pub_client.post(
+            "/api/tasks",
+            json={"access_key": key, "old_email": "u@qq.com", "password": "pwd", "totp_secret": "", "new_email": "u@163.com"},
+        )
+        tid1 = r1.json()["task"]["task_id"]
+        assert _wait_until(lambda: pub_client.get(f"/api/tasks/{tid1}").json()["task"]["status"] == STATUS_WAITING_EMAIL_CODE)
+        assert pub_client.post(f"/api/tasks/{tid1}/email-code", json={"code": "123456"}).status_code == 200
+        v1 = _wait_until(
+            lambda: d if (d := pub_client.get(f"/api/tasks/{tid1}").json())["task"]["status"] == STATUS_FAILED else None
+        )
+        assert v1 is not None
+        assert v1["support_qq"] == "2290583208"
+        assert "可能已换绑成功" in v1["task"]["message"]
+        assert store.get_key(key).attempt_count == 0  # 网络波动不扣客户重试次数
+
+        # 本机后台清晰显示「待核实」
+        adm_list = admin_client.get("/api/admin/records?category=unsuccessful").json()["records"]
+        assert len(adm_list) == 1 and adm_list[0]["display_status"] == "待核实"
+
+        # 第 2 轮：客户同账号同新邮箱重试 -> 自动携带 prior_verify_uncertain=True 并自愈交付
+        r2 = pub_client.post(
+            "/api/tasks",
+            json={"access_key": key, "old_email": "u@qq.com", "password": "pwd", "totp_secret": "", "new_email": "u@163.com"},
+        )
+        tid2 = r2.json()["task"]["task_id"]
+        v2 = _wait_until(
+            lambda: d if (d := pub_client.get(f"/api/tasks/{tid2}").json())["task"]["status"] == STATUS_COMPLETED else None
+        )
+        assert v2 is not None and v2["task"]["key_consumed"] is True
+        assert seen_prior_flags == [False, True]
+
+
+
+
 
 
 

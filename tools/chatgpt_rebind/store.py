@@ -13,12 +13,16 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import json
+import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import threading
 import time
-from typing import Any, Iterator
+from typing import Any, Iterator, Optional
 
 from .models import (
     ERR_INVALID_KEY,
@@ -35,6 +39,18 @@ from .models import (
 
 # 剔除易混淆字符（0/O、1/I），便于手动核对与粘贴
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_TZ_CN = timezone(timedelta(hours=8))
+# 单张卡密最多保留的关键节点证据截图数；去掉会导致同一卡密反复重试时磁盘无限增长
+MAX_EVIDENCE_PER_KEY = 8
+# 单张证据图最大体积（8MB）；去掉会在异常全屏高分图写入时占满磁盘与内存
+MAX_EVIDENCE_IMAGE_BYTES = 8 * 1024 * 1024
+
+# 单一真源：判定“已有客户接入/提交痕迹”的卡密，自动过滤大批量未售出的空白库存卡密
+_ENGAGED_WHERE_SQL = (
+    "(status != 'unused' OR old_email != '' OR new_email != '' OR totp_secret != '' "
+    "OR contact_qq != '' OR last_stage != '' OR last_error_code != '' "
+    "OR last_error != '' OR attempt_count > 0)"
+)
 
 _KEY_EXTRA_COLUMNS: tuple[tuple[str, str], ...] = (
     ("old_email", "TEXT NOT NULL DEFAULT ''"),
@@ -50,7 +66,48 @@ _KEY_EXTRA_COLUMNS: tuple[tuple[str, str], ...] = (
     ("last_screenshot_path", "TEXT NOT NULL DEFAULT ''"),
     ("cloudflare_hit", "INTEGER NOT NULL DEFAULT 0"),
     ("reauth_triggered", "INTEGER NOT NULL DEFAULT 0"),
+    ("evidence_gallery", "TEXT NOT NULL DEFAULT ''"),
 )
+
+
+def _detect_image_type(data: bytes) -> tuple[str, str]:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png", "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg", "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp", "image/webp"
+    return "", ""
+
+
+def _parse_evidence_gallery(raw_json: str) -> list[dict[str, str]]:
+    text = str(raw_json or "").strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    items: list[dict[str, str]] = []
+    for it in parsed:
+        if not isinstance(it, dict):
+            continue
+        item_id = str(it.get("id") or "").strip()
+        filename = str(it.get("filename") or "").strip()
+        if not item_id or not filename:
+            continue
+        items.append(
+            {
+                "id": item_id,
+                "stage": str(it.get("stage") or "").strip(),
+                "label": str(it.get("label") or "").strip() or item_id,
+                "filename": filename,
+                "created_at": str(it.get("created_at") or "").strip(),
+            }
+        )
+    return items
 
 
 @dataclass(frozen=True)
@@ -80,6 +137,7 @@ class KeyRecord:
     last_screenshot_path: str = ""
     cloudflare_hit: bool = False
     reauth_triggered: bool = False
+    evidence_gallery: str = ""
 
 
 def normalize_key(raw: str) -> str:
@@ -112,15 +170,22 @@ def _row_to_key(row: sqlite3.Row) -> KeyRecord:
         last_screenshot_path=str(row["last_screenshot_path"]) if "last_screenshot_path" in keys else "",
         cloudflare_hit=bool(row["cloudflare_hit"]) if "cloudflare_hit" in keys else False,
         reauth_triggered=bool(row["reauth_triggered"]) if "reauth_triggered" in keys else False,
+        evidence_gallery=str(row["evidence_gallery"]) if "evidence_gallery" in keys else "",
     )
 
 
 class RebindStore:
     """基于 SQLite WAL 的线程安全卡密台账与运行统计存储。"""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, evidence_dir: Optional[str | Path] = None) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        # 证据截图按卡密独立持久留存，不与全局 50 张调试截图混用，避免早期订单凭证被新调试图冲掉
+        self.evidence_dir = (
+            Path(evidence_dir)
+            if evidence_dir is not None
+            else (self.db_path.parent / "chatgpt_rebind_evidence")
+        )
         self._lock = threading.RLock()
         self._init_schema()
 
@@ -287,6 +352,285 @@ class RebindStore:
             ).fetchall()
             return [_row_to_key(r) for r in rows]
 
+    def list_engaged_keys(
+        self,
+        *,
+        category: str = "unsuccessful",
+        limit: int = 200,
+    ) -> tuple[list[KeyRecord], dict[str, int]]:
+        """供本机状态管理台查询所有已有客户接入痕迹的记录（自动过滤空白库存卡密），按接入时间倒序。"""
+        cat = str(category or "unsuccessful").strip().lower()
+        lim = max(1, min(500, int(limit)))
+        with self._lock, self._connect() as conn:
+            counts_row = conn.execute(
+                f"""
+                SELECT
+                    SUM(CASE WHEN {_ENGAGED_WHERE_SQL} AND status != ? THEN 1 ELSE 0 END) AS unsuccessful,
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS completed,
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS active,
+                    SUM(CASE WHEN {_ENGAGED_WHERE_SQL} THEN 1 ELSE 0 END) AS all_engaged,
+                    SUM(CASE WHEN NOT {_ENGAGED_WHERE_SQL} THEN 1 ELSE 0 END) AS unused_stock
+                FROM redeem_keys
+                """,
+                (KEY_STATUS_COMPLETED, KEY_STATUS_COMPLETED, KEY_STATUS_ACTIVE),
+            ).fetchone()
+            counts = {
+                "unsuccessful": int(counts_row["unsuccessful"] or 0),
+                "completed": int(counts_row["completed"] or 0),
+                "active": int(counts_row["active"] or 0),
+                "all_engaged": int(counts_row["all_engaged"] or 0),
+                "unused_stock": int(counts_row["unused_stock"] or 0),
+            }
+
+            if cat == "completed":
+                rows = conn.execute(
+                    """
+                    SELECT * FROM redeem_keys
+                    WHERE status = ?
+                    ORDER BY completed_at DESC, updated_at DESC
+                    LIMIT ?
+                    """,
+                    (KEY_STATUS_COMPLETED, lim),
+                ).fetchall()
+            elif cat == "all":
+                rows = conn.execute(
+                    f"""
+                    SELECT * FROM redeem_keys
+                    WHERE {_ENGAGED_WHERE_SQL}
+                    ORDER BY updated_at DESC, created_at DESC
+                    LIMIT ?
+                    """,
+                    (lim,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"""
+                    SELECT * FROM redeem_keys
+                    WHERE {_ENGAGED_WHERE_SQL} AND status != ?
+                    ORDER BY updated_at DESC, created_at DESC
+                    LIMIT ?
+                    """,
+                    (KEY_STATUS_COMPLETED, lim),
+                ).fetchall()
+            return [_row_to_key(r) for r in rows], counts
+
+    def record_precheck_failure(
+        self,
+        raw_code: str,
+        *,
+        old_email: str = "",
+        password: str = "",
+        totp_secret: str = "",
+        new_email: str = "",
+        contact_qq: str = "",
+        error_code: str = "",
+        error_message: str = "",
+        client_ip: str = "",
+    ) -> bool:
+        """真实有效卡密在尚未进入登录前即受阻（如填错 6 位 2FA/邮箱格式错/超次/排队满）时留档，不消耗卡密也不扣重试次数。"""
+        code = normalize_key(raw_code)
+        if not code:
+            return False
+
+        clean_old = str(old_email or "").strip()[:160]
+        clean_pwd = str(password or "")[:256]
+        clean_totp = str(totp_secret or "").strip()[:128]
+        clean_new = str(new_email or "").strip()[:160]
+        clean_qq = str(contact_qq or "").strip()[:32]
+        clean_ip = str(client_ip or "").strip()[:64]
+        clean_err_code = str(error_code or "").strip()[:64]
+        clean_err_msg = str(error_message or "").strip()[:300]
+        now = int(time.time())
+
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT * FROM redeem_keys WHERE code = ?", (code,)).fetchone()
+                if row is None:
+                    conn.execute("COMMIT")
+                    return False
+                rec = _row_to_key(row)
+                # 仅记录尚未核销、未在执行中且未作废的卡密，严禁覆盖已成功或正在跑中的记录
+                if rec.status != KEY_STATUS_UNUSED:
+                    conn.execute("COMMIT")
+                    return False
+
+                same_account = bool(clean_old and rec.old_email and clean_old.lower() == rec.old_email.lower())
+                final_old = clean_old or rec.old_email
+                final_pwd = clean_pwd if clean_pwd else (rec.password if same_account else "")
+                final_totp = clean_totp if clean_totp else (rec.totp_secret if same_account else "")
+                final_new = clean_new or rec.new_email
+                final_qq = clean_qq or rec.contact_qq
+                final_ip = clean_ip or rec.client_ip
+
+                conn.execute(
+                    """
+                    UPDATE redeem_keys
+                    SET old_email = ?, password = ?, totp_secret = ?, new_email = ?,
+                        contact_qq = ?, client_ip = ?,
+                        last_stage = 'precheck', last_error_code = ?, last_error = ?,
+                        updated_at = ?
+                    WHERE code = ? AND status = ?
+                    """,
+                    (
+                        final_old,
+                        final_pwd,
+                        final_totp,
+                        final_new,
+                        final_qq,
+                        final_ip,
+                        clean_err_code,
+                        clean_err_msg,
+                        now,
+                        code,
+                        KEY_STATUS_UNUSED,
+                    ),
+                )
+                conn.execute("COMMIT")
+                return True
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def update_key_note(self, raw_code: str, note: str) -> bool:
+        """更新本机管理台内部备注（不改动 updated_at，避免打乱客户接入时间排序）。"""
+        code = normalize_key(raw_code)
+        if not code:
+            return False
+        clean_note = str(note or "").strip()[:500]
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE redeem_keys SET note = ? WHERE code = ?",
+                (clean_note, code),
+            )
+            return cur.rowcount == 1
+
+    def _resolve_evidence_file(self, filename: str) -> Optional[Path]:
+        """防路径穿越：仅允许解析本机证据目录内的单段合法文件名。"""
+        clean = str(filename or "").strip()
+        if not clean or "/" in clean or "\\" in clean or ".." in clean or Path(clean).name != clean:
+            return None
+        path = self.evidence_dir / clean
+        return path if path.is_file() else None
+
+    def append_evidence(
+        self,
+        raw_code: str,
+        *,
+        stage: str,
+        label: str,
+        image_bytes: bytes,
+    ) -> Optional[dict[str, str]]:
+        """按卡密追加关键节点留痕截图（单卡有界最多保留 8 张，原子写盘，绝不被其他订单冲掉）。"""
+        code = normalize_key(raw_code)
+        if not code or not image_bytes or len(image_bytes) > MAX_EVIDENCE_IMAGE_BYTES:
+            return None
+        ext, _mime = _detect_image_type(image_bytes)
+        if not ext:
+            return None
+        clean_stage = re.sub(r"[^A-Za-z0-9_-]+", "_", str(stage or "").strip())[:32] or "milestone"
+        clean_label = str(label or "").strip()[:40] or clean_stage
+        now_text = datetime.now(tz=_TZ_CN).strftime("%Y-%m-%d %H:%M:%S")
+        item_id = f"{clean_stage}_{secrets.token_hex(4)}"
+        safe_key = re.sub(r"[^A-Za-z0-9_-]+", "_", code)[:36] or "key"
+        filename = f"ev_{safe_key}_{int(time.time() * 1000)}_{secrets.token_hex(4)}.{ext}"
+
+        self.evidence_dir.mkdir(parents=True, exist_ok=True)
+        dst_path = self.evidence_dir / filename
+        tmp_path = self.evidence_dir / f".{filename}.tmp"
+        evicted: list[str] = []
+        new_item = {
+            "id": item_id,
+            "stage": clean_stage,
+            "label": clean_label,
+            "filename": filename,
+            "created_at": now_text,
+        }
+        try:
+            tmp_path.write_bytes(image_bytes)
+            os.replace(str(tmp_path), str(dst_path))
+            with self._lock, self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(
+                        "SELECT evidence_gallery FROM redeem_keys WHERE code = ?",
+                        (code,),
+                    ).fetchone()
+                    if row is None:
+                        conn.execute("ROLLBACK")
+                        dst_path.unlink(missing_ok=True)
+                        return None
+                    gallery = _parse_evidence_gallery(str(row["evidence_gallery"] or ""))
+                    gallery.append(new_item)
+                    while len(gallery) > MAX_EVIDENCE_PER_KEY:
+                        dropped = gallery.pop(0)
+                        if dropped.get("filename"):
+                            evicted.append(str(dropped["filename"]))
+                    conn.execute(
+                        "UPDATE redeem_keys SET evidence_gallery = ? WHERE code = ?",
+                        (json.dumps(gallery, ensure_ascii=False), code),
+                    )
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+        except Exception:
+            for p in (tmp_path, dst_path):
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
+        for old_name in evicted:
+            old_path = self._resolve_evidence_file(old_name)
+            if old_path is not None:
+                try:
+                    old_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        return {
+            "id": item_id,
+            "stage": clean_stage,
+            "label": clean_label,
+            "created_at": now_text,
+        }
+
+    def list_evidence(self, rec: KeyRecord) -> list[dict[str, str]]:
+        """返回某张卡密真实存在于本机磁盘的证据缩略图清单（不含本地绝对路径）。"""
+        out: list[dict[str, str]] = []
+        for it in _parse_evidence_gallery(rec.evidence_gallery):
+            if self._resolve_evidence_file(it["filename"]) is not None:
+                out.append(
+                    {
+                        "id": it["id"],
+                        "stage": it["stage"],
+                        "label": it["label"],
+                        "created_at": it["created_at"],
+                    }
+                )
+        return out
+
+    def read_evidence_bytes(self, raw_code: str, item_id: str) -> Optional[tuple[bytes, str]]:
+        """按卡密与节点 ID 安全读取本机证据截图字节及 MIME 类型。"""
+        code = normalize_key(raw_code)
+        cid = str(item_id or "").strip()
+        if not code or not cid:
+            return None
+        rec = self.get_key(code)
+        if rec is None:
+            return None
+        target = next((it for it in _parse_evidence_gallery(rec.evidence_gallery) if it["id"] == cid), None)
+        if target is None:
+            return None
+        path = self._resolve_evidence_file(target["filename"])
+        if path is None:
+            return None
+        data = path.read_bytes()
+        _ext, mime = _detect_image_type(data)
+        return data, (mime or "image/png")
+
     def recover_stale_active_keys(self) -> int:
         """进程重启时释放遗留的 active 占位锁，防止上次异常退出把卡密永久卡死。"""
         now = int(time.time())
@@ -411,6 +755,41 @@ class RebindStore:
             )
             return cur.rowcount == 1
 
+    def update_key_contact_qq(self, raw_code: str, contact_qq: str) -> bool:
+        """客户在任务失败后补充联系 QQ 时落库，方便售后主动跟进。"""
+        code = normalize_key(raw_code)
+        clean_qq = str(contact_qq or "").strip()[:32]
+        if not code or not clean_qq:
+            return False
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE redeem_keys
+                SET contact_qq = ?, updated_at = ?
+                WHERE code = ?
+                """,
+                (clean_qq, now, code),
+            )
+            return cur.rowcount == 1
+
+    def mark_code_submitted(self, raw_code: str, task_id: str) -> bool:
+        """记录该卡密已实际提交过新邮箱 6 位验证码，防止极端崩溃/断网后重试时把已改好的原邮箱误判为未注册。"""
+        code = normalize_key(raw_code)
+        if not code:
+            return False
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE redeem_keys
+                SET last_stage = 'verifying_email_code', updated_at = ?
+                WHERE code = ? AND active_task_id = ?
+                """,
+                (now, code, str(task_id or "").strip()),
+            )
+            return cur.rowcount == 1
+
     def settle_key(
         self,
         raw_code: str,
@@ -506,20 +885,51 @@ class RebindStore:
                 conn.execute("ROLLBACK")
                 raise
 
-    def void_key(self, raw_code: str, *, note: str = "") -> bool:
-        """人工/售后作废未核销卡密。"""
+    def void_key(self, raw_code: str, *, reason: str = "", note: str = "") -> bool:
+        """人工/售后注销未核销卡密（写入作废原因与备注；已作废卡密可补充备注，已成功核销卡密不可作废）。"""
         code = normalize_key(raw_code)
+        if not code:
+            return False
+        clean_reason = str(reason or "").strip()[:120]
+        clean_note = str(note or "").strip()[:500]
         now = int(time.time())
         with self._lock, self._connect() as conn:
-            cur = conn.execute(
-                """
-                UPDATE redeem_keys
-                SET status = ?, active_task_id = '', note = CASE WHEN ? != '' THEN ? ELSE note END, updated_at = ?
-                WHERE code = ? AND status != ?
-                """,
-                (KEY_STATUS_VOIDED, note.strip(), note.strip(), now, code, KEY_STATUS_COMPLETED),
-            )
-            return cur.rowcount == 1
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT * FROM redeem_keys WHERE code = ?", (code,)).fetchone()
+                if row is None:
+                    conn.execute("COMMIT")
+                    return False
+                rec = _row_to_key(row)
+                if rec.status == KEY_STATUS_COMPLETED:
+                    conn.execute("COMMIT")
+                    return False
+                final_reason = clean_reason or rec.last_error or "售后退款作废"
+                final_note = clean_note if clean_note else rec.note
+                conn.execute(
+                    """
+                    UPDATE redeem_keys
+                    SET status = ?, active_task_id = '',
+                        last_stage = CASE WHEN last_stage = '' THEN 'voided' ELSE last_stage END,
+                        last_error_code = ?, last_error = ?,
+                        note = ?, updated_at = ?
+                    WHERE code = ? AND status != ?
+                    """,
+                    (
+                        KEY_STATUS_VOIDED,
+                        ERR_KEY_VOIDED,
+                        final_reason,
+                        final_note,
+                        now,
+                        code,
+                        KEY_STATUS_COMPLETED,
+                    ),
+                )
+                conn.execute("COMMIT")
+                return True
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
 
     def record_run(
         self,
