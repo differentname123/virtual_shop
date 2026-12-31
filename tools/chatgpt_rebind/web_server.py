@@ -31,7 +31,7 @@ import uvicorn
 from core.paths import DEFAULT_LOG_DIR
 
 from .config import RebindConfig, load_config
-from .models import ERR_INVALID_INPUT, ERR_RATE_LIMITED, RebindServiceError
+from .models import ERR_INVALID_INPUT, ERR_RATE_LIMITED, RebindServiceError, TaskView
 from .service import ExecutorFn, RebindService
 from .store import RebindStore
 
@@ -230,16 +230,23 @@ def create_app(
             },
         )
 
+    def _task_response(view: TaskView) -> dict[str, Any]:
+        # 仅在有效卡密验证通过并进入真实任务后下发售后 QQ，避免未验证页面暴露联系方式被判引流
+        resp: dict[str, Any] = {"ok": True, "task": view.to_dict()}
+        if cfg.support_qq:
+            resp["support_qq"] = cfg.support_qq
+        return resp
+
     @app.get("/")
     async def index() -> FileResponse:
         return FileResponse(str(STATIC_INDEX))
 
     @app.get("/api/config")
     async def public_config() -> dict[str, Any]:
+        # 未验证卡密前绝不下发售后 QQ，防止首页被识别为站外引流
         return {
             "ok": True,
             "site_title": cfg.site_title,
-            "support_qq": cfg.support_qq,
             "email_code_timeout_sec": int(cfg.email_code_timeout_sec),
         }
 
@@ -266,27 +273,27 @@ def create_app(
             contact_qq=body.contact_qq,
             client_ip=_client_ip(request),
         )
-        return {"ok": True, "task": view.to_dict()}
+        return _task_response(view)
 
     @app.get("/api/tasks/{task_id}")
     async def get_task(task_id: str) -> dict[str, Any]:
         view = service.get_task(task_id)
-        return {"ok": True, "task": view.to_dict()}
+        return _task_response(view)
 
     @app.post("/api/tasks/{task_id}/totp")
     async def submit_totp(task_id: str, body: SubmitTotpBody) -> dict[str, Any]:
         view = service.submit_totp(task_id, body.totp_secret)
-        return {"ok": True, "task": view.to_dict()}
+        return _task_response(view)
 
     @app.post("/api/tasks/{task_id}/email-code")
     async def submit_email_code(task_id: str, body: SubmitEmailCodeBody) -> dict[str, Any]:
         view = service.submit_email_code(task_id, body.code)
-        return {"ok": True, "task": view.to_dict()}
+        return _task_response(view)
 
     @app.post("/api/tasks/{task_id}/cancel")
     async def cancel_task(task_id: str) -> dict[str, Any]:
         view = service.cancel_task(task_id)
-        return {"ok": True, "task": view.to_dict()}
+        return _task_response(view)
 
     return app
 

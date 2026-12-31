@@ -537,8 +537,8 @@
         <li><strong>2FA 须填固定密钥</strong>：开启 2FA 的账号请务必填写完整 16~32 位固定密钥（不支持 6 位临时码），以便自动完成二次重验并在异常时由售后无缝兜底。</li>
       </ul>
       <div class="support-bar hidden" id="supportBar">
-        <span>遇到卡点或无 2FA 固定密钥？联系售后 QQ：<strong id="supportQqText"></strong></span>
-        <button type="button" class="secondary" id="copySupportQqBtn" style="height:28px;padding:0 10px;font-size:12px;">复制 QQ</button>
+        <span><span id="supportQqPrefix"></span><strong id="supportQqText"></strong></span>
+        <button type="button" class="secondary" id="copySupportQqBtn" style="height:28px;padding:0 10px;font-size:12px;">复制</button>
       </div>
     </div>
   </div>
@@ -587,6 +587,16 @@
       return /^\d{6}$/.test(String(val || "").replace(/[\s-]+/g, ""));
     }
 
+    function revealSupportQq(qq) {
+      const clean = String(qq || "").trim();
+      if (!clean) return;
+      supportQq = clean;
+      $("supportQqPrefix").textContent = "遇到卡点或无 2FA 固定密钥？联系售后 QQ：";
+      $("supportQqText").textContent = clean;
+      $("copySupportQqBtn").textContent = "复制 QQ";
+      $("supportBar").classList.remove("hidden");
+    }
+
     async function loadPublicConfig() {
       try {
         const res = await fetch("/api/config");
@@ -594,11 +604,6 @@
         if (data && data.site_title) {
           document.title = data.site_title;
           $("siteTitle").textContent = data.site_title;
-        }
-        if (data && data.support_qq) {
-          supportQq = String(data.support_qq).trim();
-          $("supportQqText").textContent = supportQq;
-          $("supportBar").classList.remove("hidden");
         }
       } catch (_) {}
     }
@@ -808,6 +813,7 @@
         }
         const data = await res.json();
         if (data && data.ok && data.task) {
+          revealSupportQq(data.support_qq);
           renderTask(data.task);
         }
       } catch (_) {}
@@ -847,6 +853,7 @@
         }
         currentTaskId = data.task.task_id;
         saveActiveTaskId(currentTaskId);
+        revealSupportQq(data.support_qq);
         $("emailCodeInput").value = "";
         $("formCard").classList.add("hidden");
         $("progressCard").classList.remove("hidden");
@@ -894,6 +901,7 @@
         // 把中途补填通过的固定密钥同步回填到表单框，若本单失败点击“返回重新填写”无需再找一遍
         $("totpSecret").value = val;
         $("totpRetryInput").value = "";
+        revealSupportQq(data.support_qq);
         renderTask(data.task);
       } catch (_) {
         $("totpFeedback").textContent = "网络请求失败，请重试";
@@ -933,6 +941,7 @@
           return;
         }
         $("emailCodeInput").value = "";
+        revealSupportQq(data.support_qq);
         renderTask(data.task);
       } catch (_) {
         $("codeFeedback").textContent = "网络请求失败，请重试";
@@ -1009,6 +1018,7 @@
           return;
         }
         currentTaskId = savedId;
+        revealSupportQq(data.support_qq);
         $("formCard").classList.add("hidden");
         $("progressCard").classList.remove("hidden");
         renderTask(data.task);

@@ -423,6 +423,7 @@ class RebindService:
         client_ip: str = "",
     ) -> TaskView:
         self._check_bad_key_rate(client_ip)
+        # 卡密尚未验证通过前绝不在报错里暴露售后 QQ，避免被误判为未验证页面引流
         payload = validate_payload(
             access_key=access_key,
             old_email=old_email,
@@ -430,7 +431,7 @@ class RebindService:
             totp_secret=totp_secret,
             new_email=new_email,
             contact_qq=contact_qq,
-            support_qq=self.config.support_qq,
+            support_qq="",
         )
 
         old_lower = payload.old_email.lower()
@@ -511,6 +512,12 @@ class RebindService:
         return session.snapshot()
 
     def submit_totp(self, task_id: str, raw_secret: str) -> TaskView:
+        # 先确认 task_id 属于已验卡通过的真实会话，再做格式校验并附带售后 QQ 提示（防止伪造 task_id 套取售后 QQ）
+        with self._lock:
+            session = self._sessions.get(str(task_id or "").strip())
+        if session is None:
+            raise RebindServiceError(ERR_INVALID_INPUT, "未找到该换绑任务", http_status=404)
+
         # 严守第一性原理：补填 2FA 同样硬拒 6 位临时动态码，只接受完整固定密钥，且收到立即落库
         clean_secret = validate_totp_secret(
             raw_secret,
@@ -518,10 +525,6 @@ class RebindService:
             support_qq=self.config.support_qq,
         )
 
-        with self._lock:
-            session = self._sessions.get(str(task_id or "").strip())
-        if session is None:
-            raise RebindServiceError(ERR_INVALID_INPUT, "未找到该换绑任务", http_status=404)
         session.provide_totp(clean_secret)
         self.store.update_key_totp(session.key_code, session.task_id, clean_secret)
         return session.snapshot()

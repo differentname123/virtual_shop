@@ -1385,3 +1385,94 @@ def test_tunnel_supervisor_config_detection_and_clean_stop(tmp_path: Path):
     assert started_cmds[0][-1] == str(fake_cfg)
 
 
+def test_support_qq_hidden_until_valid_key_verified(tmp_path: Path):
+    """合规边界：未通过有效卡密验证并启动任务前，页面和所有接口绝不暴露售后 QQ（防止被判定引流）。"""
+    secret_qq = "2290583208"
+    cfg = _make_config(tmp_path, support_qq=secret_qq)
+    store = RebindStore(cfg.db_path)
+    valid_key = store.create_keys(1, prefix="RB", max_attempts=3)[0]
+
+    def fake_executor(_payload: RebindPayload, **kw) -> RebindResult:
+        supplied = kw["wait_totp"]("需要补充 2FA 固定密钥", time.time() + 15.0)
+        if not supplied:
+            return RebindResult(success=False, stage="waiting_2fa", message="cancelled", error_code=ERR_CANCELLED)
+        return RebindResult(success=True, stage="completed", message="ok")
+
+    app = create_app(cfg, store=store, executor_fn=fake_executor)
+    with TestClient(app) as client:
+        # 1) 初始页面 HTML 与 /api/config 严禁包含售后 QQ 号码
+        html = client.get("/").text
+        assert secret_qq not in html
+        pub_cfg = client.get("/api/config").json()
+        assert "support_qq" not in pub_cfg
+        assert secret_qq not in json.dumps(pub_cfg)
+
+        # 2) 未验卡或伪造卡密（即便触发 6 位 2FA 拦截）绝不暴露售后 QQ
+        r_bad_totp = client.post(
+            "/api/tasks",
+            json={
+                "access_key": "RB-FAKE-0000-0000",
+                "old_email": "a@icloud.com",
+                "password": "pwd",
+                "totp_secret": "123456",
+                "new_email": "b@qq.com",
+            },
+        )
+        assert r_bad_totp.status_code == 400
+        assert secret_qq not in r_bad_totp.text
+
+        r_bad_key = client.post(
+            "/api/tasks",
+            json={
+                "access_key": "RB-FAKE-0000-0000",
+                "old_email": "a@icloud.com",
+                "password": "pwd",
+                "totp_secret": "",
+                "new_email": "b@qq.com",
+            },
+        )
+        assert r_bad_key.status_code == 404
+        assert secret_qq not in r_bad_key.text
+
+        # 3) 伪造 task_id 探测 /totp 接口先返 404，绝不暴露售后 QQ
+        r_fake_totp = client.post("/api/tasks/fake_task_id/totp", json={"totp_secret": "123456"})
+        assert r_fake_totp.status_code == 404
+        assert secret_qq not in r_fake_totp.text
+
+        # 4) 提交有效卡密验证通过并进入运行后，返回包与轮询包正式下发售后 QQ
+        r_ok = client.post(
+            "/api/tasks",
+            json={
+                "access_key": valid_key,
+                "old_email": "a@icloud.com",
+                "password": "pwd",
+                "totp_secret": "",
+                "new_email": "b@qq.com",
+            },
+        )
+        assert r_ok.status_code == 200
+        body_ok = r_ok.json()
+        assert body_ok["support_qq"] == secret_qq
+        tid = body_ok["task"]["task_id"]
+
+        # 轮询已验卡任务同样带售后 QQ（支持页面刷新自动恢复显示）
+        v_2fa = _wait_until(
+            lambda: (
+                d
+                if (d := client.get(f"/api/tasks/{tid}").json())["task"]["status"] == STATUS_WAITING_2FA
+                else None
+            )
+        )
+        assert v_2fa is not None and v_2fa["support_qq"] == secret_qq
+
+        # 已验卡任务中途补填 6 位码时，才带出售后 QQ 方便客户求助
+        r_mid_bad = client.post(f"/api/tasks/{tid}/totp", json={"totp_secret": "123456"})
+        assert r_mid_bad.status_code == 400
+        assert secret_qq in r_mid_bad.json()["message"]
+
+        # 清理任务
+        client.post(f"/api/tasks/{tid}/cancel")
+        _wait_until(lambda: client.get(f"/api/tasks/{tid}").json()["task"]["status"] == STATUS_CANCELLED)
+
+
+

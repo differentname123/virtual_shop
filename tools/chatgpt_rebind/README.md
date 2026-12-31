@@ -12,7 +12,7 @@
 | `browser_flow.py` | 独立持久化 Chrome 自动登录 + 2FA + 官方资格体检 + 换绑发码（支持 `execute_login` / `execute_rebind`） |
 | `service.py` | 严格校验表单（2FA 只认固定密钥硬拒 6 位临时码）、同账号防重、防猜码限流、卡密结算与实时 2FA 补填落库 |
 | `web_server.py` | 轻量 HTTP 接口、单 IP 滑动窗口防刷限流、本机专享 `/api/health` 统计与单页前端托管 |
-| `static/index.html` | 6 栏独立输入前端页（卡密 / 原邮箱 / 原密码 / 2FA 固定密钥 / 目标新邮箱 / 选填联系 QQ）+ 售后 QQ + 跨标签页恢复 |
+| `static/index.html` | 6 栏独立输入前端页（卡密 / 原邮箱 / 原密码 / 2FA 固定密钥 / 目标新邮箱 / 选填联系 QQ）+ 验卡后展示售后 QQ + 跨标签页恢复 |
 | `run.py` | 无命令行参数一键启动本地服务（默认 `http://127.0.0.1:8092`） |
 | `open_profile.py` | 输入账号目录/邮箱直接打开可见 Chrome 窗口手动查看与调试（目录默认存 `W:\temp\chatgpt_accounts\<账号>`） |
 | `keys.py` | 无命令行参数批量生成卡密、按卡密/邮箱/QQ 检索完整本机留档（含实时 2FA 算码）与查看通过率汇总 |
