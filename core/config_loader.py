@@ -314,8 +314,9 @@ def save_fulfillment_upstream_config(
     fields: Mapping[str, Any],
     *,
     delete: bool = False,
+    clear_keys: Optional[list[str]] = None,
 ) -> str:
-    """原子保存或删除单个上游采购源的独立配置（密钥字段留空不覆盖既有值）。"""
+    """原子保存或删除单个上游采购源的独立配置（密钥字段留空不覆盖既有值；显式传入 clear_keys 可清空指定字段）。"""
     uid = str(upstream_id or "").strip()
     if not uid:
         raise ValueError("upstream_id 不能为空")
@@ -331,6 +332,10 @@ def save_fulfillment_upstream_config(
         else:
             entry = dict(up_block.get(uid)) if isinstance(up_block.get(uid), dict) else {}
             secret_keys = {"api_key", "api_secret", "app_key", "token", "cookie", "secret", "password"}
+            for ck in (clear_keys or []):
+                cleaned_ck = str(ck or "").strip()
+                if cleaned_ck:
+                    entry.pop(cleaned_ck, None)
             for raw_k, raw_v in fields.items():
                 k = str(raw_k or "").strip()
                 if not k:

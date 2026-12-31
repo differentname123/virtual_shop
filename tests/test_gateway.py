@@ -485,3 +485,9 @@ def test_llms_txt_meta_and_itemlist_seo() -> None:
     det = client.get("/p/self-gpt-plus")
     assert det.status_code == 200
     assert '<meta property="og:title"' in det.text
+    # 立即购买必须在新标签页打开，且前台不出现多余的「已有提货密 / 去提货」干扰入口
+    assert 'href="/go/self-gpt-plus" target="_blank" rel="noopener noreferrer"' in det.text
+    assert "已有提货密" not in det.text
+    assert 'href="/get"' not in det.text
+    assert "已有提货密" not in home.text
+    assert 'href="/get"' not in home.text

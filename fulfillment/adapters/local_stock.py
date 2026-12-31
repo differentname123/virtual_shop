@@ -20,6 +20,7 @@ class LocalInventoryAdapter(UpstreamAdapter):
     adapter_type = "local_stock"
     display_name = "自有库存（先发存货）"
     supports_auto_buy = True
+    supports_catalog = True
     requires_upstream_config = False
     sku_hint = "留空则默认使用本商品 slug；也可填自定义库存桶标识"
     notes = "有存货时毫秒级原子扣减发卡；发空后自动返回无货并无缝切到下一优先级外部货源。"
@@ -167,3 +168,39 @@ class LocalInventoryAdapter(UpstreamAdapter):
             message=f"共 {len(stats)} 个商品桶，当前可用存货 {total_avail} 件",
             raw_payload={"buckets": stats},
         )
+
+    def list_catalog(self, *, keyword: str = "", limit: int = 100) -> dict[str, Any]:
+        if self.store is None:
+            return {"ok": False, "supported": True, "source_mode": "local", "items": [], "total": 0, "message": "未连接本地库"}
+        kw = str(keyword or "").strip().lower()
+        stats = self.store.count_local_stock_all()
+        items: list[dict[str, Any]] = []
+        for pid, st in sorted(stats.items()):
+            if kw and kw not in pid.lower():
+                continue
+            avail = int(st.get("available") or 0)
+            items.append(
+                {
+                    "id": pid,
+                    "name": f"自有现卡桶 · {pid}",
+                    "category": "自有现卡",
+                    "price": self._resolve_unit_cost(),
+                    "currency": self._resolve_currency(),
+                    "stock_raw": avail,
+                    "stock_label": f"{avail} 张",
+                    "in_stock": avail > 0,
+                    "delivery_way": "auto",
+                    "shared_code": pid,
+                    "binding_sku": pid,
+                    "needs_detail": False,
+                    "cover": "",
+                }
+            )
+        return {
+            "ok": True,
+            "supported": True,
+            "source_mode": "local",
+            "items": items[: max(1, min(int(limit or 100), 200))],
+            "total": len(items),
+            "message": f"共有 {len(items)} 个本地存货桶",
+        }

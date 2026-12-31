@@ -9,11 +9,11 @@
     :root {
       --bg: #f6f8fa;
       --card: #ffffff;
-      --text: #111827;
-      --muted: #6b7280;
-      --border: #e5e7eb;
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
       --accent: #0f766e;
-      --accent-hover: #0d5f59;
+      --accent-hover: #115e59;
       --ok-bg: #ecfdf5;
       --ok-border: #a7f3d0;
       --ok-text: #065f46;
@@ -31,7 +31,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 20px 16px;
+      padding: 24px 16px;
       background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -40,69 +40,43 @@
     }
     .box {
       width: 100%;
-      max-width: 520px;
+      max-width: 540px;
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 28px 24px;
-      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.06);
+      border-radius: 18px;
+      padding: 28px 26px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
     }
-    .header {
-      text-align: center;
-      margin-bottom: 22px;
-    }
-    .header h1 {
-      margin: 0 0 6px;
-      font-size: 21px;
-      font-weight: 700;
-      letter-spacing: -0.01em;
-    }
-    .header p {
-      margin: 0;
-      font-size: 13px;
-      color: var(--muted);
-    }
-    .field {
-      margin-bottom: 14px;
-    }
-    .field label {
-      display: block;
-      font-size: 13px;
-      font-weight: 600;
-      margin-bottom: 6px;
-      color: #374151;
-    }
-    .input-row {
-      display: flex;
-      gap: 8px;
-    }
+    .header { text-align: center; margin-bottom: 20px; }
+    .header h1 { margin: 0 0 6px; font-size: 21px; font-weight: 800; letter-spacing: -0.02em; }
+    .header p { margin: 0; font-size: 13px; color: var(--muted); }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: #334155; }
+    .input-row { display: flex; gap: 8px; }
     input[type="text"] {
       width: 100%;
       height: 44px;
-      padding: 0 12px;
+      padding: 0 13px;
       border: 1px solid var(--border);
       border-radius: 10px;
       font-size: 14px;
       color: var(--text);
       background: #fff;
       outline: none;
-      transition: border-color 0.15s;
+      transition: border-color 0.15s, box-shadow 0.15s;
     }
     input[type="text"]:focus {
       border-color: var(--accent);
       box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
     }
-    .mono {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      letter-spacing: 0.03em;
-    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.02em; }
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 6px;
       height: 44px;
-      padding: 0 18px;
+      padding: 0 16px;
       border-radius: 10px;
       border: 1px solid var(--border);
       background: #fff;
@@ -113,58 +87,65 @@
       white-space: nowrap;
       transition: background 0.15s, border-color 0.15s;
     }
-    .btn:hover:not(:disabled) {
-      background: #f9fafb;
-    }
+    .btn:hover:not(:disabled) { background: #f8fafc; }
     .btn-primary {
       background: var(--accent);
       border-color: var(--accent);
       color: #fff;
       width: 100%;
+      box-shadow: 0 4px 12px rgba(15, 118, 110, 0.18);
     }
-    .btn-primary:hover:not(:disabled) {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
-    }
-    .btn:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
-    }
-    .info-card {
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px 16px;
-      background: #f9fafb;
-      margin-bottom: 14px;
-    }
-    .prod-row {
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .key-summary-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      flex-wrap: wrap;
+      padding: 9px 12px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 14px;
     }
-    .prod-name {
-      font-weight: 700;
-      font-size: 15px;
+    .link-btn {
+      background: none;
+      border: none;
+      color: var(--accent);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 0;
     }
+    .link-btn:hover { text-decoration: underline; }
+    .info-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 16px;
+      background: #f8fafc;
+      margin-bottom: 14px;
+    }
+    .prod-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .prod-name { font-weight: 800; font-size: 15.5px; color: var(--text); }
     .pill {
       display: inline-block;
-      padding: 2px 9px;
+      padding: 3px 10px;
       border-radius: 999px;
       font-size: 12px;
-      font-weight: 600;
-      background: #e5e7eb;
-      color: #374151;
+      font-weight: 700;
+      background: #e2e8f0;
+      color: #334155;
     }
     .pill-auto { background: #ccfbf1; color: #0f766e; }
     .pill-manual { background: #fef3c7; color: #92400e; }
     .notice {
       border-radius: 12px;
-      padding: 14px 16px;
+      padding: 15px 16px;
       margin-top: 14px;
       border: 1px solid var(--border);
-      font-size: 13px;
+      font-size: 13.5px;
     }
     .notice-ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok-text); }
     .notice-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
@@ -172,22 +153,17 @@
     .payload-box {
       margin-top: 10px;
       background: #ffffff;
-      border: 1px solid #d1fae5;
+      border: 1px solid #a7f3d0;
       border-radius: 10px;
-      padding: 12px 14px;
+      padding: 13px 14px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 13px;
-      color: #111827;
+      font-size: 13.5px;
+      color: #0f172a;
       white-space: pre-wrap;
       word-break: break-all;
       user-select: all;
     }
-    .payload-actions {
-      display: flex;
-      gap: 8px;
-      margin-top: 10px;
-      flex-wrap: wrap;
-    }
+    .payload-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
     .spinner {
       display: inline-block;
       width: 15px;
@@ -207,17 +183,26 @@
       text-align: center;
     }
     .hidden { display: none !important; }
+    @media (max-width: 420px) {
+      input[type="text"] { font-size: 13px; padding: 0 10px; }
+    }
   </style>
 </head>
 <body>
   <main class="box">
     <div class="header">
-      <h1>自助提货中心</h1>
-      <p>输入订单附带的提货密钥，即时获取商品内容；已领取内容可随时凭同一密钥找回。</p>
+      <h1>订单自助提货</h1>
+      <p>随时凭原提货链接找回已领内容，无需担心遗失。</p>
     </div>
 
-    <div class="field">
-      <label for="key-input">提货密钥（可直接粘贴整段发卡内容或提货链接，自动提取）</label>
+    <!-- 当通过专属提货链接进入且核验有效时，隐藏多余输入框以减少干扰 -->
+    <div id="key-summary-bar" class="key-summary-bar hidden">
+      <span>提货编号：<strong id="key-summary-code" class="mono"></strong></span>
+      <button type="button" class="link-btn" onclick="showManualInput()">更换密钥</button>
+    </div>
+
+    <div id="key-input-wrap" class="field">
+      <label for="key-input">提货密钥（可粘贴整段发卡文案或提货链接）</label>
       <div class="input-row">
         <input
           id="key-input"
@@ -225,7 +210,7 @@
           type="text"
           autocomplete="off"
           spellcheck="false"
-          placeholder="粘贴 25 位提货密钥或整段发卡文案"
+          placeholder="粘贴密钥或提货链接"
           value="{{ initial_key }}"
         >
         <button id="btn-paste-key" class="btn" type="button" onclick="pasteKey()" style="padding:0 12px;">粘贴</button>
@@ -238,7 +223,7 @@
         <span id="preview-title" class="prod-name"></span>
         <span id="preview-mode" class="pill"></span>
       </div>
-      <div id="preview-hint" style="margin-top:6px;font-size:12px;color:var(--muted);"></div>
+      <div id="preview-hint" style="margin-top:6px;font-size:12.5px;color:var(--muted);"></div>
     </div>
 
     <div id="inputs-box" class="hidden"></div>
@@ -250,7 +235,7 @@
     <div id="result-box" class="hidden"></div>
 
     <div class="foot">
-      <div>温馨提示：每个密钥仅对应 1 件商品，出货过程通常需 3～15 秒，请勿频繁刷新。</div>
+      <div>每个提货链接对应 1 件商品，出货过程通常需 3～15 秒，请勿频繁刷新。</div>
       {% if support_contact %}
       <div style="margin-top:4px;">如遇异常请联系售后：{{ support_contact }}</div>
       {% endif %}
@@ -261,12 +246,10 @@
     let currentRequiredInputs = [];
     let pollTimer = null;
     let pollRemaining = 0;
+    let cameFromUrlKey = Boolean(String(document.getElementById('key-input')?.value || '').trim());
 
     function stopAutoPoll() {
-      if (pollTimer) {
-        clearTimeout(pollTimer);
-        pollTimer = null;
-      }
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
       pollRemaining = 0;
     }
 
@@ -275,13 +258,24 @@
       if (pollRemaining <= 0) pollRemaining = 36;
       pollTimer = setTimeout(async () => {
         pollTimer = null;
-        if (document.hidden) {
-          scheduleAutoPoll();
-          return;
-        }
+        if (document.hidden) { scheduleAutoPoll(); return; }
         pollRemaining -= 1;
         await checkKey(true);
       }, 10000);
+    }
+
+    function showManualInput() {
+      cameFromUrlKey = false;
+      document.getElementById('key-summary-bar').classList.add('hidden');
+      document.getElementById('key-input-wrap').classList.remove('hidden');
+      const inp = document.getElementById('key-input');
+      if (inp) { inp.focus(); inp.select(); }
+    }
+
+    function maskDisplayKey(code) {
+      const s = String(code || '').trim();
+      if (s.length <= 12) return s;
+      return s.slice(0, 5) + '…' + s.slice(-5);
     }
 
     function normalizeInputKey(raw) {
@@ -289,7 +283,6 @@
       if (s.includes('k=') && (s.includes('http://') || s.includes('https://') || s.includes('/get?'))) {
         s = s.split('k=', 2)[1].split('&', 1)[0].split('#', 1)[0].trim();
       }
-      // 兼容买家把 16688 / 链动整段发卡文案粘进来，自动抽出 5x5=25 位高熵密钥
       const matched = s.toUpperCase().match(/[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}/);
       if (matched) return matched[0];
       return s.toUpperCase();
@@ -312,11 +305,8 @@
 
     function escapeHtml(str) {
       return String(str || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
     function renderInputs(fields) {
@@ -338,8 +328,7 @@
 
     function collectBuyerInput() {
       const out = {};
-      const nodes = document.querySelectorAll('#inputs-box input[data-field-name]');
-      nodes.forEach((el) => {
+      document.querySelectorAll('#inputs-box input[data-field-name]').forEach((el) => {
         const k = el.getAttribute('data-field-name');
         const v = String(el.value || '').trim();
         if (k && v) out[k] = v;
@@ -356,16 +345,16 @@
     function showDelivered(payload, message, deliveryNote, actionUrl) {
       const safe = escapeHtml(payload);
       const noteHtml = deliveryNote
-        ? `<div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:#f0fdfa;border:1px solid #99f6e4;color:#115e59;white-space:pre-line;font-size:12.5px;line-height:1.65;"><strong>使用说明</strong><div style="margin-top:4px;">${escapeHtml(deliveryNote)}</div></div>`
+        ? `<div style="margin-top:12px;padding:11px 13px;border-radius:10px;background:#f0fdfa;border:1px solid #99f6e4;color:#115e59;white-space:pre-line;font-size:13px;line-height:1.7;"><strong>使用说明</strong><div style="margin-top:4px;">${escapeHtml(deliveryNote)}</div></div>`
         : '';
       const actionBtnHtml = actionUrl && /^https?:\/\//i.test(actionUrl)
-        ? `<a class="btn btn-primary" style="height:38px;font-size:13px;width:auto;text-decoration:none;" href="${escapeHtml(actionUrl)}" target="_blank" rel="noopener noreferrer">一键前往在线使用 →</a>`
+        ? `<a class="btn btn-primary" style="height:40px;font-size:13.5px;width:auto;text-decoration:none;padding:0 18px;" href="${escapeHtml(actionUrl)}" target="_blank" rel="noopener noreferrer">前往在线使用 ↗</a>`
         : '';
       const html = `
         <div style="margin-top:4px;">${escapeHtml(message || '提货成功，请妥善保存以下内容：')}</div>
         <div id="delivery-payload" class="payload-box">${safe}</div>
         <div class="payload-actions">
-          <button id="btn-copy-payload" class="btn" type="button" style="height:38px;font-size:13px;" onclick="copyPayload()">复制卡密内容</button>
+          <button id="btn-copy-payload" class="btn" type="button" style="height:40px;font-size:13.5px;" onclick="copyPayload()">复制卡密内容</button>
           ${actionBtnHtml}
           <span id="copy-tip" style="font-size:12px;align-self:center;"></span>
         </div>
@@ -401,27 +390,33 @@
         ta.style.position = 'fixed';
         ta.style.top = '-9999px';
         document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        ta.setSelectionRange(0, text.length);
+        ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
         const ok = document.execCommand('copy');
         document.body.removeChild(ta);
-        if (ok) {
-          markOk();
-          return;
-        }
+        if (ok) { markOk(); return; }
       } catch (e) {}
       const range = document.createRange();
       range.selectNodeContents(el);
       const sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(range);
+      sel.removeAllRanges(); sel.addRange(range);
       if (tip) tip.textContent = '已全选，请长按复制';
     }
 
     function renderPreview(data) {
       const box = document.getElementById('preview-box');
       const btn = document.getElementById('btn-redeem');
+      const sumBar = document.getElementById('key-summary-bar');
+      const inpWrap = document.getElementById('key-input-wrap');
+
+      if (cameFromUrlKey && data.ok && data.key_code) {
+        document.getElementById('key-summary-code').textContent = maskDisplayKey(data.key_code);
+        sumBar.classList.remove('hidden');
+        inpWrap.classList.add('hidden');
+      } else {
+        sumBar.classList.add('hidden');
+        inpWrap.classList.remove('hidden');
+      }
+
       if (!data.product_title) {
         box.classList.add('hidden');
       } else {
@@ -429,7 +424,7 @@
         const badge = document.getElementById('preview-mode');
         if (data.fulfill_mode === 'manual') {
           badge.className = 'pill pill-manual';
-          badge.textContent = '人工预定交付';
+          badge.textContent = '人工处理';
         } else {
           badge.className = 'pill pill-auto';
           badge.textContent = '自动秒发';
@@ -448,14 +443,14 @@
       if (data.status === 'PENDING_MANUAL') {
         renderInputs([]);
         btn.classList.add('hidden');
-        showNotice('warn', '人工处理中（页面每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新状态</button></div>`);
+        showNotice('warn', '人工处理中（每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新状态</button></div>`);
         scheduleAutoPoll();
         return;
       }
       if (data.status === 'LOCKED') {
         renderInputs([]);
         btn.classList.add('hidden');
-        showNotice('warn', '正在出货中（页面每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新结果</button></div>`);
+        showNotice('warn', '正在出货中（每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新结果</button></div>`);
         scheduleAutoPoll();
         return;
       }
@@ -468,7 +463,7 @@
       }
       renderInputs(data.required_inputs || []);
       btn.classList.remove('hidden');
-      btn.textContent = data.fulfill_mode === 'manual' ? '提交预定信息' : '立即提货';
+      btn.textContent = data.fulfill_mode === 'manual' ? '提交预定信息' : '立即领取商品';
       document.getElementById('result-box').className = 'hidden';
     }
 
@@ -481,25 +476,16 @@
         return;
       }
       const btnCheck = document.getElementById('btn-check');
-      if (!isAuto) {
-        btnCheck.disabled = true;
-        btnCheck.textContent = '查询中…';
-      }
+      if (!isAuto && btnCheck) { btnCheck.disabled = true; btnCheck.textContent = '查询中…'; }
       try {
         const resp = await fetch('/api/redeem/preview?k=' + encodeURIComponent(key));
-        if (isAuto && resp.status === 429) {
-          scheduleAutoPoll();
-          return;
-        }
+        if (isAuto && resp.status === 429) { scheduleAutoPoll(); return; }
         const data = await resp.json();
         renderPreview(data);
       } catch (e) {
         if (!isAuto) showNotice('err', '网络请求失败', '<div style="margin-top:4px;">请检查网络连接后重试。</div>');
       } finally {
-        if (!isAuto) {
-          btnCheck.disabled = false;
-          btnCheck.textContent = '查询';
-        }
+        if (!isAuto && btnCheck) { btnCheck.disabled = false; btnCheck.textContent = '查询'; }
       }
     }
 
@@ -507,32 +493,25 @@
       const input = document.getElementById('key-input');
       const key = normalizeInputKey(input.value);
       input.value = key;
-      if (!key) {
-        showNotice('err', '请输入提货密钥', '<div style="margin-top:4px;">密钥不能为空。</div>');
-        return;
-      }
+      if (!key) { showNotice('err', '请输入提货密钥', '<div style="margin-top:4px;">密钥不能为空。</div>'); return; }
 
       const btn = document.getElementById('btn-redeem');
       const prevLabel = btn.textContent;
       btn.disabled = true;
-      btn.innerHTML = '<span class="spinner"></span> 正在处理出货，请稍候...';
+      btn.innerHTML = '<span class="spinner"></span> 正在处理出货，请稍候…';
 
       try {
         const resp = await fetch('/api/redeem', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            key_code: key,
-            buyer_input: collectBuyerInput(),
-          }),
+          body: JSON.stringify({ key_code: key, buyer_input: collectBuyerInput() }),
         });
         const data = await resp.json();
 
         if (data.code === 'MISSING_INPUT' && Array.isArray(data.required_inputs)) {
           renderInputs(data.required_inputs);
           showNotice('warn', '请补充必填信息', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div>`);
-          btn.disabled = false;
-          btn.textContent = prevLabel;
+          btn.disabled = false; btn.textContent = prevLabel;
           return;
         }
         if (data.status === 'DELIVERED') {
@@ -544,13 +523,14 @@
         if (data.status === 'PENDING_MANUAL') {
           btn.classList.add('hidden');
           renderInputs([]);
-          showNotice('warn', '预定信息已登记（页面每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新状态</button></div>`);
+          showNotice('warn', '预定信息已登记（每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新状态</button></div>`);
           scheduleAutoPoll();
           return;
         }
         if (data.status === 'LOCKED') {
           btn.classList.add('hidden');
-          showNotice('warn', '正在核对出货结果（页面每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新结果</button></div>`);
+          renderInputs([]);
+          showNotice('warn', '正在核对出货结果（每 10 秒自动刷新）', `<div style="margin-top:4px;">${escapeHtml(data.message)}</div><div style="margin-top:10px;"><button class="btn" type="button" style="height:36px;font-size:13px;" onclick="checkKey()">立即刷新结果</button></div>`);
           scheduleAutoPoll();
           return;
         }
@@ -559,17 +539,12 @@
         showNotice('err', '请求超时或网络异常', '<div style="margin-top:4px;">请等待 10 秒后点击「查询」查看是否已出货，请勿重复提交。</div>');
       } finally {
         btn.disabled = false;
-        if (!btn.classList.contains('hidden')) {
-          btn.textContent = prevLabel;
-        }
+        if (!btn.classList.contains('hidden')) btn.textContent = prevLabel;
       }
     }
 
     document.getElementById('key-input').addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') {
-        ev.preventDefault();
-        checkKey();
-      }
+      if (ev.key === 'Enter') { ev.preventDefault(); checkKey(); }
     });
 
     window.addEventListener('DOMContentLoaded', () => {

@@ -63,6 +63,8 @@ class AppConfig:
 
     api_key: str = ""
     base_url: str = "https://hero-sms.com"
+    # 可选官方备用域名列表；None 表示当 base_url 为官方域名时自动启用 hero-sms.com <-> hero-sms.io 互备
+    fallback_base_urls: tuple[str, ...] | None = None
     proxy: str = ""
     timeout_sec: float = 15.0
     db_path: str = str(DEFAULT_DB_PATH)
@@ -174,6 +176,18 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         os.environ.get("HERO_SMS_BASE_URL")
         or str(data.get("base_url") or "https://hero-sms.com")
     ).strip().rstrip("/")
+    fallback_base_urls: tuple[str, ...] | None = None
+    raw_fb_env = os.environ.get("HERO_SMS_FALLBACK_BASE_URLS")
+    if raw_fb_env is not None:
+        fallback_base_urls = tuple(
+            u.strip().rstrip("/") for u in raw_fb_env.split(",") if u.strip()
+        )
+    elif "fallback_base_urls" in data and data.get("fallback_base_urls") is not None:
+        raw_fb = data.get("fallback_base_urls")
+        if isinstance(raw_fb, str):
+            fallback_base_urls = tuple(u.strip().rstrip("/") for u in raw_fb.split(",") if u.strip())
+        elif isinstance(raw_fb, list):
+            fallback_base_urls = tuple(str(u or "").strip().rstrip("/") for u in raw_fb if str(u or "").strip())
     proxy = (
         os.environ.get("HERO_SMS_PROXY")
         or str(data.get("proxy") or "")
@@ -195,6 +209,7 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
     return AppConfig(
         api_key=api_key,
         base_url=base_url,
+        fallback_base_urls=fallback_base_urls,
         proxy=proxy,
         timeout_sec=float(data.get("timeout_sec") or 15.0),
         db_path=_resolve_db_path(db_raw),

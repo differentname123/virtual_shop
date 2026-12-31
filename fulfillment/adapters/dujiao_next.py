@@ -82,6 +82,7 @@ class DujiaoNextUpstreamAdapter(UpstreamAdapter):
     adapter_type = "dujiao_next"
     display_name = "独角数卡 Next（官方 API 自动采购）"
     supports_auto_buy = True
+    supports_catalog = True
     requires_upstream_config = True
     sku_hint = "填 SKU 数字 ID（如 105），或 '商品slug:SKU_ID'（如 gpt-plus:105，询价更快）"
     notes = "使用官方 HMAC-SHA256 /api/v1/upstream/* 协议；支持自动下单、短轮询等出货与超时反查。"
@@ -548,3 +549,75 @@ class DujiaoNextUpstreamAdapter(UpstreamAdapter):
             message="Dujiao-Next 签名与连通性正常",
             raw_payload=resp,
         )
+
+    def list_catalog(self, *, keyword: str = "", limit: int = 100) -> dict[str, Any]:
+        """拉取独角数卡 Next 公开在售商品与 SKU 列表。"""
+        base = self._base_url()
+        if not base:
+            return {
+                "ok": False,
+                "supported": True,
+                "source_mode": "public",
+                "items": [],
+                "total": 0,
+                "message": "请先配置站点根地址 (base_url)",
+            }
+        cap = max(1, min(int(limit or 100), 200))
+        kw = str(keyword or "").strip().lower()
+        try:
+            resp = self._public_get_json("/api/v1/public/products", params={"page": 1, "page_size": 100})
+        except Exception as exc:
+            return {
+                "ok": False,
+                "supported": True,
+                "source_mode": "public",
+                "items": [],
+                "total": 0,
+                "message": f"拉取独角数卡商品列表失败: {exc}",
+            }
+
+        prods = self._extract_product_list(resp)
+        items: list[dict[str, Any]] = []
+        for prod in prods:
+            slug = str(prod.get("slug") or "").strip()
+            skus = prod.get("skus") if isinstance(prod.get("skus"), list) and prod.get("skus") else [prod]
+            for sku in skus:
+                if not isinstance(sku, dict):
+                    continue
+                sku_id = parse_int(sku.get("id"))
+                title = self._extract_title(prod, sku)
+                price = parse_float(
+                    sku.get("price") or sku.get("price_amount") or prod.get("price_amount") or prod.get("price")
+                )
+                currency = self._detect_currency(sku) or self._detect_currency(prod) or "CNY"
+                stock = self._parse_sku_stock(sku, prod)
+                is_active = bool(sku.get("is_active", True) and prod.get("is_active", True))
+                in_stock = is_active and (stock is None or stock > 0)
+                binding_sku = f"{slug}:{sku_id}" if (slug and sku_id is not None) else str(sku_id or slug)
+                if kw and not all(tok in f"{title} {binding_sku}".lower() for tok in kw.split()):
+                    continue
+                items.append(
+                    {
+                        "id": sku_id,
+                        "name": title,
+                        "category": str(prod.get("category_name") or "").strip(),
+                        "price": price,
+                        "currency": currency,
+                        "stock_raw": stock,
+                        "stock_label": "充足" if (stock is None and in_stock) else (str(stock) if stock is not None else "缺货"),
+                        "in_stock": in_stock,
+                        "delivery_way": "auto",
+                        "shared_code": str(sku_id or ""),
+                        "binding_sku": binding_sku,
+                        "needs_detail": False,
+                        "cover": "",
+                    }
+                )
+        return {
+            "ok": True,
+            "supported": True,
+            "source_mode": "public",
+            "items": items[:cap],
+            "total": len(items),
+            "message": f"已拉取 {len(items)} 个独角数卡 SKU",
+        }

@@ -7,14 +7,49 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import threading
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 import httpx
 
+logger = logging.getLogger("hero_sms.client")
+
+DEFAULT_PRIMARY_BASE_URL = "https://hero-sms.com"
+# 2026-12-23 与 2026-12-31 两次实证：hero-sms.com 遭注册商 clientHold 暂停解析时，
+# 官方 Telegram (@herosms_tg / @herosms_ru) 均明确切往同套 Cloudflare/后台的官方备用域名 hero-sms.io。
+OFFICIAL_HERO_SMS_BASE_URLS: tuple[str, ...] = (
+    "https://hero-sms.com",
+    "https://hero-sms.io",
+)
+
 _NON_DIGIT_RE = re.compile(r"\D+")
 _TRANSIENT_CODES = frozenset({"RATE_LIMIT", "SERVER_ERROR", "ERROR_SQL", "NETWORK_ERROR", "TIMEOUT", "HTTP_5XX"})
+
+
+def resolve_hero_sms_base_urls(
+    base_url: str,
+    fallback_base_urls: Sequence[str] | None = None,
+) -> tuple[str, ...]:
+    """生成去重后的候选域名顺序：未显式指定备用域名时，仅对官方主/备域名自动启用互备（Fail-Closed）。"""
+    primary = str(base_url or DEFAULT_PRIMARY_BASE_URL).strip().rstrip("/") or DEFAULT_PRIMARY_BASE_URL
+    out: list[str] = [primary]
+
+    if fallback_base_urls is None:
+        if primary in OFFICIAL_HERO_SMS_BASE_URLS:
+            extras: Sequence[str] = [u for u in OFFICIAL_HERO_SMS_BASE_URLS if u != primary]
+        else:
+            extras = ()
+    else:
+        extras = fallback_base_urls
+
+    for raw in extras:
+        clean = str(raw or "").strip().rstrip("/")
+        if clean and clean not in out:
+            out.append(clean)
+    return tuple(out)
 
 
 class HeroSmsError(Exception):
@@ -115,14 +150,18 @@ class HeroSmsClient:
     def __init__(
         self,
         api_key: str = "",
-        base_url: str = "https://hero-sms.com",
+        base_url: str = DEFAULT_PRIMARY_BASE_URL,
         *,
+        fallback_base_urls: Sequence[str] | None = None,
         proxy: str = "",
         timeout_sec: float = 15.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.api_key = api_key.strip()
-        self.base_url = base_url.strip().rstrip("/")
+        self._base_urls: tuple[str, ...] = resolve_hero_sms_base_urls(base_url, fallback_base_urls)
+        self._url_lock = threading.Lock()
+        self._active_idx = 0
+        self.base_url = self._base_urls[0]
         kwargs: dict[str, Any] = {
             "timeout": timeout_sec,
             "headers": {"Accept": "application/json, text/plain;q=0.9"},
@@ -132,6 +171,15 @@ class HeroSmsClient:
         if transport is not None:
             kwargs["transport"] = transport
         self._client = httpx.Client(**kwargs)
+
+    @property
+    def base_urls(self) -> tuple[str, ...]:
+        return self._base_urls
+
+    @property
+    def active_base_url(self) -> str:
+        with self._url_lock:
+            return self._base_urls[self._active_idx]
 
     def __enter__(self) -> HeroSmsClient:
         return self
@@ -153,15 +201,77 @@ class HeroSmsClient:
         *,
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        idempotent: bool = True,
     ) -> httpx.Response:
-        try:
-            return self._client.get(f"{self.base_url}{path}", params=params, headers=headers)
-        except httpx.TimeoutException as exc:
-            raise HeroSmsError("TIMEOUT", f"请求超时: {exc}", transient=True) from exc
-        except httpx.HTTPError as exc:
-            raise HeroSmsError("NETWORK_ERROR", f"网络异常: {exc}", transient=True) from exc
+        """发送 GET 请求并在域名不可达时自动切换官方备用域名（有状态买号严禁在已发包超时后重试，防重复扣费）。"""
+        with self._url_lock:
+            start_idx = self._active_idx
+        total = len(self._base_urls)
+        order = [(start_idx + offset) % total for offset in range(total)]
 
-    def _stub(self, action: str, params: dict[str, Any] | None = None, *, auth: bool = True) -> httpx.Response:
+        last_err: HeroSmsError | None = None
+        last_resp: httpx.Response | None = None
+
+        for pos, idx in enumerate(order):
+            url = self._base_urls[idx]
+            has_next = pos + 1 < total
+            try:
+                resp = self._client.get(f"{url}{path}", params=params, headers=headers)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                # 建连/DNS 阶段即失败，请求尚未送达远端，无论读写均绝对无重复扣费风险，可安全切备用域名
+                err_code = "TIMEOUT" if isinstance(exc, httpx.ConnectTimeout) else "NETWORK_ERROR"
+                last_err = HeroSmsError(err_code, f"网络异常: {exc}", transient=True)
+                if has_next:
+                    next_url = self._base_urls[order[pos + 1]]
+                    logger.warning("[Hero-SMS] 域名建连失败，自动切换官方备用域名: %s -> %s (%s)", url, next_url, exc)
+                    continue
+                raise last_err from exc
+            except httpx.TimeoutException as exc:
+                last_err = HeroSmsError("TIMEOUT", f"请求超时: {exc}", transient=True)
+                if idempotent and has_next:
+                    next_url = self._base_urls[order[pos + 1]]
+                    logger.warning("[Hero-SMS] 只读请求超时，尝试切换官方备用域名: %s -> %s", url, next_url)
+                    continue
+                raise last_err from exc
+            except httpx.HTTPError as exc:
+                last_err = HeroSmsError("NETWORK_ERROR", f"网络异常: {exc}", transient=True)
+                if idempotent and has_next:
+                    next_url = self._base_urls[order[pos + 1]]
+                    logger.warning("[Hero-SMS] 只读请求网络异常，尝试切换官方备用域名: %s -> %s (%s)", url, next_url, exc)
+                    continue
+                raise last_err from exc
+
+            if idempotent and resp.status_code >= 500 and has_next:
+                last_resp = resp
+                next_url = self._base_urls[order[pos + 1]]
+                logger.warning(
+                    "[Hero-SMS] 域名返回 HTTP %s，尝试切换官方备用域名: %s -> %s",
+                    resp.status_code,
+                    url,
+                    next_url,
+                )
+                continue
+
+            if idx != start_idx:
+                with self._url_lock:
+                    self._active_idx = idx
+                    self.base_url = url
+                logger.info("[Hero-SMS] 已自动切换并锁定可用官方域名: %s", url)
+            return resp
+
+        if last_resp is not None:
+            return last_resp
+        assert last_err is not None
+        raise last_err
+
+    def _stub(
+        self,
+        action: str,
+        params: dict[str, Any] | None = None,
+        *,
+        auth: bool = True,
+        idempotent: bool = True,
+    ) -> httpx.Response:
         query: dict[str, Any] = {"action": action}
         if auth:
             query["api_key"] = self._require_key()
@@ -169,7 +279,7 @@ class HeroSmsClient:
             for k, v in params.items():
                 if v is not None and v != "":
                     query[k] = v
-        return self._get("/stubs/handler_api.php", params=query)
+        return self._get("/stubs/handler_api.php", params=query, idempotent=idempotent)
 
     def _rest(self, path: str, params: dict[str, Any] | None = None) -> Any:
         resp = self._get(path, params=params, headers={"Authorization": f"ApiKey {self._require_key()}"})
@@ -256,7 +366,8 @@ class HeroSmsClient:
         if fixed_price:
             params["fixedPrice"] = "true"
 
-        resp = self._stub("getNumberV2", params=params)
+        # 付费买号动作仅允许建连/DNS失败时切备用域名，已发包读超时严禁重试（防双扣）
+        resp = self._stub("getNumberV2", params=params, idempotent=False)
         if resp.status_code >= 400:
             raise _parse_error(resp)
 

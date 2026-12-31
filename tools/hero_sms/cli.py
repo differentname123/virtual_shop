@@ -31,6 +31,7 @@ def _build_client(cfg: AppConfig) -> HeroSmsClient:
     return HeroSmsClient(
         api_key=cfg.api_key,
         base_url=cfg.base_url,
+        fallback_base_urls=cfg.fallback_base_urls,
         proxy=cfg.proxy,
         timeout_sec=cfg.timeout_sec,
     )

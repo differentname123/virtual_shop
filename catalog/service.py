@@ -65,12 +65,15 @@ def build_manual_item(
     if enabled and not url:
         return (None, "开启「前台公开上架」前必须先填写有效的购买/跳转链接；若先暂存草稿，请取消勾选上架")
 
-    cover = str(payload.get("cover") or (existing.cover if existing else "")).strip()
+    if "cover" in payload:
+        cover = str(payload.get("cover") or "").strip()
+    else:
+        cover = str(existing.cover if existing else "").strip()
     if cover and not (
-        cover.lower().startswith(("http://", "https://", "/static/"))
-        and (cover.startswith("/static/") or urlsplit(cover).netloc)
+        cover.lower().startswith(("http://", "https://", "/static/", "/media/"))
+        and (cover.startswith(("/static/", "/media/")) or urlsplit(cover).netloc)
     ):
-        return (None, "封面图 URL 仅支持 http://、https:// 或 /static/ 路径")
+        return (None, "封面图 URL 仅支持 http://、https://、/static/ 或 /media/ 路径")
 
     summary = " ".join(str(payload.get("summary") or "").split())[:160] or title
 

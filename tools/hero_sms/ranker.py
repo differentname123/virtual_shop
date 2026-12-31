@@ -297,9 +297,12 @@ class HourlyRouteRanker:
         return all_ok
 
     def _run_loop(self) -> None:
+        # 刷新失败时缩短至 5 分钟重试，避免短暂抖动后整整空等 1 小时才恢复实时榜
+        retry_on_fail_sec = min(300, self._refresh_interval_sec)
         while not self._stop_event.is_set():
-            self.refresh_once()
-            if self._stop_event.wait(self._refresh_interval_sec):
+            ok = self.refresh_once()
+            wait_sec = self._refresh_interval_sec if ok else retry_on_fail_sec
+            if self._stop_event.wait(wait_sec):
                 break
 
     def start(self) -> None:

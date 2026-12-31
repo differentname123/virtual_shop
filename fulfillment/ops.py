@@ -2,6 +2,8 @@
 """运维管理统一服务层（SSOT）：供手机/公网 /manage 与本机工作台共享，消除双胞胎业务逻辑。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import time
 from typing import Any, Mapping, Optional
 
 from catalog.service import build_manual_item
@@ -212,30 +214,63 @@ class FulfillmentOpsService:
             self.store.delete_source_binding(b.binding_id)
         return True, f"已删除商品 {cleaned}"
 
-    # ---------------- 上游供货商账户管理（配置密钥 & 测余额保活） ----------------
+    # ---------------- 上游供货商账户管理（配置密钥 & 测余额保活 & 浏览目录） ----------------
 
     def list_upstreams_masked(self) -> list[dict[str, Any]]:
-        """列出本地配置中的上游供货商账户（敏感密钥脱敏展示）。"""
+        """列出本地配置中的上游供货商账户（动态携带协议字段元数据、缺失必填项与绑定计数，敏感密钥脱敏）。"""
         secret_keys = {"api_key", "api_secret", "app_key", "token", "cookie", "secret", "password"}
+        bound_counts: dict[str, int] = {}
+        for b in self.store.list_source_bindings():
+            if b.upstream_id:
+                bound_counts[b.upstream_id] = bound_counts.get(b.upstream_id, 0) + 1
+
         out: list[dict[str, Any]] = []
         for uid, cfg in load_fulfillment_upstreams().items():
-            atype = str(cfg.get("adapter_type") or "").strip()
+            atype = str(cfg.get("adapter_type") or "acg_faka").strip()
+            cls = ADAPTER_REGISTRY.get(atype)
+            config_fields = list(cls.config_fields) if cls is not None else []
+            non_secret_values: dict[str, str] = {}
+            secret_fields_masked: dict[str, str] = {}
+            missing_required: list[str] = []
+
+            for f in config_fields:
+                fk = str(f.get("key") or "").strip()
+                if not fk:
+                    continue
+                raw_val = str(cfg.get(fk) or "").strip()
+                is_secret = bool(f.get("secret")) or fk in secret_keys
+                if is_secret:
+                    secret_fields_masked[fk] = mask_secret(raw_val) if raw_val else ""
+                else:
+                    non_secret_values[fk] = raw_val
+                if f.get("required") and not raw_val:
+                    missing_required.append(str(f.get("label") or fk))
+
             has_secret = any(bool(str(cfg.get(sk) or "").strip()) for sk in secret_keys)
             masked_secret = ""
             for sk in ("app_key", "api_secret", "api_key", "token"):
                 if str(cfg.get(sk) or "").strip():
                     masked_secret = mask_secret(cfg.get(sk))
                     break
+
             out.append(
                 {
                     "upstream_id": uid,
                     "adapter_type": atype,
+                    "display_name": cls.display_name if cls is not None else atype,
+                    "supports_auto_buy": bool(cls.supports_auto_buy) if cls is not None else False,
+                    "supports_catalog": bool(cls.supports_catalog) if cls is not None else False,
                     "base_url": str(cfg.get("base_url") or ""),
                     "app_id": str(cfg.get("app_id") or cfg.get("api_key") or ""),
                     "currency": str(cfg.get("currency") or "CNY"),
                     "proxy_url": str(cfg.get("proxy_url") or ""),
+                    "values": non_secret_values,
+                    "secret_fields_masked": secret_fields_masked,
+                    "missing_required_fields": missing_required,
+                    "ready_for_auth": len(missing_required) == 0,
                     "has_secret": has_secret,
                     "masked_secret": masked_secret,
+                    "bound_count": bound_counts.get(uid, 0),
                 }
             )
         return out
@@ -254,20 +289,34 @@ class FulfillmentOpsService:
             save_fulfillment_upstream_config(uid, {}, delete=True)
             return True, f"已删除供货商配置 {uid}"
         atype = str(fields.get("adapter_type") or "acg_faka").strip()
-        if atype not in ADAPTER_REGISTRY:
+        cls = ADAPTER_REGISTRY.get(atype)
+        if cls is None:
             return False, f"不支持的协议类型：{atype}"
-        clean_fields: dict[str, Any] = {
-            "adapter_type": atype,
-            "base_url": str(fields.get("base_url") or "").strip(),
-            "app_id": str(fields.get("app_id") or "").strip(),
-            "currency": str(fields.get("currency") or "CNY").strip().upper() or "CNY",
-            "proxy_url": str(fields.get("proxy_url") or "").strip(),
-        }
-        # 敏感密钥留空不覆盖既有值
-        for sk in ("app_key", "api_key", "api_secret"):
-            if sk in fields and str(fields.get(sk) or "").strip():
-                clean_fields[sk] = str(fields.get(sk) or "").strip()
-        save_fulfillment_upstream_config(uid, clean_fields, delete=False)
+
+        secret_keys = {"api_key", "api_secret", "app_key", "token", "cookie", "secret", "password"}
+        allowed_keys = {str(f.get("key") or "").strip() for f in cls.config_fields if f.get("key")}
+        allowed_keys.update({"base_url", "currency", "proxy_url"})
+
+        clean_fields: dict[str, Any] = {"adapter_type": atype}
+        for key in allowed_keys:
+            if key not in fields:
+                continue
+            val = str(fields.get(key) or "").strip()
+            if key == "currency":
+                clean_fields[key] = val.upper() or "CNY"
+            elif key in secret_keys:
+                if val:
+                    clean_fields[key] = val
+            else:
+                clean_fields[key] = val
+
+        # 兼容未通过 config_fields 显式传 currency 时的默认值
+        clean_fields.setdefault("currency", str(fields.get("currency") or "CNY").strip().upper() or "CNY")
+
+        raw_clear = fields.get("clear_secrets")
+        clear_keys = [str(k).strip() for k in raw_clear if str(k).strip() in secret_keys] if isinstance(raw_clear, list) else []
+
+        save_fulfillment_upstream_config(uid, clean_fields, delete=False, clear_keys=clear_keys)
         return True, f"供货商 {uid} 配置已保存"
 
     def test_upstream_balance(self, upstream_id: str) -> tuple[bool, str, Optional[dict[str, Any]]]:
@@ -278,11 +327,79 @@ class FulfillmentOpsService:
         if not cfg:
             return False, f"未找到供货商 {uid} 的配置", None
         atype = str(cfg.get("adapter_type") or "acg_faka").strip()
-        if atype not in ADAPTER_REGISTRY:
+        cls = ADAPTER_REGISTRY.get(atype)
+        if cls is None:
             return False, f"未知的协议类型：{atype}", None
+
+        missing = [
+            str(f.get("label") or f.get("key"))
+            for f in cls.config_fields
+            if f.get("required") and not str(cfg.get(str(f.get("key") or "")) or "").strip()
+        ]
+        if missing:
+            msg = f"尚未填写必填凭证：{'、'.join(missing)}（点击「配置接口」补全后即可查真实余额与自动下单）"
+            return False, msg, {"ok": False, "missing_fields": missing, "message": msg, "elapsed_ms": 0}
+
+        t0 = time.perf_counter()
         adapter = create_adapter(atype, upstream_id=uid, config=cfg, store=self.store)
         bal = adapter.check_balance()
-        return bal.ok, bal.message or ("连通正常" if bal.ok else "检测失败"), bal.model_dump(mode="json")
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        dumped = bal.model_dump(mode="json")
+        dumped["elapsed_ms"] = elapsed_ms
+        return bal.ok, bal.message or ("连通正常" if bal.ok else "检测失败"), dumped
+
+    def fetch_upstream_catalog(
+        self,
+        upstream_id: str,
+        *,
+        keyword: str = "",
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """只读拉取指定供货商在售商品清单（价格、库存与货号），供选品与一键绑定。"""
+        uid = str(upstream_id or "").strip()
+        if uid == "local":
+            adapter = create_adapter("local_stock", upstream_id="local", config={}, store=self.store)
+            t0 = time.perf_counter()
+            res = adapter.list_catalog(keyword=keyword, limit=limit)
+            res["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
+            return res
+
+        upstreams = load_fulfillment_upstreams()
+        cfg = dict(upstreams.get(uid) or {})
+        if not cfg:
+            return {"ok": False, "supported": False, "items": [], "total": 0, "message": f"未找到供货商 {uid}"}
+        atype = str(cfg.get("adapter_type") or "acg_faka").strip()
+        if atype not in ADAPTER_REGISTRY:
+            return {"ok": False, "supported": False, "items": [], "total": 0, "message": f"不支持的协议：{atype}"}
+
+        t0 = time.perf_counter()
+        adapter = create_adapter(atype, upstream_id=uid, config=cfg, store=self.store)
+        res = adapter.list_catalog(keyword=keyword, limit=limit)
+        res["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
+        res["upstream_id"] = uid
+        res["adapter_type"] = atype
+        return res
+
+    def inspect_upstream_sku(self, upstream_id: str, remote_sku_id: str) -> dict[str, Any]:
+        """精准查询某个供货商单品的实时价格、精确库存与标准绑定货号（如 629:31DFD993A23E8DDB）。"""
+        uid = str(upstream_id or "").strip()
+        sku = str(remote_sku_id or "").strip()
+        if not sku:
+            return {"ok": False, "error_msg": "请提供商品 ID 或货号"}
+        upstreams = load_fulfillment_upstreams()
+        cfg = dict(upstreams.get(uid) or {})
+        if not cfg:
+            return {"ok": False, "error_msg": f"未找到供货商 {uid}"}
+        atype = str(cfg.get("adapter_type") or "acg_faka").strip()
+        if atype not in ADAPTER_REGISTRY:
+            return {"ok": False, "error_msg": f"不支持的协议：{atype}"}
+        t0 = time.perf_counter()
+        adapter = create_adapter(atype, upstream_id=uid, config=cfg, store=self.store)
+        res = adapter.inspect_sku(sku)
+        res["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
+        res["upstream_id"] = uid
+        res["adapter_type"] = atype
+        return res
 
     # ---------------- 货源绑定与实时询价（模块 3 & 4） ----------------
 
@@ -331,6 +448,7 @@ class FulfillmentOpsService:
         cfg = dict(upstreams.get(binding.upstream_id) or {}) if binding.upstream_id else {}
         if binding.adapter_type == "local_stock":
             cfg.setdefault("currency", binding.cost_currency)
+        t0 = time.perf_counter()
         adapter = create_adapter(
             binding.adapter_type,
             upstream_id=binding.upstream_id,
@@ -338,7 +456,131 @@ class FulfillmentOpsService:
             store=self.store,
         )
         q = adapter.quote(binding.remote_sku_id or binding.product_id)
-        return True, "询价完成", q.model_dump(mode="json")
+        dumped = q.model_dump(mode="json")
+        dumped["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
+        dumped["over_limit"] = bool(
+            binding.max_cost > 0
+            and q.unit_price is not None
+            and q.unit_price > binding.max_cost + 1e-9
+        )
+        dumped["max_cost"] = binding.max_cost
+        dumped["binding_id"] = binding.binding_id
+        return True, "询价完成", dumped
+
+    def test_product_quotes(self, product_id: str) -> dict[str, Any]:
+        """并发查询指定商品下全部货源的实时价格、库存与预估毛利。"""
+        pid = str(product_id or "").strip()
+        bindings = self.store.list_source_bindings(product_id=pid)
+        sell_price: Optional[float] = None
+        sell_currency = "CNY"
+        if self.item_store is not None:
+            item = (
+                self.item_store.get_any_by_slug(pid)
+                if hasattr(self.item_store, "get_any_by_slug")
+                else self.item_store.get_by_slug(pid)
+            )
+            if item is not None:
+                sell_price = item.price_value
+                sell_currency = item.currency or "CNY"
+
+        if not bindings:
+            return {"ok": True, "product_id": pid, "sell_price": sell_price, "currency": sell_currency, "quotes": {}}
+
+        def _probe(b: ProductSourceBinding) -> tuple[str, dict[str, Any]]:
+            _, msg, q = self.test_binding_quote(b.binding_id)
+            out = dict(q or {"available": False, "error_msg": msg})
+            if (
+                sell_price is not None
+                and out.get("unit_price") is not None
+                and (not out.get("currency") or out.get("currency") == sell_currency)
+            ):
+                profit = round(float(sell_price) - float(out["unit_price"]), 2)
+                out["estimated_profit"] = profit
+                out["margin_pct"] = round((profit / float(sell_price)) * 100.0, 1) if sell_price > 0 else 0.0
+            return b.binding_id, out
+
+        results: dict[str, dict[str, Any]] = {}
+        workers = min(4, len(bindings))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for bid, payload in pool.map(_probe, bindings):
+                results[bid] = payload
+        return {
+            "ok": True,
+            "product_id": pid,
+            "sell_price": sell_price,
+            "currency": sell_currency,
+            "quotes": results,
+        }
+
+    def dry_run_product(self, product_id: str) -> dict[str, Any]:
+        """零扣款模拟出货推演：真实遍历该商品当前启用货源、核验库存/限价并返回命中链路。"""
+        pid = str(product_id or "").strip()
+        if not pid:
+            return {"ok": False, "message": "商品标识不能为空"}
+        t0 = time.perf_counter()
+        res = self.procurement.fulfill(pid, request_id=f"DRY_RUN_{pid}", dry_run=True)
+        dumped = res.model_dump(mode="json")
+        dumped["ok"] = res.status.value == "SUCCESS"
+        dumped["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
+        return dumped
+
+    def reorder_source_bindings(self, product_id: str, binding_ids: list[str]) -> tuple[bool, str]:
+        """按给定顺序重写指定商品下货源绑定的 priority (1..N)。"""
+        pid = str(product_id or "").strip()
+        existing = self.store.list_source_bindings(product_id=pid)
+        by_id = {b.binding_id: b for b in existing}
+        ordered: list[ProductSourceBinding] = []
+        seen: set[str] = set()
+        for raw_bid in binding_ids:
+            bid = str(raw_bid or "").strip()
+            if bid in by_id and bid not in seen:
+                ordered.append(by_id[bid])
+                seen.add(bid)
+        for b in existing:
+            if b.binding_id not in seen:
+                ordered.append(b)
+        for idx, b in enumerate(ordered, start=1):
+            if b.priority != idx:
+                b.priority = idx
+                self.store.upsert_source_binding(b)
+        return True, "货源顺位已更新"
+
+    def list_orders_enriched(
+        self,
+        *,
+        product_id: str = "",
+        request_id: str = "",
+        status: str = "",
+        limit: int = 60,
+    ) -> list[dict[str, Any]]:
+        """返回最近采购流水审计记录（含询价、实付成本、上游单号与跳源原因）。"""
+        rows = self.store.list_orders(
+            product_id=product_id.strip() or None,
+            request_id=request_id.strip() or None,
+            status=status.strip() or None,
+            limit=min(max(1, int(limit or 60)), 200),
+        )
+        return [
+            {
+                "order_id": o.order_id,
+                "request_id": o.request_id,
+                "product_id": o.product_id,
+                "priority": o.priority,
+                "adapter_type": o.adapter_type,
+                "upstream_id": o.upstream_id,
+                "remote_sku_id": o.remote_sku_id,
+                "status": o.status.value,
+                "quoted_price": o.quoted_price,
+                "quoted_currency": o.quoted_currency,
+                "actual_cost": o.actual_cost,
+                "currency": o.currency,
+                "upstream_order_id": o.upstream_order_id,
+                "error_code": o.error_code,
+                "error_msg": o.error_msg,
+                "created_at": o.created_at.isoformat(),
+            }
+            for o in rows
+        ]
 
     # ---------------- 自有库存管理（模块 4 local_stock） ----------------
 
@@ -436,6 +678,7 @@ class FulfillmentOpsService:
                     "batch_id": k.batch_id,
                     "buyer_input": k.buyer_input,
                     "delivery_payload": k.delivery_payload,
+                    "redeem_ip": k.redeem_ip,
                     "note": k.note,
                     "retail_links": links_cache[pid],
                     "created_at": k.created_at.isoformat(),

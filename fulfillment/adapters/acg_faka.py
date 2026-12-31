@@ -130,6 +130,7 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
     adapter_type = "acg_faka"
     display_name = "ACG-Faka 次元发卡（官方 API 自动采购）"
     supports_auto_buy = True
+    supports_catalog = True
     requires_upstream_config = True
     sku_hint = "填对接码（如 31DFD993A23E8DDB），或 '商品ID:对接码'（如 629:31DFD993A23E8DDB）"
     notes = "使用官方 /shared/* 签名协议（恒定单笔 num=1、18位确定性 request_no 防双花、connect 真余额查询与 7 天保活）。"
@@ -170,7 +171,10 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
             "timeout": self._timeout(),
             "follow_redirects": True,
             "headers": {
-                "User-Agent": "virtual-shop-fulfillment/1.0",
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
                 # 显式关闭长连接，规避好存系分站连续分块响应偶发读超时
                 "Connection": "close",
             },
@@ -587,3 +591,199 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
             message=f"ACG-Faka 连通正常（{shop_name}，{bal_part}）",
             raw_payload=data,
         )
+
+    def list_catalog(self, *, keyword: str = "", limit: int = 100) -> dict[str, Any]:
+        """只读拉取 ACG-Faka 供货商在售商品清单：已配密钥走签名货源目录，未配密钥自动降级走公开商品列表。"""
+        base = self._base_url()
+        if not base:
+            return {
+                "ok": False,
+                "supported": True,
+                "source_mode": "",
+                "items": [],
+                "total": 0,
+                "message": "请先配置供货商网站域名 (base_url)",
+            }
+
+        cap = max(1, min(int(limit or 100), 200))
+        kw = str(keyword or "").strip().lower()
+        app_id = str(self.config.get("app_id") or "").strip()
+        app_key = str(self.config.get("app_key") or "").strip()
+
+        raw_items: list[dict[str, Any]] = []
+        source_mode = "public"
+        fallback_note = ""
+
+        # 1. 已配置密钥时优先走官方签名货源目录（直接含 shared_code 与对接价）
+        if app_id and app_key:
+            try:
+                status_code, resp, _ = self._signed_post("/shared/commodity/items", {})
+                if status_code == 200 and parse_int(resp.get("code")) == 200:
+                    raw_items = _iter_acg_catalog_items(resp.get("data"))
+                    source_mode = "signed"
+                else:
+                    err_m = str(resp.get("msg") or resp.get("message") or f"HTTP {status_code}").strip()
+                    fallback_note = f"（签名目录暂不可用：{err_m}，已自动回退显示公开售价）"
+            except Exception as exc:
+                fallback_note = f"（签名目录异常：{exc}，已自动回退显示公开售价）"
+
+        # 2. 未配密钥或签名目录失败时，使用公开只读商品接口（无需登录即可查在售商品与公开价）
+        if not raw_items:
+            client, should_close = self._make_client()
+            try:
+                resp = client.get(
+                    f"{base}/user/api/index/commodity",
+                    params={"categoryId": 0},
+                    headers={"Accept": "application/json"},
+                )
+                payload = resp.json() if resp.status_code == 200 else {}
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "supported": True,
+                    "source_mode": "public",
+                    "items": [],
+                    "total": 0,
+                    "message": f"拉取供货商商品目录失败: {exc}",
+                }
+            finally:
+                if should_close:
+                    client.close()
+
+            if not isinstance(payload, dict) or parse_int(payload.get("code")) != 200:
+                msg = str(payload.get("msg") or payload.get("message") or "接口返回异常") if isinstance(payload, dict) else "响应格式无效"
+                return {
+                    "ok": False,
+                    "supported": True,
+                    "source_mode": "public",
+                    "items": [],
+                    "total": 0,
+                    "message": f"拉取供货商商品目录失败: {msg}",
+                }
+            raw_items = _iter_acg_catalog_items(payload.get("data"))
+            source_mode = "public"
+
+        normalized: list[dict[str, Any]] = []
+        for entry in raw_items:
+            cid = parse_int(entry.get("id"))
+            name = str(entry.get("name") or "").strip()
+            if not name:
+                continue
+            cat_obj = entry.get("category")
+            cat_name = str(cat_obj.get("name") or "").strip() if isinstance(cat_obj, dict) else str(entry.get("category_name") or "").strip()
+            shared_code = str(entry.get("shared_code") or entry.get("code") or "").strip()
+
+            price = parse_float(
+                entry.get("shared_price")
+                if entry.get("shared_price") not in (None, "")
+                else (
+                    entry.get("factory_price")
+                    if entry.get("factory_price") not in (None, "")
+                    else (entry.get("user_price") if entry.get("user_price") not in (None, "") else entry.get("price"))
+                )
+            )
+            stock_raw = None
+            for sk in ("stock_raw", "card_count", "count"):
+                if entry.get(sk) not in (None, ""):
+                    parsed = parse_int(entry.get(sk))
+                    if parsed is not None:
+                        stock_raw = parsed
+                        break
+            stock_field = entry.get("stock")
+            if stock_raw is None and stock_field not in (None, ""):
+                stock_raw = parse_int(stock_field)
+            stock_label = str(stock_raw) if stock_raw is not None else str(stock_field or "").strip()
+            stock_state = parse_int(entry.get("stock_state"))
+            status_val = entry.get("status")
+            is_on = True if status_val is None else (str(status_val) in ("1", "true", "True"))
+            in_stock = is_on and (stock_raw is None or stock_raw > 0) and (stock_state is None or stock_state > 0)
+            delivery_way = parse_int(entry.get("delivery_way"))
+
+            if cid is not None and shared_code:
+                binding_sku = f"{cid}:{shared_code}"
+            elif shared_code:
+                binding_sku = shared_code
+            elif cid is not None:
+                binding_sku = str(cid)
+            else:
+                binding_sku = ""
+
+            if kw:
+                haystack = f"{cid or ''} {name} {cat_name} {shared_code}".lower()
+                if not all(tok in haystack for tok in kw.split()):
+                    continue
+
+            normalized.append(
+                {
+                    "id": cid,
+                    "name": name,
+                    "category": cat_name,
+                    "price": price,
+                    "currency": self._currency(),
+                    "stock_raw": stock_raw,
+                    "stock_label": stock_label or ("有货" if in_stock else "缺货"),
+                    "in_stock": in_stock,
+                    "delivery_way": "auto" if delivery_way in (None, 0) else "manual",
+                    "shared_code": shared_code,
+                    "binding_sku": binding_sku,
+                    "needs_detail": not bool(shared_code),
+                    "cover": str(entry.get("cover") or "").strip(),
+                }
+            )
+
+        total_matched = len(normalized)
+        msg = (
+            f"已拉取 {total_matched} 款签名对接商品（含实时对接价与货号）"
+            if source_mode == "signed"
+            else f"已拉取 {total_matched} 款公开在售商品{fallback_note}；点「查精准库存与货号」可获取精确 stock 与对接码"
+        )
+        return {
+            "ok": True,
+            "supported": True,
+            "source_mode": source_mode,
+            "items": normalized[:cap],
+            "total": total_matched,
+            "message": msg,
+        }
+
+    def inspect_sku(self, remote_sku_id: str) -> dict[str, Any]:
+        """精确探测单个 ACG-Faka 商品的真实库存(stock_raw)、对接码(code)与当前账号等级价。"""
+        q = self.quote(remote_sku_id)
+        raw = q.raw_payload if isinstance(q.raw_payload, dict) else {}
+        cid = parse_int(raw.get("id"))
+        if cid is None:
+            cid, _, _ = _parse_acg_sku_spec(remote_sku_id)
+        shared_code = str(raw.get("code") or raw.get("shared_code") or "").strip()
+        if not shared_code:
+            _, parsed_code, _ = _parse_acg_sku_spec(remote_sku_id)
+            if parsed_code and not parsed_code.isdigit():
+                shared_code = parsed_code
+
+        if cid is not None and shared_code:
+            binding_sku = f"{cid}:{shared_code}"
+        elif shared_code:
+            binding_sku = shared_code
+        else:
+            binding_sku = str(remote_sku_id or "").strip()
+
+        has_creds = bool(str(self.config.get("app_id") or "").strip() and str(self.config.get("app_key") or "").strip())
+        retail_price = parse_float(raw.get("price") or raw.get("user_price"))
+        delivery_way = parse_int(raw.get("delivery_way"))
+        return {
+            "ok": bool(q.available or q.unit_price is not None),
+            "available": q.available,
+            "title": q.title,
+            "unit_price": q.unit_price,
+            "retail_price": retail_price,
+            "currency": q.currency,
+            "stock": q.stock,
+            "stock_label": str(q.stock) if q.stock is not None else str(raw.get("stock") or ""),
+            "delivery_way": "auto" if delivery_way in (None, 0) else "manual",
+            "commodity_id": cid,
+            "shared_code": shared_code,
+            "binding_sku": binding_sku,
+            "priced_with_tier": has_creds,
+            "cover": str(raw.get("cover") or "").strip(),
+            "error_code": q.error_code,
+            "error_msg": q.error_msg,
+        }

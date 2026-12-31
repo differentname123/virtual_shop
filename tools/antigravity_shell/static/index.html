@@ -156,13 +156,16 @@
     .guide-box ol { margin: 6px 0 0; padding-left: 18px; }
     .foot { text-align: center; font-size: 12px; color: var(--muted); margin-top: 16px; }
     .hidden { display: none !important; }
+    @media (max-width: 420px) {
+      input[type="text"], input[type="password"] { font-size: 13px; padding: 0 10px; }
+    }
   </style>
 </head>
 <body>
   <main class="wrap">
     <div class="hero">
       <h1>__BRAND_NAME__</h1>
-      <p id="hero-sub">输入卡密，提交验证链接，等待自动完成验证</p>
+      <p id="hero-sub">输入卡密查询后，按提示提交即可自动过验</p>
     </div>
 
     <div id="site-banner" class="msg warn hidden" style="margin-bottom:14px;"></div>
@@ -173,8 +176,9 @@
         <span id="channel-pill" class="badge hidden"></span>
       </div>
       <div class="row">
-        <input id="card-input" class="mono" type="text" autocomplete="off" spellcheck="false" placeholder="请输入卡密，例如 AG-XXXX-XXXX-XXXX">
-        <button id="btn-query" class="btn" type="button">查询</button>
+        <input id="card-input" class="mono" type="text" autocomplete="off" spellcheck="false" placeholder="输入卡密，如 AG-XXXX">
+        <button id="btn-paste-card" class="btn" type="button" style="padding:0 12px;">粘贴</button>
+        <button id="btn-query" class="btn btn-primary" type="button" style="width:auto;padding:0 18px;">查询</button>
       </div>
       <div id="card-info" class="card-bar hidden">
         <div>
@@ -240,7 +244,7 @@
     <section class="card guide-box">
       <strong>使用说明（提交前必看）</strong>
       <ol>
-        <li>获取短链时，请确保在 <strong>美国 IP</strong> 环境下打开谷歌无痕模式获取完整的 <code>g.co/verify/...</code> 验证链接。</li>
+        <li id="guide-step-1">短链模式请在 <strong>美国 IP</strong> 无痕模式获取完整 <code>g.co/verify/...</code> 链接；若通道支持账密模式，请准确填写谷歌邮箱、密码与 2FA 密钥。</li>
         <li>一张卡密仅成功核销一次；若验证失败或在排队中被取消，<strong>卡密会自动恢复为可使用</strong>，可直接换新链接重新提交。</li>
         <li>验证期间可关闭页面，稍后重新输入同一张卡密即可随时查看结果。</li>
       </ol>
@@ -300,8 +304,14 @@
       if (!isCh2 && submitMethod === 'account') submitMethod = 'link';
       show($('method-seg'), isCh2);
       $('hero-sub').textContent = isCh2
-        ? '输入卡密，提交验证短链或谷歌账密 + 2FA，等待自动完成验证'
-        : '输入卡密，提交一条 g.co/verify/... 验证短链，等待自动完成验证';
+        ? '输入卡密，提交短链或账密+2FA 即可自动过验'
+        : '输入卡密，提交 g.co/verify/... 短链即可自动过验';
+      const g1 = $('guide-step-1');
+      if (g1) {
+        g1.innerHTML = isCh2
+          ? '短链模式请在 <strong>美国 IP</strong> 无痕模式获取完整 <code>g.co/verify/...</code> 链接；账密模式请准确填写谷歌邮箱、密码与 2FA 密钥。'
+          : '获取短链时，请确保在 <strong>美国 IP</strong> 环境下打开谷歌无痕模式获取完整的 <code>g.co/verify/...</code> 验证链接。';
+      }
       const isAcc = submitMethod === 'account' && isCh2;
       show($('link-fields'), !isAcc);
       show($('account-fields'), isAcc);
@@ -483,7 +493,7 @@
         const d = await callApi('cancel', { card: currentCard.code, task: taskId });
         renderCard(d);
       } catch (e) {
-        alert(e.message);
+        setMsg($('card-msg'), esc(e.message), 'err');
         btn.disabled = false;
       }
     }
@@ -494,10 +504,10 @@
       btn.disabled = true;
       try {
         const d = await callApi('swap', { card: currentCard.code });
-        alert('换卡成功！新卡密：' + (d.code || '') + '，请妥善保存。');
         renderCard(d);
+        setMsg($('card-msg'), `换卡成功！新卡密：<b class="mono">${esc(d.code || '')}</b>，请妥善保存。`, 'ok');
       } catch (e) {
-        alert(e.message);
+        setMsg($('card-msg'), esc(e.message), 'err');
       } finally {
         btn.disabled = false;
       }
@@ -511,6 +521,13 @@
       };
     });
     $('btn-query').onclick = () => queryCard(null, false);
+    $('btn-paste-card').onclick = async () => {
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (txt) { $('card-input').value = txt.trim(); queryCard(txt.trim(), false); return; }
+      } catch (e) {}
+      $('card-input').focus();
+    };
     $('btn-submit').onclick = submitVerify;
     $('btn-swap').onclick = swapCard;
     $('card-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') queryCard(null, false); });

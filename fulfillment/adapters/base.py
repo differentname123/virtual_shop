@@ -82,6 +82,7 @@ class UpstreamAdapter(ABC):
     adapter_type: str = ""
     display_name: str = ""
     supports_auto_buy: bool = False
+    supports_catalog: bool = False
     requires_upstream_config: bool = True
     sku_hint: str = ""
     notes: str = ""
@@ -131,6 +132,33 @@ class UpstreamAdapter(ABC):
     def check_balance(self) -> BalanceResult:
         """检测该上游配置连通性及账户余额（或自有库存余量）。"""
 
+    def list_catalog(self, *, keyword: str = "", limit: int = 100) -> dict[str, Any]:
+        """只读拉取该供货商在售商品目录（价格/库存/货号）；不支持目录拉取的平台返回 supported=False。"""
+        del keyword, limit
+        return {
+            "ok": False,
+            "supported": False,
+            "source_mode": "",
+            "items": [],
+            "total": 0,
+            "message": "该供货商协议暂不支持自动拉取商品目录，请直接填写商品货号",
+        }
+
+    def inspect_sku(self, remote_sku_id: str) -> dict[str, Any]:
+        """只读查询单个远程 SKU 的精准价格、实时库存与标准绑定货号。"""
+        q = self.quote(remote_sku_id)
+        return {
+            "ok": bool(q.available or q.unit_price is not None),
+            "available": q.available,
+            "title": q.title,
+            "unit_price": q.unit_price,
+            "currency": q.currency,
+            "stock": q.stock,
+            "binding_sku": str(remote_sku_id or "").strip(),
+            "error_code": q.error_code,
+            "error_msg": q.error_msg,
+        }
+
     @classmethod
     def metadata(cls) -> dict[str, Any]:
         """返回供工作台动态渲染表单与能力标识的元数据。"""
@@ -138,6 +166,7 @@ class UpstreamAdapter(ABC):
             "adapter_type": cls.adapter_type,
             "display_name": cls.display_name,
             "supports_auto_buy": cls.supports_auto_buy,
+            "supports_catalog": cls.supports_catalog,
             "requires_upstream_config": cls.requires_upstream_config,
             "sku_hint": cls.sku_hint,
             "notes": cls.notes,

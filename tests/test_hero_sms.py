@@ -1311,3 +1311,95 @@ def test_cloud_revoke_page_fail_closed_auth_and_void_flow(tmp_path: Path) -> Non
             assert forced.status_code == 200
             assert forced.json()["key"]["status"] == "voided"
 
+
+def test_client_dual_domain_failover_sticky_reverse_and_no_double_buy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证官方双域名自动容灾：
+    1. 主域名 hero-sms.com 建连/DNS 失败时自动切往 hero-sms.io 并粘性锁定，后续请求直走健康域名；
+    2. 付费买号 getNumberV2 仅在建连/DNS 失败（尚未送达服务端）时允许切备用域名；已发包后的 ReadTimeout 严禁重试（防双扣）；
+    3. 当 hero-sms.io 后续不可达而 hero-sms.com 恢复时自动切回 hero-sms.com；
+    4. 自定义非官方 base_url 默认不向外网 hero-sms.io 回退（Fail-Closed）；
+    5. config.py 支持 fallback_base_urls 配置与 HERO_SMS_FALLBACK_BASE_URLS 环境变量，/api/health 暴露 active_base_url。
+    """
+    calls: list[str] = []
+    mode = {"com_down": True, "io_down": False, "read_timeout_buy": False}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        host = req.url.host
+        action = req.url.params.get("action", "")
+        calls.append(f"{host}:{action}")
+        if host == "hero-sms.com" and mode["com_down"]:
+            raise httpx.ConnectError("[Errno -2] Name or service not known", request=req)
+        if host == "hero-sms.io" and mode["io_down"]:
+            raise httpx.ConnectError("[Errno -2] Name or service not known", request=req)
+        if action == "getNumberV2":
+            if mode["read_timeout_buy"]:
+                raise httpx.ReadTimeout("read timed out after send", request=req)
+            return httpx.Response(
+                200,
+                json={
+                    "activationId": "9001",
+                    "serviceCode": "go",
+                    "phoneNumber": "48799000111",
+                    "activationCost": 0.21,
+                    "countryCode": 15,
+                    "countryPhoneCode": 48,
+                    "activationOperator": "play",
+                },
+            )
+        if action == "getBalance":
+            return httpx.Response(200, text="ACCESS_BALANCE:12.34")
+        return httpx.Response(200, text="{}")
+
+    client = HeroSmsClient(
+        api_key="k-test",
+        base_url="https://hero-sms.com",
+        transport=httpx.MockTransport(handler),
+    )
+    assert client.base_urls == ("https://hero-sms.com", "https://hero-sms.io")
+    assert client.active_base_url == "https://hero-sms.com"
+
+    # 1. hero-sms.com 建连失败 -> 付费买号安全切往 hero-sms.io 并粘性锁定
+    act = client.request_number("go", 15, max_price=0.30)
+    assert act.activation_id == "9001"
+    assert client.active_base_url == "https://hero-sms.io"
+    assert calls == ["hero-sms.com:getNumberV2", "hero-sms.io:getNumberV2"]
+
+    # 2. 后续请求直接命中已锁定的 hero-sms.io，不再浪费时间探测挂掉的 .com
+    calls.clear()
+    assert client.get_balance() == pytest.approx(12.34)
+    assert calls == ["hero-sms.io:getBalance"]
+
+    # 3. 付费买号遇到已发包 ReadTimeout -> 绝对禁止重试另一个域名（严防双扣）
+    calls.clear()
+    mode["com_down"] = False
+    mode["read_timeout_buy"] = True
+    with pytest.raises(HeroSmsError) as exc_info:
+        client.request_number("go", 15, max_price=0.30)
+    assert exc_info.value.code == "TIMEOUT"
+    assert calls == ["hero-sms.io:getNumberV2"]
+
+    # 4. 反向切回：当 .io 故障且 .com 恢复时自动回切 .com
+    calls.clear()
+    mode["read_timeout_buy"] = False
+    mode["io_down"] = True
+    assert client.get_balance() == pytest.approx(12.34)
+    assert client.active_base_url == "https://hero-sms.com"
+    assert calls == ["hero-sms.io:getBalance", "hero-sms.com:getBalance"]
+    client.close()
+
+    # 5. 非官方自定义地址默认 Fail-Closed 不私自切外网
+    custom_client = HeroSmsClient(api_key="k", base_url="http://127.0.0.1:9999")
+    assert custom_client.base_urls == ("http://127.0.0.1:9999",)
+    custom_client.close()
+
+    # 6. 配置与环境变量解析
+    cfg_file = tmp_path / "cfg.json"
+    cfg_file.write_text(json.dumps({"base_url": "https://hero-sms.com", "fallback_base_urls": ["https://hero-sms.io", "https://mirror.example.com/"]}), encoding="utf-8")
+    cfg1 = load_config(cfg_file)
+    assert cfg1.fallback_base_urls == ("https://hero-sms.io", "https://mirror.example.com")
+
+    monkeypatch.setenv("HERO_SMS_FALLBACK_BASE_URLS", "https://hero-sms.io, https://alt.example.com/")
+    cfg2 = load_config(cfg_file)
+    assert cfg2.fallback_base_urls == ("https://hero-sms.io", "https://alt.example.com")
+
+

@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updated_at": "2026-12-31 16:43:28",
+    "updated_at": "2026-12-31 22:48:21",
     "baseline": {
       "synced_at": "2026-12-31 14:16:15",
       "agents_16688": 77,
@@ -40,39 +40,33 @@
       }
     },
     "live": {
-      "synced_at": "2026-12-31 14:16:15",
+      "synced_at": "2026-12-31 22:46:21",
       "agents_16688": 77,
-      "agents_ldxp_clean": 67,
+      "agents_ldxp_clean": 71,
       "agents_ldxp_filtered_bl": 1,
-      "ldxp_agent_orders_total": 51,
-      "ldxp_agent_cost_total": 734,
+      "ldxp_agent_orders_total": 54,
+      "ldxp_agent_cost_total": 791,
       "sales_16688": {
-        "rebind": 1,
-        "scan": 38,
-        "other": 5,
+        "scan": 40,
+        "other": 6,
         "by_sku": {
-          "G24670373": 5,
-          "G11111916": 21,
-          "G96177129": 15,
-          "G60691087": 2,
-          "G29623273": 1,
-          "G71057278": 0
+          "G24670373": 6,
+          "G11111916": 22,
+          "G96177129": 16,
+          "G60691087": 2
         }
       },
       "sales_ldxp": {
-        "rebind": 0,
-        "scan": 15,
+        "scan": 18,
         "sms": 16,
         "other": 5,
         "by_sku": {
-          "ulacyh": 0,
-          "4x95lx": 0,
           "txdnyz": 11,
           "kx33me": 0,
           "2pzant": 2,
           "uhbr4x": 2,
           "mgoxte": 5,
-          "dhgwkh": 11,
+          "dhgwkh": 14,
           "gi4szd": 5
         }
       }
@@ -88,7 +82,13 @@
       "2912883162",
       "1047558954"
     ],
-    "handoff_notes": []
+    "handoff_notes": [
+      "热线索①兔子发卡(tuzikafa.net)21:35秒回要求直接联系老板@tzkf2026谈量大采购,需店主本人跟进",
+      "热线索②牟利ai(573k)周二曾加好友已发easyeverything收口;热水的Ai小铺(11.5k)21:06刚过好友已发双品",
+      "QQ于21:16临时会话遇红叹号已按铁律即刻停发保护账号,下轮待冷却恢复后再推剩余新申待审群(AI练习生/海海星星/毛毛/king等)",
+      "TG账号触发SpamBot公共外群禁发限制(不影响自有群与双向Bot),请店主向@SpamBot核查申诉后再复投外部TG开放群",
+      "双平台API Token均有效;待店主处理散客售后:16688客服12条/投诉4单、QQ散客musekind(LD26123183G2TD)与殷子山、TG自有群gemini"
+    ]
   },
   "merchants": {
     "ldxp:xt123": {
@@ -122,20 +122,24 @@
       "tier": "verify_whale",
       "score": 58015,
       "contacts": {
-        "qq": "",
+        "qq": "2402528368",
         "qg": "826146013",
         "tg": "",
         "email": ""
       },
-      "state": "WAIT_VERIFY",
+      "state": "CONTACTED",
       "tried": [
         {
           "ch": "qq_group_apply",
           "at": "2026-12-31 15:02:06"
+        },
+        {
+          "ch": "qq_owner_dm_dual",
+          "at": "2026-12-31 18:41:15"
         }
       ],
-      "next_action": "qq_group_or_tg_bot",
-      "note": "15:01申LXY群826146013(1545人)"
+      "next_action": "wait_convert",
+      "note": "18:40私聊LXY百货1551人群主双品✓"
     },
     "16688:S186302": {
       "name": "土豆AI批发",
@@ -247,7 +251,7 @@
         }
       ],
       "next_action": "upgrade_channel",
-      "note": "验证SKU:273,销:0"
+      "note": "周一已私聊并回复已对接"
     },
     "ldxp:snowpeak": {
       "name": "雪米AI",
@@ -384,15 +388,23 @@
         "tg": "https://t.me/+tSDD6B-n6OlmYTZl,@maoli911",
         "email": ""
       },
-      "state": "CONTACTED",
+      "state": "HOT_LEAD",
       "tried": [
         {
           "ch": "hist_touched",
           "at": "2026-12-28"
+        },
+        {
+          "ch": "qq_group_apply",
+          "at": "2026-12-31 19:39:01"
+        },
+        {
+          "ch": "qq_hot_lead_close_v4",
+          "at": "2026-12-31 19:54:07"
         }
       ],
-      "next_action": "upgrade_channel",
-      "note": "验证SKU:86,销:565252"
+      "next_action": "watch_convert",
+      "note": "19:51发现周二加好友!已发免审码收口✓"
     },
     "16688:S191316": {
       "name": "第8号铺",
@@ -634,10 +646,10 @@
         "tg": "",
         "email": ""
       },
-      "state": "NEW",
+      "state": "BECAME_AGENT",
       "tried": [],
       "next_action": "qq_group_or_tg_bot",
-      "note": "验证SKU:116,销:105"
+      "note": "实盘已成代理(0单)"
     },
     "16688:S155762": {
       "name": "ai小铺",
@@ -713,15 +725,19 @@
         "tg": "",
         "email": ""
       },
-      "state": "WAIT_VERIFY",
+      "state": "BECAME_AGENT",
       "tried": [
         {
           "ch": "qq_group_apply",
           "at": "2026-12-31 14:45:00"
+        },
+        {
+          "ch": "qq_owner_dm_dual",
+          "at": "2026-12-31 18:36:22"
         }
       ],
-      "next_action": "qq_group_or_tg_bot",
-      "note": "14:44申plusgogo群1059683130"
+      "next_action": "",
+      "note": "18:46实盘已成代理!67k大店奥特曼严选"
     },
     "ldxp:8oxifjg0": {
       "name": "Aiopc",
@@ -1092,15 +1108,19 @@
         "tg": "",
         "email": ""
       },
-      "state": "WAIT_VERIFY",
+      "state": "CONTACTED",
       "tried": [
         {
           "ch": "qq_group_apply",
           "at": "2026-12-31 16:31:47"
+        },
+        {
+          "ch": "qq_owner_dm_dual",
+          "at": "2026-12-31 20:23:45"
         }
       ],
-      "next_action": "qq_group_or_tg_bot",
-      "note": "16:30申xxsx群189498147(27人)"
+      "next_action": "wait_convert",
+      "note": "20:20私聊已过审xxsxjt群主双品✓"
     },
     "ldxp:esdbye2x": {
       "name": "知客AI（对接：ZKAI）",
@@ -1113,7 +1133,7 @@
         "tg": "",
         "email": ""
       },
-      "state": "CONTACTED",
+      "state": "HOT_LEAD",
       "tried": [
         {
           "ch": "hist_touched",
@@ -1122,10 +1142,18 @@
         {
           "ch": "hist_ldxp_tg",
           "at": "2026-12-28"
+        },
+        {
+          "ch": "qq_group_apply",
+          "at": "2026-12-31 19:58:25"
+        },
+        {
+          "ch": "qq_owner_dm_hist",
+          "at": "2026-12-31 20:55:12"
         }
       ],
       "next_action": "upgrade_channel",
-      "note": "验证SKU:58,销:45331"
+      "note": "周日已加好友回收到一会对接,不重复"
     },
     "16688:GGbond ai": {
       "name": "GGbond ai",
@@ -1401,15 +1429,19 @@
         "tg": "",
         "email": ""
       },
-      "state": "WAIT_VERIFY",
+      "state": "CONTACTED",
       "tried": [
         {
           "ch": "qq_group_apply",
           "at": "2026-12-31 16:38:53"
+        },
+        {
+          "ch": "qq_owner_dm_dual",
+          "at": "2026-12-31 18:58:41"
         }
       ],
-      "next_action": "qq_group_or_tg_bot",
-      "note": "16:37免审进007群1037334904(5.7k分)"
+      "next_action": "wait_convert",
+      "note": "18:57私聊007的小铺群主hello.双品✓"
     },
     "ldxp:bq4cp1p2": {
       "name": "Muse老大的小点【分销码:rich2333】",
@@ -1485,10 +1517,15 @@
         "tg": "",
         "email": ""
       },
-      "state": "NEW",
-      "tried": [],
+      "state": "WAIT_VERIFY",
+      "tried": [
+        {
+          "ch": "qq_group_apply",
+          "at": "2026-12-31 20:29:31"
+        }
+      ],
       "next_action": "qq_group_or_tg_bot",
-      "note": "验证SKU:40,销:19963"
+      "note": "20:28申海海星星2群1130209605"
     },
     "ldxp:kijss7tj": {
       "name": "还没想好",
@@ -1712,15 +1749,19 @@
         "tg": "",
         "email": ""
       },
-      "state": "WAIT_VERIFY",
+      "state": "CONTACTED",
       "tried": [
         {
           "ch": "qq_group_apply",
           "at": "2026-12-31 16:43:28"
+        },
+        {
+          "ch": "qq_owner_dm_dual",
+          "at": "2026-12-31 18:47:02"
         }
       ],
-      "next_action": "qq_group_or_tg_bot",
-      "note": "16:42免审进晨风AI群1105794015(295人)"
+      "next_action": "wait_convert",
+      "note": "18:46私聊晨风Ai群主双品✓"
     },
     "ldxp:izdv8ri5": {
       "name": "一筒小铺",
@@ -1881,10 +1922,18 @@
         {
           "ch": "16688_im_or_hist",
           "at": "2026-12-28"
+        },
+        {
+          "ch": "qq_group_apply",
+          "at": "2026-12-31 19:27:01"
+        },
+        {
+          "ch": "qq_owner_dm_16688_scan",
+          "at": "2026-12-31 19:31:40"
         }
       ],
-      "next_action": "upgrade_channel",
-      "note": "验证SKU:7,销:104427"
+      "next_action": "wait_convert",
+      "note": "19:29免审进群私聊105k群主仅扫码✓"
     },
     "16688:S545395": {
       "name": "土豆AI小铺",
@@ -2321,15 +2370,19 @@
         "tg": "",
         "email": ""
       },
-      "state": "WAIT_VERIFY",
+      "state": "CONTACTED",
       "tried": [
         {
           "ch": "qq_group_apply",
           "at": "2026-12-31 15:57:49"
+        },
+        {
+          "ch": "qq_owner_dm_dual",
+          "at": "2026-12-31 18:43:57"
         }
       ],
-      "next_action": "qq_group_or_tg_bot",
-      "note": "15:56申云智仓群1044305353(1413人)"
+      "next_action": "wait_convert",
+      "note": "18:43私聊云智仓1416人群主双品✓"
     },
     "ldxp:shike": {
       "name": "时刻AI",
@@ -2495,10 +2548,14 @@
         {
           "ch": "hist_ldxp_tg",
           "at": "2026-12-28"
+        },
+        {
+          "ch": "qq_owner_dm_hist",
+          "at": "2026-12-31 19:07:01"
         }
       ],
       "next_action": "upgrade_channel",
-      "note": "链动大店,销:218812"
+      "note": "周一已QQ私聊群主lerry2020双品,不重复"
     },
     "ldxp:mengze": {
       "name": "梦泽AI",
@@ -2578,10 +2635,14 @@
         {
           "ch": "hist_ldxp_tg",
           "at": "2026-12-28"
+        },
+        {
+          "ch": "qq_owner_dm_hist",
+          "at": "2026-12-31 19:54:07"
         }
       ],
       "next_action": "upgrade_channel",
-      "note": "链动大店,销:74738"
+      "note": "周二已QQ私聊我不是号神,不重复"
     },
     "ldxp:cao": {
       "name": "CAO",
@@ -2720,10 +2781,15 @@
         "tg": "",
         "email": ""
       },
-      "state": "NEW",
-      "tried": [],
+      "state": "WAIT_VERIFY",
+      "tried": [
+        {
+          "ch": "qq_group_apply",
+          "at": "2026-12-31 19:24:50"
+        }
+      ],
       "next_action": "qq_group_or_tg_bot",
-      "note": "链动大店,销:44316"
+      "note": "19:24申AI练习生1040人群1039349479"
     },
     "ldxp:shayulajiao": {
       "name": "鲨鱼辣椒",
@@ -2768,15 +2834,19 @@
         "tg": "https://t.me/+9gSXNXZCr6tlMzY9",
         "email": ""
       },
-      "state": "CONTACTED",
+      "state": "WAIT_VERIFY",
       "tried": [
         {
           "ch": "hist_touched",
           "at": "2026-12-28"
+        },
+        {
+          "ch": "qq_group_apply",
+          "at": "2026-12-31 20:07:16"
         }
       ],
       "next_action": "upgrade_channel",
-      "note": "链动大店,销:40270"
+      "note": "20:04申毛毛AI群663715750"
     },
     "ldxp:twryrr7x": {
       "name": "AI 新境",
@@ -2830,10 +2900,14 @@
         {
           "ch": "hist_ldxp_tg",
           "at": "2026-12-28"
+        },
+        {
+          "ch": "qq_owner_dm_hist",
+          "at": "2026-12-31 20:16:29"
         }
       ],
       "next_action": "upgrade_channel",
-      "note": "链动大店,销:37679"
+      "note": "周一已私聊屿川双品,不重复"
     },
     "ldxp:geminipro": {
       "name": "Gemini pro小店",
@@ -3159,10 +3233,14 @@
         {
           "ch": "hist_ldxp_tg",
           "at": "2026-12-28"
+        },
+        {
+          "ch": "qq_owner_dm_hist",
+          "at": "2026-12-31 19:17:26"
         }
       ],
       "next_action": "upgrade_channel",
-      "note": "链动大店,销:16604"
+      "note": "周一已私聊群主双品,不重复"
     },
     "ldxp:DK1WNXMR": {
       "name": "ChatGai 铺",
@@ -3294,7 +3372,7 @@
         "tg": "https://t.me/+VpDJgRjZzvE1YjQx",
         "email": ""
       },
-      "state": "OLD_AGENT_NOTIFY",
+      "state": "BECAME_AGENT",
       "tried": [
         {
           "ch": "hist_touched",
@@ -3302,7 +3380,7 @@
         }
       ],
       "next_action": "notify_new_rebind_sku",
-      "note": "老代理(1单),待推换绑新品"
+      "note": "老代理(1单)"
     },
     "ldxp:chiyi": {
       "name": "池易杂货铺",
@@ -3393,10 +3471,15 @@
         "tg": "",
         "email": ""
       },
-      "state": "NEW",
-      "tried": [],
+      "state": "WAIT_VERIFY",
+      "tried": [
+        {
+          "ch": "qq_group_apply",
+          "at": "2026-12-31 20:43:38"
+        }
+      ],
       "next_action": "qq_group_or_tg_bot",
-      "note": "链动大店,销:12004"
+      "note": "20:42申king群1129516011"
     },
     "ldxp:AY1FXLQX": {
       "name": "热水的Ai小铺",
@@ -3409,15 +3492,19 @@
         "tg": "",
         "email": ""
       },
-      "state": "CONTACTED",
+      "state": "HOT_LEAD",
       "tried": [
         {
           "ch": "hist_touched",
           "at": "2026-12-28"
+        },
+        {
+          "ch": "qq_friend_accept_dm_dual",
+          "at": "2026-12-31 21:13:00"
         }
       ],
-      "next_action": "upgrade_channel",
-      "note": "链动大店,销:11538"
+      "next_action": "watch_convert",
+      "note": "21:11刚过好友!已发链动双品✓"
     },
     "ldxp:5GZPIA1G": {
       "name": "懂你的AI小铺",
@@ -17511,10 +17598,10 @@
         "tg": "",
         "email": ""
       },
-      "state": "OLD_AGENT_NOTIFY",
+      "state": "BECAME_AGENT",
       "tried": [],
       "next_action": "notify_new_rebind_sku",
-      "note": "老代理(6单),待推换绑新品"
+      "note": "老代理(6单)"
     },
     "ldxp:小咪AI批发": {
       "name": "小咪AI批发",
@@ -18089,10 +18176,14 @@
         {
           "ch": "hist_ldxp_tg",
           "at": "2026-12-28"
+        },
+        {
+          "ch": "qq_owner_dm_hist",
+          "at": "2026-12-31 19:09:16"
         }
       ],
       "next_action": "upgrade_channel",
-      "note": "在售100品"
+      "note": "昨日已QQ私聊群主双品,不重复"
     },
     "ldxp:5R8T9H0Q": {
       "name": "黑白小狗AI旗舰店",
@@ -34505,10 +34596,10 @@
       "contacts": {
         "qq": "",
         "qg": "",
-        "tg": "",
+        "tg": "@HuaBF_GPT_AI_Shop_Bot",
         "email": "huabfoo@gmail.com"
       },
-      "state": "CONTACTED",
+      "state": "HOT_LEAD",
       "tried": [
         {
           "ch": "email_16688",
@@ -34517,10 +34608,18 @@
         {
           "ch": "email_16688_v3",
           "at": "2026-12-31 14:38:50"
+        },
+        {
+          "ch": "tg_bot_dm_dual",
+          "at": "2026-12-31 22:43:26"
+        },
+        {
+          "ch": "tg_bot_close_v4",
+          "at": "2026-12-31 22:48:21"
         }
       ],
-      "next_action": "upgrade_channel",
-      "note": "14:37 Gmail发话术3双品(含换绑)"
+      "next_action": "watch_convert",
+      "note": "22:45回ok记下了,已发easyeverything收口"
     },
     "email:pmhgzxq@gmail.com": {
       "name": "五谷丰登",
@@ -42162,10 +42261,15 @@
         "tg": "",
         "email": "1063325332@qq.com"
       },
-      "state": "NEW",
-      "tried": [],
-      "next_action": "qq_group_or_im",
-      "note": "16688源头,SKU:22,销:2705"
+      "state": "CONTACTED",
+      "tried": [
+        {
+          "ch": "qq_owner_dm_16688_scan",
+          "at": "2026-12-31 21:06:44"
+        }
+      ],
+      "next_action": "wait_convert",
+      "note": "21:03免审进1138347339私聊许木仅扫码✓"
     },
     "16688_m:M61525129": {
       "name": "2335007665@qq.com",
@@ -43028,10 +43132,19 @@
         "tg": "",
         "email": "71974886@qq.com"
       },
-      "state": "NEW",
-      "tried": [],
-      "next_action": "qq_group_or_im",
-      "note": "16688源头,SKU:3,销:10474"
+      "state": "CONTACTED",
+      "tried": [
+        {
+          "ch": "qq_group_apply",
+          "at": "2026-12-31 20:46:29"
+        },
+        {
+          "ch": "qq_owner_dm_16688_scan",
+          "at": "2026-12-31 20:51:11"
+        }
+      ],
+      "next_action": "wait_convert",
+      "note": "20:49免审进天天谷歌群私聊仅扫码✓"
     },
     "16688_m:M77994888": {
       "name": "Zero AI 底价账号批发（对接： 8899）",
@@ -44795,30 +44908,699 @@
       ],
       "next_action": "",
       "note": "16:24私聊1886人OpenAI群主发话术2三品"
+    },
+    "ldxp:S6NZ5R5P": {
+      "name": "【懒人】-AI专卖店",
+      "url": "https://wzyp.cn/shop/S6NZ5R5P",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:863KYUU4": {
+      "name": "星望ai小铺",
+      "url": "https://wzyp.cn/shop/863KYUU4",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:OVPCRMUA": {
+      "name": "柳贯一的仙窍",
+      "url": "https://wzyp.cn/shop/OVPCRMUA",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:KIV8ORXV": {
+      "name": "爪爪AI专卖",
+      "url": "https://wzyp.cn/shop/KIV8ORXV",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:W5JRVP60": {
+      "name": "Ai二向箔",
+      "url": "https://wzyp.cn/shop/W5JRVP60",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(1单)"
+    },
+    "ldxp:P6985JYC": {
+      "name": "灰灰AI小店",
+      "url": "https://wzyp.cn/shop/P6985JYC",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:WPXSCE1B": {
+      "name": "Ai小铺",
+      "url": "https://wzyp.cn/shop/WPXSCE1B",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(5单)"
+    },
+    "ldxp:LJ323339": {
+      "name": "即取小铺",
+      "url": "https://wzyp.cn/shop/LJ323339",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:UUQ73GL2": {
+      "name": "卖积分",
+      "url": "https://wzyp.cn/shop/UUQ73GL2",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:AILA": {
+      "name": "985ai.top丨985比价网丨立志做全网最大最全卡网丨专业AI批发",
+      "url": "https://wzyp.cn/shop/AILA",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:auto": {
+      "name": "AI自动发货",
+      "url": "https://wzyp.cn/shop/auto",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:oneoneone": {
+      "name": "One",
+      "url": "https://wzyp.cn/shop/oneoneone",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:OA13CLVQ": {
+      "name": "AAA批发商",
+      "url": "https://wzyp.cn/shop/OA13CLVQ",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:ailool": {
+      "name": "黑白ai",
+      "url": "https://wzyp.cn/shop/ailool",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:aiplayer": {
+      "name": "AI的小店",
+      "url": "https://wzyp.cn/shop/aiplayer",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:BCC60TCP": {
+      "name": "商家1078",
+      "url": "https://wzyp.cn/shop/BCC60TCP",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:saopu": {
+      "name": "小骚铺",
+      "url": "https://wzyp.cn/shop/saopu",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:zhaoyue": {
+      "name": "【昭岳】低价ai合集",
+      "url": "https://wzyp.cn/shop/zhaoyue",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:7KJU4N9A": {
+      "name": "牛店",
+      "url": "https://wzyp.cn/shop/7KJU4N9A",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(2单)"
+    },
+    "ldxp:GJ95G47W": {
+      "name": "小咪AI批发",
+      "url": "https://wzyp.cn/shop/GJ95G47W",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(1单)"
+    },
+    "ldxp:NG2RZ58Y": {
+      "name": "土豆AI批发",
+      "url": "https://wzyp.cn/shop/NG2RZ58Y",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(3单)"
+    },
+    "ldxp:GXKC1JH4": {
+      "name": "QiMengAI",
+      "url": "https://wzyp.cn/shop/GXKC1JH4",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:HO12ZOKY": {
+      "name": "Epoch",
+      "url": "https://wzyp.cn/shop/HO12ZOKY",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(1单)"
+    },
+    "ldxp:16668": {
+      "name": "AI源头直充",
+      "url": "https://wzyp.cn/shop/16668",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:USG6FZD7": {
+      "name": "⭐",
+      "url": "https://wzyp.cn/shop/USG6FZD7",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(2单)"
+    },
+    "ldxp:WFWOD0W4": {
+      "name": "小怪店铺",
+      "url": "https://wzyp.cn/shop/WFWOD0W4",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "ldxp:OM6HSGRG": {
+      "name": "商家8523",
+      "url": "https://wzyp.cn/shop/OM6HSGRG",
+      "tier": "live_agent",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "BECAME_AGENT",
+      "tried": [],
+      "next_action": "",
+      "note": "实盘新代理(0单)"
+    },
+    "tg_bot:huahua889ai": {
+      "name": "花花AI上游(双向Bot)",
+      "url": "https://t.me/HuaHua889Ai",
+      "tier": "tg_new",
+      "score": 0,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "@HuaHua889Ai,@HuaHua888Ai",
+        "email": ""
+      },
+      "state": "CONTACTED",
+      "tried": [
+        {
+          "ch": "tg_bot_dm_dual",
+          "at": "2026-12-31 19:04:22"
+        }
+      ],
+      "next_action": "wait_reply",
+      "note": "19:03新挖花花双向Bot发双品✓"
+    },
+    "ldxp:AOQRL3YD": {
+      "name": "AI低价源头Plus/Pro/Codex/Gemini/Claude·码easy",
+      "url": "https://wzyp.cn/shop/AOQRL3YD",
+      "tier": "pool_new",
+      "score": 600,
+      "contacts": {
+        "qq": "",
+        "qg": "1141836646",
+        "tg": "",
+        "email": ""
+      },
+      "state": "NEW",
+      "tried": [],
+      "next_action": "qq_group_or_tg_bot",
+      "note": "货源池新挖,在售6品"
+    },
+    "ldxp:Esaai.com": {
+      "name": "Esa的Ai小铺【☎️招代理】",
+      "url": "https://wzyp.cn/shop/Esaai.com",
+      "tier": "pool_new",
+      "score": 2200,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "NEW",
+      "tried": [],
+      "next_action": "qq_group_or_tg_bot",
+      "note": "货源池新挖,在售22品"
+    },
+    "ldxp:XiaozAi.com": {
+      "name": "小智AI｜对接马：xzAI",
+      "url": "https://wzyp.cn/shop/XiaozAi.com",
+      "tier": "pool_new",
+      "score": 3400,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "NEW",
+      "tried": [],
+      "next_action": "qq_group_or_tg_bot",
+      "note": "货源池新挖,在售34品"
+    },
+    "qq_owner:cursorhub": {
+      "name": "CursorHub(cursorhub.bitheart.top)",
+      "url": "https://cursorhub.bitheart.top",
+      "tier": "qq_new",
+      "score": 1000,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "",
+        "email": ""
+      },
+      "state": "NEW",
+      "tried": [
+        {
+          "ch": "qq_dm_red_bang_stopped",
+          "at": "2026-12-31 21:16:00"
+        }
+      ],
+      "next_action": "wait_reply",
+      "note": "21:16遇红叹号未达,按铁律即停QQ"
+    },
+    "tg_bot:keykingbot": {
+      "name": "KeyKing(keytunnels.com)",
+      "url": "https://www.keytunnels.com",
+      "tier": "tg_new",
+      "score": 2000,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "@KeyKingbot",
+        "email": ""
+      },
+      "state": "CONTACTED",
+      "tried": [
+        {
+          "ch": "tg_bot_dm_dual",
+          "at": "2026-12-31 21:26:16"
+        }
+      ],
+      "next_action": "wait_reply",
+      "note": "21:24新挖KeyKing双向Bot发双品✓✓"
+    },
+    "tg_bot:tuzikafa": {
+      "name": "兔子发卡(tuzikafa.net)",
+      "url": "https://tuzikafa.net",
+      "tier": "tg_hot_lead",
+      "score": 20000,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "兔子发卡客服,@tzkf2026",
+        "email": ""
+      },
+      "state": "HOT_LEAD",
+      "tried": [
+        {
+          "ch": "tg_hot_lead_reply",
+          "at": "2026-12-31 21:37:30"
+        }
+      ],
+      "next_action": "owner_followup",
+      "note": "21:35秒回!让直接联系老板@tzkf2026谈量大"
+    },
+    "tg_bot:kyy3432_bot": {
+      "name": "Kyy3432(GPT号池源头)",
+      "url": "https://t.me/Kyy3432_bot",
+      "tier": "tg_new",
+      "score": 1500,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "@Kyy3432_bot",
+        "email": ""
+      },
+      "state": "CONTACTED",
+      "tried": [
+        {
+          "ch": "tg_bot_dm_dual",
+          "at": "2026-12-31 22:01:29"
+        }
+      ],
+      "next_action": "wait_reply",
+      "note": "21:58新挖Livegram双向Bot发双品✓✓"
+    },
+    "tg_bot:gm8348bot": {
+      "name": "国模(GM8349)",
+      "url": "https://t.me/GM8348bot",
+      "tier": "tg_new",
+      "score": 1500,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "@GM8348bot,@GM8349",
+        "email": ""
+      },
+      "state": "CONTACTED",
+      "tried": [
+        {
+          "ch": "tg_bot_dm_dual",
+          "at": "2026-12-31 22:08:46"
+        }
+      ],
+      "next_action": "wait_reply",
+      "note": "22:06新挖国模Livegram双向Bot发双品✓✓"
+    },
+    "tg_bot:laoshirenai_support_bot": {
+      "name": "老实人AI(laoshirenvip.com)",
+      "url": "https://laoshirenvip.com",
+      "tier": "tg_new",
+      "score": 3000,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "@laoshirenai_support_bot",
+        "email": ""
+      },
+      "state": "EXHAUSTED",
+      "tried": [
+        {
+          "ch": "tg_bot_dm_dual",
+          "at": "2026-12-31 22:20:59"
+        }
+      ],
+      "next_action": "wait_reply",
+      "note": "22:27真人客服礼貌婉拒(已有渠道)"
+    },
+    "tg_bot:x6grok_bot": {
+      "name": "Hark 客服BOT(x6grok)",
+      "url": "https://t.me/x6grok_bot",
+      "tier": "tg_new",
+      "score": 1500,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "@x6grok_bot",
+        "email": ""
+      },
+      "state": "CONTACTED",
+      "tried": [
+        {
+          "ch": "tg_bot_dm_dual",
+          "at": "2026-12-31 22:25:13"
+        }
+      ],
+      "next_action": "wait_reply",
+      "note": "22:22新挖Hark/Grok客服Bot发双品✓✓"
+    },
+    "tg_bot:gptkf_bot": {
+      "name": "GPT客服机器人(GPTKF_bot)",
+      "url": "https://t.me/GPTKF_bot",
+      "tier": "tg_new",
+      "score": 1500,
+      "contacts": {
+        "qq": "",
+        "qg": "",
+        "tg": "@GPTKF_bot",
+        "email": ""
+      },
+      "state": "CONTACTED",
+      "tried": [
+        {
+          "ch": "tg_bot_dm_dual",
+          "at": "2026-12-31 22:35:40"
+        }
+      ],
+      "next_action": "wait_reply",
+      "note": "22:31新挖GPTKF客服Bot发双品✓✓"
     }
   },
   "groups": {
     "qq:1141836646": {
       "name": "自有QQ群(AI低价源头)",
-      "members": 30,
+      "members": 33,
       "is_own": true,
       "state": "ALLOW_DAILY",
       "applied_at": "",
-      "last_post_at": "2026-12-31 14:20:14",
-      "last_angle": "angleA_rebind",
+      "last_post_at": "2026-12-31 18:25:50",
+      "last_angle": "angleA_dual",
       "last_verify": "SURVIVED",
-      "note": "自有QQ群30人,14:19发角度A+免审码"
+      "note": "自有QQ群33人,18:25撤旧换双品A+免审码"
     },
     "tg:own_main_group": {
       "name": "AI低价源头总群｜全自营·招代理",
-      "members": 170,
+      "members": 169,
       "is_own": true,
       "state": "ALLOW_DAILY",
       "applied_at": "",
-      "last_post_at": "2026-12-31 14:24:14",
-      "last_angle": "angleA_rebind",
+      "last_post_at": "2026-12-31 18:29:45",
+      "last_angle": "angleA_dual",
       "last_verify": "SURVIVED",
-      "note": "自有TG群170人,14:23发角度A+免审码",
+      "note": "自有TG群169人,18:29删旧换双品A+免审码",
       "url": "https://t.me/+mrixspZCP4c4YzVl"
     },
     "qq:320508170": {
@@ -44834,14 +45616,14 @@
     },
     "qq:826146013": {
       "name": "②gpt/claude/Ai百货交流群",
-      "members": 1545,
+      "members": 1551,
       "is_own": false,
-      "state": "APPLY_PENDING",
+      "state": "OWNER_DM_ONLY",
       "applied_at": "2026-12-31 15:02:06",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "验证大店535SKU,1545人"
+      "note": "LXY1551人商家群已过审,仅私群主"
     },
     "qq:2164083656": {
       "name": "土豆AI批发群",
@@ -44889,14 +45671,14 @@
     },
     "qq:631372625": {
       "name": "AI创星【代理码1122】群",
-      "members": 0,
+      "members": 384,
       "is_own": false,
-      "state": "TO_JOIN",
+      "state": "OWNER_DM_ONLY",
       "applied_at": "",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "验证大店:AI创星【代理码1122"
+      "note": "27k大店AI创星384人禁言群"
     },
     "qq:811658018": {
       "name": "雪米AI群",
@@ -44907,7 +45689,7 @@
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "全网搜索无结果/隐藏"
+      "note": "群号搜不到/已关闭搜索"
     },
     "qq:1061025948": {
       "name": "👑XAI店铺（全品类✨超市）🔥群",
@@ -44954,15 +45736,15 @@
       "note": "验证大店:FT7"
     },
     "qq:1062660305": {
-      "name": "牟利ai群",
-      "members": 0,
+      "name": "Ai交流21群(牟利ai)",
+      "members": 200,
       "is_own": false,
-      "state": "TO_JOIN",
-      "applied_at": "",
+      "state": "OWNER_DM_ONLY",
+      "applied_at": "2026-12-31 19:37:15",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "验证大店:牟利ai"
+      "note": "573k头号鲸鱼牟利ai免审进群"
     },
     "qq:1064391933": {
       "name": "牟利ai群",
@@ -45043,14 +45825,14 @@
     },
     "qq:1059683130": {
       "name": "plusgogo(奥特曼严选)",
-      "members": 1993,
+      "members": 1994,
       "is_own": false,
-      "state": "APPLY_PENDING",
+      "state": "ALLOW_DAILY",
       "applied_at": "2026-12-31 14:45:00",
-      "last_post_at": "",
-      "last_angle": "",
-      "last_verify": "UNKNOWN",
-      "note": "验证大店67k分,1993人"
+      "last_post_at": "2026-12-31 19:10:05",
+      "last_angle": "angleA_dual",
+      "last_verify": "SURVIVED",
+      "note": "1994人奥特曼开放群,19:10发双品A留存"
     },
     "qq:762241370": {
       "name": "Aiopc群",
@@ -45153,25 +45935,25 @@
     },
     "qq:189498147": {
       "name": "xxsx-xxssxx",
-      "members": 27,
+      "members": 29,
       "is_own": false,
-      "state": "APPLY_PENDING",
+      "state": "OWNER_DM_ONLY",
       "applied_at": "2026-12-31 16:31:47",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "验证大店7.8k分"
+      "note": "xxsxjt7.8k验证大店已过审,仅私群主"
     },
     "qq:324666873": {
-      "name": "知客AI（对接：ZKAI）群",
-      "members": 0,
+      "name": "知客AI通知群",
+      "members": 561,
       "is_own": false,
-      "state": "TO_JOIN",
-      "applied_at": "",
+      "state": "OWNER_DM_ONLY",
+      "applied_at": "2026-12-31 19:57:15",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "验证大店:知客AI（对接：ZKAI"
+      "note": "51k大店知客AI561人群已过审,仅私群主"
     },
     "qq:768037617": {
       "name": "优质AI科技群",
@@ -45273,26 +46055,26 @@
       "note": "验证大店:Muse老大的小点【分销"
     },
     "qq:1130209605": {
-      "name": "海海星星AI群",
-      "members": 0,
+      "name": "海海星星交流群2",
+      "members": 700,
       "is_own": false,
-      "state": "OWNER_DM_ONLY",
-      "applied_at": "",
+      "state": "APPLY_PENDING",
+      "applied_at": "2026-12-31 20:28:30",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "验证大店:海海星星AI"
+      "note": "24k新鲸鱼海海星星700人群已申"
     },
     "qq:723710693": {
       "name": "海海星星AI群",
-      "members": 0,
+      "members": 2000,
       "is_own": false,
-      "state": "TO_JOIN",
+      "state": "BLOCKED",
       "applied_at": "",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "验证大店:海海星星AI"
+      "note": "海海星星1群满员2000"
     },
     "qq:496880993": {
       "name": "通知群(还没想好)",
@@ -45351,7 +46133,7 @@
     },
     "qq:1105794015": {
       "name": "晨风AI交流群",
-      "members": 296,
+      "members": 299,
       "is_own": false,
       "state": "OWNER_DM_ONLY",
       "applied_at": "2026-12-31 16:43:28",
@@ -45383,15 +46165,15 @@
       "note": "验证大店:👑NEON AI｜霓虹玩"
     },
     "qq:1107662875": {
-      "name": "an的小铺群",
-      "members": 0,
+      "name": "小铺售后群(an的小铺)",
+      "members": 313,
       "is_own": false,
-      "state": "TO_JOIN",
-      "applied_at": "",
+      "state": "OWNER_DM_ONLY",
+      "applied_at": "2026-12-31 19:26:30",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "验证大店:an的小铺"
+      "note": "105k鲸鱼an的小铺免审入群,仅私群主"
     },
     "qq:1046278060": {
       "name": "AIShop群",
@@ -45483,14 +46265,14 @@
     },
     "qq:1044305353": {
       "name": "云智仓AI交流群",
-      "members": 1413,
+      "members": 1416,
       "is_own": false,
-      "state": "APPLY_PENDING",
+      "state": "OWNER_DM_ONLY",
       "applied_at": "2026-12-31 15:57:49",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "验证大店54k分,1413人"
+      "note": "云智仓1416人商家群已过审,仅私群主"
     },
     "qq:1138266456": {
       "name": "时刻AI群",
@@ -45527,14 +46309,14 @@
     },
     "qq:957960594": {
       "name": "Smartx AI群",
-      "members": 0,
+      "members": 127,
       "is_own": false,
-      "state": "TO_JOIN",
+      "state": "OWNER_DM_ONLY",
       "applied_at": "",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "链动大店:Smartx AI"
+      "note": "218k鲸鱼Smartx已入群,禁言群仅私群主"
     },
     "qq:730441960": {
       "name": "我不是号神群",
@@ -45548,26 +46330,26 @@
       "note": "链动大店:我不是号神"
     },
     "qq:663715750": {
-      "name": "毛毛AI货源群",
-      "members": 0,
+      "name": "毛毛ai交流售后2群",
+      "members": 87,
       "is_own": false,
-      "state": "TO_JOIN",
-      "applied_at": "",
+      "state": "APPLY_PENDING",
+      "applied_at": "2026-12-31 20:04:30",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "链动大店:毛毛AI货源"
+      "note": "40k大店毛毛AI货源87人群已申"
     },
     "qq:1076087676": {
       "name": "Greek的AI批发群",
-      "members": 0,
+      "members": 2194,
       "is_own": false,
-      "state": "TO_JOIN",
+      "state": "OWNER_DM_ONLY",
       "applied_at": "",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "链动大店:Greek的AI批发"
+      "note": "观澜/Greek2194人群,有Q群管家"
     },
     "qq:1105614538": {
       "name": "佬刘AI【禁广】",
@@ -45595,12 +46377,12 @@
       "name": "商家696群",
       "members": 0,
       "is_own": false,
-      "state": "TO_JOIN",
+      "state": "BLOCKED",
       "applied_at": "",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "链动大店:商家696"
+      "note": "群号搜不到/已关闭搜索"
     },
     "qq:655473266": {
       "name": "moyanovo群",
@@ -45648,25 +46430,25 @@
     },
     "qq:1065568670": {
       "name": "码愿AI群",
-      "members": 0,
+      "members": 3000,
+      "is_own": false,
+      "state": "BLOCKED",
+      "applied_at": "",
+      "last_post_at": "",
+      "last_angle": "",
+      "last_verify": "UNKNOWN",
+      "note": "码愿AI满员3000"
+    },
+    "qq:1003615444": {
+      "name": "若真小店-代理对接ruozhen群",
+      "members": 372,
       "is_own": false,
       "state": "OWNER_DM_ONLY",
       "applied_at": "",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "链动大店:码愿AI"
-    },
-    "qq:1003615444": {
-      "name": "若真小店-代理对接ruozhen群",
-      "members": 0,
-      "is_own": false,
-      "state": "TO_JOIN",
-      "applied_at": "",
-      "last_post_at": "",
-      "last_angle": "",
-      "last_verify": "UNKNOWN",
-      "note": "链动大店:若真小店-代理对接ruo"
+      "note": "若真小店372人禁言群"
     },
     "qq:1126641746": {
       "name": "沐沐的店群",
@@ -45703,25 +46485,25 @@
     },
     "qq:870315942": {
       "name": "YCYAPI群",
-      "members": 0,
+      "members": 1144,
       "is_own": false,
-      "state": "TO_JOIN",
+      "state": "BLOCKED",
       "applied_at": "",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "链动大店:YCYAPI"
+      "note": "入群需填中转站账号"
     },
     "qq:1129516011": {
-      "name": "源头👑【 标价即卖价】群",
-      "members": 0,
+      "name": "king(源头标价即卖价)",
+      "members": 784,
       "is_own": false,
-      "state": "TO_JOIN",
-      "applied_at": "",
+      "state": "APPLY_PENDING",
+      "applied_at": "2026-12-31 20:42:35",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "链动大店:源头👑【 标价即卖价】"
+      "note": "12k新鲸鱼king784人群已申"
     },
     "qq:1108566255": {
       "name": "麦子Shopping群",
@@ -46505,15 +47287,15 @@
       "note": "链动:ai源头厂商"
     },
     "qq:1039349479": {
-      "name": "AI练习生群",
-      "members": 0,
+      "name": "AI 技术资源交流群(AI练习生)",
+      "members": 1040,
       "is_own": false,
-      "state": "TO_JOIN",
-      "applied_at": "",
+      "state": "APPLY_PENDING",
+      "applied_at": "2026-12-31 19:24:30",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "链动:AI练习生"
+      "note": "44k新鲸鱼AI练习生1040人群已申"
     },
     "qq:1130419215": {
       "name": "muse批发群",
@@ -49045,7 +49827,7 @@
       "note": ""
     },
     "qq:1101997441": {
-      "name": "ldxp:牟利ai",
+      "name": "牟利ai官方QQ群(置顶新挖)",
       "members": 0,
       "is_own": false,
       "state": "TO_JOIN",
@@ -49053,7 +49835,7 @@
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": ""
+      "note": "573k鲸鱼牟利ai置顶新QQ群"
     },
     "qq:1106699875": {
       "name": "ldxp:牟利ai",
@@ -49486,14 +50268,14 @@
     },
     "qq:906723097": {
       "name": "ldxp:幻境MirageAI",
-      "members": 0,
+      "members": 1054,
       "is_own": false,
-      "state": "TO_JOIN",
+      "state": "OWNER_DM_ONLY",
       "applied_at": "",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": ""
+      "note": "62k大店幻境MirageAI,群主昵称合作私聊"
     },
     "qq:962975621": {
       "name": "ldxp:ai能量小铺",
@@ -53822,12 +54604,12 @@
       "name": "售后群(各类低价对接汇总)",
       "members": 1137,
       "is_own": false,
-      "state": "APPLY_PENDING",
+      "state": "OWNER_DM_ONLY",
       "applied_at": "2026-12-31 16:07:57",
       "last_post_at": "",
       "last_angle": "",
       "last_verify": "UNKNOWN",
-      "note": "6单老代理1137人群,禁广告仅私群主"
+      "note": "6单老代理群已通过,禁广告"
     },
     "qq:1104411534": {
       "name": "哇咔咔的AI小店群",
@@ -55215,14 +55997,105 @@
       "last_angle": "",
       "last_verify": "UNKNOWN",
       "note": "小头商家群,已进群并私聊群主"
+    },
+    "tg:invite_th1rjp6h6dtimddl": {
+      "name": "花花Ai模型官key交流群",
+      "members": 0,
+      "is_own": false,
+      "state": "TO_JOIN",
+      "applied_at": "",
+      "last_post_at": "",
+      "last_angle": "",
+      "last_verify": "UNKNOWN",
+      "note": "新挖TG活跃AI群",
+      "url": "https://t.me/+tH1rjP6H6dtiMDdl"
+    },
+    "tg:zzxxmusk": {
+      "name": "AI chatgpt Codex Claude Gemini Muse 交流群",
+      "members": 0,
+      "is_own": false,
+      "state": "TO_JOIN",
+      "applied_at": "",
+      "last_post_at": "",
+      "last_angle": "",
+      "last_verify": "UNKNOWN",
+      "note": "TG搜索新挖精准交流群",
+      "url": "https://t.me/zzxxmusk"
+    },
+    "qq:626985927": {
+      "name": "天天谷歌售后群",
+      "members": 625,
+      "is_own": false,
+      "state": "OWNER_DM_ONLY",
+      "applied_at": "2026-12-31 20:45:45",
+      "last_post_at": "",
+      "last_angle": "",
+      "last_verify": "UNKNOWN",
+      "note": "16688销8000+谷歌大店免审进群"
+    },
+    "qq:284065348": {
+      "name": "16688新挖:Gemini/Gmail成品号群",
+      "members": 0,
+      "is_own": false,
+      "state": "TO_JOIN",
+      "applied_at": "",
+      "last_post_at": "",
+      "last_angle": "",
+      "last_verify": "UNKNOWN",
+      "note": "16688货源新挖Gemini/Gmail"
+    },
+    "qq:1138347339": {
+      "name": "AI交流/售后群2(16688反重力Gmail)",
+      "members": 118,
+      "is_own": false,
+      "state": "OWNER_DM_ONLY",
+      "applied_at": "2026-12-31 20:57:30",
+      "last_post_at": "",
+      "last_angle": "",
+      "last_verify": "UNKNOWN",
+      "note": "16688反重力Gmail精养店免审进群"
+    },
+    "qq:973076719": {
+      "name": "16688新挖:Antigravity Ultra自营群",
+      "members": 0,
+      "is_own": false,
+      "state": "TO_JOIN",
+      "applied_at": "",
+      "last_post_at": "",
+      "last_angle": "",
+      "last_verify": "UNKNOWN",
+      "note": "16688货源新挖反重力Ultra"
+    },
+    "qq:1136994885": {
+      "name": "16688新挖:Plus/Codex源头群",
+      "members": 0,
+      "is_own": false,
+      "state": "TO_JOIN",
+      "applied_at": "",
+      "last_post_at": "",
+      "last_angle": "",
+      "last_verify": "UNKNOWN",
+      "note": "16688货源新挖Codex源头"
+    },
+    "tg:laoshirengroup": {
+      "name": "老实人AI交流群",
+      "members": 0,
+      "is_own": false,
+      "state": "TO_JOIN",
+      "applied_at": "",
+      "last_post_at": "",
+      "last_angle": "",
+      "last_verify": "UNKNOWN",
+      "note": "新挖老实人AI官方群(待TG解限入)",
+      "url": "https://t.me/laoshirengroup"
     }
   },
   "aggregators": {
     "PriceAI": {
       "url": "https://priceai.cc",
       "state": "LIVE_SYNCED",
-      "checked_at": "2026-12-31 07:04",
-      "note": "S903282扫码在库,待验换绑抓取"
+      "checked_at": "2026-12-31 22:44",
+      "note": "S903282扫码在库"
     },
     "Lowb": {
       "url": "https://lowb.cc/shops/01MANYF5TZ94W8FF8XHKRV2E2J",
@@ -55233,31 +56106,31 @@
     "PriceMemo": {
       "url": "https://ai.pricememo.cn/shops/aoqrl3yd",
       "state": "LIVE_SYNCED",
-      "checked_at": "2026-12-31 15:03:12",
-      "note": "三品已全同步含换绑4x95lx/ulacyh"
+      "checked_at": "2026-12-31 22:44",
+      "note": "双主力品在库(dhgwkh/mgoxte)"
     },
     "查AI价": {
       "url": "https://chaaijia.com",
       "state": "LIVE_SYNCED",
-      "checked_at": "2026-12-31 15:03:12",
+      "checked_at": "2026-12-31 22:44",
       "note": "双店在库(dhgwkh/G11111916/mgoxte)"
     },
     "aibj1": {
       "url": "https://aibj1.cc/wholesale",
       "state": "LIVE_SYNCED",
-      "checked_at": "",
+      "checked_at": "2026-12-31 22:44",
       "note": "链动在库+16688审核队列"
     },
     "AI价格行情台": {
       "url": "https://radar.ftuashcahs.xyz",
       "state": "LIVE_SYNCED",
-      "checked_at": "2026-12-31 15:46:17",
+      "checked_at": "2026-12-31 22:44",
       "note": "站长派大星确认已采集并正修正分类"
     },
     "知途·拾价": {
       "url": "https://price.yufu.pub/",
       "state": "PENDING",
-      "checked_at": "",
+      "checked_at": "2026-12-31 22:44",
       "note": "已申官方群346347792"
     },
     "OpenPrice": {
@@ -55275,7 +56148,7 @@
     "卡链通": {
       "url": "https://faka.wawlp.com",
       "state": "PENDING",
-      "checked_at": "",
+      "checked_at": "2026-12-31 22:44",
       "note": "Issue#4已提交"
     }
   }

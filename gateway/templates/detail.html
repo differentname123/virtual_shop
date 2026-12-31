@@ -9,90 +9,131 @@
 {% block main_class %}{% if item.url %}has-sticky-bar{% endif %}{% endblock %}
 
 {% block content %}
-<a class="back-link" href="/">← 返回列表</a>
+<div class="{% if item.cover %}detail-wrap{% else %}detail-wrap-text{% endif %}">
+  <a class="back-link" href="/">← 返回商品列表</a>
 
-<section class="panel">
-  {% if item.cover %}
-  <div class="detail-cover-wrap">
-    <img src="{{ item.cover }}" alt="{{ item.title }}" referrerpolicy="no-referrer" onerror="this.parentElement.style.display='none';">
-  </div>
-  {% endif %}
-
-  {% if item.category or item.tags or item.fulfill_mode == 'manual' or item.route_type == 'markup' %}
-  <div class="tags" style="margin-bottom: 10px;">
-    {% if item.category %}
-    <span class="tag">{{ item.category }}</span>
-    {% endif %}
-    {% if item.fulfill_mode == 'manual' %}
-    <span class="tag" style="background:#fef3c7;color:#92400e;">需预定 · 人工处理</span>
-    {% elif item.route_type == 'markup' %}
-    <span class="tag" style="background:#ccfbf1;color:#0f766e;">自动秒发</span>
-    {% endif %}
-    {% for tag in item.tags[:3] %}
-    <span class="tag">{{ tag }}</span>
-    {% endfor %}
-  </div>
-  {% endif %}
-
-  <h1 class="detail-title">{{ item.title }}</h1>
-  {% if item.summary %}
-  <p class="detail-sub">{{ item.summary }}</p>
-  {% endif %}
-  {% if (item.source_label and item.route_type != 'markup') or (item.updated_at and item.route_type != 'markup') %}
-  <div class="detail-meta">
-    {% if item.source_label and item.route_type != 'markup' %}
-    <span>渠道：{{ item.source_label }}</span>
-    {% endif %}
-    {% if item.updated_at and item.route_type != 'markup' %}
-    <span>更新日期：{{ item.updated_at[:10] }}</span>
-    {% endif %}
-  </div>
-  {% endif %}
-
-  {% if item.price or item.url %}
-  <div class="detail-action-row">
-    <div class="price-group">
-      {% if item.price %}
-      <span class="price" style="font-size: 24px;">{{ item.price }}</span>
+  <section class="panel">
+    <div class="{% if item.cover %}detail-hero-grid{% endif %}">
+      {% if item.cover %}
+      <div class="detail-cover-box" onclick="openLightbox('{{ item.cover }}')">
+        <img src="{{ item.cover }}" alt="{{ item.title }}" referrerpolicy="no-referrer" onerror="this.parentElement.style.display='none';">
+        <span class="detail-cover-zoom-tip">点击查看大图</span>
+      </div>
       {% endif %}
-      {% if item.original_price %}
-      <span class="price-orig" style="font-size: 14px;">{{ item.original_price }}</span>
-      {% endif %}
+
+      <div>
+        <div class="card-meta-row" style="margin-bottom: 12px;">
+          {% if item.category %}
+          <span class="badge badge-cat">{{ item.category }}</span>
+          {% endif %}
+          {% if item.fulfill_mode == 'manual' %}
+          <span class="badge badge-manual">人工登记处理</span>
+          {% elif item.route_type == 'markup' %}
+          <span class="badge badge-auto">自动秒发</span>
+          {% endif %}
+          {% set clean_tags = [] %}
+          {% for tag in item.tags %}
+            {% if tag not in ('自动秒发', '人工处理', '需预定') and (clean_tags | length) < 3 %}
+              {% set _ = clean_tags.append(tag) %}
+            {% endif %}
+          {% endfor %}
+          {% for tag in clean_tags %}
+          <span class="tag">{{ tag }}</span>
+          {% endfor %}
+        </div>
+
+        <h1 class="detail-title">{{ item.title }}</h1>
+        {% if item.summary %}
+        <p class="detail-sub">{{ item.summary }}</p>
+        {% endif %}
+
+        {% if (item.source_label and item.route_type != 'markup') or (item.updated_at and item.route_type != 'markup') %}
+        <div class="detail-meta">
+          {% if item.source_label and item.route_type != 'markup' %}
+          <span>渠道：{{ item.source_label }}</span>
+          {% endif %}
+          {% if item.updated_at and item.route_type != 'markup' %}
+          <span>更新日期：{{ item.updated_at[:10] }}</span>
+          {% endif %}
+        </div>
+        {% endif %}
+
+        {% if item.price or item.url %}
+        <div class="buy-box">
+          {% if item.price %}
+          <div class="buy-price-row">
+            <span class="buy-price-num">{{ item.price }}</span>
+            {% if item.original_price %}
+            <span class="price-orig" style="font-size: 15px;">{{ item.original_price }}</span>
+            {% endif %}
+          </div>
+          {% endif %}
+
+          {% if item.url %}
+          <div class="buy-cta-row desktop-buy-cta">
+            <a class="btn btn-primary btn-buy-lg" href="/go/{{ item.slug }}" target="_blank" rel="noopener noreferrer">
+              {% if item.route_type == 'markup' %}立即购买 ↗{% else %}前往查看 ↗{% endif %}
+            </a>
+          </div>
+          {% if item.route_type == 'markup' %}
+          <div class="buy-hint">
+            将在新窗口打开收款平台完成支付，付款后点击订单附带的专属链接即可领取。
+          </div>
+          {% endif %}
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
     </div>
+  </section>
 
-    {% if item.url %}
-    <div class="desktop-action" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-      <a class="btn btn-primary" href="/go/{{ item.slug }}">{% if item.route_type == 'markup' %}立即购买{% else %}前往查看{% endif %}</a>
-      {% if item.route_type == 'markup' %}
-      <a href="/get" style="font-size:13px;font-weight:600;color:#0f766e;text-decoration:none;">已有提货密？去提货 →</a>
-      {% endif %}
+  {% if item.content %}
+  <section class="panel">
+    <h2 class="section-heading">商品详情</h2>
+    <div class="md-body" id="detail-md-body">
+      {{ render_markdown(item.content) }}
     </div>
-    {% endif %}
-  </div>
+  </section>
   {% endif %}
-
-  {% if item.route_type == 'markup' %}
-  <div style="margin-top:14px;padding:11px 13px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12.5px;color:#475569;line-height:1.7;">
-    <strong style="color:#0f172a;">购后提货流程（3 步极速完成）：</strong>
-    ① 点击「立即购买」付款获取 25 位提货密钥 → ② 进入 <a href="/get" style="color:#0f766e;font-weight:600;">自助提货中心</a> 输入密钥秒领 → ③ 已领内容随时凭同一密钥找回，不丢单。
-  </div>
-  {% endif %}
-</section>
-
-{% if item.content %}
-<section class="panel">
-  <div class="md-body">
-    {{ render_markdown(item.content) }}
-  </div>
-</section>
-{% endif %}
+</div>
 {% endblock %}
 
 {% block extra_body %}
 {% if item.url %}
 <div class="sticky-bar">
-  <span class="price">{{ item.price or item.title }}</span>
-  <a class="btn btn-primary" href="/go/{{ item.slug }}">{% if item.route_type == 'markup' %}立即购买{% else %}前往查看{% endif %}</a>
+  <div class="price-group">
+    <span class="price">{{ item.price or item.title }}</span>
+    {% if item.original_price %}
+    <span class="price-orig">{{ item.original_price }}</span>
+    {% endif %}
+  </div>
+  <a class="btn btn-primary" style="padding: 10px 24px;" href="/go/{{ item.slug }}" target="_blank" rel="noopener noreferrer">
+    {% if item.route_type == 'markup' %}立即购买 ↗{% else %}前往查看 ↗{% endif %}
+  </a>
 </div>
 {% endif %}
+
+<div id="img-lightbox" class="lightbox" onclick="closeLightbox()">
+  <img id="img-lightbox-src" src="" alt="放大预览">
+</div>
+<script>
+  function openLightbox(src) {
+    if (!src) return;
+    const box = document.getElementById('img-lightbox');
+    const img = document.getElementById('img-lightbox-src');
+    if (!box || !img) return;
+    img.src = src;
+    box.classList.add('open');
+  }
+  function closeLightbox() {
+    const box = document.getElementById('img-lightbox');
+    if (box) box.classList.remove('open');
+  }
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLightbox(); });
+  document.addEventListener('DOMContentLoaded', () => {
+    document.querySelectorAll('#detail-md-body img').forEach((img) => {
+      img.addEventListener('click', () => openLightbox(img.src));
+    });
+  });
+</script>
 {% endblock %}

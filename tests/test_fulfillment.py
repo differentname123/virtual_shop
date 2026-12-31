@@ -1315,6 +1315,243 @@ class TestHttpEndpointsAndWorkbenchUI(unittest.TestCase):
         self.assertEqual(resp.json()["results"]["faka_16688"]["status"], "ONLINE")
         self.assertFalse(resp.json()["results"]["faka_16688"]["paused"])
 
+    def test_media_upload_security_dynamic_upstreams_catalog_and_ops_endpoints(self) -> None:
+        """覆盖本地图片安全上传/防XSS、供货商动态配置/清密钥、目录与单品探测、批量测价、顺位重排与模拟推演。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "cfg.json"
+            media_dir = Path(tmp) / "media"
+            prev_cfg = os.environ.get("VIRTUAL_SHOP_CONFIG_FILE")
+            prev_media = os.environ.get("VIRTUAL_SHOP_MEDIA_DIR")
+            os.environ["VIRTUAL_SHOP_CONFIG_FILE"] = str(cfg_path)
+            os.environ["VIRTUAL_SHOP_MEDIA_DIR"] = str(media_dir)
+            invalidate_config_cache()
+            try:
+                ff_store = MemoryFulfillmentStore()
+                item_store = _FakeItemStore(_sample_items())
+                ff_store.add_local_stock("gpt-plus-1m", ["TEST-LOCAL-001"])
+                b1 = ff_store.upsert_source_binding(
+                    ProductSourceBinding(
+                        product_id="gpt-plus-1m",
+                        priority=1,
+                        adapter_type="local_stock",
+                        upstream_id="local",
+                        remote_sku_id="gpt-plus-1m",
+                        max_cost=0.0,
+                        cost_currency="CNY",
+                    )
+                )
+                b2 = ff_store.upsert_source_binding(
+                    ProductSourceBinding(
+                        product_id="gpt-plus-1m",
+                        priority=2,
+                        adapter_type="local_stock",
+                        upstream_id="local",
+                        remote_sku_id="gpt-plus-1m",
+                        max_cost=10.0,
+                        cost_currency="CNY",
+                    )
+                )
+
+                engine = ProcurementEngine(ff_store)
+                service = RedeemService(ff_store, item_store, engine)
+                app = create_gateway_app(store=item_store, redeem_service=service)
+                # 通过环境变量注入密码，测试鉴权与新管理接口
+                prev_pwd = os.environ.get("VIRTUAL_SHOP_MANAGE_PASSWORD")
+                prev_noauth = os.environ.get("VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH")
+                os.environ["VIRTUAL_SHOP_MANAGE_PASSWORD"] = "test-secret-pwd"
+                os.environ.pop("VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH", None)
+                try:
+                    client = TestClient(app)
+                    headers = {"X-Manage-Password": "test-secret-pwd"}
+
+                    # 1. 图片上传安全：拒绝伪装 SVG / 文本（防存储型 XSS），放行真实 PNG 魔数并可被 /media 正常访问
+                    bad_svg = client.post("/api/manage/media/upload", content=b"<svg onload=alert(1)>", headers=headers)
+                    self.assertEqual(bad_svg.status_code, 400)
+                    valid_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+                    ok_png = client.post("/api/manage/media/upload", content=valid_png, headers=headers)
+                    self.assertEqual(ok_png.status_code, 200)
+                    media_url = ok_png.json()["url"]
+                    self.assertTrue(media_url.startswith("/media/") and media_url.endswith(".png"))
+
+                    fetched = client.get(media_url)
+                    self.assertEqual(fetched.status_code, 200)
+                    self.assertEqual(fetched.content, valid_png)
+                    self.assertEqual(fetched.headers.get("x-content-type-options"), "nosniff")
+                    # 路径穿越必须 404
+                    self.assertEqual(client.get("/media/../../etc/passwd").status_code, 404)
+                    self.assertEqual(client.get("/media/bad.svg").status_code, 404)
+
+                    # 保存商品含 /media/ 封面图，再显式传 cover="" 清空封面图
+                    r_save = client.post(
+                        "/api/manage/products/save",
+                        json={
+                            "slug": "gpt-plus-1m",
+                            "title": "ChatGPT Plus 月卡（含图）",
+                            "sell_price": 128,
+                            "currency": "CNY",
+                            "url": "https://example.com/buy/gpt",
+                            "cover": media_url,
+                            "content": f"详情图：\n\n![展示图]({media_url})",
+                            "enabled": True,
+                        },
+                        headers=headers,
+                    )
+                    self.assertEqual(r_save.status_code, 200)
+                    det = client.get("/p/gpt-plus-1m")
+                    self.assertEqual(det.status_code, 200)
+                    self.assertIn(media_url, det.text)
+
+                    r_clear_cov = client.post(
+                        "/api/manage/products/save",
+                        json={
+                            "slug": "gpt-plus-1m",
+                            "title": "ChatGPT Plus 月卡（清图）",
+                            "sell_price": 128,
+                            "currency": "CNY",
+                            "url": "https://example.com/buy/gpt",
+                            "cover": "",
+                            "enabled": True,
+                        },
+                        headers=headers,
+                    )
+                    self.assertEqual(r_clear_cov.status_code, 200)
+                    self.assertEqual(item_store.get_any_by_slug("gpt-plus-1m").cover, "")
+
+                    # 2. 动态供货商配置（含 dujiao_next api_key/api_secret 与 clear_secrets）
+                    r_up = client.post(
+                        "/api/manage/upstreams/save",
+                        json={
+                            "upstream_id": "dj_shop",
+                            "adapter_type": "dujiao_next",
+                            "base_url": "https://dj.example.com",
+                            "api_key": "ak_123456",
+                            "api_secret": "sec_abcdef",
+                            "proxy_url": "http://127.0.0.1:7890",
+                        },
+                        headers=headers,
+                    )
+                    self.assertEqual(r_up.status_code, 200)
+                    ups = client.get("/api/manage/upstreams", headers=headers).json()["upstreams"]
+                    dj = next(u for u in ups if u["upstream_id"] == "dj_shop")
+                    self.assertTrue(dj["ready_for_auth"])
+                    self.assertEqual(dj["secret_fields_masked"]["api_secret"], "****cdef")
+                    self.assertEqual(dj["proxy_url"], "http://127.0.0.1:7890")
+
+                    # 清空 api_secret 后缺失字段提示应精确指出 API Secret
+                    client.post(
+                        "/api/manage/upstreams/save",
+                        json={
+                            "upstream_id": "dj_shop",
+                            "adapter_type": "dujiao_next",
+                            "base_url": "https://dj.example.com",
+                            "clear_secrets": ["api_secret"],
+                        },
+                        headers=headers,
+                    )
+                    r_bal = client.post("/api/manage/upstreams/test-balance", json={"upstream_id": "dj_shop"}, headers=headers)
+                    self.assertFalse(r_bal.json()["ok"])
+                    self.assertIn("API Secret", r_bal.json()["message"])
+
+                    # 3. 批量测价、顺位重排、零扣款模拟推演与审计流水接口
+                    r_q = client.post("/api/manage/products/test-quotes", json={"product_id": "gpt-plus-1m"}, headers=headers)
+                    self.assertEqual(r_q.status_code, 200)
+                    self.assertEqual(r_q.json()["quotes"][b1.binding_id]["estimated_profit"], 128.0)
+
+                    r_re = client.post(
+                        "/api/manage/sources/reorder",
+                        json={"product_id": "gpt-plus-1m", "binding_ids": [b2.binding_id, b1.binding_id]},
+                        headers=headers,
+                    )
+                    self.assertEqual(r_re.status_code, 200)
+                    reordered = ff_store.list_source_bindings(product_id="gpt-plus-1m")
+                    self.assertEqual([b.binding_id for b in reordered], [b2.binding_id, b1.binding_id])
+
+                    r_dry = client.post("/api/manage/products/dry-run", json={"product_id": "gpt-plus-1m"}, headers=headers)
+                    self.assertEqual(r_dry.status_code, 200)
+                    self.assertTrue(r_dry.json()["ok"])
+                    # 推演绝不消耗真实库存
+                    self.assertEqual(ff_store.count_local_stock("gpt-plus-1m"), 1)
+
+                    r_ord = client.get("/api/manage/orders", headers=headers)
+                    self.assertEqual(r_ord.status_code, 200)
+                    self.assertIn("orders", r_ord.json())
+
+                    # 4. ACG-Faka 公开目录降级与 inspect_sku 契约测试
+                    def fake_acg_handler(req: httpx.Request) -> httpx.Response:
+                        if req.url.path == "/user/api/index/commodity":
+                            return httpx.Response(
+                                200,
+                                json={
+                                    "code": 200,
+                                    "data": [
+                                        {
+                                            "id": 629,
+                                            "name": "全自动反重力扫码认证",
+                                            "price": "14.29",
+                                            "stock": "充足",
+                                            "stock_state": 3,
+                                            "status": 1,
+                                            "delivery_way": 0,
+                                            "category": {"name": "反重力"},
+                                        }
+                                    ],
+                                },
+                            )
+                        if req.url.path == "/user/api/index/commodityDetail":
+                            return httpx.Response(
+                                200,
+                                json={
+                                    "code": 200,
+                                    "data": {
+                                        "id": 629,
+                                        "name": "全自动反重力扫码认证",
+                                        "price": "14.29",
+                                        "stock": "充足",
+                                        "stock_raw": 48,
+                                        "stock_state": 3,
+                                        "code": "31DFD993A23E8DDB",
+                                        "status": 1,
+                                        "delivery_way": 0,
+                                    },
+                                },
+                            )
+                        return httpx.Response(404)
+
+                    mock_cli = httpx.Client(transport=httpx.MockTransport(fake_acg_handler))
+                    acg = AcgFakaUpstreamAdapter(
+                        upstream_id="xtw",
+                        config={"base_url": "https://xtw.test", "currency": "CNY"},
+                        http_client=mock_cli,
+                    )
+                    cat = acg.list_catalog(keyword="反重力")
+                    self.assertTrue(cat["ok"])
+                    self.assertEqual(cat["source_mode"], "public")
+                    self.assertEqual(len(cat["items"]), 1)
+                    self.assertTrue(cat["items"][0]["needs_detail"])
+
+                    det_sku = acg.inspect_sku("629")
+                    self.assertTrue(det_sku["available"])
+                    self.assertEqual(det_sku["stock"], 48)
+                    self.assertEqual(det_sku["binding_sku"], "629:31DFD993A23E8DDB")
+                    mock_cli.close()
+                finally:
+                    if prev_pwd is None:
+                        os.environ.pop("VIRTUAL_SHOP_MANAGE_PASSWORD", None)
+                    else:
+                        os.environ["VIRTUAL_SHOP_MANAGE_PASSWORD"] = prev_pwd
+                    if prev_noauth is not None:
+                        os.environ["VIRTUAL_SHOP_MANAGE_LOCAL_NO_AUTH"] = prev_noauth
+            finally:
+                if prev_cfg is None:
+                    os.environ.pop("VIRTUAL_SHOP_CONFIG_FILE", None)
+                else:
+                    os.environ["VIRTUAL_SHOP_CONFIG_FILE"] = prev_cfg
+                if prev_media is None:
+                    os.environ.pop("VIRTUAL_SHOP_MEDIA_DIR", None)
+                else:
+                    os.environ["VIRTUAL_SHOP_MEDIA_DIR"] = prev_media
+                invalidate_config_cache()
+
 
 if __name__ == "__main__":
     unittest.main()

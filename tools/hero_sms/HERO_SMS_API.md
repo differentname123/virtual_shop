@@ -10,6 +10,9 @@
 | **Hero-SMS REST API v1** | `https://hero-sms.com/api/v1` | Header `Authorization: ApiKey {KEY}` | 实时送达率排行（`deliverability`）、实时分档报价与库存（`offers`）——旧版 `getPrices` 等统计接口已被官方标记为弃用 |
 
 - **默认计价货币**：ISO `840`（**USD 美元**）；`156` = CNY，`978` = EUR。
+- **官方双域名与容灾实证（2026-12-23 / 2026-12-31 两次实盘记录）**：
+  - 官方主域名 `https://hero-sms.com` 曾因注册商（NiceNIC）加挂 `client hold` 导致全球 DNS 暂停解析（每次约半天~一天），期间官方 Telegram 频道（英文 `@herosms_tg` / 俄文 `@herosms_ru`）均明确通告切往同套 Cloudflare 与后台的官方备用域名 **`https://hero-sms.io`**（账户余额、API Key、接口协议完全一致）。
+  - 本模块 `HeroSmsClient` 现已内置官方双域名（`https://hero-sms.com` ↔ `https://hero-sms.io`）自动切换与粘性锁定：**建连/DNS 失败时读写请求均可安全秒切备用域名；付费买号（`getNumberV2`）若发生已发包后的读超时（`ReadTimeout`）绝不重试，严防重复扣费**。也可通过环境变量 `HERO_SMS_FALLBACK_BASE_URLS` 或 `config.local.json` 的 `fallback_base_urls` 显式覆盖备用域名列表。
 
 ---
 

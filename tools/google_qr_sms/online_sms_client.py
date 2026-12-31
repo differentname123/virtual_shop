@@ -46,6 +46,7 @@ _PRE_BUY_CHANNEL_ERRORS = frozenset(
         "NO_NUMBERS",
         "PRICE_ABOVE_LIMIT",
         "SERVICE_UNAVAILABLE",
+        "UPSTREAM_TEMPORARY_ERROR",
         "RATE_LIMITED",
         "IP_LOCKED",
         "PLAN_NOT_CONFIGURED",

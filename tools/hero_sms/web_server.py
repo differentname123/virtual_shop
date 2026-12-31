@@ -274,6 +274,7 @@ def create_app(
         owned_client = HeroSmsClient(
             api_key=cfg.api_key,
             base_url=cfg.base_url,
+            fallback_base_urls=cfg.fallback_base_urls,
             proxy=cfg.proxy,
             timeout_sec=cfg.timeout_sec,
         )
@@ -328,6 +329,8 @@ def create_app(
     @app.get("/api/health")
     def health() -> JSONResponse:
         payload: dict[str, Any] = {"ok": True, "service": "hero-sms", "site_title": cfg.site_title}
+        if owned_client is not None:
+            payload["active_base_url"] = owned_client.active_base_url
         if owned_ranker is not None:
             payload["ranker"] = owned_ranker.get_status()
         return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})

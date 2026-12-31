@@ -20,7 +20,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 import markdown
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
@@ -32,7 +32,8 @@ from catalog.store import (
     ItemStoreProtocol,
     StoreError,
 )
-from core.config_loader import load_cps_sources
+from core.config_loader import load_cps_sources, load_fulfillment_config
+from core.media_store import resolve_safe_media_file
 from core.search_utils import MAX_SEARCH_QUERY_LEN
 from fulfillment.procurement import ProcurementEngine
 from fulfillment.redeem import RedeemService
@@ -56,13 +57,13 @@ _SRC_ATTR_RE = re.compile(r"""\bsrc\s*=\s*(["'])(.*?)\1""", re.IGNORECASE)
 
 
 def _sanitize_img_tag(match: re.Match[str]) -> str:
-    """仅放行 http(s) 与 /static/ 图片源，并自动附加懒加载属性。"""
+    """仅放行 http(s)、/static/ 与 /media/ 图片源，并自动附加懒加载属性。"""
     attrs = match.group(1)
     src_match = _SRC_ATTR_RE.search(attrs)
     if not src_match:
         return ""
     src_val = src_match.group(2).strip()
-    if not src_val.lower().startswith(("http://", "https://", "/static/")):
+    if not src_val.lower().startswith(("http://", "https://", "/static/", "/media/")):
         return ""
     cleaned_attrs = attrs.rstrip(" /")
     if "loading=" not in cleaned_attrs.lower():
@@ -329,6 +330,22 @@ def create_app(
     templates.env.globals["render_markdown"] = render_safe_markdown
     templates.env.globals["cover_palette_index"] = _cover_palette_index
     templates.env.globals["build_index_url"] = build_index_url
+    templates.env.globals["get_support_contact"] = lambda: str(load_fulfillment_config().get("support_contact") or "").strip()
+
+    @app.get("/media/{filename}")
+    async def serve_media_file(filename: str) -> Response:
+        found = resolve_safe_media_file(filename)
+        if found is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        file_path, mime = found
+        return FileResponse(
+            path=str(file_path),
+            media_type=mime,
+            headers={
+                "Cache-Control": "public, max-age=31536000, immutable",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     def _render_error(
         request: Request,

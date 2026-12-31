@@ -13,13 +13,14 @@ import time
 from typing import Any, Mapping, Optional
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 import anyio
 import uvicorn
 
 from catalog.store import ItemStore, ItemStoreProtocol, StoreError
 from core.config_loader import load_fulfillment_config
+from core.media_store import MAX_IMAGE_BYTES, resolve_safe_media_file, validate_and_save_image
 from fulfillment.ops import FulfillmentOpsService
 from fulfillment.procurement import ProcurementEngine
 from fulfillment.redeem import RedeemService, normalize_key_code
@@ -478,7 +479,81 @@ def mount_redeem_routes(
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
-    # ---- 上游供货商账户管理（配置密钥 & 测余额保活） ----
+    @app.post("/api/manage/sources/reorder")
+    async def manage_reorder_sources_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg = ops.reorder_source_bindings(
+                str((body or {}).get("product_id") or ""),
+                list((body or {}).get("binding_ids") or []),
+            )
+            return JSONResponse({"ok": ok, "message": msg}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/manage/products/test-quotes")
+    async def manage_product_test_quotes_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                ops.test_product_quotes, str((body or {}).get("product_id") or "")
+            )
+            return JSONResponse(res, status_code=200)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/products/dry-run")
+    async def manage_product_dry_run_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                ops.dry_run_product, str((body or {}).get("product_id") or "")
+            )
+            return JSONResponse(res, status_code=200)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/media/upload")
+    async def manage_upload_media_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            cl_header = str(request.headers.get("content-length") or "").strip()
+            if cl_header.isdigit() and int(cl_header) > MAX_IMAGE_BYTES + 1024:
+                return JSONResponse({"ok": False, "error": "单张图片不能超过 5 MB"}, status_code=413)
+            raw_bytes = await request.body()
+            url, mime, size = await anyio.to_thread.run_sync(validate_and_save_image, raw_bytes)
+            return JSONResponse({"ok": True, "url": url, "content_type": mime, "size": size}, status_code=200)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": f"图片上传失败：{exc}"}, status_code=500)
+
+    @app.get("/api/manage/orders")
+    async def manage_list_orders_api(
+        request: Request,
+        product_id: str = "",
+        request_id: str = "",
+        status: str = "",
+        limit: int = 60,
+    ) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        rows = ops.list_orders_enriched(product_id=product_id, request_id=request_id, status=status, limit=limit)
+        return JSONResponse({"ok": True, "orders": rows})
+
+    # ---- 上游供货商账户管理（配置密钥 & 测余额保活 & 浏览目录） ----
     @app.get("/api/manage/upstreams")
     async def manage_upstreams_api(request: Request) -> JSONResponse:
         denied = _auth_guard(request)
@@ -523,6 +598,41 @@ def mount_redeem_routes(
                 ops.test_upstream_balance, str((body or {}).get("upstream_id") or "")
             )
             return JSONResponse({"ok": ok, "message": msg, "balance": bal}, status_code=200)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/upstreams/catalog")
+    async def manage_upstream_catalog_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.fetch_upstream_catalog(
+                    str((body or {}).get("upstream_id") or ""),
+                    keyword=str((body or {}).get("keyword") or ""),
+                    limit=int((body or {}).get("limit") or 100),
+                )
+            )
+            return JSONResponse(res, status_code=200)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/upstreams/inspect-sku")
+    async def manage_upstream_inspect_sku_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.inspect_upstream_sku(
+                    str((body or {}).get("upstream_id") or ""),
+                    str((body or {}).get("remote_sku_id") or ""),
+                )
+            )
+            return JSONResponse(res, status_code=200)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
@@ -673,6 +783,21 @@ def create_redeem_app(
         )
         resp.headers["X-Robots-Tag"] = "noindex, nofollow"
         return resp
+
+    @app.get("/media/{filename}")
+    async def serve_redeem_media(filename: str):
+        found = resolve_safe_media_file(filename)
+        if found is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        file_path, mime = found
+        return FileResponse(
+            path=str(file_path),
+            media_type=mime,
+            headers={
+                "Cache-Control": "public, max-age=31536000, immutable",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/healthz")
     async def healthz() -> JSONResponse:

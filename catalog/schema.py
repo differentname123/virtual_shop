@@ -111,8 +111,8 @@ class Item(BaseModel):
     @classmethod
     def _validate_cover(cls, value: Any) -> str:
         text = "" if value is None else str(value).strip()
-        if text and not text.lower().startswith(("http://", "https://", "/static/")):
-            raise ValueError("cover 仅允许 http://、https:// 或 /static/ 路径")
+        if text and not text.lower().startswith(("http://", "https://", "/static/", "/media/")):
+            raise ValueError("cover 仅允许 http://、https://、/static/ 或 /media/ 路径")
         return text
 
     @field_validator("price_value", mode="before")
