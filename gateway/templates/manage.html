@@ -338,6 +338,17 @@
     table.data-tbl th { background: var(--soft); color: var(--muted); font-weight: 700; font-size: 12px; white-space: nowrap; }
     table.data-tbl tr:last-child td { border-bottom: none; }
     table.data-tbl tr:hover td { background: #fafafa; }
+    .tbl-bind-ctl { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+    .tbl-bind-ctl select {
+      width: 150px;
+      max-width: 150px;
+      min-width: 0;
+      flex: 0 0 150px;
+      padding: 4px 7px;
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
 
     /* 模态弹窗（编辑商品 / 编辑货源 / 配置供货商 / 浏览供货商目录） */
     .modal-backdrop {
@@ -426,13 +437,54 @@
       padding: 10px 12px;
     }
     .cover-preview {
-      width: 112px;
-      height: 76px;
+      width: 128px;
+      height: 72px;
       border-radius: 8px;
       object-fit: cover;
       border: 1px solid var(--border);
-      background: var(--soft);
+      background: #0f172a;
     }
+    .cover-studio {
+      margin-top: 10px;
+      padding: 12px 14px;
+      border-radius: 11px;
+      background: #fff;
+      border: 1px solid var(--border);
+    }
+    .cover-studio-grid {
+      display: grid;
+      grid-template-columns: 240px minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 640px) { .cover-studio-grid { grid-template-columns: 1fr; } }
+    .cover-studio-canvas {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      display: block;
+      background: #0f172a;
+    }
+    .swatch-row { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+    .swatch-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      border: 2px solid transparent;
+      cursor: pointer;
+      padding: 0;
+    }
+    .swatch-btn.active { border-color: #0f172a; box-shadow: 0 0 0 2px #fff inset; }
+    .icon-pick-btn {
+      padding: 4px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--soft);
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .icon-pick-btn.active { border-color: var(--accent); background: var(--accent-soft); }
     .md-toolbar {
       display: flex;
       gap: 6px;
@@ -453,6 +505,40 @@
     }
     .md-preview-box img { max-width: 100%; border-radius: 8px; margin: 8px 0; display: block; }
     .md-preview-box blockquote { margin: 8px 0; padding: 8px 12px; background: var(--warn-soft); border: 1px solid var(--warn-border); border-radius: 8px; color: var(--warn); }
+    .detail-img-strip {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 6px 0 8px;
+    }
+    .detail-img-chip {
+      position: relative;
+      width: 96px;
+      height: 60px;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--soft);
+    }
+    .detail-img-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .detail-img-del {
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      width: 20px;
+      height: 20px;
+      border: none;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.78);
+      color: #fff;
+      font-size: 11px;
+      line-height: 1;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .detail-img-del:hover { background: var(--danger); }
 
     /* 全局非阻塞轻提示（右下角悬浮，绝不遮挡顶部 KPI 与按钮） */
     #toast-bar {
@@ -544,12 +630,12 @@
       </div>
     </div>
 
-    <!-- 5 个职责单一的核心栏目 -->
+    <!-- 5 个职责对称清晰的核心栏目 -->
     <nav class="mode-bar" aria-label="控制台导航">
       <button type="button" class="mode-btn active" data-panel="products" onclick="switchPanel('products')">1. 商品与货源</button>
-      <button type="button" class="mode-btn" data-panel="suppliers" onclick="switchPanel('suppliers')">2. 供货商与余额</button>
-      <button type="button" class="mode-btn" data-panel="keys" onclick="switchPanel('keys')">3. 订单与流水</button>
-      <button type="button" class="mode-btn" data-panel="supply" onclick="switchPanel('supply')">4. 生码与现卡</button>
+      <button type="button" class="mode-btn" data-panel="suppliers" onclick="switchPanel('suppliers')">2. 上游供货</button>
+      <button type="button" class="mode-btn" data-panel="channels" onclick="switchPanel('channels')">3. 下游收款</button>
+      <button type="button" class="mode-btn" data-panel="keys" onclick="switchPanel('keys')">4. 订单与现卡</button>
       <button type="button" class="mode-btn" data-panel="settings" onclick="switchPanel('settings')">5. 告警与设置 <span id="tab-alert-dot" class="pill-dot hidden">0</span></button>
     </nav>
 
@@ -583,15 +669,40 @@
       <div id="upstreams-wrap"><div class="card muted" style="text-align:center;padding:30px;">正在加载供货商列表…</div></div>
     </section>
 
-    <!-- ============ TAB 3: 订单与流水 ============ -->
+    <!-- ============ TAB 3: 下游收款渠道（16688 / 链动小铺，与上游供货平行） ============ -->
+    <section id="panel-channels" class="hidden">
+      <div class="section-bar">
+        <div>
+          <h2>下游收款渠道（16688 / 链动小铺）</h2>
+          <div class="muted">与上游供货平行：一键检查商户在线态、拉取你店铺在售商品与库存、快速绑定收款链接或校验全店商品收款链接是否有效。</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-soft" onclick="verifyAllStoreLinks(this)">🔗 校验全店收款链接</button>
+          <button type="button" class="btn btn-primary" onclick="inspectAllDownstreamChannels(this)">📡 检测双平台在线 &amp; 拉商品</button>
+        </div>
+      </div>
+
+      <div id="channel-links-audit" class="card hidden">
+        <div class="row-head" style="align-items:center;margin-bottom:8px;">
+          <strong style="font-size:14.5px;">全店收款链接存活性校验</strong>
+          <button type="button" class="btn btn-xs btn-ghost" onclick="document.getElementById('channel-links-audit').classList.add('hidden')">收起</button>
+        </div>
+        <div id="channel-links-audit-body"></div>
+      </div>
+
+      <div id="channels-wrap"><div class="card muted" style="text-align:center;padding:30px;">正在加载收款渠道…</div></div>
+    </section>
+
+    <!-- ============ TAB 4: 订单、流水、生码与现卡 ============ -->
     <section id="panel-keys" class="hidden">
       <div class="card" style="padding:14px 16px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
           <div class="tabs" style="margin-bottom:0;">
             <button type="button" class="tab active" id="subtab-keys" onclick="switchOrderSubtab('keys')">提货密与买家订单</button>
-            <button type="button" class="tab" id="subtab-logs" onclick="switchOrderSubtab('logs')">上游采购审计流水</button>
+            <button type="button" class="tab" id="subtab-logs" onclick="switchOrderSubtab('logs')">上游采购流水</button>
+            <button type="button" class="tab" id="subtab-supply" onclick="switchOrderSubtab('supply')">批量生码与自有现卡</button>
           </div>
-          <button type="button" class="btn btn-sm" onclick="reloadCurrentOrderView(this)">刷新列表</button>
+          <button type="button" class="btn btn-sm" onclick="reloadCurrentOrderView(this)">刷新</button>
         </div>
 
         <div id="orders-filter-keys">
@@ -612,66 +723,65 @@
 
       <div id="list-wrap"><div class="card muted" style="text-align:center;">加载中…</div></div>
       <div id="audit-logs-wrap" class="hidden"><div class="card muted" style="text-align:center;">加载中…</div></div>
-    </section>
 
-    <!-- ============ TAB 4: 生码与现卡 ============ -->
-    <section id="panel-supply" class="hidden">
-      <div class="grid-2" style="align-items:start;">
-        <div class="card">
-          <h3 style="margin:0 0 4px;font-size:15.5px;">批量生成提货密</h3>
-          <div class="muted" style="margin-bottom:12px;">建议每次生成 5～10 张上传到 16688 / 链动卡密库，既零囤货又能防上游突发涨价。</div>
-          <form onsubmit="return doGenerateKeys(event)">
-            <div class="field" style="margin-top:0;">
-              <label>绑定到哪个商品 *</label>
-              <select id="gen-product" required></select>
-            </div>
-            <div class="grid-2">
-              <div class="field">
-                <label>生成数量 *</label>
-                <input id="gen-count" type="number" min="1" max="500" value="5" required>
+      <div id="supply-sub-wrap" class="hidden">
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <h3 style="margin:0 0 4px;font-size:15.5px;">批量生成提货密</h3>
+            <div class="muted" style="margin-bottom:12px;">建议每次生成 5～10 张上传到 16688 / 链动卡密库，既零囤货又能防上游突发涨价。</div>
+            <form onsubmit="return doGenerateKeys(event)">
+              <div class="field" style="margin-top:0;">
+                <label>绑定到哪个商品 *</label>
+                <select id="gen-product" required></select>
               </div>
-              <div class="field">
-                <label>售卖平台备注</label>
-                <input id="gen-channel" value="16688" placeholder="如：16688 / 链动">
+              <div class="grid-2">
+                <div class="field">
+                  <label>生成数量 *</label>
+                  <input id="gen-count" type="number" min="1" max="500" value="5" required>
+                </div>
+                <div class="field">
+                  <label>售卖平台备注</label>
+                  <input id="gen-channel" value="16688" placeholder="如：16688 / 链动">
+                </div>
               </div>
-            </div>
-            <button id="gen-btn" type="submit" class="btn btn-primary" style="width:100%;margin-top:14px;">生成提货密</button>
-          </form>
-          <div id="gen-out-wrap" class="hidden" style="margin-top:14px;">
-            <div class="row-head" style="margin-bottom:6px;align-items:center;">
-              <strong id="gen-out-msg" style="color:var(--ok);font-size:13px;"></strong>
-              <div style="display:flex;gap:6px;">
-                <button type="button" class="btn btn-sm" onclick="copyTextValue(lastGenCodes.join('\n'), this)">仅复制卡密</button>
-                <button type="button" class="btn btn-sm btn-primary" onclick="copyTextValue(lastGenLinks.join('\n'), this)">复制提货链接</button>
+              <button id="gen-btn" type="submit" class="btn btn-primary" style="width:100%;margin-top:14px;">生成提货密</button>
+            </form>
+            <div id="gen-out-wrap" class="hidden" style="margin-top:14px;">
+              <div class="row-head" style="margin-bottom:6px;align-items:center;">
+                <strong id="gen-out-msg" style="color:var(--ok);font-size:13px;"></strong>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="btn btn-sm" onclick="copyTextValue(lastGenCodes.join('\n'), this)">仅复制卡密</button>
+                  <button type="button" class="btn btn-sm btn-primary" onclick="copyTextValue(lastGenLinks.join('\n'), this)">复制提货链接</button>
+                </div>
               </div>
+              <textarea id="gen-out-text" class="mono" rows="5" readonly></textarea>
             </div>
-            <textarea id="gen-out-text" class="mono" rows="5" readonly></textarea>
           </div>
-        </div>
 
-        <div class="card">
-          <h3 style="margin:0 0 4px;font-size:15.5px;">自有现卡库存</h3>
-          <div class="muted" style="margin-bottom:12px;">提前囤好的现卡或体验测试卡可一行一条导入，自动秒发商品将按第 1 顺位优先消耗。</div>
-          <form onsubmit="return doImportStock(event)">
-            <div class="field" style="margin-top:0;">
-              <label>归属商品 *</label>
-              <select id="stk-product" required onchange="loadStockList()"></select>
+          <div class="card">
+            <h3 style="margin:0 0 4px;font-size:15.5px;">自有现卡库存</h3>
+            <div class="muted" style="margin-bottom:12px;">提前囤好的现卡或体验测试卡可一行一条导入，自动秒发商品将按第 1 顺位优先消耗。</div>
+            <form onsubmit="return doImportStock(event)">
+              <div class="field" style="margin-top:0;">
+                <label>归属商品 *</label>
+                <select id="stk-product" required onchange="loadStockList()"></select>
+              </div>
+              <div class="field">
+                <label>卡密内容（一行一条）*</label>
+                <textarea id="stk-lines" class="mono" rows="4" required placeholder="一行一条卡密或账号密码"></textarea>
+              </div>
+              <label style="display:flex;align-items:center;gap:6px;margin-top:10px;font-size:13px;font-weight:600;cursor:pointer;">
+                <input id="stk-autobind" type="checkbox" checked style="width:auto;"> 若尚未绑定自有现货，自动挂为第 1 顺位优先消耗
+              </label>
+              <button id="stk-btn" type="submit" class="btn btn-primary" style="width:100%;margin-top:12px;">批量导入现卡</button>
+            </form>
+            <div class="sub-box">
+              <div class="row-head" style="margin-bottom:6px;align-items:center;">
+                <strong style="font-size:13px;">当前商品可用现卡</strong>
+                <button type="button" class="btn btn-sm" onclick="loadStockList(this)">刷新</button>
+              </div>
+              <div id="stk-list" class="muted">加载中…</div>
             </div>
-            <div class="field">
-              <label>卡密内容（一行一条）*</label>
-              <textarea id="stk-lines" class="mono" rows="4" required placeholder="一行一条卡密或账号密码"></textarea>
-            </div>
-            <label style="display:flex;align-items:center;gap:6px;margin-top:10px;font-size:13px;font-weight:600;cursor:pointer;">
-              <input id="stk-autobind" type="checkbox" checked style="width:auto;"> 若尚未绑定自有现货，自动挂为第 1 顺位优先消耗
-            </label>
-            <button id="stk-btn" type="submit" class="btn btn-primary" style="width:100%;margin-top:12px;">批量导入现卡</button>
-          </form>
-          <div class="sub-box">
-            <div class="row-head" style="margin-bottom:6px;align-items:center;">
-              <strong style="font-size:13px;">当前商品可用现卡</strong>
-              <button type="button" class="btn btn-sm" onclick="loadStockList(this)">刷新</button>
-            </div>
-            <div id="stk-list" class="muted">加载中…</div>
           </div>
         </div>
       </div>
@@ -776,31 +886,67 @@
             </div>
 
             <div class="field">
-              <label>商品封面图（可选 · 支持本地上传或外部图链，留空则显示极简文字卡片）</label>
+              <label>商品封面图（16:9 横图效果最佳 · 支持上传本地图、一键生成商业封面或贴外链）</label>
               <div class="cover-uploader">
                 <img id="pf-cover-preview" class="cover-preview hidden" src="" alt="封面预览">
                 <div style="flex:1;min-width:200px;">
                   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
                     <input id="pf-cover-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" onchange="handleCoverFileUpload(this)">
                     <button type="button" id="pf-cover-upload-btn" class="btn btn-sm btn-soft" onclick="document.getElementById('pf-cover-file').click()">📷 上传封面图</button>
+                    <button type="button" class="btn btn-sm btn-primary" onclick="toggleCoverStudio()">✨ 一键生成商业封面</button>
                     <button type="button" id="pf-cover-clear-btn" class="btn btn-sm btn-danger hidden" onclick="setCoverPreview('')">移除封面</button>
                   </div>
-                  <input id="pf-cover" class="mono" placeholder="上传后自动回填 /media/...，也可直接填 https:// 图片地址" oninput="setCoverPreview(this.value)">
+                  <input id="pf-cover" class="mono" placeholder="上传或生成后自动回填 /media/...，也可粘贴 https:// 图链" oninput="setCoverPreview(this.value)">
+                </div>
+              </div>
+
+              <!-- 内置商业级 16:9 封面图生成器（无需 PS，3 秒出图并存本地 /media/） -->
+              <div id="cover-studio-box" class="cover-studio hidden">
+                <div class="cover-studio-grid">
+                  <div>
+                    <canvas id="cs-canvas" width="960" height="540" class="cover-studio-canvas"></canvas>
+                    <div class="muted" style="margin-top:5px;text-align:center;">实时 16:9 高清预览（960×540 PNG）</div>
+                  </div>
+                  <div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                      <span style="font-size:12px;font-weight:700;color:var(--text-2);">底色风格：</span>
+                      <div class="swatch-row" id="cs-themes"></div>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                      <span style="font-size:12px;font-weight:700;color:var(--text-2);">视觉徽标：</span>
+                      <div class="swatch-row" id="cs-icons"></div>
+                    </div>
+                    <div class="grid-2" style="gap:8px;">
+                      <div>
+                        <label style="font-size:11.5px;margin-bottom:3px;">封面主标题（建议 12 字内）</label>
+                        <input id="cs-title" placeholder="如：谷歌扫码过验服务" oninput="drawCoverStudio()">
+                      </div>
+                      <div>
+                        <label style="font-size:11.5px;margin-bottom:3px;">亮点副标（如 自动秒发 · 30天质保）</label>
+                        <input id="cs-sub" placeholder="如：自动秒发 · 失败不扣次" oninput="drawCoverStudio()">
+                      </div>
+                    </div>
+                    <div class="actions" style="margin-top:10px;">
+                      <button type="button" id="cs-apply-btn" class="btn btn-sm btn-primary" onclick="applyGeneratedCover(this)">生成并设为封面</button>
+                      <button type="button" class="btn btn-sm" onclick="document.getElementById('cover-studio-box').classList.add('hidden')">收起生成器</button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
 
             <div class="field">
-              <label>商品图文详情（支持 Markdown 与插图；在框内直接 Ctrl+V 粘贴截图即可自动上传！）</label>
+              <label>商品图文详情（支持多图上传与 Ctrl+V 粘贴截图，前台支持点击大图灯箱预览）</label>
               <div class="md-toolbar">
-                <input id="pf-md-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" onchange="handleContentImageUpload(this)">
-                <button type="button" id="pf-md-upload-btn" class="btn btn-xs btn-soft" onclick="document.getElementById('pf-md-file').click()">📷 上传并插入图片</button>
-                <button type="button" class="btn btn-xs" onclick="insertMdSnippet('\n> 注意事项：请先确认满足使用前提后再下单。\n')">+ 提醒框</button>
-                <button type="button" class="btn btn-xs" onclick="insertMdSnippet('\n### 服务说明\n- 适用范围：\n- 质保规则：\n')">+ 分点模板</button>
+                <input id="pf-md-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden" onchange="handleContentImageUpload(this)">
+                <button type="button" id="pf-md-upload-btn" class="btn btn-xs btn-soft" onclick="document.getElementById('pf-md-file').click()">📷 添加详情图片</button>
+                <button type="button" class="btn btn-xs btn-soft" onclick="insertStandardDetailTemplate()">+ 极简要点模板</button>
+                <button type="button" class="btn btn-xs" onclick="insertMdSnippet('\n> 买前注意：请先确认满足使用前提后再下单。\n')">+ 提醒框</button>
                 <span style="flex:1;"></span>
                 <button type="button" id="pf-md-preview-btn" class="btn btn-xs" onclick="toggleMdPreview()">👀 切换预览</button>
               </div>
-              <textarea id="pf-content" rows="7" placeholder="写清适用范围、前置条件、售后质保；可点击上方「上传并插入图片」或直接 Ctrl+V 粘贴截图…" onpaste="handleContentPaste(event)"></textarea>
+              <div id="pf-detail-img-strip" class="detail-img-strip hidden"></div>
+              <textarea id="pf-content" rows="7" placeholder="简明写清核心价值、前提与边界；点「添加详情图片」或直接 Ctrl+V 粘贴截图…" oninput="renderDetailImgStrip()" onpaste="handleContentPaste(event)"></textarea>
               <div id="pf-content-preview" class="md-preview-box hidden"></div>
             </div>
           </div>
@@ -810,7 +956,11 @@
             <div class="form-section-title">2. 收款与交付规则</div>
             <div class="field" style="margin-top:0;">
               <label>收款平台购买链接（16688 / 链动商品页，买家点「立即购买」在新窗口打开）</label>
-              <input id="pf-url" type="url" placeholder="https://www.16688.com.cn/goods/...">
+              <div style="display:flex;gap:6px;">
+                <input id="pf-url" type="url" placeholder="https://www.16688.com.cn/goods/... 或 https://wzyp.cn/item/...">
+                <button type="button" class="btn btn-sm btn-soft" onclick="verifyModalProductUrl(this)">校验链接</button>
+              </div>
+              <div id="pf-url-check-res" class="hidden"></div>
             </div>
 
             <div class="field">
@@ -1005,11 +1155,14 @@
     let cachedProducts = [];
     let cachedAdapters = [];
     let cachedUpstreams = [];
+    let cachedChannels = [];
     let cachedBaseUrl = '';
     let liveQuotesByBinding = {};     // binding_id -> quote result
     let liveDryRunBySlug = {};        // product_slug -> dry-run HTML result
+    let liveLinkCheckBySlug = {};     // product_slug -> downstream link verify result
     let openQuickGenSlugs = new Set();// product_slug -> keep quick-gen open across re-renders
     let liveBalanceByUpstream = {};   // upstream_id -> balance result
+    let liveChannelInspect = {};      // platform -> inspect_downstream_channel result
     let editingUpstreamObj = null;
     let editingProductSlug = null;
     let activeCatalogUid = '';
@@ -1166,7 +1319,7 @@
 
     function switchPanel(name) {
       currentPanel = name;
-      ['products', 'suppliers', 'keys', 'supply', 'settings'].forEach((p) => {
+      ['products', 'suppliers', 'channels', 'keys', 'settings'].forEach((p) => {
         const sec = document.getElementById('panel-' + p);
         if (sec) sec.classList.toggle('hidden', p !== name);
       });
@@ -1174,9 +1327,9 @@
         btn.classList.toggle('active', btn.getAttribute('data-panel') === name);
       });
       if (name === 'products') loadProducts();
-      else if (name === 'suppliers') loadUpstreams();
+      else if (name === 'suppliers') { if (cachedUpstreams.length) renderUpstreamsList(); loadUpstreams(); }
+      else if (name === 'channels') { if (cachedChannels.length) renderDownstreamChannelsList(); loadDownstreamChannels(); }
       else if (name === 'keys') reloadCurrentOrderView();
-      else if (name === 'supply') loadProducts().then(() => loadStockList());
       else if (name === 'settings') loadAlerts();
     }
 
@@ -1281,17 +1434,231 @@
       refreshMdPreviewIfOpen();
     }
 
-    async function handleContentImageUpload(input) {
-      const file = input.files && input.files[0];
-      input.value = '';
-      if (!file) return;
-      const btn = document.getElementById('pf-md-upload-btn');
-      await withLoading(btn, '上传中…', async () => {
+    function insertStandardDetailTemplate() {
+      const tpl = [
+        '- **适用场景**：清晰说明本服务解决什么问题。',
+        '- **交付方式**：付款后自动秒发专属提货链接，原链可随时找回。',
+        '- **买前前提**：提前说明网络、地区或账号等硬性前提。',
+        '- **售后边界**：写明保障处理范围与不适用退款条件。',
+        '',
+      ].join('\n');
+      insertMdSnippet(tpl);
+      showToast('已插入极简要点模板（建议配合 1 张说明图更直观）', 'info');
+    }
+
+    function renderDetailImgStrip() {
+      const strip = document.getElementById('pf-detail-img-strip');
+      const ta = document.getElementById('pf-content');
+      if (!strip || !ta) return;
+      const re = /!\[([^\]]*)\]\(((?:https?:\/\/|\/media\/|\/static\/)[^)\s]+)\)/g;
+      const found = [];
+      let m;
+      while ((m = re.exec(ta.value)) !== null) {
+        found.push({ full: m[0], alt: m[1] || '详情图', url: m[2] });
+      }
+      if (!found.length) {
+        strip.classList.add('hidden');
+        strip.innerHTML = '';
+        return;
+      }
+      strip.innerHTML = found.map((item, idx) => `
+        <div class="detail-img-chip" title="${esc(item.alt)}">
+          <img src="${esc(item.url)}" alt="${esc(item.alt)}">
+          <button type="button" class="detail-img-del" title="移除此图" onclick="removeDetailImageByIdx(${idx})">✕</button>
+        </div>`).join('');
+      strip.classList.remove('hidden');
+    }
+
+    function removeDetailImageByIdx(targetIdx) {
+      const ta = document.getElementById('pf-content');
+      if (!ta) return;
+      let curIdx = 0;
+      ta.value = ta.value.replace(/!\[([^\]]*)\]\(((?:https?:\/\/|\/media\/|\/static\/)[^)\s]+)\)\n?/g, (match) => {
+        const drop = curIdx === targetIdx;
+        curIdx += 1;
+        return drop ? '' : match;
+      }).replace(/\n{3,}/g, '\n\n').trim();
+      renderDetailImgStrip();
+      refreshMdPreviewIfOpen();
+      showToast('已从详情中移除该图片', 'info');
+    }
+
+    // ---- 内置 16:9 商业封面图生成器（Canvas 直出 PNG 上传 /media/） ----
+    const CS_THEMES = [
+      { id: 'emerald', c1: '#0b2929', c2: '#0f766e', glow: 'rgba(45, 212, 191, 0.38)', accent: '#5eead4' },
+      { id: 'indigo', c1: '#0f172a', c2: '#1e3a8a', glow: 'rgba(99, 102, 241, 0.42)', accent: '#93c5fd' },
+      { id: 'violet', c1: '#1a1033', c2: '#5b21b6', glow: 'rgba(167, 139, 250, 0.4)', accent: '#ddd6fe' },
+      { id: 'amber', c1: '#1c1917', c2: '#9a3412', glow: 'rgba(251, 146, 60, 0.35)', accent: '#fed7aa' },
+      { id: 'slate', c1: '#090d16', c2: '#334155', glow: 'rgba(148, 163, 184, 0.35)', accent: '#e2e8f0' },
+    ];
+    const CS_ICONS = ['✦', '⚡', '🛡️', '🤖', '🔑', '💎', '🚀', '📱'];
+    let csSelectedTheme = CS_THEMES[0];
+    let csSelectedIcon = CS_ICONS[0];
+
+    function initCoverStudioControls() {
+      const tWrap = document.getElementById('cs-themes');
+      const iWrap = document.getElementById('cs-icons');
+      if (tWrap) {
+        tWrap.innerHTML = CS_THEMES.map((t) =>
+          `<button type="button" class="swatch-btn ${t.id === csSelectedTheme.id ? 'active' : ''}" style="background:linear-gradient(135deg,${t.c2},${t.c1});" onclick="selectCsTheme('${t.id}')" title="${t.id}"></button>`
+        ).join('');
+      }
+      if (iWrap) {
+        iWrap.innerHTML = CS_ICONS.map((ic) =>
+          `<button type="button" class="icon-pick-btn ${ic === csSelectedIcon ? 'active' : ''}" onclick="selectCsIcon('${ic}')">${ic}</button>`
+        ).join('');
+      }
+    }
+
+    function selectCsTheme(id) {
+      csSelectedTheme = CS_THEMES.find((t) => t.id === id) || CS_THEMES[0];
+      initCoverStudioControls();
+      drawCoverStudio();
+    }
+
+    function selectCsIcon(ic) {
+      csSelectedIcon = ic;
+      initCoverStudioControls();
+      drawCoverStudio();
+    }
+
+    function toggleCoverStudio() {
+      const box = document.getElementById('cover-studio-box');
+      if (!box) return;
+      const opening = box.classList.contains('hidden');
+      box.classList.toggle('hidden');
+      if (opening) {
+        const rawTitle = (document.getElementById('pf-title')?.value || '').trim();
+        const rawTags = (document.getElementById('pf-tags')?.value || '').trim();
+        const mode = document.getElementById('pf-mode')?.value === 'manual' ? '人工极速核发' : '自动秒发';
+        if (!document.getElementById('cs-title').value.trim()) {
+          document.getElementById('cs-title').value = rawTitle.replace(/[（(].*?[）)]/g, '').trim().slice(0, 14) || '严选数字服务';
+        }
+        if (!document.getElementById('cs-sub').value.trim()) {
+          document.getElementById('cs-sub').value = rawTags ? `${mode} · ${rawTags.split(/[,，]/)[0].trim()}` : `${mode} · 透明质保`;
+        }
+        initCoverStudioControls();
+        drawCoverStudio();
+      }
+    }
+
+    function drawCoverStudio() {
+      const canvas = document.getElementById('cs-canvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width, H = canvas.height;
+      const th = csSelectedTheme;
+
+      // 渐变底色
+      const bg = ctx.createLinearGradient(0, 0, W, H);
+      bg.addColorStop(0, th.c1);
+      bg.addColorStop(1, th.c2);
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+
+      // 柔光径向氛围光斑
+      const rad = ctx.createRadialGradient(W * 0.25, H * 0.28, 10, W * 0.25, H * 0.28, 420);
+      rad.addColorStop(0, th.glow);
+      rad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = rad;
+      ctx.fillRect(0, 0, W, H);
+
+      // 细建筑网格装饰线
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.lineWidth = 1;
+      for (let x = 80; x < W; x += 80) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+      for (let y = 80; y < H; y += 80) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+      // 居中磨砂玻璃主卡片
+      const cx = 72, cy = 68, cw = W - 144, ch = H - 136, r = 28;
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(cx, cy, cw, ch, r);
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+
+      // 图标玻璃徽章
+      const ix = W / 2 - 54, iy = cy + 48;
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(ix, iy, 108, 108, 26);
+      ctx.fillStyle = 'rgba(255,255,255,0.14)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.32)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.font = '54px "Segoe UI Emoji", "Apple Color Emoji", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(csSelectedIcon, W / 2, iy + 56);
+      ctx.restore();
+
+      // 主标题
+      const titleTxt = (document.getElementById('cs-title')?.value || '严选数字服务').trim().slice(0, 18);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '800 50px "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif';
+      ctx.fillText(titleTxt, W / 2, iy + 178, cw - 80);
+
+      // 亮点副标胶囊
+      const subTxt = (document.getElementById('cs-sub')?.value || '自动秒发 · 透明质保').trim().slice(0, 26);
+      if (subTxt) {
+        ctx.font = '600 26px "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif';
+        const tw = Math.min(cw - 100, ctx.measureText(subTxt).width + 54);
+        const px = W / 2 - tw / 2, py = iy + 234, ph = 52;
+        ctx.beginPath();
+        ctx.roundRect(px, py, tw, ph, 26);
+        ctx.fillStyle = 'rgba(15,23,42,0.45)';
+        ctx.fill();
+        ctx.strokeStyle = th.accent;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = th.accent;
+        ctx.fillText(subTxt, W / 2, py + ph / 2 + 1, tw - 30);
+      }
+    }
+
+    async function applyGeneratedCover(btn) {
+      const canvas = document.getElementById('cs-canvas');
+      if (!canvas) return;
+      drawCoverStudio();
+      await withLoading(btn, '生成上传中…', async () => {
         try {
-          const url = await uploadImageBlob(file);
-          insertMdSnippet(`\n![商品说明图](${url})\n`);
-          showToast('图片已上传并插入详情', 'ok');
-        } catch (e) { showToast(e.message, 'err'); }
+          const blob = await new Promise((resolve, reject) => {
+            canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('生成图片失败'))), 'image/png');
+          });
+          const url = await uploadImageBlob(blob);
+          setCoverPreview(url);
+          document.getElementById('cover-studio-box').classList.add('hidden');
+          showToast('商业封面图已生成并自动设为封面！', 'ok');
+        } catch (e) {
+          showToast(e.message, 'err');
+        }
+      });
+    }
+
+    async function handleContentImageUpload(input) {
+      const files = Array.from(input.files || []);
+      input.value = '';
+      if (!files.length) return;
+      const btn = document.getElementById('pf-md-upload-btn');
+      await withLoading(btn, `上传 ${files.length} 张中…`, async () => {
+        let added = 0;
+        for (const file of files) {
+          try {
+            const url = await uploadImageBlob(file);
+            insertMdSnippet(`\n![商品说明图](${url})\n`);
+            added += 1;
+          } catch (e) { showToast(e.message, 'err'); }
+        }
+        renderDetailImgStrip();
+        if (added > 0) showToast(`已上传并插入 ${added} 张详情图`, 'ok');
       });
     }
 
@@ -1308,6 +1675,7 @@
             try {
               const url = await uploadImageBlob(blob);
               insertMdSnippet(`\n![商品截图](${url})\n`);
+              renderDetailImgStrip();
               showToast('剪贴板截图已自动上传并插入！', 'ok');
             } catch (e) { showToast(e.message, 'err'); }
           });
@@ -1380,11 +1748,20 @@
       document.getElementById('pf-summary').value = p ? (p.summary || '') : '';
       document.getElementById('pf-tags').value = p ? (p.tags || '') : '';
       setCoverPreview(p ? (p.cover || '') : '');
+      const csBox = document.getElementById('cover-studio-box');
+      if (csBox) csBox.classList.add('hidden');
+      const csT = document.getElementById('cs-title');
+      const csS = document.getElementById('cs-sub');
+      if (csT) csT.value = '';
+      if (csS) csS.value = '';
       document.getElementById('pf-content').value = p ? (p.content || '') : '';
+      renderDetailImgStrip();
       document.getElementById('pf-content').classList.remove('hidden');
       document.getElementById('pf-content-preview').classList.add('hidden');
       document.getElementById('pf-md-preview-btn').textContent = '👀 切换预览';
       document.getElementById('pf-url').value = p ? (p.url || '') : '';
+      const urlCheckBox = document.getElementById('pf-url-check-res');
+      if (urlCheckBox) { urlCheckBox.className = 'hidden'; urlCheckBox.innerHTML = ''; }
       selectFulfillMode(p ? (p.fulfill_mode || 'auto') : 'auto');
       document.getElementById('pf-req').value = p ? (p.required_inputs || '') : '';
       document.getElementById('pf-delivery-note').value = p ? (p.delivery_note || '') : '';
@@ -1804,6 +2181,71 @@
       });
     }
 
+    async function verifyModalProductUrl(btn) {
+      const urlVal = (document.getElementById('pf-url')?.value || '').trim();
+      const box = document.getElementById('pf-url-check-res');
+      if (!urlVal) { showToast('请先填写收款平台链接', 'err'); return; }
+      box.className = 'inline-res inline-warn';
+      box.innerHTML = '<span class="spin"></span> 正在校验该链接在收款平台是否存在、在售与库存…';
+      await withLoading(btn, '校验中…', async () => {
+        try {
+          const resp = await fetch('/api/manage/channels/verify-link', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: urlVal, product_id: editingProductSlug || '' }),
+          });
+          const d = await resp.json();
+          if (d.exists && d.on_shelf !== false) {
+            const pText = d.price != null ? ` · 平台价 <strong>${fmtMoney(d.price, d.currency)}</strong>` : '';
+            const sText = d.stock != null ? ` · 平台库存 <strong>${d.stock}</strong>` : '';
+            box.className = 'inline-res inline-ok';
+            box.innerHTML = `✅ <strong>商品链接有效且在售</strong>${pText}${sText}${d.title ? `<div class="muted" style="margin-top:2px;">${esc(d.title)}</div>` : ''}${d.note ? `<div class="muted">${esc(d.note)}</div>` : ''}`;
+          } else if (d.exists && d.on_shelf === false) {
+            box.className = 'inline-res inline-warn';
+            box.innerHTML = `⚠️ <strong>商品存在但当前已下架或无库存</strong>（${esc(d.error_msg || '')}）`;
+          } else {
+            box.className = 'inline-res inline-err';
+            box.textContent = '❌ 校验未通过：' + (d.error_msg || '链接商品不存在');
+          }
+        } catch (e) {
+          box.className = 'inline-res inline-err';
+          box.textContent = '❌ 校验失败：' + e.message;
+        }
+      });
+    }
+
+    function renderLinkCheckCard(slug) {
+      const d = liveLinkCheckBySlug[slug];
+      if (!d) return '';
+      if (d.loading) return '<div class="inline-res inline-info"><span class="spin"></span> 正在校验收款平台商品存活性、价格与库存…</div>';
+      if (d.exists && d.on_shelf !== false) {
+        const diffWarn = d.price_match === false ? ` · <strong style="color:var(--warn);">注意：平台标价 ${fmtMoney(d.price, d.currency)} ≠ 本店售价 ${fmtMoney(d.sell_price, d.currency)}</strong>` : '';
+        return `<div class="inline-res inline-ok">🔗 <strong>收款链接正常在售</strong>（${esc(d.platform === 'faka_16688' ? '16688' : (d.platform === 'ldxp' ? '链动小铺' : '外链'))}${d.goods_id ? ' #' + esc(d.goods_id) : ''}）${d.price != null ? ` · 平台价 <strong>${fmtMoney(d.price, d.currency)}</strong>` : ''}${d.stock != null ? ` · 平台库存 <strong>${d.stock}</strong>` : ''}${diffWarn}${d.title ? `<div class="muted" style="margin-top:2px;">平台商品：${esc(d.title)}</div>` : ''}</div>`;
+      }
+      if (d.exists && d.on_shelf === false) {
+        return `<div class="inline-res inline-warn">⚠️ <strong>收款商品存在但当前无库存/已下架</strong>（${esc(d.error_msg || '')}）</div>`;
+      }
+      return `<div class="inline-res inline-err">❌ <strong>收款链接异常</strong>：${esc(d.error_msg || '未找到对应商品')}</div>`;
+    }
+
+    async function verifyCardProductUrl(slug, btn) {
+      liveLinkCheckBySlug[slug] = { loading: true };
+      renderProductsList();
+      await withLoading(btn, '校验中…', async () => {
+        try {
+          const resp = await fetch('/api/manage/channels/verify-link', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ product_id: slug }),
+          });
+          liveLinkCheckBySlug[slug] = await resp.json();
+        } catch (e) {
+          liveLinkCheckBySlug[slug] = { ok: false, exists: false, error_msg: e.message };
+        }
+        renderProductsList();
+      });
+    }
+
     function renderProductsList() {
       const wrap = document.getElementById('products-wrap');
       if (!wrap) return;
@@ -1910,13 +2352,15 @@
             <div class="actions">
               <button type="button" class="btn btn-sm btn-primary" onclick="openProductModal('${esc(p.slug)}')">✏️ 编辑商品</button>
               <button type="button" class="btn btn-sm btn-soft" onclick="toggleQuickGen('${esc(p.slug)}', ${i})">🎫 一键生码</button>
-              <button type="button" class="btn btn-sm" onclick="testProductAllQuotes('${esc(p.slug)}', this)">🔍 全源测现价</button>
+              <button type="button" class="btn btn-sm" onclick="testProductAllQuotes('${esc(p.slug)}', this)">🔍 测上游进价</button>
+              <button type="button" class="btn btn-sm" onclick="verifyCardProductUrl('${esc(p.slug)}', this)">🔗 校收款链接</button>
               ${p.fulfill_mode === 'auto' ? `<button type="button" class="btn btn-sm" onclick="doDryRunProduct('${esc(p.slug)}', ${i}, this)">🧪 模拟出货推演</button>` : ''}
               <button type="button" class="btn btn-sm" onclick="doToggleProduct('${esc(p.slug)}', ${!p.enabled}, this)">${p.enabled ? '下架' : '上架'}</button>
               <span style="flex:1;"></span>
               <button type="button" class="btn btn-sm btn-danger" onclick="doDeleteProduct('${esc(p.slug)}', '${esc(p.title)}', this)">删除商品</button>
             </div>
 
+            <div class="${liveLinkCheckBySlug[p.slug] ? '' : 'hidden'}">${renderLinkCheckCard(p.slug)}</div>
             <div id="dryrun-${i}" class="${liveDryRunBySlug[p.slug] ? '' : 'hidden'}">${renderDryRunCard(p.slug)}</div>
 
             <!-- 原地一键生码小面板 -->
@@ -2326,8 +2770,13 @@
                   <tr>
                     <td class="mono">${esc(it.binding_sku || it.id || '-')}</td>
                     <td>
-                      <div style="font-weight:700;max-width:340px;">${esc(it.name)}</div>
-                      ${it.category ? `<div class="muted">${esc(it.category)}</div>` : ''}
+                      <div style="display:flex;align-items:center;gap:9px;">
+                        ${it.cover ? `<img src="${esc(it.cover)}" alt="" referrerpolicy="no-referrer" style="width:42px;height:42px;border-radius:8px;object-fit:cover;border:1px solid var(--border);flex-shrink:0;" onerror="this.style.display='none'">` : ''}
+                        <div>
+                          <div style="font-weight:700;max-width:310px;">${esc(it.name)}</div>
+                          ${it.category ? `<div class="muted">${esc(it.category)}</div>` : ''}
+                        </div>
+                      </div>
                     </td>
                     <td style="font-weight:800;white-space:nowrap;">${fmtMoney(it.price, it.currency)}</td>
                     <td style="white-space:nowrap;">${stockBadge}</td>
@@ -2394,19 +2843,229 @@
       });
     }
 
-    // ============ TAB 3: 订单与采购流水 ============
+    // ============ TAB 3: 下游收款渠道（16688 / 链动小铺，与上游供货对称） ============
+    function renderDownstreamChannelsList() {
+      const box = document.getElementById('channels-wrap');
+      if (!box) return;
+      if (!cachedChannels.length) {
+        box.innerHTML = '<div class="card muted" style="text-align:center;padding:28px;">暂无已注册收款渠道。</div>';
+        return;
+      }
+
+      const prodSelectOpts = cachedProducts.map((p) => {
+        const shortName = p.title.length > 12 ? (p.title.slice(0, 12) + '…') : p.title;
+        return `<option value="${esc(p.slug)}" title="${esc(p.title)}">${esc(shortName)}</option>`;
+      }).join('');
+
+      box.innerHTML = cachedChannels.map((ch) => {
+        const st = liveChannelInspect[ch.platform];
+        let bodyHtml = '';
+        if (st && st.ok) {
+          const rows = st.goods || [];
+          const tblHtml = rows.length ? `
+            <div class="tbl-wrap" style="margin-top:12px;">
+              <table class="data-tbl">
+                <thead>
+                  <tr>
+                    <th>平台商品</th>
+                    <th>售价</th>
+                    <th>状态</th>
+                    <th>卡密库存</th>
+                    <th style="text-align:right;">快捷绑定到本店商品</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rows.map((g, gi) => {
+                    const selId = `ch-bind-${ch.platform}-${gi}`;
+                    return `
+                      <tr>
+                        <td>
+                          <div style="font-weight:700;max-width:320px;">${esc(g.name)}</div>
+                          <div class="mono muted">#${esc(g.goods_id)}${g.item_url ? ` · <a href="${esc(g.item_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none;">打开商品页 ↗</a>` : ''}</div>
+                        </td>
+                        <td style="font-weight:800;white-space:nowrap;">${fmtMoney(g.price, 'CNY')}</td>
+                        <td style="white-space:nowrap;"><span class="badge ${g.on_shelf ? 'b-ok' : 'b-warn'}">${g.on_shelf ? '在售' : '已下架'}</span></td>
+                        <td style="white-space:nowrap;"><strong>${g.stock_count != null ? g.stock_count : '-'}</strong></td>
+                        <td style="text-align:right;white-space:nowrap;">
+                          ${g.item_url && cachedProducts.length ? `
+                            <span class="tbl-bind-ctl">
+                              <select id="${selId}">${prodSelectOpts}</select>
+                              <button type="button" class="btn btn-xs btn-primary" onclick="bindChannelGoodsToProduct('${esc(g.item_url)}', '${selId}', this)">设为收款链</button>
+                            </span>` : '<span class="muted">-</span>'}
+                        </td>
+                      </tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>` : '<div class="muted" style="margin-top:10px;">该平台当前暂无自营商品。</div>';
+
+          bodyHtml = `
+            <div class="sup-bal-box ok">
+              <div>
+                <div class="muted">商户在线（${esc(st.checked_at || '')} · ${esc(st.elapsed_ms ?? '-')}ms）</div>
+                <strong style="font-size:15px;color:var(--ok);">✅ ${esc(st.detail || '在线')}</strong>
+                <div class="muted" style="margin-top:2px;">商户 ID：${esc(st.merchant_id || '-')} · 自营在库商品 <strong>${st.goods_total ?? rows.length}</strong> 款</div>
+              </div>
+              <span class="badge b-ok">会话正常</span>
+            </div>
+            ${tblHtml}`;
+        } else if (st && !st.ok) {
+          bodyHtml = `
+            <div class="sup-bal-box err">
+              <div>
+                <strong style="color:var(--danger);">❌ ${esc(st.status === 'AUTH_EXPIRED' ? '商户登录态已过期' : '检测未通过')}（${esc(st.checked_at || '')}）</strong>
+                <div style="margin-top:3px;font-size:13px;color:#991b1b;">${esc(st.detail || '请检查登录态')}</div>
+                <div class="muted" style="margin-top:4px;">${esc(ch.login_hint || '')}</div>
+              </div>
+            </div>`;
+        } else {
+          bodyHtml = `
+            <div class="sup-bal-box">
+              <div>
+                <div class="muted">点击右侧「检测在线 &amp; 拉取店铺商品」查看你在该平台的真实在售商品与实时库存（只读，不改动线上货架）。</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-soft" onclick="inspectDownstreamChannel('${esc(ch.platform)}', this)">立即检测</button>
+            </div>`;
+        }
+
+        const linkedNote = (ch.linked_products || []).length
+          ? `<div class="muted" style="margin-top:6px;">本店已挂此平台收款：${ch.linked_products.map((lp) => `<strong>${esc(lp.title)}</strong>`).join('、')}</div>`
+          : '<div class="muted" style="margin-top:6px;">本店当前暂无商品指向此收款平台</div>';
+
+        return `
+          <div class="card">
+            <div class="row-head">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong style="font-size:17px;">${esc(ch.label)}</strong>
+                  <span class="badge b-info">下游收款平台</span>
+                  <span class="badge">已关联 ${ch.linked_count || 0} 款本店商品</span>
+                </div>
+                <div class="mono muted" style="margin-top:4px;">
+                  <a href="${esc(ch.home_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:600;text-decoration:none;">${esc(ch.home_url)} ↗</a>
+                </div>
+                ${linkedNote}
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-primary" onclick="inspectDownstreamChannel('${esc(ch.platform)}', this)">📡 检测在线 &amp; 拉商品</button>
+              </div>
+            </div>
+            ${bodyHtml}
+          </div>`;
+      }).join('');
+    }
+
+    async function loadDownstreamChannels() {
+      try {
+        const data = await apiJson('/api/manage/channels');
+        cachedChannels = data.channels || [];
+        renderDownstreamChannelsList();
+      } catch (e) {
+        const box = document.getElementById('channels-wrap');
+        if (box) box.innerHTML = `<div class="card" style="color:var(--danger);">加载失败：${esc(e.message)}</div>`;
+      }
+    }
+
+    async function inspectDownstreamChannel(platform, btn) {
+      await withLoading(btn, '检测中…', async () => {
+        try {
+          const resp = await fetch('/api/manage/channels/inspect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ platform }),
+          });
+          const data = await resp.json();
+          liveChannelInspect[platform] = { ...data, checked_at: new Date().toLocaleTimeString() };
+          renderDownstreamChannelsList();
+          showToast(data.ok ? `${platform === 'faka_16688' ? '16688' : '链动小铺'}在线，共 ${data.goods_total} 款自营商品` : (data.detail || '检测未通过'), data.ok ? 'ok' : 'err');
+        } catch (e) { showToast('检测失败：' + e.message, 'err'); }
+      });
+    }
+
+    async function inspectAllDownstreamChannels(btn) {
+      if (!cachedChannels.length) await loadDownstreamChannels();
+      await withLoading(btn, '双平台检测中…', async () => {
+        await Promise.all(cachedChannels.map(async (ch) => {
+          try {
+            const resp = await fetch('/api/manage/channels/inspect', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ platform: ch.platform }),
+            });
+            const data = await resp.json();
+            liveChannelInspect[ch.platform] = { ...data, checked_at: new Date().toLocaleTimeString() };
+          } catch (e) {}
+        }));
+        renderDownstreamChannelsList();
+        showToast('双收款平台在线状态与货架商品已刷新', 'info');
+      });
+    }
+
+    async function bindChannelGoodsToProduct(goodsUrl, selectId, btn) {
+      const slug = document.getElementById(selectId)?.value || '';
+      if (!slug) { showToast('请先选择要绑定的本店商品', 'err'); return; }
+      await withLoading(btn, '绑定中…', async () => {
+        try {
+          const res = await apiJson('/api/manage/channels/bind-url', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ slug, url: goodsUrl }),
+          });
+          delete liveLinkCheckBySlug[slug];
+          showToast(res.message || '收款链接已绑定', 'ok');
+          await Promise.all([loadProducts(), loadDownstreamChannels()]);
+        } catch (e) { showToast(e.message, 'err'); }
+      });
+    }
+
+    async function verifyAllStoreLinks(btn) {
+      if (!cachedProducts.length) await loadProducts();
+      const card = document.getElementById('channel-links-audit');
+      const body = document.getElementById('channel-links-audit-body');
+      card.classList.remove('hidden');
+      body.innerHTML = '<div class="muted"><span class="spin"></span> 正在逐个核验全店商品的收款平台链接…</div>';
+      await withLoading(btn, '核验中…', async () => {
+        const rows = await Promise.all(cachedProducts.map(async (p) => {
+          try {
+            const resp = await fetch('/api/manage/channels/verify-link', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ product_id: p.slug }),
+            });
+            const d = await resp.json();
+            liveLinkCheckBySlug[p.slug] = d;
+            return { p, d };
+          } catch (e) {
+            return { p, d: { ok: false, exists: false, error_msg: e.message } };
+          }
+        }));
+        body.innerHTML = rows.map(({ p, d }) => {
+          const statusCls = (d.exists && d.on_shelf !== false) ? 'inline-ok' : (d.exists ? 'inline-warn' : 'inline-err');
+          const icon = (d.exists && d.on_shelf !== false) ? '✅' : (d.exists ? '⚠️' : '❌');
+          const priceNote = d.price != null ? ` · 平台价 ${fmtMoney(d.price, d.currency)}${d.price_match === false ? `（本店 ${esc(p.price)}）` : ''}` : '';
+          const stockNote = d.stock != null ? ` · 库存 ${d.stock}` : '';
+          return `<div class="inline-res ${statusCls}">${icon} <strong>${esc(p.title)}</strong>${priceNote}${stockNote}${d.title ? ` · 平台名：${esc(d.title)}` : ''}${!d.exists ? ` · ${esc(d.error_msg || '链接异常')}` : ''}</div>`;
+        }).join('');
+        showToast('全店收款链接体检完成', 'ok');
+      });
+    }
+
+    // ============ TAB 4: 订单、流水、生码与现卡 ============
     function switchOrderSubtab(sub) {
       currentOrderSubtab = sub;
       document.getElementById('subtab-keys').classList.toggle('active', sub === 'keys');
       document.getElementById('subtab-logs').classList.toggle('active', sub === 'logs');
+      document.getElementById('subtab-supply').classList.toggle('active', sub === 'supply');
       document.getElementById('orders-filter-keys').classList.toggle('hidden', sub !== 'keys');
       document.getElementById('list-wrap').classList.toggle('hidden', sub !== 'keys');
       document.getElementById('audit-logs-wrap').classList.toggle('hidden', sub !== 'logs');
+      document.getElementById('supply-sub-wrap').classList.toggle('hidden', sub !== 'supply');
       reloadCurrentOrderView();
     }
 
     function reloadCurrentOrderView(btn) {
       if (currentOrderSubtab === 'logs') return loadAuditOrders(btn);
+      if (currentOrderSubtab === 'supply') return loadProducts().then(() => loadStockList(btn));
       return loadKeys(btn);
     }
 
@@ -2775,8 +3434,8 @@
         await loadSummary();
         await loadProducts();
         if (currentPanel === 'suppliers') await loadUpstreams();
+        else if (currentPanel === 'channels') await loadDownstreamChannels();
         else if (currentPanel === 'keys') await reloadCurrentOrderView();
-        else if (currentPanel === 'supply') await loadStockList();
         else if (currentPanel === 'settings') await loadAlerts();
       };
       if (btn) {

@@ -8,8 +8,8 @@
 
 {% block content %}
 <div class="{% if items and (items | length) <= 2 and not selected_category and not search_query %}catalog-shell-compact{% endif %}">
-  {% if category_counts and (total_all > 4 or selected_category or search_query) %}
-  <div class="filters">
+  {% if category_counts and ((category_counts | length) >= 2 or selected_category or search_query) %}
+  <nav class="filters" aria-label="商品分类">
     <a class="pill {% if not selected_category %}active{% endif %}"
        href="{{ build_index_url('', search_query, selected_sort, 1) }}">
       <span>全部</span>
@@ -22,10 +22,10 @@
       <span class="pill-count">{{ cnt }}</span>
     </a>
     {% endfor %}
-  </div>
+  </nav>
   {% endif %}
 
-  {% if total_all > 4 or selected_category or search_query or selected_sort not in ('default', 'recommended') %}
+  {% if total_all > 6 or search_query or selected_sort not in ('default', 'recommended') %}
   <div class="toolbar">
     <div class="toolbar-stats">
       <span>共 <strong>{{ page_result.total }}</strong> 件商品</span>
@@ -55,32 +55,38 @@
   <div class="{% if (items | length) == 1 %}grid-1{% elif (items | length) == 2 %}grid-2{% else %}grid{% endif %}">
     {% for item in items %}
     <a class="card" href="/p/{{ item.slug }}">
-      {% if item.cover %}
       <div class="cover">
+        {% if item.cover %}
         <img
           src="{{ item.cover }}"
           alt="{{ item.title }}"
           loading="lazy"
           referrerpolicy="no-referrer"
-          onerror="this.parentElement.style.display='none';"
+          onerror="this.style.display='none';this.nextElementSibling.style.display='flex';"
         >
+        <div class="cover-fallback cover-p{{ cover_palette_index(item.slug) }}" style="display:none;">
+          <div class="cover-fallback-icon">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          </div>
+          <span class="cover-fallback-cat">{{ item.category or '精选服务' }}</span>
+        </div>
+        {% else %}
+        <div class="cover-fallback cover-p{{ cover_palette_index(item.slug) }}">
+          <div class="cover-fallback-icon">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          </div>
+          <span class="cover-fallback-cat">{{ item.category or '精选服务' }}</span>
+        </div>
+        {% endif %}
+
+        {% if item.fulfill_mode == 'manual' %}
+        <span class="cover-badge-tl cover-badge-manual">人工核发</span>
+        {% elif item.route_type == 'markup' %}
+        <span class="cover-badge-tl cover-badge-auto">⚡ 自动秒发</span>
+        {% endif %}
       </div>
-      {% else %}
-      <div class="card-accent-bar cover-p{{ cover_palette_index(item.slug) }}"></div>
-      {% endif %}
 
       <div class="card-body">
-        <div class="card-meta-row">
-          {% if item.category %}
-          <span class="badge badge-cat">{{ item.category }}</span>
-          {% endif %}
-          {% if item.fulfill_mode == 'manual' %}
-          <span class="badge badge-manual">人工处理</span>
-          {% elif item.route_type == 'markup' %}
-          <span class="badge badge-auto">自动秒发</span>
-          {% endif %}
-        </div>
-
         <h2 class="card-title">{{ item.title }}</h2>
         {% if item.summary %}
         <p class="card-sub">{{ item.summary }}</p>
@@ -88,7 +94,7 @@
 
         {% set clean_tags = [] %}
         {% for tag in item.tags %}
-          {% if tag not in ('自动秒发', '人工处理', '需预定') and (clean_tags | length) < 3 %}
+          {% if tag not in ('自动秒发', '人工处理', '需预定', '人工核发') and (clean_tags | length) < 2 %}
             {% set _ = clean_tags.append(tag) %}
           {% endif %}
         {% endfor %}
@@ -107,7 +113,7 @@
             <span class="price-orig">{{ item.original_price }}</span>
             {% endif %}
           </span>
-          <span class="card-cta-pill">查看详情 →</span>
+          <span class="card-cta-pill">查看 →</span>
         </div>
       </div>
     </a>
@@ -157,7 +163,7 @@
 
   {% else %}
   <div class="empty-state">
-    暂无在售商品，精选内容即将上线；如已筛选条件，可尝试重置查看。
+    暂无在售商品；如已筛选分类，可点击「全部」查看。
   </div>
   {% endif %}
 </div>

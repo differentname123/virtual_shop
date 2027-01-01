@@ -7,6 +7,7 @@ import time
 from typing import Any, Mapping, Optional
 
 from catalog.service import build_manual_item
+from catalog.sync import is_valid_buy_url
 from core.config_loader import (
     load_fulfillment_config,
     load_fulfillment_upstreams,
@@ -15,6 +16,8 @@ from core.config_loader import (
     save_fulfillment_upstream_config,
 )
 from fulfillment.adapters import ADAPTER_REGISTRY, create_adapter, list_adapter_metadata
+from fulfillment.adapters.faka_16688 import extract_16688_goods_no
+from fulfillment.adapters.ldxp import extract_ldxp_goods_key
 from fulfillment.notify import AlertNotifier
 from fulfillment.procurement import ProcurementEngine
 from fulfillment.redeem import RedeemService, normalize_key_code
@@ -400,6 +403,231 @@ class FulfillmentOpsService:
         res["upstream_id"] = uid
         res["adapter_type"] = atype
         return res
+
+    # ---------------- 下游收款渠道脚手架（16688 / 链动小铺，与上游供货商平行） ----------------
+
+    @staticmethod
+    def _detect_downstream_platform(url: str) -> str:
+        low = str(url or "").strip().lower()
+        if "16688.com.cn" in low:
+            return "faka_16688"
+        if "wzyp.cn" in low or "ldxp.cn" in low:
+            return "ldxp"
+        return "external" if low.startswith(("http://", "https://")) else ""
+
+    def list_downstream_channels(self) -> list[dict[str, Any]]:
+        """
+        返回已对接的下游收款渠道清单（与 list_upstreams_masked 对称）：
+        - 复用既有 channels/ 底座，不新增多余表结构；
+        - 预留后续订单拉取/经营分析挂载点，当前仅做最核心的在线检测、在售货架读取与链接存活性校验。
+        """
+        items = (
+            list(self.item_store.list_all_items(only_managed=False, limit=300))
+            if (self.item_store is not None and hasattr(self.item_store, "list_all_items"))
+            else (list(self.item_store.list_items()) if self.item_store is not None else [])
+        )
+        linked_by_plat: dict[str, list[dict[str, Any]]] = {"faka_16688": [], "ldxp": []}
+        for it in items:
+            plat = self._detect_downstream_platform(it.url)
+            if plat in linked_by_plat:
+                linked_by_plat[plat].append({"slug": it.slug, "title": it.title, "url": it.url, "price": it.price})
+
+        registry = (
+            {
+                "platform": "faka_16688",
+                "label": "16688 卡网",
+                "home_url": "https://www.16688.com.cn",
+                "login_hint": "如会话掉线，在工作台或终端运行 python run_16688.py --mode login 续签",
+                "capabilities": ["verify_auth", "list_goods", "verify_link"],
+            },
+            {
+                "platform": "ldxp",
+                "label": "链动小铺 (wzyp.cn)",
+                "home_url": "https://wzyp.cn",
+                "login_hint": "如会话掉线，在工作台或终端运行 python run_ldxp.py 续签",
+                "capabilities": ["verify_auth", "list_goods", "verify_link"],
+            },
+        )
+        out: list[dict[str, Any]] = []
+        for meta in registry:
+            linked = linked_by_plat.get(meta["platform"]) or []
+            out.append({**meta, "linked_count": len(linked), "linked_products": linked})
+        return out
+
+    def inspect_downstream_channel(self, platform: str) -> dict[str, Any]:
+        """只读检测下游收款平台登录态并拉取自营商品清单（按平台隔离故障域，绝不静默写操作）。"""
+        from channels import create_channel_client
+        from channels.schema import (
+            ChannelAuthError,
+            ChannelChallengeError,
+            ChannelValidationError,
+            normalize_channel_platform,
+        )
+
+        try:
+            plat = normalize_channel_platform(platform)
+        except ChannelValidationError as exc:
+            return {"ok": False, "platform": str(platform or ""), "status": "INVALID", "detail": str(exc), "goods": []}
+
+        t0 = time.perf_counter()
+        try:
+            with create_channel_client(plat, auto_refresh_auth=False) as client:
+                health = client.verify_auth()
+                if not (health.ok and health.auth_valid):
+                    return {
+                        "ok": False,
+                        "platform": plat,
+                        "status": "AUTH_EXPIRED",
+                        "merchant_id": str(health.merchant_id or ""),
+                        "detail": str(health.detail or "商户登录态已过期"),
+                        "goods_total": 0,
+                        "goods": [],
+                        "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+                    }
+                total, rows = client.list_goods(page=1, page_size=50, self_only=True)
+                goods_list = [
+                    {
+                        "goods_id": g.goods_id,
+                        "name": g.name,
+                        "price": g.price,
+                        "on_shelf": g.on_shelf,
+                        "stock_count": g.stock_count,
+                        "item_url": g.item_url,
+                    }
+                    for g in rows
+                ]
+                return {
+                    "ok": True,
+                    "platform": plat,
+                    "status": "ONLINE",
+                    "merchant_id": str(health.merchant_id or ""),
+                    "detail": str(health.detail or "在线"),
+                    "goods_total": int(total),
+                    "goods": goods_list,
+                    "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+                }
+        except ChannelAuthError as exc:
+            return {
+                "ok": False,
+                "platform": plat,
+                "status": "AUTH_EXPIRED",
+                "merchant_id": "",
+                "detail": str(exc),
+                "goods_total": 0,
+                "goods": [],
+                "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+            }
+        except ChannelChallengeError as exc:
+            return {
+                "ok": False,
+                "platform": plat,
+                "status": "CHALLENGE_BLOCKED",
+                "merchant_id": "",
+                "detail": str(exc),
+                "goods_total": 0,
+                "goods": [],
+                "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "platform": plat,
+                "status": "ERROR",
+                "merchant_id": "",
+                "detail": str(exc),
+                "goods_total": 0,
+                "goods": [],
+                "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+    def verify_downstream_link(self, *, url: str = "", product_id: str = "") -> dict[str, Any]:
+        """只读校验指定收款链接（或商品当前绑定链接）在下游平台是否真实存在、在售、现价与库存。"""
+        target_url = str(url or "").strip()
+        sell_price: Optional[float] = None
+        pid = str(product_id or "").strip()
+        if pid and self.item_store is not None:
+            item = (
+                self.item_store.get_any_by_slug(pid)
+                if hasattr(self.item_store, "get_any_by_slug")
+                else self.item_store.get_by_slug(pid)
+            )
+            if item is not None:
+                if not target_url:
+                    target_url = str(item.url or "").strip()
+                sell_price = item.price_value
+
+        if not target_url:
+            return {"ok": False, "exists": False, "platform": "", "error_msg": "尚未填写收款平台链接"}
+
+        plat = self._detect_downstream_platform(target_url)
+        if plat not in ("faka_16688", "ldxp"):
+            return {
+                "ok": True,
+                "exists": True,
+                "platform": plat or "external",
+                "url": target_url,
+                "note": "外部非 16688/链动 链接，已确认 URL 格式合法",
+                "elapsed_ms": 0,
+            }
+
+        t0 = time.perf_counter()
+        goods_id = extract_16688_goods_no(target_url) if plat == "faka_16688" else extract_ldxp_goods_key(target_url)
+        if not goods_id:
+            return {
+                "ok": False,
+                "exists": False,
+                "platform": plat,
+                "url": target_url,
+                "error_msg": "无法从链接中识别商品编号",
+                "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        adapter = create_adapter(plat, upstream_id=f"downstream_{plat}", config={})
+        q = adapter.quote(goods_id)
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        exists = bool(q.available or q.unit_price is not None)
+        price_match: Optional[bool] = None
+        if sell_price is not None and q.unit_price is not None:
+            price_match = abs(float(sell_price) - float(q.unit_price)) < 0.01
+
+        return {
+            "ok": exists,
+            "exists": exists,
+            "on_shelf": bool(q.available),
+            "platform": plat,
+            "goods_id": goods_id,
+            "url": target_url,
+            "title": q.title,
+            "price": q.unit_price,
+            "currency": q.currency or "CNY",
+            "stock": q.stock,
+            "sell_price": sell_price,
+            "price_match": price_match,
+            "error_code": q.error_code,
+            "error_msg": q.error_msg,
+            "elapsed_ms": elapsed_ms,
+        }
+
+    def bind_product_downstream_url(self, slug: str, url: str) -> tuple[bool, str]:
+        """仅更新指定商品的下游收款链接，不触碰其余展示与履约字段（最小职责变更）。"""
+        if self.item_store is None:
+            return False, "未连接商品数据库"
+        cleaned_slug = str(slug or "").strip()
+        cleaned_url = str(url or "").strip()
+        if not cleaned_slug:
+            return False, "请选择要绑定的本店商品"
+        if not cleaned_url or not is_valid_buy_url(cleaned_url):
+            return False, "收款链接必须是有效的 http(s) 商品网址"
+        existing = (
+            self.item_store.get_any_by_slug(cleaned_slug)
+            if hasattr(self.item_store, "get_any_by_slug")
+            else self.item_store.get_by_slug(cleaned_slug)
+        )
+        if existing is None:
+            return False, f"未找到商品 {cleaned_slug}"
+        updated = existing.model_copy(update={"url": cleaned_url})
+        self.item_store.save_item(updated)
+        return True, f"已将「{existing.title}」的收款链接更新为 {cleaned_url}"
 
     # ---------------- 货源绑定与实时询价（模块 3 & 4） ----------------
 

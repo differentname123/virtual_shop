@@ -1476,6 +1476,41 @@ class TestHttpEndpointsAndWorkbenchUI(unittest.TestCase):
                     self.assertEqual(r_ord.status_code, 200)
                     self.assertIn("orders", r_ord.json())
 
+                    # 3.5 下游收款渠道平行脚手架（列表、链接校验、安全绑定 URL）
+                    r_ch = client.get("/api/manage/channels", headers=headers)
+                    self.assertEqual(r_ch.status_code, 200)
+                    plats = [c["platform"] for c in r_ch.json()["channels"]]
+                    self.assertEqual(plats, ["faka_16688", "ldxp"])
+
+                    r_vext = client.post(
+                        "/api/manage/channels/verify-link",
+                        json={"url": "https://example.com/buy/gpt", "product_id": "gpt-plus-1m"},
+                        headers=headers,
+                    )
+                    self.assertEqual(r_vext.status_code, 200)
+                    self.assertTrue(r_vext.json()["exists"])
+
+                    r_vempty = client.post("/api/manage/channels/verify-link", json={"url": ""}, headers=headers)
+                    self.assertFalse(r_vempty.json()["exists"])
+
+                    r_bind_bad = client.post(
+                        "/api/manage/channels/bind-url",
+                        json={"slug": "gpt-plus-1m", "url": "javascript:alert(1)"},
+                        headers=headers,
+                    )
+                    self.assertEqual(r_bind_bad.status_code, 400)
+
+                    r_bind_ok = client.post(
+                        "/api/manage/channels/bind-url",
+                        json={"slug": "gpt-plus-1m", "url": "https://www.16688.com.cn/goods/G11111916"},
+                        headers=headers,
+                    )
+                    self.assertEqual(r_bind_ok.status_code, 200)
+                    self.assertEqual(item_store.get_any_by_slug("gpt-plus-1m").url, "https://www.16688.com.cn/goods/G11111916")
+                    r_ch2 = client.get("/api/manage/channels", headers=headers)
+                    c16688 = next(c for c in r_ch2.json()["channels"] if c["platform"] == "faka_16688")
+                    self.assertEqual(c16688["linked_count"], 1)
+
                     # 4. ACG-Faka 公开目录降级与 inspect_sku 契约测试
                     def fake_acg_handler(req: httpx.Request) -> httpx.Response:
                         if req.url.path == "/user/api/index/commodity":

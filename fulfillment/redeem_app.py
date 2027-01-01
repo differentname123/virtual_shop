@@ -636,6 +636,60 @@ def mount_redeem_routes(
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
+    # ---- 下游收款渠道脚手架（16688 / 链动小铺，与上游供货商平行） ----
+    @app.get("/api/manage/channels")
+    async def manage_channels_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        return JSONResponse({"ok": True, "channels": ops.list_downstream_channels()})
+
+    @app.post("/api/manage/channels/inspect")
+    async def manage_channel_inspect_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                ops.inspect_downstream_channel, str((body or {}).get("platform") or "")
+            )
+            return JSONResponse(res, status_code=200)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/channels/verify-link")
+    async def manage_channel_verify_link_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.verify_downstream_link(
+                    url=str((body or {}).get("url") or ""),
+                    product_id=str((body or {}).get("product_id") or ""),
+                )
+            )
+            return JSONResponse(res, status_code=200)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/channels/bind-url")
+    async def manage_channel_bind_url_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg = ops.bind_product_downstream_url(
+                str((body or {}).get("slug") or ""),
+                str((body or {}).get("url") or ""),
+            )
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
     # ---- 自有库存查/导/删 ----
     @app.get("/api/manage/stock")
     async def manage_list_stock_api(request: Request, product_id: str = "", status: str = "AVAILABLE") -> JSONResponse:

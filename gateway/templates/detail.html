@@ -17,23 +17,23 @@
       {% if item.cover %}
       <div class="detail-cover-box" onclick="openLightbox('{{ item.cover }}')">
         <img src="{{ item.cover }}" alt="{{ item.title }}" referrerpolicy="no-referrer" onerror="this.parentElement.style.display='none';">
-        <span class="detail-cover-zoom-tip">点击查看大图</span>
+        <span class="detail-cover-zoom-tip">点击放大</span>
       </div>
       {% endif %}
 
       <div>
-        <div class="card-meta-row" style="margin-bottom: 12px;">
+        <div class="card-meta-row" style="margin-bottom: 10px;">
           {% if item.category %}
-          <span class="badge badge-cat">{{ item.category }}</span>
+          <a class="badge badge-cat" href="/?category={{ item.category | urlencode }}">{{ item.category }}</a>
           {% endif %}
           {% if item.fulfill_mode == 'manual' %}
-          <span class="badge badge-manual">人工登记处理</span>
+          <span class="badge badge-manual">人工核发</span>
           {% elif item.route_type == 'markup' %}
-          <span class="badge badge-auto">自动秒发</span>
+          <span class="badge badge-auto">⚡ 自动秒发</span>
           {% endif %}
           {% set clean_tags = [] %}
           {% for tag in item.tags %}
-            {% if tag not in ('自动秒发', '人工处理', '需预定') and (clean_tags | length) < 3 %}
+            {% if tag not in ('自动秒发', '人工处理', '需预定', '人工核发') and (clean_tags | length) < 3 %}
               {% set _ = clean_tags.append(tag) %}
             {% endif %}
           {% endfor %}
@@ -77,7 +77,7 @@
           </div>
           {% if item.route_type == 'markup' %}
           <div class="buy-hint">
-            将在新窗口打开收款平台完成支付，付款后点击订单附带的专属链接即可领取。
+            新窗口前往收款平台支付，付款后打开订单专属链接即可领取。
           </div>
           {% endif %}
           {% endif %}
@@ -88,8 +88,7 @@
   </section>
 
   {% if item.content %}
-  <section class="panel">
-    <h2 class="section-heading">商品详情</h2>
+  <section class="panel" id="product-detail-body">
     <div class="md-body" id="detail-md-body">
       {{ render_markdown(item.content) }}
     </div>

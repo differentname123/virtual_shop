@@ -180,7 +180,8 @@ def test_index_renders_cards_filters_and_hides_disabled_or_url() -> None:
     assert "深空回响 · 科幻短篇集" in html
     assert "¥38/月" in html
     assert "免费" in html
-    assert "在线 4 件" in html
+    assert 'aria-label="商品分类"' in html
+    assert "在线 4 件" not in html
     assert "未上架草稿" not in html
     assert "https://example.com/go/" not in html
 
