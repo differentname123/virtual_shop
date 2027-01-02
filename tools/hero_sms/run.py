@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Hero-SMS 自助接码网站直接启动脚本（无需命令行参数）。
+"""多上游自助接码平台一键启动脚本（在代码编辑器中直接右键运行即可，无需任何参数）。
 
 直接运行本文件即可一键启动：
-1. 买家自助接码网页服务（默认 http://127.0.0.1:8090）；
-2. 后台每小时自动刷新一次近 12 小时国家优选排名（10% 成功率分组 + 组内最低价优先）。
+1. 买家统一核销页面（默认 http://127.0.0.1:8090/）；
+2. 站长私密运营管理台（含 7 家上游余额、双视图行情、按商品勾选采购来源、观测日志、批量发卡、卡密作废）；
+3. 后台每 30 分钟自动采集一轮 7 家上游行情并落盘观测日志。
 """
 
 from __future__ import annotations
@@ -17,17 +18,25 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from tools.hero_sms.config import load_config
-from tools.hero_sms.web_server import configure_logging, run_server
+from tools.hero_sms.web_server import _sanitize_admin_path, run_server
 
 
 def main() -> None:
-    configure_logging()
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
     cfg = load_config()
-    print(
-        f"Hero-SMS 接码服务已启动: http://{cfg.host}:{cfg.port} "
-        f"（每 {cfg.rank_refresh_sec // 60} 分钟自动更新榜单，Ctrl+C 停止）",
-        flush=True,
-    )
+    base = f"http://{cfg.host}:{cfg.port}"
+    slug = _sanitize_admin_path(cfg.admin_path)
+    print("=" * 64, flush=True)
+    print(f"买家核销入口：   {base}/", flush=True)
+    if slug:
+        print(f"站长运营管理台： {base}/{slug}", flush=True)
+    print(f"行情观测周期：   每 {cfg.rank_refresh_sec // 60} 分钟自动采集 7 家上游并写日志", flush=True)
+    print("提示：按 Ctrl+C 或点击编辑器停止按钮即可安全退出。", flush=True)
+    print("=" * 64, flush=True)
     run_server()
 
 

@@ -14,6 +14,7 @@ from ..models import (
     ProviderError,
     SmsOrder,
     SmsPollResult,
+    lookup_dial_code,
     split_phone,
 )
 from .base import BaseSmsProvider
@@ -119,7 +120,7 @@ class FiveSimProvider(BaseSmsProvider):
                         service_key=prod,
                         country_code=str(country_name).lower(),
                         country_name=str(country_name),
-                        dial_code="",
+                        dial_code=lookup_dial_code(str(country_name)),
                         operator_or_tier=str(op_name),
                         nominal_price_raw=cost_usd,
                         currency="USD",
@@ -162,7 +163,8 @@ class FiveSimProvider(BaseSmsProvider):
         if resp.status_code >= 400 or not (resp.text or "").strip().startswith("{"):
             raise ProviderError(self.provider_id, f"BUY_FAIL_{resp.status_code}", (resp.text or "")[:200], status_code=resp.status_code)
         data = resp.json()
-        full, dial, local = split_phone(str(data.get("phone") or ""))
+        dial_hint = lookup_dial_code(str(data.get("country") or country_code))
+        full, dial, local = split_phone(str(data.get("phone") or ""), dial_hint)
         price_usd = float(data.get("price") or 0.0)
         now = int(time.time())
         return SmsOrder(

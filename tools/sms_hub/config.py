@@ -215,8 +215,8 @@ class HubConfig:
     quote_cache_ttl_sec: int = 240
     # 后端强制换号最小冷静期（秒），与前端 120s 一致，防止绕过前端按钮高频刷换号触发 5SIM 1 小时封禁
     min_swap_wait_sec: int = 120
-    # 单张一次性卡密默认最大换号次数上限，防止羊毛党反复试死号耗尽余额或触发上游封控
-    default_max_swaps_disposable: int = 6
+    # 单张一次性卡密默认最大换号次数上限（与线上成熟标准对齐为 5 次），防止羊毛党反复试死号耗尽余额或触发上游封控
+    default_max_swaps_disposable: int = 5
     # 单张美区长效卡密默认最大换号次数上限（msg688 出号不退，严控换号损耗）
     default_max_swaps_long_term: int = 3
     # pay_on_issue 类上游（如 msg688）实时成功率跌破该红线时自动停止“包来码低价档”放量

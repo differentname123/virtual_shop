@@ -212,8 +212,33 @@ def is_benign_spa_shell(resp: HttpResponse) -> bool:
 
 
 def classify_transport_error(exc: BaseException) -> str:
-    """将底层传输异常统一映射为标准 `error_type`（供重试策略与上游告警一致判定）。"""
+    """
+    将底层传输异常统一映射为标准 `error_type`（供重试策略、直连→代理回退与上游告警一致判定）：
+    - 必须先识别 TCP 连接重置/断流（如 curl_cffi 抛出的 `SSLError: curl: (35) Recv failure: Connection was reset`），
+      归类为 `connect_error` 以允许 `auto_proxy_fallback` 自动切代理恢复，避免把网络链路重置误判成证书损坏；
+    - 真正的证书/协议握手错误（certificate / verify failed / tlsv1_alert / curl 60/51）归类为 `ssl_error` 立即 Fail-Closed。
+    """
     msg = f"{type(exc).__name__}: {exc}".lower()
+    if any(tok in msg for tok in ("timeout", "timed out", "curl: (28)")):
+        return "timeout"
+    if any(
+        tok in msg
+        for tok in (
+            "connection was reset",
+            "connection reset",
+            "recv failure",
+            "send failure",
+            "broken pipe",
+            "unexpected eof",
+            "empty reply",
+            "connection aborted",
+            "failed to connect",
+            "curl: (56)",
+            "curl: (52)",
+            "curl: (7)",
+        )
+    ):
+        return "connect_error"
     if any(tok in msg for tok in ("certificate", "ssl", "tls", "cert verify", "curl: (60)", "curl: (51)")):
         return "ssl_error"
     if any(
@@ -228,6 +253,4 @@ def classify_transport_error(exc: BaseException) -> str:
         )
     ):
         return "dns_error"
-    if any(tok in msg for tok in ("timeout", "timed out", "curl: (28)")):
-        return "timeout"
     return "connect_error"

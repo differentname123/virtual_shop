@@ -144,7 +144,7 @@
     }
     .btn-subtle:hover:not(:disabled) { background: #eef0f4; }
 
-    /* 换号按钮：2 分钟内安静灰态，满 2 分钟后切为醒目高对比实心橙色按钮，确保用户一眼看见 */
+    /* 换号按钮：2 分钟内安静灰态，满 2 分钟后切为醒目高对比实心橙色按钮 */
     .btn-swap-wait {
       height: 42px;
       padding: 0 18px;
@@ -214,7 +214,6 @@
     .status-pill.received { background: var(--success-bg); color: var(--success); }
     .status-pill.unused { background: var(--subtle); color: var(--muted); }
 
-    /* 申请/换号期间的阶段式加载面板：清楚说明系统当前正在做什么 */
     .loading-panel {
       display: none;
       padding: 28px 16px 22px;
@@ -269,21 +268,11 @@
       background: #d1d5db;
       flex-shrink: 0;
     }
-    .stage-row.active {
-      color: var(--text);
-      font-weight: 600;
-    }
-    .stage-row.active .stage-dot {
-      background: var(--accent);
-    }
-    .stage-row.done {
-      color: var(--success);
-    }
-    .stage-row.done .stage-dot {
-      background: var(--success);
-    }
+    .stage-row.active { color: var(--text); font-weight: 600; }
+    .stage-row.active .stage-dot { background: var(--accent); }
+    .stage-row.done { color: var(--success); }
+    .stage-row.done .stage-dot { background: var(--success); }
 
-    /* 号码展示区（核心信息，一眼看清） */
     .number-panel {
       background: var(--subtle);
       border: 1px solid var(--border);
@@ -334,7 +323,6 @@
       margin-bottom: 12px;
     }
 
-    /* 全页只保留唯一一种克制的高亮强调色，避免多色杂乱反而失去重点 */
     .hl {
       color: #c2410c;
       font-weight: 700;
@@ -348,7 +336,19 @@
     }
     .fill-hint strong { color: var(--text); }
 
-    /* 换号后（第 1 次换号即展示）醒目风控提醒卡片 */
+    .service-tip {
+      display: none;
+      margin-top: 10px;
+      padding: 9px 11px;
+      border-radius: 8px;
+      background: #eff6ff;
+      border: 1px solid #dbeafe;
+      color: #1e40af;
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+    .service-tip.show { display: block; }
+
     .policy-notice {
       display: none;
       background: #fffbeb;
@@ -372,12 +372,6 @@
       align-items: center;
       gap: 6px;
     }
-    .policy-notice p {
-      margin: 0 0 6px;
-    }
-    .policy-notice p:last-child {
-      margin-bottom: 0;
-    }
     .policy-list {
       margin: 0;
       padding: 0;
@@ -387,7 +381,6 @@
       margin-top: 5px;
     }
 
-    /* 安静的收码等待区 */
     .wait-box {
       border: 1px dashed #d1d5db;
       border-radius: 12px;
@@ -419,7 +412,6 @@
       color: var(--muted);
     }
 
-    /* 底部换号栏 */
     .footer-bar {
       display: flex;
       justify-content: space-between;
@@ -436,7 +428,6 @@
       min-width: 180px;
     }
 
-    /* 收到验证码区 */
     .otp-panel {
       background: var(--success-bg);
       border: 1px solid var(--success-border);
@@ -476,19 +467,14 @@
       text-align: center;
     }
 
-    /* 底部简明说明（轻灰小字，仅突出核心防错点与时效） */
     .help-notes {
       padding: 4px 6px;
       font-size: 12.5px;
       color: var(--muted);
       line-height: 1.65;
     }
-    .help-notes p {
-      margin: 0 0 6px;
-    }
-    .help-notes p:last-child {
-      margin-bottom: 0;
-    }
+    .help-notes p { margin: 0 0 6px; }
+    .help-notes p:last-child { margin-bottom: 0; }
 
     .support-bar {
       display: none;
@@ -552,7 +538,7 @@
   <div class="container">
     <div class="header">
       <h1 id="siteTitle">短信验证码接收平台</h1>
-      <p>输入卡密领号，验证码到达后自动显示</p>
+      <p>输入卡密自动识别对应服务并领号，验证码到达后自动显示</p>
     </div>
 
     <div class="card">
@@ -561,7 +547,7 @@
         <input
           id="codeInput"
           type="text"
-          placeholder="请输入卡密，如 HS-XXXX-XXXX-XXXX"
+          placeholder="请输入或粘贴卡密，如 GG-XXXX-XXXX-XXXX / OA-XXXX-XXXX-XXXX"
           autocomplete="off"
           spellcheck="false"
         />
@@ -572,11 +558,10 @@
 
     <div id="sessionCard" class="card session-card">
       <div class="card-head">
-        <div id="planName" class="plan-name">Google 一次性短信验证码</div>
+        <div id="planName" class="plan-name">短信验证码接收服务</div>
         <span id="statusBadge" class="status-pill unused">-</span>
       </div>
 
-      <!-- 领号 / 换号时的阶段式加载区 -->
       <div id="loadingSection" class="loading-panel">
         <div class="spinner-lg" aria-hidden="true"></div>
         <div id="loadingTitle" class="loading-stage">正在校验卡密...</div>
@@ -584,15 +569,11 @@
         <div id="stageList" class="stage-list"></div>
       </div>
 
-      <!-- 等待接收短信 -->
       <div id="waitingSection" style="display:none;">
-        <!-- 换号后展示精简 2 步排查，帮用户区分网络环境问题与账号风控 -->
+        <!-- 换号后自动按商品类型展示排查建议 -->
         <div id="policyNotice" class="policy-notice">
-          <div class="policy-title">⚠️ 仍提示「无法用于验证」？2 步快速排查</div>
-          <ul class="policy-list">
-            <li><strong>① 换环境：</strong>切换纯净节点 + 无痕窗口，或改用<strong>手机 Gmail App</strong> 验证（最常直接过）。</li>
-            <li><strong>② 测账号：</strong>切回中国（<span class="hl">+86</span>），随便换一个国内手机号（<span class="hl">无需收短信、也不会绑定</span>）点「下一步」——只看能否跳到「输入验证码」页：能跳过去就立刻返回（账号正常，继续换号）；若同样直接报「无法用于验证」，说明当前账号/环境已被风控，换任何号都无效。</li>
-          </ul>
+          <div class="policy-title" id="policyTitle">⚠️ 仍收不到或提示无法验证？2 步快速排查</div>
+          <ul class="policy-list" id="policyList"></ul>
         </div>
 
         <div class="number-panel">
@@ -618,6 +599,7 @@
           <p class="fill-hint">
             请先选好国家 <strong><span id="tipCountry">-</span>（<span id="tipDial">-</span>）</strong>，输入框只粘纯手机号，<span class="hl">不要重复填区号</span>。
           </p>
+          <div id="serviceTip" class="service-tip"></div>
         </div>
 
         <div class="wait-box">
@@ -634,7 +616,6 @@
         </div>
       </div>
 
-      <!-- 已收到验证码 -->
       <div id="receivedSection" style="display:none;">
         <div class="otp-panel">
           <div class="otp-label">短信验证码已到达</div>
@@ -645,7 +626,6 @@
         <p class="saved-tip">验证码已保存在当前卡密下，刷新或重新打开页面输入原卡密仍可查看。</p>
       </div>
 
-      <!-- 卡密可用 -->
       <div id="unusedSection" style="display:none; text-align:center; padding:12px 0 4px;">
         <p style="margin:0 0 14px; color:var(--muted); font-size:13.5px;" id="unusedMsg">
           卡密有效，点击下方按钮获取接码手机号。
@@ -664,7 +644,7 @@
 
     <div class="help-notes">
       <p>1. 验证页选对国家后只粘纯手机号，<span class="hl">不要重复填区号</span>。</p>
-      <p>2. 未收到或无法验证，满 2 分钟可<span class="hl">免费换他国新号</span>（单号 20 分钟有效）。</p>
+      <p>2. 未收到或无法验证，满 2 分钟可<span class="hl">免费换新号</span>（单号 20 分钟有效）。</p>
       <p>3. 卡密自首次领号起 <span class="hl">1 小时内有效</span>；收到码后永久保存，刷新不丢。</p>
     </div>
   </div>
@@ -674,15 +654,16 @@
   <script>
     const STORAGE_KEY = "hero_sms_redeem_code";
     const POLL_INTERVAL_MS = 4000;
+    const CODE_EXTRACT_RE = /\b[A-Z]{2,5}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b/i;
 
     const ACQUIRE_STAGES = [
-      "正在校验卡密状态",
+      "正在校验卡密并识别所属服务",
       "正在向号码资源池申请可用号码",
       "正在核对归属地区并完成分配"
     ];
     const SWAP_STAGES = [
       "正在释放当前旧号码",
-      "正在重新申请全新可用号码",
+      "正在为您重新匹配全新可用号码",
       "正在同步新号码的归属国家与区号"
     ];
 
@@ -693,6 +674,12 @@
     let busy = false;
 
     const $ = (id) => document.getElementById(id);
+
+    function extractCardCode(raw) {
+      const text = String(raw || "").trim();
+      const matched = text.match(CODE_EXTRACT_RE);
+      return (matched ? matched[0] : text).toUpperCase();
+    }
 
     function showToast(text) {
       const el = $("toast");
@@ -795,6 +782,27 @@
       return body.data;
     }
 
+    function renderPolicyNotice(view) {
+      const box = $("policyNotice");
+      if (!view || view.swap_count <= 0) {
+        box.classList.remove("show");
+        return;
+      }
+      const pid = String(view.plan_id || "").toLowerCase();
+      if (pid.startsWith("google")) {
+        $("policyTitle").textContent = "⚠️ 仍提示「无法用于验证」？2 步快速排查";
+        $("policyList").innerHTML =
+          '<li><strong>① 换环境：</strong>切换纯净节点 + 无痕窗口，或改用<strong>手机 Gmail App</strong> 验证（最常直接过）。</li>' +
+          '<li><strong>② 测账号：</strong>切回中国（<span class="hl">+86</span>），随便换一个国内手机号（<span class="hl">无需收短信、也不会绑定</span>）点「下一步」——只看能否跳到「输入验证码」页：能跳过去就立刻返回（账号正常，继续换号）；若同样直接报「无法用于验证」，说明当前账号/环境已被风控，换任何号都无效。</li>';
+      } else {
+        $("policyTitle").textContent = "⚠️ 仍未收到短信？2 步快速排查";
+        $("policyList").innerHTML =
+          '<li><strong>① 核对验证通道：</strong>若页面默认弹出 WhatsApp / 语音验证，请手动切回 <strong>SMS 短信验证</strong>；如您点了「用 Google / Apple 继续登录」，弹出的手机验证需使用对应平台接码。</li>' +
+          '<li><strong>② 换干净节点：</strong>切换低风控代理节点并使用浏览器无痕窗口重新提交，满 2 分钟后可继续免费更换全新国家号码。</li>';
+      }
+      box.classList.add("show");
+    }
+
     function renderTimers() {
       if (!currentView || currentView.status !== "waiting") return;
       $("expiresText").textContent = formatMMSS(currentView.expires_in_sec);
@@ -824,7 +832,7 @@
         swapBtn.className = "btn-swap-wait";
         swapBtn.disabled = true;
         swapBtn.textContent = "免费换号（" + formatMMSS(cd) + "）";
-        swapNote.textContent = "无法验证或未收到？倒计时完可换他国" + leftInfo;
+        swapNote.textContent = "无法验证或未收到？倒计时完可换新号" + leftInfo;
       } else {
         swapBtn.className = "btn-swap-active";
         swapBtn.disabled = busy;
@@ -867,13 +875,17 @@
         $("tipCountry").textContent = view.country_name || "";
         $("tipDial").textContent = view.dial_code || "";
 
-        // 换过号后自动展示官方客观的 Google 频率限制说明
-        if (view.swap_count > 0) {
-          $("policyNotice").classList.add("show");
+        const tipEl = $("serviceTip");
+        const msg = String(view.message || "").trim();
+        if (msg && !msg.startsWith("正在等待短信") && !msg.startsWith("已恢复您当前")) {
+          tipEl.textContent = "提示：" + msg;
+          tipEl.classList.add("show");
         } else {
-          $("policyNotice").classList.remove("show");
+          tipEl.textContent = "";
+          tipEl.classList.remove("show");
         }
 
+        renderPolicyNotice(view);
         renderTimers();
 
         tickTimer = setInterval(() => {
@@ -885,6 +897,7 @@
         }, 1000);
 
         pollTimer = setInterval(() => {
+          if (document.hidden) return;
           if (!busy && currentView && currentView.status === "waiting") {
             runAction("/api/sms/poll", true);
           }
@@ -917,7 +930,7 @@
     }
 
     async function runAction(path, silent = false) {
-      const code = $("codeInput").value.trim().toUpperCase();
+      const code = extractCardCode($("codeInput").value);
       if (!code) {
         if (!silent) showError("请先输入卡密");
         return;
@@ -951,7 +964,6 @@
           showError(err.message);
           return;
         }
-        // 出错时平滑恢复原会话界面，避免丢掉当前号码
         if (!silent && prevView) {
           renderView(prevView);
         } else if (!silent && !prevView) {
@@ -966,6 +978,12 @@
         if (!silent) setBusy(false);
       }
     }
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && !busy && currentView && currentView.status === "waiting") {
+        runAction("/api/sms/poll", true);
+      }
+    });
 
     $("acquireBtn").addEventListener("click", () => runAction("/api/sms/acquire"));
     $("reacquireBtn").addEventListener("click", () => runAction("/api/sms/acquire"));
@@ -1003,7 +1021,7 @@
       } catch {}
 
       const params = new URLSearchParams(window.location.search);
-      const saved = (params.get("code") || localStorage.getItem(STORAGE_KEY) || "").trim().toUpperCase();
+      const saved = extractCardCode(params.get("code") || localStorage.getItem(STORAGE_KEY) || "");
       if (saved) {
         $("codeInput").value = saved;
         runAction("/api/sms/poll", true);

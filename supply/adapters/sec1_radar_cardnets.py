@@ -697,6 +697,7 @@ class _PriceCheckRadarAdapter(BaseSourceAdapter):
 
         seen: dict[str, SupplyOffer] = {}
         failed_kws = 0
+        consecutive_net_fails = 0
         failed_kw_reasons: list[str] = []
         for kw in self.keywords:
             q_resp = client.post(
@@ -714,7 +715,17 @@ class _PriceCheckRadarAdapter(BaseSourceAdapter):
                 failed_kws += 1
                 reason = f"HTTP {q_resp.status_code}" if q_resp.status_code else (q_resp.error_type or "err")
                 failed_kw_reasons.append(f"{kw}({reason})")
+                if q_resp.challenge and q_resp.challenge.blocked:
+                    break
+                if q_resp.error_type in ("timeout", "connect_error", "ssl_error", "dns_error"):
+                    consecutive_net_fails += 1
+                    # 防止彻底卡死的查价接口对 13 个词死等 800+ 秒拖慢整轮同步并刷屏日志
+                    if consecutive_net_fails >= 3 and not seen:
+                        break
+                else:
+                    consecutive_net_fails = 0
                 continue
+            consecutive_net_fails = 0
             try:
                 payload = json.loads(q_resp.text)
             except Exception:

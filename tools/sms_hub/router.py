@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
+import re
 from typing import Any, Iterable
 
 from .config import CANONICAL_APP_CATALOG, HubConfig, load_hub_config
@@ -31,13 +32,50 @@ from .providers import BaseSmsProvider, build_all_providers
 logger = logging.getLogger("sms_hub.router")
 
 
+_US_NAME_RE = re.compile(r"\b(?:us|usa|united\s+states)\b", re.IGNORECASE)
+_UK_NAME_RE = re.compile(r"\b(?:uk|gb|england|united\s+kingdom)\b", re.IGNORECASE)
+
+
+def _matches_country_filter(q: MarketQuote, country_filter: str) -> bool:
+    """精确词边界/别名国家匹配，严禁普通子串误伤（例如 'US' 绝不能误匹配 'Mauritius'/'Russia'/'Austria'）。"""
+    cf = country_filter.strip().lower()
+    if not cf:
+        return True
+    code_l = q.country_code.strip().lower()
+    name_l = q.country_name.strip().lower()
+
+    if cf in {"us", "usa", "united states", "美国"}:
+        if code_l in {"us", "usa", "united states"}:
+            return True
+        return bool(_US_NAME_RE.search(name_l) or "美国" in q.country_name)
+
+    if cf in {"uk", "gb", "england", "united kingdom", "英国"}:
+        if code_l in {"uk", "gb", "england", "united kingdom"}:
+            return True
+        return bool(_UK_NAME_RE.search(name_l) or "英国" in q.country_name)
+
+    if code_l == cf:
+        return True
+    if any(ord(ch) > 127 for ch in cf):
+        return cf in name_l
+    return bool(re.search(rf"\b{re.escape(cf)}\b", name_l))
+
+
 class MultiUpstreamRouter:
     """多上游接码统一调度中心（只读比对 + 显式下单 + 实测账本闭环）。"""
 
-    def __init__(self, cfg: HubConfig | None = None) -> None:
+    def __init__(
+        self,
+        cfg: HubConfig | None = None,
+        *,
+        providers: dict[str, BaseSmsProvider] | None = None,
+        ledger: DeliverabilityLedger | None = None,
+    ) -> None:
         self.cfg = cfg or load_hub_config()
-        self.ledger = DeliverabilityLedger(self.cfg.ledger_db_path)
-        self.providers: dict[str, BaseSmsProvider] = build_all_providers(self.cfg)
+        self.ledger = ledger if ledger is not None else DeliverabilityLedger(self.cfg.ledger_db_path)
+        self.providers: dict[str, BaseSmsProvider] = (
+            dict(providers) if providers is not None else build_all_providers(self.cfg)
+        )
 
     def close(self) -> None:
         for prov in self.providers.values():
@@ -99,17 +137,33 @@ class MultiUpstreamRouter:
         max_price_cny: float | None = None,
         country_filter: str = "",
         exclude_pairs: set[tuple[str, str]] | None = None,
+        provider_ids: Iterable[str] | None = None,
         only_key_ready: bool = False,
         only_funded: bool = False,
         balances_map: dict[str, ProviderBalance] | None = None,
+        preloaded_quotes: list[MarketQuote] | None = None,
     ) -> list[ScoredQuote]:
-        """核心择优算法：融合自家 24h 实测账本 + 官方实时率 + 真实含损耗成本，排出全局最优顺序。"""
-        quotes = self.fetch_all_quotes(canonical_app, pool_type=pool_type)
+        """核心择优算法（极简稳健版）：
+        1. 严禁因单个买家换号全局拉黑健康线路（仅通过 exclude_pairs 在本单内避开刚试过的国家/上游）；
+        2. 有官方实时成功率的平台按「官方率 + 大样本置信加权 - 价格惩罚」公平竞争，有自家实测记录后平滑融合；
+        3. 无官方实时成功率的平台（TextVerified / NonVoIP / 灰熊 / 红线）保留冷启动分参与候选与换号补位；
+        4. 支持按商品维度白名单 provider_ids 精准控制采购来源。
+        """
+        quotes = (
+            list(preloaded_quotes)
+            if preloaded_quotes is not None
+            else self.fetch_all_quotes(canonical_app, pool_type=pool_type, provider_ids=provider_ids)
+        )
+        allowed_set = set(provider_ids) if provider_ids is not None else None
         excluded = exclude_pairs or set()
         c_filter = country_filter.strip().lower()
 
         scored: list[ScoredQuote] = []
         for q in quotes:
+            if q.pool_type != pool_type:
+                continue
+            if allowed_set is not None and q.provider not in allowed_set:
+                continue
             prov = self.providers.get(q.provider)
             if prov is None:
                 continue
@@ -121,20 +175,20 @@ class MultiUpstreamRouter:
                     continue
             if (q.provider, q.country_code.lower()) in excluded:
                 continue
-            if c_filter and c_filter not in q.country_code.lower() and c_filter not in q.country_name.lower():
+            if c_filter and not _matches_country_filter(q, c_filter):
                 continue
             if max_price_cny is not None and q.effective_cost_cny > max_price_cny:
                 continue
             if q.stock <= 0:
                 continue
 
-            # 5SIM 反封号保护：近 1 小时取消占比 > 75% 且完结 >= 8 单时自动暂停该上游避免触发 1 小时封禁
+            # 5SIM 反封号保护：近 1 小时账户级取消占比 >= 75% 且完结 >= 8 单时自动暂停该上游，防触发 1 小时封禁
             if prov.capability.cancel_ban_sensitive:
                 tot_1h, cancel_pct = self.ledger.get_provider_cancel_ratio(q.provider, window_sec=3600)
                 if tot_1h >= 8 and cancel_pct >= 75.0:
                     continue
 
-            # msg688 等 pay_on_issue 红线保护：近期官方成功率低于红线时不进入高优先推荐
+            # pay_on_issue 红线保护（仅当使用出号不退上游时生效）
             if q.billing_model == "pay_on_issue" and q.official_success_rate is not None:
                 if q.official_success_rate < self.cfg.pay_on_issue_min_success_rate:
                     reason = f"低成功率熔断({q.official_success_rate:.1f}%<{self.cfg.pay_on_issue_min_success_rate:.0f}%)"
@@ -154,11 +208,7 @@ class MultiUpstreamRouter:
 
             tel = self.ledger.get_route_telemetry(q.provider, canonical_app, q.country_code, window_sec=86400)
 
-            # 连续失败 3 次以上的脏线路直接严厉惩罚
-            if tel.recent_consecutive_failures >= 3:
-                continue
-
-            # 融合成功率：自家实测越多权重越高（达到 20 单后占 80% 主导权）
+            # 融合成功率：无官方成功率时给中性分参与候选/换号补位；自家积累真实样本后平滑提升权重
             official_sr = q.official_success_rate
             if official_sr is not None:
                 # 防止 SMSPool 无样本量冷门小国 100% 霸榜：confidence != high 时保守封顶参与排序
@@ -167,29 +217,25 @@ class MultiUpstreamRouter:
                 elif q.sample_confidence == "low" and official_sr > 62.0:
                     official_sr = 62.0
 
-            if tel.attempts > 0 and tel.success_rate is not None:
-                local_w = min(0.85, tel.attempts / 20.0)
+            if tel.attempts >= 5 and tel.success_rate is not None:
+                local_w = min(0.80, tel.attempts / 25.0)
                 if official_sr is not None:
                     blended = tel.success_rate * local_w + official_sr * (1.0 - local_w)
                     reason = f"融合(自家{tel.attempts}单 {tel.success_rate:.0f}% + 官方{q.official_success_rate:.0f}%)"
                 else:
-                    blended = tel.success_rate * local_w + 55.0 * (1.0 - local_w)
+                    blended = tel.success_rate * local_w + 58.0 * (1.0 - local_w)
                     reason = f"自家实测({tel.attempts}单 {tel.success_rate:.0f}%)"
             elif official_sr is not None:
                 blended = official_sr
                 reason = f"官方实时率({q.official_success_rate:.0f}%, 置信:{q.sample_confidence})"
             else:
-                # 无官方实时率且尚无自家实测记录的上游（Grizzly/Redline/TextVerified/NonVoIP）：
-                # 给中性冷启动分 58 分，需先通过小流量自测点亮自家账本后再升权（绝不盲压高确信线路）
                 blended = 58.0
-                reason = "冷启动待自测(无官方实时率)"
+                reason = "无官方实时率(按低价/补位/人工开启参与)"
 
-            # 综合性价比分：大样本高确信线路加权优先，长效池按更温和的价格系数避免误伤 30 天长租卡
             price_weight = 1.5 if q.pool_type == "long_term" else 8.0
             price_penalty = q.effective_cost_cny * price_weight
             conf_bonus = 6.0 if (tel.attempts >= 10 or q.sample_confidence == "high") else 0.0
             stock_bonus = 4.0 if q.stock >= 1000 else (2.0 if q.stock >= 100 else 0.0)
-            # 过滤官方明确极低成功率（<35%）
             if blended < 35.0:
                 continue
             final_score = round(blended + conf_bonus + stock_bonus - price_penalty, 2)
@@ -210,6 +256,62 @@ class MultiUpstreamRouter:
         scored.sort(key=lambda s: (-s.score, s.effective_cost_cny))
         return scored
 
+    def get_dual_view_for_app(
+        self,
+        canonical_app: str,
+        *,
+        allowed_providers: Iterable[str],
+        max_price_cny: float | None = None,
+        country_filter: str = "",
+        balances_map: dict[str, ProviderBalance] | None = None,
+        top_n: int = 5,
+    ) -> dict[str, list[ScoredQuote]]:
+        """双视图排名（供管理台与核心观测日志使用）：
+        - theoretical_top: 不看余额，全网允许来源里的理论前 N 名（用于观察谁一直排第一，决定给谁充钱）
+        - actionable_top:  只看已配置密钥且当前余额够买的前 N 名（当前真正下单会买谁）
+        - unrated_cheapest: 无官方实时成功率上游（TextVerified/NonVoIP/灰熊/红线）的实时最低价前 N 名
+        """
+        allowed_list = list(allowed_providers)
+        raw_quotes = self.fetch_all_quotes(canonical_app, pool_type="disposable", provider_ids=allowed_list)
+        bmap = balances_map if balances_map is not None else {b.provider: b for b in self.get_all_balances()}
+
+        theoretical = self.rank_quotes(
+            canonical_app,
+            pool_type="disposable",
+            max_price_cny=max_price_cny,
+            country_filter=country_filter,
+            provider_ids=allowed_list,
+            only_key_ready=False,
+            only_funded=False,
+            preloaded_quotes=raw_quotes,
+        )
+        actionable = self.rank_quotes(
+            canonical_app,
+            pool_type="disposable",
+            max_price_cny=max_price_cny,
+            country_filter=country_filter,
+            provider_ids=allowed_list,
+            only_key_ready=True,
+            only_funded=True,
+            balances_map=bmap,
+            preloaded_quotes=raw_quotes,
+        )
+        # 无官方实时率上游各挑 1 条最便宜报价，防止低价机会被淹没
+        unrated_by_p: dict[str, ScoredQuote] = {}
+        for item in theoretical:
+            if item.quote.official_success_rate is not None:
+                continue
+            prev = unrated_by_p.get(item.quote.provider)
+            if prev is None or item.effective_cost_cny < prev.effective_cost_cny:
+                unrated_by_p[item.quote.provider] = item
+        unrated_sorted = sorted(unrated_by_p.values(), key=lambda x: x.effective_cost_cny)
+
+        return {
+            "theoretical_top": theoretical[:top_n],
+            "actionable_top": actionable[:top_n],
+            "unrated_cheapest": unrated_sorted[:top_n],
+        }
+
     def acquire_best(
         self,
         canonical_app: str,
@@ -218,17 +320,20 @@ class MultiUpstreamRouter:
         max_price_cny: float | None = None,
         country_filter: str = "",
         exclude_pairs: set[tuple[str, str]] | None = None,
+        provider_ids: Iterable[str] | None = None,
         card_code: str = "",
         max_attempts: int = 3,
+        balances_map: dict[str, ProviderBalance] | None = None,
     ) -> SmsOrder:
-        """显式下单：按实时排名依次尝试已配密钥且余额充足的最优上游，并自动写入自家实测账本。"""
-        balances = {b.provider: b for b in self.get_all_balances()}
+        """显式下单：按实时排名依次尝试已启用、已配密钥且余额充足的最优上游，并自动写入自家实测账本。"""
+        balances = balances_map if balances_map is not None else {b.provider: b for b in self.get_all_balances()}
         ranked = self.rank_quotes(
             canonical_app,
             pool_type=pool_type,
             max_price_cny=max_price_cny,
             country_filter=country_filter,
             exclude_pairs=exclude_pairs,
+            provider_ids=provider_ids,
             only_key_ready=True,
             only_funded=True,
             balances_map=balances,
@@ -253,7 +358,13 @@ class MultiUpstreamRouter:
                     country_code=q.country_code,
                     operator_or_tier=q.operator_or_tier,
                     max_price_cny=max_price_cny,
-                    extra={"item_key": q.service_key, "service_key": q.service_key},
+                    extra={
+                        **q.raw_meta,
+                        "item_key": q.service_key,
+                        "service_key": q.service_key,
+                        "country_name": q.country_name,
+                        "dial_code": q.dial_code,
+                    },
                 )
                 self.ledger.record_issued(
                     provider=order.provider,

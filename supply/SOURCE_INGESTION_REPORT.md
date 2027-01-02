@@ -1,6 +1,6 @@
 # 上游数据源横向对比与监测档案 (`SOURCE_INGESTION_REPORT.md`)
 
-> **自动更新时间（UTC）**：`2027-01-02T04:56:27+00:00`  
+> **自动更新时间（UTC）**：`2027-01-02T15:05:09+00:00`  
 > **数据库**：`virtual_shop`（商品集合 `supply_offers` / 状态集合 `supply_sources` / 运行审计 `supply_runs`）  
 > **复盘日志**：`logs/supply_sync.log`（可读摘要，自动滚动） · `logs/supply_runs.jsonl`（逐轮逐源结构化明细）
 
@@ -8,14 +8,15 @@
 
 ## 一、总体快照与最近拉取复盘
 
-- **已入库活跃商品总数（`supply_offers`, `active=True`）**：**197290** 条（累计含下线 580245 条）
+- **已入库活跃商品总数（`supply_offers`, `active=True`）**：**198010** 条（累计含下线 584558 条）
 - **已纳入运行监控源数**：**78** 个（已配置 `ENABLED_SOURCES`：**78** 个 | 全库已注册适配器 **298** 个）
-- **在库原始类目分布**：`ai_subscription`: 135949 / `account_goods`: 25973 / `ai_api`: 20782 / `digital_goods`: 10403 / `streaming_shared`: 2688 / `software`: 1179 / `game_giftcard`: 303 / `knowledge_course`: 13
+- **在库原始类目分布**：`ai_subscription`: 136736 / `account_goods`: 26179 / `ai_api`: 20675 / `digital_goods`: 10334 / `streaming_shared`: 2596 / `software`: 1177 / `game_giftcard`: 300 / `knowledge_course`: 13
 
 ### 最近运行批次对比（`supply_runs`）
 
 | Run ID | 开始时间 (UTC) | 源数 | 抓取总数 | 写入数 | 耗时 | 状态统计 | 异常告警源 |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- |
+| `502304d8a2e7` | `2027-01-02T13:49:20` | 76 | 167371 | 167371 | 849201ms | `auth_required:2, challenge_blocked:7, no_public_catalog:3, ok:56, partial:2, unreachable:6` | aiguangchang, aixuvo, cardnav, dlswang, firstmail, kelie_faka, lalakunaozi, tcc99, web3chirou, yitai_ai, appsumo, apsdai, codecanyon, partnershare, themeforest, whop, bitrefill, coinsbee, funpay |
 | `6768e9b30ee8` | `2027-01-02T04:18:12` | 76 | 166177 | 166177 | 848996ms | `auth_required:2, challenge_blocked:6, no_public_catalog:2, ok:61, partial:2, unreachable:3` | aiguangchang, cardnav, dalooai, dlswang, tcc99, zhanghao66, zhanghaoya, appsumo, apsdai, partnershare, whop, gamsgo, bitrefill, coinsbee |
 | `1a7b13c4a553` | `2027-01-02T02:04:06` | 76 | 165123 | 165123 | 844849ms | `auth_required:2, challenge_blocked:6, no_public_catalog:2, ok:62, partial:2, unreachable:2` | aiguangchang, cardnav, dlswang, tcc99, zhanghaoya, appsumo, apsdai, partnershare, whop, gamsgo, bitrefill, coinsbee |
 | `390fe0d4152b` | `2027-01-01T23:50:01` | 76 | 162262 | 162262 | 843634ms | `auth_required:2, challenge_blocked:6, no_public_catalog:2, ok:60, partial:3, unreachable:3` | aiguangchang, cardnav, dlswang, fanxiaoqin, tcc99, zhanghaoya, appsumo, apsdai, partnershare, whop, gamsgo, bitrefill, coinsbee |
@@ -23,7 +24,6 @@
 | `3c7c9772b186` | `2027-01-01T19:21:46` | 76 | 161724 | 161724 | 844036ms | `auth_required:2, challenge_blocked:6, no_public_catalog:2, ok:63, unreachable:3` | accountboy, aiguangchang, cardnav, dlswang, fanxiaoqin, tcc99, zhanghaoya, appsumo, apsdai, partnershare, whop, gamsgo, bitrefill, coinsbee |
 | `93e833aecc0a` | `2027-01-01T17:07:37` | 76 | 165245 | 165245 | 848234ms | `auth_required:2, challenge_blocked:6, no_public_catalog:2, ok:63, partial:1, unreachable:2` | aiguangchang, cardnav, dlswang, tcc99, zhanghaoya, appsumo, apsdai, partnershare, whop, gamsgo, bitrefill, coinsbee |
 | `72ccfb6547e1` | `2027-01-01T14:53:33` | 76 | 164327 | 164327 | 842185ms | `auth_required:2, challenge_blocked:6, no_public_catalog:2, ok:62, partial:1, unreachable:3` | aiguangchang, aihaotan, cardnav, dlswang, tcc99, zhanghaoya, appsumo, apsdai, partnershare, whop, gamsgo, bitrefill, coinsbee |
-| `276e4a03bf7f` | `2027-01-01T12:39:26` | 76 | 162492 | 162492 | 845438ms | `auth_required:2, challenge_blocked:6, no_public_catalog:2, ok:62, partial:2, unreachable:2` | aiguangchang, cardnav, dlswang, tcc99, zhanghaoya, appsumo, apsdai, partnershare, whop, gamsgo, bitrefill, coinsbee |
 
 ---
 
@@ -31,84 +31,84 @@
 
 | `source_id` | 平台名 | 分区 / 定位 | 采数协议 | 代理 | 最新状态 | 本轮(较上轮) | 在库活跃 | 耗时 | 价格与币种范围 | 异常/备注 |
 | :--- | :--- | :--- | :--- | :---: | :--- | ---: | ---: | ---: | :--- | :--- |
-| ★ `openprice` | [OpenPrice (openprice.club)](https://openprice.club) | 分区1 · `radar_reference` | `markdown_feed` | 否 | `ok` | 0 (+0) | 10907 | 3523ms | - | SSR 抓取 0/0 个品类页 + 回退/官方对照，共 0 条报价 |
-| ★ `aiprice_club` | [AI价网全库 (aiprice.club)](https://aiprice.club/market) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 110691 (+60) | 110691 | 16235ms | CNY: 0.01 ~ 1e+08 (110691条) | CNY: 0.01 ~ 1e+08 (110691条) |
-| ★ `nine_aipay` | [AI圈货源广场 (9aipay.com)](https://9aipay.com) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 846 (-3) | 846 | 6027ms | CNY: 0.01 ~ 6888 (846条) | CNY: 0.01 ~ 6888 (846条) |
-| ★ `cardnav` | [卡网大全 CardNav (cardnav.xyz)](https://cardnav.xyz) | 分区1 · `radar_reference` | `ssr_html` | 否 | `challenge_blocked` | 0 (+0) | 5996 | 829ms | - | 状态异常=challenge_blocked (HTTP=403): HTTP 403 Cloudflare challenge page |
-| ★ `aiapiprice` | [别买贵 (aiapiprice.com)](https://aiapiprice.com) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 9683 (+0) | 9683 | 23802ms | CNY: 0 ~ 4500 (9677条) | CNY: 0 ~ 4500 (9677条) |
-| ★ `quanqusou` | [全渠搜 (quanqusou.com)](https://quanqusou.com) | 分区1 · `radar_reference` | `ssr_html` | 否 | `ok` | 2193 (+8) | 2193 | 27455ms | CNY: 0.01 ~ 1e+08 (2175条) \| USD: 5 ~ 505.83 ... | CNY: 0.01 ~ 1e+08 (2175条) \| USD: 5 ~ 505.83 (18条) |
-| ★ `aiguangchang` | [AI 广场 (aiguangchang.cn)](https://www.aiguangchang.cn) | 分区1 · `radar_reference` | `json_api` | 否 | `no_public_catalog` | 0 (+0) | 209 | 805687ms | - | 状态异常=no_public_catalog (HTTP=200): /price-check/query 均未返回有效数据（失败关键词 13/13） |
-| ★ `apppricelens` | [AppPriceLens (apppricelens.com)](https://apppricelens.com) | 分区1 · `radar_reference` | `html_parse` | 是 | `ok` | 12 (+0) | 13 | 16624ms | USD: 1 ~ 108.03 (12条) | USD: 1 ~ 108.03 (12条) |
-| ★ `pricememo` | [AI Price Memory (ai.pricememo.cn)](https://ai.pricememo.cn) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 8000 (+1300) | 8000 | 38630ms | CNY: 0.01 ~ 615 (8000条) | CNY: 0.01 ~ 615 (8000条) |
-| ★ `kawanghub` | [卡网Hub (kawanghub.com)](https://kawanghub.com) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 17589 (-237) | 17589 | 99470ms | CNY: 0.01 ~ 10450 (17589条) | CNY: 0.01 ~ 10450 (17589条) |
-| ★ `biwu_ai` | [BiWu.Ai 比物 (biwu.ai)](https://biwu.ai) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 5933 (+2) | 5933 | 42866ms | CNY: 0.01 ~ 109999 (5933条) | CNY: 0.01 ~ 109999 (5933条) |
-| ★ `priceai_cc` | [PriceAI (priceai.cc)](https://priceai.cc/channels) | 分区1 · `radar_reference` | `json_api` | 否 | `partial` | 644 (+5) | 1125 | 47951ms | CNY: 0.01 ~ 1250 (644条) | CNY: 0.01 ~ 1250 (644条) |
-| ★ `openprice_cc` | [OpenPrice (openprice.cc)](https://www.openprice.cc/card-products/all) | 分区1 · `radar_reference` | `ssr_rsc` | 否 | `ok` | 50 (+0) | 50 | 70793ms | CNY: 14.9 ~ 29.33 (50条) | CNY: 14.9 ~ 29.33 (50条) |
-| ★ `aihaotan` | [AI好摊 (aihaotan.com)](https://aihaotan.com) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 24 (+0) | 24 | 2067ms | CNY: 0.02 ~ 0.03 (24条) | CNY: 0.02 ~ 0.03 (24条) |
-| ★ `mengzeshop` | [梦泽 AI 货盘 (compare.mengzeshop.com)](https://compare.mengzeshop.com) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 2206 (-20) | 2206 | 9615ms | CNY: 0.01 ~ 7102 (2206条) | CNY: 0.01 ~ 7102 (2206条) |
-| ★ `aibijia` | [Aibijia 比价 (aibijia.org)](https://aibijia.org) | 分区1 · `radar_reference` | `ssr_html` | 否 | `ok` | 278 (-2) | 278 | 1610ms | CNY: 1.01 ~ 3199.98 (278条) | CNY: 1.01 ~ 3199.98 (278条) |
-| ★ `accsmarket` | [AccsMarket (accsmarket.com)](https://accsmarket.com) | 分区1 · `resale_manual` | `html_parse` | 是 | `ok` | 1490 (+0) | 1490 | 22698ms | USD: 0.005 ~ 652.5 (1490条) | USD: 0.005 ~ 652.5 (1490条) |
-| ★ `darkstore` | [DarkStore (dark.shopping)](https://dark.shopping) | 分区1 · `resale_api` | `html_parse` | 是 | `ok` | 2 (+0) | 2 | 21571ms | RUB: 21.75 ~ 232 (2条) | RUB: 21.75 ~ 232 (2条) |
-| ★ `firstmail` | [FirstMail (firstmail.ltd)](https://firstmail.ltd/shop/) | 分区1 · `resale_api` | `html_parse` | 是 | `ok` | 7 (+0) | 7 | 7086ms | EUR: 0.001 ~ 0.75 (7条) | EUR: 0.001 ~ 0.75 (7条) |
-| ★ `zhanghaoya` | [账号鸭 (zhanghaoya.com)](https://www.zhanghaoya.com) | 分区1 · `resale_api` | `html_parse` | 否 | `challenge_blocked` | 0 (+0) | 1691 | 955ms | - | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge |
-| ★ `buyaccs` | [BuyAccs / TrueAccs (buyaccs.com)](https://buyaccs.com/en/) | 分区1 · `resale_manual` | `html_parse` | 是 | `ok` | 276 (+0) | 276 | 4493ms | USD: 0.005 ~ 350 (276条) | USD: 0.005 ~ 350 (276条) |
-| ★ `accountboy` | [账号星球 AccountBoy (accountboy.com)](https://accountboy.com) | 分区1 · `resale_manual` | `html_parse` | 是 | `ok` | 125 (+0) | 125 | 37607ms | CNY: 13 ~ 9999.99 (125条) | CNY: 13 ~ 9999.99 (125条) |
-| ★ `bitrefill` | [Bitrefill (bitrefill.com)](https://www.bitrefill.com) | 分区7 · `resale_manual` | `json_api` | 是 | `challenge_blocked` | 0 (+0) | 0 | 747ms | - | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge |
-| ★ `plati_market` | [Plati.market / Digiseller (plati.io)](https://plati.market) | 分区7 · `cps_affiliate` | `json_api` | 是 | `ok` | 528 (+0) | 656 | 98756ms | USD: 0.04 ~ 287.95 (528条) | USD: 0.04 ~ 287.95 (528条) |
-| ★ `wmcentre` | [WMCentre (wmcentre.net)](https://wmcentre.net/en/) | 分区7 · `resale_manual` | `html_parse` | 是 | `ok` | 168 (-8) | 168 | 32253ms | USD: 0.04 ~ 358.65 (168条) | USD: 0.04 ~ 358.65 (168条) |
-| ★ `ggsel` | [GGsel (ggsel.net)](https://ggsel.net/en/) | 分区7 · `resale_manual` | `html_parse` | 是 | `ok` | 598 (+1) | 598 | 49632ms | USD: 0.03 ~ 986 (598条) | USD: 0.03 ~ 986 (598条) |
-| ★ `g2g` | [G2G (g2g.com)](https://www.g2g.com) | 分区7 · `resale_manual` | `json_api` | 是 | `ok` | 184 (+0) | 212 | 106921ms | USD: 0.5 ~ 450 (184条) | USD: 0.5 ~ 450 (184条) |
-| ★ `funpay` | [FunPay (funpay.com)](https://funpay.com/en/) | 分区7 · `resale_manual` | `html_parse` | 是 | `ok` | 263 (+0) | 434 | 84811ms | USD: 0.00129 ~ 32.13 (263条) | USD: 0.00129 ~ 32.13 (263条) |
-| ★ `coinsbee` | [Coinsbee (coinsbee.com)](https://www.coinsbee.com/en/shop) | 分区7 · `resale_manual` | `html_parse` | 是 | `challenge_blocked` | 0 (+0) | 0 | 1145ms | - | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge |
-| ★ `z2u` | [Z2U AI账号集市 (z2u.com)](https://www.z2u.com) | 分区7 · `resale_manual` | `html_parse` | 是 | `ok` | 189 (-12) | 189 | 60747ms | USD: 0.407 ~ 652.75 (189条) | USD: 0.407 ~ 652.75 (189条) |
-| ★ `stacksocial` | [StackSocial (stacksocial.com)](https://www.stacksocial.com) | 分区4 · `cps_affiliate` | `html_parse` | 是 | `ok` | 84 (+1) | 87 | 7234ms | USD: 9.97 ~ 1999.99 (84条) | USD: 9.97 ~ 1999.99 (84条) |
-| ★ `dealmirror` | [DealMirror (dealmirror.com)](https://dealmirror.com) | 分区4 · `cps_affiliate` | `html_parse` | 是 | `ok` | 24 (+0) | 24 | 3979ms | USD: 7 ~ 299 (24条) | USD: 7 ~ 299 (24条) |
-| ★ `codecanyon` | [CodeCanyon (codecanyon.net)](https://codecanyon.net/popular_item/by_category?category=php-scripts) | 分区4 · `cps_affiliate` | `html_parse` | 是 | `ok` | 30 (+0) | 30 | 2761ms | USD: 14 ~ 99 (30条) | USD: 14 ~ 99 (30条) |
-| ★ `themeforest` | [ThemeForest (themeforest.net)](https://themeforest.net/popular_item/by_category?category=wordpress) | 分区4 · `cps_affiliate` | `html_parse` | 是 | `ok` | 30 (+0) | 30 | 2426ms | USD: 39 ~ 89 (30条) | USD: 39 ~ 89 (30条) |
-| ★ `gumroad` | [Gumroad Discover (gumroad.com)](https://gumroad.com/discover) | 分区4 · `cps_affiliate` | `browser_render` | 是 | `ok` | 12 (-1) | 12 | 11675ms | EUR: 15 ~ 15 (1条) \| USD: 8 ~ 149 (11条) | EUR: 15 ~ 15 (1条) \| USD: 8 ~ 149 (11条) |
-| ★ `appsumo` | [AppSumo (appsumo.com)](https://appsumo.com) | 分区4 · `cps_affiliate` | `html_parse` | 是 | `challenge_blocked` | 0 (+0) | 0 | 1084ms | - | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge |
-| ★ `whop` | [Whop Marketplace (whop.com)](https://whop.com/discover/) | 分区4 · `cps_affiliate` | `probe_only` | 是 | `no_public_catalog` | 0 (+0) | 0 | 14780ms | - | 状态异常=no_public_catalog (HTTP=200): 站点可达（HTTP 200，https://whop.com/），官网仅展示品牌介绍或跳转入口... |
-| ★ `apsdai` | [软代 (apsdai.com)](https://www.apsdai.com) | 分区4 · `resale_manual` | `probe_only` | 否 | `auth_required` | 0 (+0) | 0 | 98ms | - | 状态异常=auth_required (HTTP=200): 站点可达（HTTP 200，https://www.apsdai.com），但实时商品价格/库存目录仅... |
-| ★ `geopriced` | [GeoPriced (geopriced.com)](https://geopriced.com) | 分区1 · `radar_reference` | `html_parse` | 是 | `ok` | 240 (+0) | 240 | 58412ms | USD: 0.54 ~ 29.38 (240条) | USD: 0.54 ~ 29.38 (240条) |
-| ★ `goingbus` | [环球巴士 (goingbus.com)](https://cn.goingbus.com) | 分区5 · `cps_affiliate` | `json_api` | 否 | `ok` | 53 (+0) | 53 | 15538ms | CNY: 8.88 ~ 999.99 (53条) | CNY: 8.88 ~ 999.99 (53条) |
-| ★ `gamsgo` | [GamsGo (gamsgo.com)](https://www.gamsgo.com) | 分区5 · `cps_affiliate` | `html_parse` | 否 | `challenge_blocked` | 0 (+0) | 0 | 1079ms | - | 状态异常=challenge_blocked (HTTP=403): HTTP 403 Cloudflare challenge page |
-| ★ `nf_video` | [银河录像局 (nf.video)](https://nf.video) | 分区5 · `cps_affiliate` | `json_api` | 否 | `ok` | 28 (+0) | 28 | 745ms | CNY: 1 ~ 7100 (28条) | CNY: 1 ~ 7100 (28条) |
-| ★ `kelie_faka` | [可列卡网 (123456787kelie.top)](https://123456787kelie.top) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 142 (-1) | 142 | 42855ms | CNY: 0.03 ~ 856 (142条) | CNY: 0.03 ~ 856 (142条) |
-| ★ `tuzifaka` | [兔子发卡 (tuzifaka.net)](https://tuzifaka.net) | 分区1 · `resale_manual` | `html_parse` | 否 | `ok` | 90 (+0) | 90 | 2312ms | CNY: 2 ~ 4000 (90条) | CNY: 2 ~ 4000 (90条) |
-| ★ `qifeng_ai` | [奇风 AI (shop.qifeng-ai.com)](https://shop.qifeng-ai.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 14 (+0) | 14 | 2376ms | CNY: 5 ~ 99999 (14条) | CNY: 5 ~ 99999 (14条) |
-| ★ `yitai_ai` | [以太 AI (google7676.top)](https://google7676.top) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 10 (+0) | 10 | 4769ms | CNY: 30 ~ 3100 (10条) | CNY: 30 ~ 3100 (10条) |
-| ★ `partnershare` | [PartnerShare (partnershare.net)](https://www.partnershare.net) | 分区4 · `cps_affiliate` | `probe_only` | 否 | `auth_required` | 0 (+0) | 0 | 1601ms | - | 状态异常=auth_required (HTTP=200): 站点可达（HTTP 200，https://www.partnershare.net/saas/），但... |
-| ★ `fanxiaoqin` | [范小钦杂货铺 (shop.fanxiaoqin0852.com)](https://shop.fanxiaoqin0852.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 48 (+0) | 48 | 3067ms | CNY: 0.9 ~ 688 (48条) | CNY: 0.9 ~ 688 (48条) |
-| ★ `zhanghao66` | [张号66 (www.zhanghao66.com)](https://www.zhanghao66.com) | 分区1 · `resale_manual` | `json_api` | 否 | `partial` | 40 (+0) | 40 | 67853ms | CNY: 1 ~ 3050 (40条) | 状态异常=partial (HTTP=200): 2/17 个分类请求失败: github(HTTP 502), Perplexity(HTTP 502) |
-| ★ `catcard` | [猫咔 AI (catcard.uk)](https://catcard.uk) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 25 (+0) | 25 | 2491ms | CNY: 0.8 ~ 3150 (25条) | CNY: 0.8 ~ 3150 (25条) |
-| ★ `onlyai` | [OnlyAI (onlyai.pro)](https://onlyai.pro) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 35 (+0) | 35 | 11541ms | CNY: 5 ~ 3030 (35条) | CNY: 5 ~ 3030 (35条) |
-| ★ `dalooai` | [DalooAI (dalooai.com)](https://dalooai.com) | 分区1 · `resale_manual` | `json_api` | 否 | `unreachable` | 0 (-40) | 40 | 5227ms | - | 状态异常=unreachable (HTTP=502): Unexpected HTTP 502 from https://dalooai.com/user/api... |
-| ★ `aisou_pro` | [Aisou 智充 (aisou.pro)](https://aisou.pro) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 43 (+0) | 43 | 48801ms | CNY: 1.2 ~ 66666 (43条) | CNY: 1.2 ~ 66666 (43条) |
-| ★ `tehuio` | [特惠 AI (tehuio.com)](https://tehuio.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 24 (+0) | 24 | 27710ms | CNY: 5 ~ 3000 (24条) | CNY: 5 ~ 3000 (24条) |
-| ★ `cccrad` | [CC 卡网 (cccrad.uk)](https://cccrad.uk) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 7 (+0) | 7 | 3594ms | CNY: 29.99 ~ 3100 (7条) | CNY: 29.99 ~ 3100 (7条) |
-| ★ `ai_iq6` | [IQ6 AI (ai.iq6.cn)](https://ai.iq6.cn) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 10 (+0) | 10 | 2354ms | CNY: 1 ~ 3300 (10条) | CNY: 1 ~ 3300 (10条) |
-| ★ `aixuvo` | [云际小铺 (aixuvo.top)](https://aixuvo.top) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 437 (+0) | 437 | 25274ms | CNY: 1 ~ 2002 (437条) | CNY: 1 ~ 2002 (437条) |
-| ★ `xxxyan` | [乄杂货小店 (xxxyan.cc)](https://xxxyan.cc) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 28 (+0) | 28 | 2614ms | CNY: 2 ~ 640 (28条) | CNY: 2 ~ 640 (28条) |
-| ★ `tcc99` | [TCC99 账号批发 (tcc99.top)](https://tcc99.top) | 分区1 · `resale_manual` | `json_api` | 是 | `unreachable` | 0 (+0) | 285 | 35116ms | - | 状态异常=unreachable (无HTTP状态): URLError: <urlopen error [WinError 10054] 远程主机强迫关闭了一个现... |
-| ★ `web3chirou` | [蔚莱云发卡 (web3chirou.com)](https://web3chirou.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 342 (+0) | 342 | 58123ms | CNY: 0.05 ~ 3200 (342条) | CNY: 0.05 ~ 3200 (342条) |
-| ★ `ai1hc` | [AI1HC 卡网 (ai1hc.com)](https://ai1hc.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 36 (+0) | 36 | 26321ms | CNY: 7 ~ 3010 (36条) | CNY: 7 ~ 3010 (36条) |
-| ★ `ycloudshop` | [YCloud 商城 (ycloudshop.com)](https://ycloudshop.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 36 (+0) | 36 | 24239ms | CNY: 16 ~ 498 (36条) | CNY: 16 ~ 498 (36条) |
-| ★ `ellaixshop` | [EllaiX 小铺 (ellaixshop.com)](https://ellaixshop.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 30 (+0) | 30 | 23607ms | CNY: 0.15 ~ 9999 (30条) | CNY: 0.15 ~ 9999 (30条) |
-| ★ `dlswang` | [DLSWang AI 铺 (dlswang.top)](https://dlswang.top) | 分区1 · `resale_manual` | `json_api` | 否 | `unreachable` | 0 (+0) | 18 | 620ms | - | 状态异常=unreachable (无HTTP状态): URLError: [SSL: TLSV1_UNRECOGNIZED_NAME] tlsv1 unrecog... |
-| ★ `yh_mo` | [YH-MO 反重力铺 (yh-mo.xyz)](https://yh-mo.xyz) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 5 (+0) | 5 | 7351ms | CNY: 10 ~ 23 (5条) | CNY: 10 ~ 23 (5条) |
-| ★ `vipagii` | [VipAGII (gpt.vipagii.com)](https://gpt.vipagii.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 25 (+0) | 25 | 4548ms | CNY: 0 ~ 3020 (25条) | CNY: 0 ~ 3020 (25条) |
-| ★ `lalakunaozi` | [拉拉酷脑子 AI (zh.lalakunaozi.fun)](https://zh.lalakunaozi.fun) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 14 (+0) | 14 | 2166ms | CNY: 1.5 ~ 1250 (14条) | CNY: 1.5 ~ 1250 (14条) |
-| ★ `payforgpt` | [PayForGPT (payforgpt.com)](https://payforgpt.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 11 (+0) | 11 | 1911ms | CNY: 10 ~ 2799 (11条) | CNY: 10 ~ 2799 (11条) |
-| ★ `hh681ai` | [HH681 AI (hh681ai.vip)](https://hh681ai.vip) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 3 (+0) | 3 | 3319ms | CNY: 110 ~ 1288 (3条) | CNY: 110 ~ 1288 (3条) |
-| ★ `llid_me` | [老霖出海 (llid.me)](https://llid.me) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 55 (+0) | 55 | 8947ms | CNY: 1.9 ~ 98 (55条) | CNY: 1.9 ~ 98 (55条) |
-| ★ `goodyhop` | [GoodyHop (goodyhop.com)](https://goodyhop.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 278 (+0) | 278 | 11083ms | CNY: 0.04 ~ 3377.2 (278条) | CNY: 0.04 ~ 3377.2 (278条) |
-| ★ `maihao_ai` | [买号 AI (maihao.ai)](https://maihao.ai) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 1000 (+0) | 1000 | 32087ms | CNY: 0.1 ~ 8670.66 (1000条) | CNY: 0.1 ~ 8670.66 (1000条) |
-| ★ `cdstools` | [CDS Tools (cdstools.shop)](https://cdstools.shop) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 20 (+2) | 20 | 1898ms | CNY: 0.01 ~ 3150 (20条) | CNY: 0.01 ~ 3150 (20条) |
-| ★ `dali2897` | [大力 AI 卡网 (card.dali2897.com)](https://card.dali2897.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 49 (+0) | 49 | 2350ms | CNY: 0.01 ~ 3000 (49条) | CNY: 0.01 ~ 3000 (49条) |
-| ★ `xinghaopu` | [星号铺 (xinghaopu.com)](https://xinghaopu.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 570 (-1) | 570 | 22566ms | CNY: 0.05 ~ 1029 (570条) | CNY: 0.05 ~ 1029 (570条) |
-| ★ `linshou` | [临手 AI (linshou.me)](https://linshou.me) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 270 (+0) | 270 | 12073ms | CNY: 0.1 ~ 700 (270条) | CNY: 0.1 ~ 700 (270条) |
-| ★ `faka_16688` | [16688 卡网货源广场 (16688.com.cn)](https://www.16688.com.cn) | 分区1 · `resale_api` | `faka_16688_square_sync` | 否 | `ok` | 4160 (+7) | 4160 | 1323327ms | - | 广场/发现商家=1007 \| 商品拉取=1024/1024(跳过近期=0, 失败=0) \| 新店铺档案=0/0 \| 模型提码=1(验真=0, 新增商家=0) |
-| ★ `ldxp` | [链动小铺货源广场 (wzyp.cn)](https://wzyp.cn) | 分区1 · `resale_api` | `ldxp_square_sync` | 否 | `partial` | 6886 (+1) | 6995 | 447000ms | - | 广场/发现商家=1363 \| 商品拉取=838/847(跳过近期=0, 失败=9) \| 新店铺档案=0/1 \| 模型提码=0(验真=0, 新增商家=0) |
+| ★ `openprice` | [OpenPrice (openprice.club)](https://openprice.club) | 分区1 · `radar_reference` | `markdown_feed` | 否 | `ok` | 0 (+0) | 10907 | 3277ms | - | SSR 抓取 0/0 个品类页 + 回退/官方对照，共 0 条报价 |
+| ★ `aiprice_club` | [AI价网全库 (aiprice.club)](https://aiprice.club/market) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 110860 (+169) | 110860 | 29531ms | CNY: 0.01 ~ 1e+08 (110860条) | CNY: 0.01 ~ 1e+08 (110860条) |
+| ★ `nine_aipay` | [AI圈货源广场 (9aipay.com)](https://9aipay.com) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 621 (-225) | 621 | 9490ms | CNY: 0.01 ~ 6888 (621条) | CNY: 0.01 ~ 6888 (621条) |
+| ★ `cardnav` | [卡网大全 CardNav (cardnav.xyz)](https://cardnav.xyz) | 分区1 · `radar_reference` | `ssr_html` | 否 | `challenge_blocked` | 0 (+0) | 5996 | 1583ms | - | 状态异常=challenge_blocked (HTTP=403): HTTP 403 Cloudflare challenge page |
+| ★ `aiapiprice` | [别买贵 (aiapiprice.com)](https://aiapiprice.com) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 9495 (-188) | 9495 | 75570ms | CNY: 0 ~ 4500 (9489条) | CNY: 0 ~ 4500 (9489条) |
+| ★ `quanqusou` | [全渠搜 (quanqusou.com)](https://quanqusou.com) | 分区1 · `radar_reference` | `ssr_html` | 否 | `ok` | 2205 (+12) | 2205 | 72557ms | CNY: 0.01 ~ 1e+08 (2187条) \| USD: 5 ~ 505.83 ... | CNY: 0.01 ~ 1e+08 (2187条) \| USD: 5 ~ 505.83 (18条) |
+| ★ `aiguangchang` | [AI 广场 (aiguangchang.cn)](https://www.aiguangchang.cn) | 分区1 · `radar_reference` | `json_api` | 否 | `no_public_catalog` | 0 (+0) | 209 | 807102ms | - | 状态异常=no_public_catalog (HTTP=200): /price-check/query 均未返回有效数据（失败关键词 13/13） |
+| ★ `apppricelens` | [AppPriceLens (apppricelens.com)](https://apppricelens.com) | 分区1 · `radar_reference` | `html_parse` | 是 | `ok` | 11 (-1) | 12 | 34557ms | USD: 1.5 ~ 108.03 (11条) | USD: 1.5 ~ 108.03 (11条) |
+| ★ `pricememo` | [AI Price Memory (ai.pricememo.cn)](https://ai.pricememo.cn) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 7998 (-2) | 7998 | 145231ms | CNY: 0.01 ~ 1243 (7998条) | CNY: 0.01 ~ 1243 (7998条) |
+| ★ `kawanghub` | [卡网Hub (kawanghub.com)](https://kawanghub.com) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 18244 (+655) | 18244 | 107710ms | CNY: 0.01 ~ 109999 (18244条) | CNY: 0.01 ~ 109999 (18244条) |
+| ★ `biwu_ai` | [BiWu.Ai 比物 (biwu.ai)](https://biwu.ai) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 5946 (+13) | 5946 | 37789ms | CNY: 0.01 ~ 109999 (5946条) | CNY: 0.01 ~ 109999 (5946条) |
+| ★ `priceai_cc` | [PriceAI (priceai.cc)](https://priceai.cc/channels) | 分区1 · `radar_reference` | `json_api` | 否 | `partial` | 646 (+2) | 1157 | 29015ms | CNY: 0.01 ~ 1250 (646条) | CNY: 0.01 ~ 1250 (646条) |
+| ★ `openprice_cc` | [OpenPrice (openprice.cc)](https://www.openprice.cc/card-products/all) | 分区1 · `radar_reference` | `ssr_rsc` | 否 | `ok` | 50 (+0) | 50 | 62847ms | CNY: 12.73 ~ 30.9 (50条) | CNY: 12.73 ~ 30.9 (50条) |
+| ★ `aihaotan` | [AI好摊 (aihaotan.com)](https://aihaotan.com) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 24 (+0) | 24 | 2589ms | CNY: 0.02 ~ 0.02 (24条) | CNY: 0.02 ~ 0.02 (24条) |
+| ★ `mengzeshop` | [梦泽 AI 货盘 (compare.mengzeshop.com)](https://compare.mengzeshop.com) | 分区1 · `radar_reference` | `json_api` | 否 | `ok` | 2181 (-25) | 2181 | 26009ms | CNY: 0.01 ~ 7102 (2181条) | CNY: 0.01 ~ 7102 (2181条) |
+| ★ `aibijia` | [Aibijia 比价 (aibijia.org)](https://aibijia.org) | 分区1 · `radar_reference` | `ssr_html` | 否 | `ok` | 277 (-1) | 277 | 984ms | CNY: 1.01 ~ 3199.98 (277条) | CNY: 1.01 ~ 3199.98 (277条) |
+| ★ `accsmarket` | [AccsMarket (accsmarket.com)](https://accsmarket.com) | 分区1 · `resale_manual` | `html_parse` | 是 | `ok` | 1485 (-5) | 1485 | 14651ms | USD: 0.005 ~ 652.5 (1485条) | USD: 0.005 ~ 652.5 (1485条) |
+| ★ `darkstore` | [DarkStore (dark.shopping)](https://dark.shopping) | 分区1 · `resale_api` | `html_parse` | 是 | `ok` | 2 (+0) | 2 | 23085ms | RUB: 21.75 ~ 199.52 (2条) | RUB: 21.75 ~ 199.52 (2条) |
+| ★ `firstmail` | [FirstMail (firstmail.ltd)](https://firstmail.ltd/shop/) | 分区1 · `resale_api` | `browser_render` | 是 | `no_public_catalog` | 0 (-7) | 7 | 7106ms | - | 状态异常=no_public_catalog (HTTP=200): 页面 HTTP 200 可达，但未在静态 HTML 中识别到结构化商品/定价卡片（可能为登录后... |
+| ★ `zhanghaoya` | [账号鸭 (zhanghaoya.com)](https://www.zhanghaoya.com) | 分区1 · `resale_api` | `html_parse` | 否 | `ok` | 1874 (+1874) | 1874 | 36470ms | CNY: 0.01 ~ 2450 (1874条) | CNY: 0.01 ~ 2450 (1874条) |
+| ★ `buyaccs` | [BuyAccs / TrueAccs (buyaccs.com)](https://buyaccs.com/en/) | 分区1 · `resale_manual` | `html_parse` | 是 | `ok` | 276 (+0) | 276 | 7011ms | USD: 0.005 ~ 350 (276条) | USD: 0.005 ~ 350 (276条) |
+| ★ `accountboy` | [账号星球 AccountBoy (accountboy.com)](https://accountboy.com) | 分区1 · `resale_manual` | `html_parse` | 是 | `ok` | 125 (+0) | 125 | 14677ms | CNY: 13 ~ 9999.99 (125条) | CNY: 13 ~ 9999.99 (125条) |
+| ★ `bitrefill` | [Bitrefill (bitrefill.com)](https://www.bitrefill.com) | 分区7 · `resale_manual` | `json_api` | 是 | `challenge_blocked` | 0 (+0) | 0 | 3739ms | - | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge |
+| ★ `plati_market` | [Plati.market / Digiseller (plati.io)](https://plati.market) | 分区7 · `cps_affiliate` | `json_api` | 是 | `ok` | 527 (-1) | 656 | 55107ms | USD: 0.04 ~ 287.95 (527条) | USD: 0.04 ~ 287.95 (527条) |
+| ★ `wmcentre` | [WMCentre (wmcentre.net)](https://wmcentre.net/en/) | 分区7 · `resale_manual` | `html_parse` | 是 | `ok` | 176 (+8) | 176 | 16159ms | USD: 0.04 ~ 358.65 (176条) | USD: 0.04 ~ 358.65 (176条) |
+| ★ `ggsel` | [GGsel (ggsel.net)](https://ggsel.net/en/) | 分区7 · `resale_manual` | `html_parse` | 是 | `ok` | 597 (-1) | 597 | 36391ms | USD: 0.03 ~ 986 (597条) | USD: 0.03 ~ 986 (597条) |
+| ★ `g2g` | [G2G (g2g.com)](https://www.g2g.com) | 分区7 · `resale_manual` | `json_api` | 是 | `ok` | 184 (+0) | 208 | 81569ms | USD: 0.5 ~ 450 (184条) | USD: 0.5 ~ 450 (184条) |
+| ★ `funpay` | [FunPay (funpay.com)](https://funpay.com/en/) | 分区7 · `resale_manual` | `html_parse` | 是 | `partial` | 83 (-180) | 446 | 10718ms | USD: 0.009 ~ 2.04 (83条) | 数量骤降：263 -> 83 条（跌幅超 50%） |
+| ★ `coinsbee` | [Coinsbee (coinsbee.com)](https://www.coinsbee.com/en/shop) | 分区7 · `resale_manual` | `browser_render` | 是 | `challenge_blocked` | 0 (+0) | 0 | 14205ms | - | 状态异常=challenge_blocked (HTTP=403): HTTP 403 Cloudflare challenge page |
+| ★ `z2u` | [Z2U AI账号集市 (z2u.com)](https://www.z2u.com) | 分区7 · `resale_manual` | `html_parse` | 是 | `ok` | 208 (+19) | 208 | 18080ms | USD: 0.44 ~ 880 (208条) | USD: 0.44 ~ 880 (208条) |
+| ★ `stacksocial` | [StackSocial (stacksocial.com)](https://www.stacksocial.com) | 分区4 · `cps_affiliate` | `html_parse` | 是 | `ok` | 84 (+0) | 87 | 11458ms | USD: 9.97 ~ 1999.99 (84条) | USD: 9.97 ~ 1999.99 (84条) |
+| ★ `dealmirror` | [DealMirror (dealmirror.com)](https://dealmirror.com) | 分区4 · `cps_affiliate` | `html_parse` | 是 | `ok` | 24 (+0) | 24 | 2460ms | USD: 7 ~ 299 (24条) | USD: 7 ~ 299 (24条) |
+| ★ `codecanyon` | [CodeCanyon (codecanyon.net)](https://codecanyon.net/popular_item/by_category?category=php-scripts) | 分区4 · `cps_affiliate` | `html_parse` | 是 | `challenge_blocked` | 0 (-30) | 30 | 2824ms | - | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge; 数量骤降：30 -> 0 条（跌... |
+| ★ `themeforest` | [ThemeForest (themeforest.net)](https://themeforest.net/popular_item/by_category?category=wordpress) | 分区4 · `cps_affiliate` | `html_parse` | 是 | `challenge_blocked` | 0 (-30) | 30 | 383ms | - | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge; 数量骤降：30 -> 0 条（跌... |
+| ★ `gumroad` | [Gumroad Discover (gumroad.com)](https://gumroad.com/discover) | 分区4 · `cps_affiliate` | `browser_render` | 是 | `ok` | 12 (+0) | 12 | 7215ms | EUR: 15 ~ 38 (2条) \| USD: 8 ~ 149 (10条) | EUR: 15 ~ 38 (2条) \| USD: 8 ~ 149 (10条) |
+| ★ `appsumo` | [AppSumo (appsumo.com)](https://appsumo.com) | 分区4 · `cps_affiliate` | `html_parse` | 是 | `challenge_blocked` | 0 (+0) | 0 | 577ms | - | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge |
+| ★ `whop` | [Whop Marketplace (whop.com)](https://whop.com/discover/) | 分区4 · `cps_affiliate` | `probe_only` | 是 | `no_public_catalog` | 0 (+0) | 0 | 11182ms | - | 状态异常=no_public_catalog (HTTP=200): 站点可达（HTTP 200，https://whop.com/），官网仅展示品牌介绍或跳转入口... |
+| ★ `apsdai` | [软代 (apsdai.com)](https://www.apsdai.com) | 分区4 · `resale_manual` | `probe_only` | 否 | `auth_required` | 0 (+0) | 0 | 87ms | - | 状态异常=auth_required (HTTP=200): 站点可达（HTTP 200，https://www.apsdai.com/），但实时商品价格/库存目录... |
+| ★ `geopriced` | [GeoPriced (geopriced.com)](https://geopriced.com) | 分区1 · `radar_reference` | `html_parse` | 是 | `ok` | 240 (+0) | 240 | 40978ms | USD: 0.54 ~ 29.38 (240条) | USD: 0.54 ~ 29.38 (240条) |
+| ★ `goingbus` | [环球巴士 (goingbus.com)](https://cn.goingbus.com) | 分区5 · `cps_affiliate` | `json_api` | 否 | `ok` | 53 (+0) | 53 | 7790ms | CNY: 8.88 ~ 999.99 (53条) | CNY: 8.88 ~ 999.99 (53条) |
+| ★ `gamsgo` | [GamsGo (gamsgo.com)](https://www.gamsgo.com) | 分区5 · `cps_affiliate` | `html_parse` | 否 | `ok` | 40 (+40) | 40 | 6706ms | KRW: 399 ~ 97162 (40条) | KRW: 399 ~ 97162 (40条) |
+| ★ `nf_video` | [银河录像局 (nf.video)](https://nf.video) | 分区5 · `cps_affiliate` | `json_api` | 否 | `ok` | 28 (+0) | 28 | 909ms | CNY: 1 ~ 7100 (28条) | CNY: 1 ~ 7100 (28条) |
+| ★ `kelie_faka` | [可列卡网 (123456787kelie.top)](https://123456787kelie.top) | 分区1 · `resale_manual` | `json_api` | 否 | `challenge_blocked` | 0 (-142) | 142 | 1883ms | - | 状态异常=challenge_blocked (HTTP=403): HTTP 403 Cloudflare challenge page; 数量骤降：142 ->... |
+| ★ `tuzifaka` | [兔子发卡 (tuzifaka.net)](https://tuzifaka.net) | 分区1 · `resale_manual` | `html_parse` | 否 | `ok` | 90 (+0) | 90 | 2746ms | CNY: 2 ~ 4000 (90条) | CNY: 2 ~ 4000 (90条) |
+| ★ `qifeng_ai` | [奇风 AI (shop.qifeng-ai.com)](https://shop.qifeng-ai.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 14 (+0) | 14 | 1244ms | CNY: 5 ~ 99999 (14条) | CNY: 5 ~ 99999 (14条) |
+| ★ `yitai_ai` | [以太 AI (google7676.top)](https://google7676.top) | 分区1 · `resale_manual` | `json_api` | 否 | `unreachable` | 0 (-10) | 10 | 1766ms | - | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) Recv failure: ... |
+| ★ `partnershare` | [PartnerShare (partnershare.net)](https://www.partnershare.net) | 分区4 · `cps_affiliate` | `probe_only` | 否 | `auth_required` | 0 (+0) | 0 | 625ms | - | 状态异常=auth_required (HTTP=200): 站点可达（HTTP 200，https://www.partnershare.net/saas/），但... |
+| ★ `fanxiaoqin` | [范小钦杂货铺 (shop.fanxiaoqin0852.com)](https://shop.fanxiaoqin0852.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 48 (+0) | 48 | 3380ms | CNY: 0.9 ~ 688 (48条) | CNY: 0.9 ~ 688 (48条) |
+| ★ `zhanghao66` | [张号66 (www.zhanghao66.com)](https://www.zhanghao66.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 40 (+0) | 40 | 40580ms | CNY: 1 ~ 3050 (40条) | CNY: 1 ~ 3050 (40条) |
+| ★ `catcard` | [猫咔 AI (catcard.uk)](https://catcard.uk) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 25 (+0) | 25 | 2574ms | CNY: 0.8 ~ 3150 (25条) | CNY: 0.8 ~ 3150 (25条) |
+| ★ `onlyai` | [OnlyAI (onlyai.pro)](https://onlyai.pro) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 35 (+0) | 35 | 16989ms | CNY: 5 ~ 3030 (35条) | CNY: 5 ~ 3030 (35条) |
+| ★ `dalooai` | [DalooAI (dalooai.com)](https://dalooai.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 40 (+40) | 40 | 45501ms | CNY: 3 ~ 3120 (40条) | CNY: 3 ~ 3120 (40条) |
+| ★ `aisou_pro` | [Aisou 智充 (aisou.pro)](https://aisou.pro) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 43 (+0) | 43 | 39519ms | CNY: 1.2 ~ 66666 (43条) | CNY: 1.2 ~ 66666 (43条) |
+| ★ `tehuio` | [特惠 AI (tehuio.com)](https://tehuio.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 24 (+0) | 24 | 34059ms | CNY: 5 ~ 3000 (24条) | CNY: 5 ~ 3000 (24条) |
+| ★ `cccrad` | [CC 卡网 (cccrad.uk)](https://cccrad.uk) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 7 (+0) | 7 | 1256ms | CNY: 29.99 ~ 3100 (7条) | CNY: 29.99 ~ 3100 (7条) |
+| ★ `ai_iq6` | [IQ6 AI (ai.iq6.cn)](https://ai.iq6.cn) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 10 (+0) | 10 | 1892ms | CNY: 1 ~ 3300 (10条) | CNY: 1 ~ 3300 (10条) |
+| ★ `aixuvo` | [云际小铺 (aixuvo.top)](https://aixuvo.top) | 分区1 · `resale_manual` | `json_api` | 否 | `unreachable` | 0 (-437) | 437 | 2976ms | - | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) Recv failure: ... |
+| ★ `xxxyan` | [乄杂货小店 (xxxyan.cc)](https://xxxyan.cc) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 28 (+0) | 28 | 2976ms | CNY: 2 ~ 640 (28条) | CNY: 2 ~ 640 (28条) |
+| ★ `tcc99` | [TCC99 账号批发 (tcc99.top)](https://tcc99.top) | 分区1 · `resale_manual` | `json_api` | 否 | `unreachable` | 0 (+0) | 285 | 5226ms | - | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) Recv failure: ... |
+| ★ `web3chirou` | [蔚莱云发卡 (web3chirou.com)](https://web3chirou.com) | 分区1 · `resale_manual` | `json_api` | 否 | `unreachable` | 0 (-342) | 342 | 5060ms | - | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) Recv failure: ... |
+| ★ `ai1hc` | [AI1HC 卡网 (ai1hc.com)](https://ai1hc.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 36 (+0) | 36 | 31828ms | CNY: 7 ~ 3010 (36条) | CNY: 7 ~ 3010 (36条) |
+| ★ `ycloudshop` | [YCloud 商城 (ycloudshop.com)](https://ycloudshop.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 36 (+0) | 36 | 26232ms | CNY: 16 ~ 498 (36条) | CNY: 16 ~ 498 (36条) |
+| ★ `ellaixshop` | [EllaiX 小铺 (ellaixshop.com)](https://ellaixshop.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 30 (+0) | 30 | 25285ms | CNY: 0.15 ~ 9999 (30条) | CNY: 0.15 ~ 9999 (30条) |
+| ★ `dlswang` | [DLSWang AI 铺 (dlswang.top)](https://dlswang.top) | 分区1 · `resale_manual` | `json_api` | 否 | `unreachable` | 0 (+0) | 18 | 613ms | - | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) TLS connect er... |
+| ★ `yh_mo` | [YH-MO 反重力铺 (yh-mo.xyz)](https://yh-mo.xyz) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 5 (+0) | 5 | 4718ms | CNY: 10 ~ 23 (5条) | CNY: 10 ~ 23 (5条) |
+| ★ `vipagii` | [VipAGII (gpt.vipagii.com)](https://gpt.vipagii.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 25 (+0) | 25 | 6725ms | CNY: 0 ~ 3020 (25条) | CNY: 0 ~ 3020 (25条) |
+| ★ `lalakunaozi` | [拉拉酷脑子 AI (zh.lalakunaozi.fun)](https://zh.lalakunaozi.fun) | 分区1 · `resale_manual` | `json_api` | 否 | `unreachable` | 0 (-14) | 14 | 10028ms | - | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) Recv failure: ... |
+| ★ `payforgpt` | [PayForGPT (payforgpt.com)](https://payforgpt.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 11 (+0) | 11 | 2412ms | CNY: 10 ~ 2799 (11条) | CNY: 10 ~ 2799 (11条) |
+| ★ `hh681ai` | [HH681 AI (hh681ai.vip)](https://hh681ai.vip) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 3 (+0) | 3 | 2524ms | CNY: 110 ~ 1288 (3条) | CNY: 110 ~ 1288 (3条) |
+| ★ `llid_me` | [老霖出海 (llid.me)](https://llid.me) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 55 (+0) | 55 | 6668ms | CNY: 1.9 ~ 98 (55条) | CNY: 1.9 ~ 98 (55条) |
+| ★ `goodyhop` | [GoodyHop (goodyhop.com)](https://goodyhop.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 279 (+1) | 279 | 6043ms | CNY: 0.04 ~ 3377.2 (279条) | CNY: 0.04 ~ 3377.2 (279条) |
+| ★ `maihao_ai` | [买号 AI (maihao.ai)](https://maihao.ai) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 1000 (+0) | 1000 | 28658ms | CNY: 0.1 ~ 8670.66 (1000条) | CNY: 0.1 ~ 8670.66 (1000条) |
+| ★ `cdstools` | [CDS Tools (cdstools.shop)](https://cdstools.shop) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 20 (+0) | 20 | 1067ms | CNY: 0.01 ~ 3150 (20条) | CNY: 0.01 ~ 3150 (20条) |
+| ★ `dali2897` | [大力 AI 卡网 (card.dali2897.com)](https://card.dali2897.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 50 (+1) | 50 | 1843ms | CNY: 0.01 ~ 3000 (50条) | CNY: 0.01 ~ 3000 (50条) |
+| ★ `xinghaopu` | [星号铺 (xinghaopu.com)](https://xinghaopu.com) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 572 (+2) | 572 | 14357ms | CNY: 0.05 ~ 1029 (572条) | CNY: 0.05 ~ 1029 (572条) |
+| ★ `linshou` | [临手 AI (linshou.me)](https://linshou.me) | 分区1 · `resale_manual` | `json_api` | 否 | `ok` | 269 (-1) | 269 | 8930ms | CNY: 0.1 ~ 700 (269条) | CNY: 0.1 ~ 700 (269条) |
+| ★ `faka_16688` | [16688 卡网货源广场 (16688.com.cn)](https://www.16688.com.cn) | 分区1 · `resale_api` | `faka_16688_square_sync` | 否 | `ok` | 4169 (+9) | 4169 | 4547375ms | - | 广场/发现商家=1008 \| 商品拉取=1026/1026(跳过近期=0, 失败=0) \| 新店铺档案=4/4 \| 模型提码=1(验真=0, 新增商家=0) |
+| ★ `ldxp` | [链动小铺货源广场 (wzyp.cn)](https://wzyp.cn) | 分区1 · `resale_api` | `ldxp_square_sync` | 否 | `partial` | 6902 (+16) | 7012 | 1138343ms | - | 广场/发现商家=1363 \| 商品拉取=837/846(跳过近期=0, 失败=9) \| 新店铺档案=0/1 \| 模型提码=0(验真=0, 新增商家=0) |
 
 ---
 
@@ -118,18 +118,23 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `cardnav` | [卡网大全 CardNav (cardnav.xyz)](https://cardnav.xyz) | `https://cardnav.xyz` | `challenge_blocked` | 状态异常=challenge_blocked (HTTP=403): HTTP 403 Cloudflare challenge page | 目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。 |
 | `aiguangchang` | [AI 广场 (aiguangchang.cn)](https://www.aiguangchang.cn) | `https://www.aiguangchang.cn` | `no_public_catalog` | 状态异常=no_public_catalog (HTTP=200): /price-check/query 均未返回有效数据（失败关键词 13/13） | 人工打开原站核实商品页面与接口状态 |
-| `zhanghaoya` | [账号鸭 (zhanghaoya.com)](https://www.zhanghaoya.com) | `https://www.zhanghaoya.com` | `challenge_blocked` | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge | 目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。 |
+| `firstmail` | [FirstMail (firstmail.ltd)](https://firstmail.ltd/shop/) | `https://firstmail.ltd/shop/` | `no_public_catalog` | 状态异常=no_public_catalog (HTTP=200): 页面 HTTP 200 可达，但未在静态 HTML 中识别到结构化商品/定价卡片（可能为登录后台可见、前端动态脚本渲染或定制询价） | 全球极低价 IMAP/OAuth 批发邮箱 API，解析 /shop/ 与官网定价。 |
 | `bitrefill` | [Bitrefill (bitrefill.com)](https://www.bitrefill.com) | `https://www.bitrefill.com` | `challenge_blocked` | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge | 目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。 |
-| `coinsbee` | [Coinsbee (coinsbee.com)](https://www.coinsbee.com/en/shop) | `https://www.coinsbee.com/en/shop` | `challenge_blocked` | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge | 目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。 |
+| `funpay` | [FunPay (funpay.com)](https://funpay.com/en/) | `https://funpay.com/en/` | `partial` | 数量骤降：263 -> 83 条（跌幅超 50%） | 人工打开原站核实商品页面与接口状态 |
+| `coinsbee` | [Coinsbee (coinsbee.com)](https://www.coinsbee.com/en/shop) | `https://www.coinsbee.com/en/shop` | `challenge_blocked` | 状态异常=challenge_blocked (HTTP=403): HTTP 403 Cloudflare challenge page | 目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。 |
+| `codecanyon` | [CodeCanyon (codecanyon.net)](https://codecanyon.net/popular_item/by_category?category=php-scripts) | `https://codecanyon.net/popular_item/by_category?category=php-scripts` | `challenge_blocked` | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge ; 数量骤降：30 -> 0 条（跌幅超 50%） | 目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。 |
+| `themeforest` | [ThemeForest (themeforest.net)](https://themeforest.net/popular_item/by_category?category=wordpress) | `https://themeforest.net/popular_item/by_category?category=wordpress` | `challenge_blocked` | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge ; 数量骤降：30 -> 0 条（跌幅超 50%） | 目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。 |
 | `appsumo` | [AppSumo (appsumo.com)](https://appsumo.com) | `https://appsumo.com` | `challenge_blocked` | 状态异常=challenge_blocked (HTTP=403): Header cf-mitigated=challenge | 目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。 |
 | `whop` | [Whop Marketplace (whop.com)](https://whop.com/discover/) | `https://whop.com/discover/` | `no_public_catalog` | 状态异常=no_public_catalog (HTTP=200): 站点可达（HTTP 200，https://whop.com/），官网仅展示品牌介绍或跳转入口，未公开可机读的标准化商品报价列表。 | 需在 https://whop.com/discover/ 注册推广者账号进后台浏览 Marketplace，或在正常浏览器访问动态目录。 |
-| `apsdai` | [软代 (apsdai.com)](https://www.apsdai.com) | `https://www.apsdai.com` | `auth_required` | 状态异常=auth_required (HTTP=200): 站点可达（HTTP 200，https://www.apsdai.com），但实时商品价格/库存目录仅对已登录/已配置 API 凭证的账户开放。 | 注册并登录软代 https://www.apsdai.com 分销体系后方可查看代理价与分销目录。 |
-| `gamsgo` | [GamsGo (gamsgo.com)](https://www.gamsgo.com) | `https://www.gamsgo.com` | `challenge_blocked` | 状态异常=challenge_blocked (HTTP=403): HTTP 403 Cloudflare challenge page | 目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。 |
+| `apsdai` | [软代 (apsdai.com)](https://www.apsdai.com) | `https://www.apsdai.com` | `auth_required` | 状态异常=auth_required (HTTP=200): 站点可达（HTTP 200，https://www.apsdai.com/），但实时商品价格/库存目录仅对已登录/已配置 API 凭证的账户开放。 | 注册并登录软代 https://www.apsdai.com 分销体系后方可查看代理价与分销目录。 |
+| `kelie_faka` | [可列卡网 (123456787kelie.top)](https://123456787kelie.top) | `https://123456787kelie.top` | `challenge_blocked` | 状态异常=challenge_blocked (HTTP=403): HTTP 403 Cloudflare challenge page ; 数量骤降：142 -> 0 条（跌幅超 50%） | 目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。 |
+| `yitai_ai` | [以太 AI (google7676.top)](https://google7676.top) | `https://google7676.top` | `unreachable` | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) Recv failure: Connection was reset. See https://c... | 目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。 |
 | `partnershare` | [PartnerShare (partnershare.net)](https://www.partnershare.net) | `https://www.partnershare.net` | `auth_required` | 状态异常=auth_required (HTTP=200): 站点可达（HTTP 200，https://www.partnershare.net/saas/），但实时商品价格/库存目录仅对已登录/已配置 API 凭证的账户开放。 | 免费注册 https://www.partnershare.net 推广者账号并在后台获取 conversion_token，写入 config.local.json -> supply.sources.partnershare.co... |
-| `zhanghao66` | [张号66 (www.zhanghao66.com)](https://www.zhanghao66.com) | `https://www.zhanghao66.com` | `partial` | 状态异常=partial (HTTP=200): 2/17 个分类请求失败: github(HTTP 502), Perplexity(HTTP 502) | 人工打开原站核实商品页面与接口状态 |
-| `dalooai` | [DalooAI (dalooai.com)](https://dalooai.com) | `https://dalooai.com` | `unreachable` | 状态异常=unreachable (HTTP=502): Unexpected HTTP 502 from https://dalooai.com/user/api/index/data ; 数量骤降：40 -> 0 条（跌幅超 50%） | 人工打开原站核实商品页面与接口状态 |
-| `tcc99` | [TCC99 账号批发 (tcc99.top)](https://tcc99.top) | `https://tcc99.top` | `unreachable` | 状态异常=unreachable (无HTTP状态): URLError: <urlopen error [WinError 10054] 远程主机强迫关闭了一个现有的连接。> | 检查本地代理/网络连通性或核实目标站点最新可用域名。 |
-| `dlswang` | [DLSWang AI 铺 (dlswang.top)](https://dlswang.top) | `https://dlswang.top` | `unreachable` | 状态异常=unreachable (无HTTP状态): URLError: [SSL: TLSV1_UNRECOGNIZED_NAME] tlsv1 unrecognized name (_ssl.c:1010) | 目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。 |
+| `aixuvo` | [云际小铺 (aixuvo.top)](https://aixuvo.top) | `https://aixuvo.top` | `unreachable` | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) Recv failure: Connection was reset. See https://c... | 目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。 |
+| `tcc99` | [TCC99 账号批发 (tcc99.top)](https://tcc99.top) | `https://tcc99.top` | `unreachable` | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) Recv failure: Connection was reset. See https://c... | 目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。 |
+| `web3chirou` | [蔚莱云发卡 (web3chirou.com)](https://web3chirou.com) | `https://web3chirou.com` | `unreachable` | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) Recv failure: Connection was reset. See https://c... | 目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。 |
+| `dlswang` | [DLSWang AI 铺 (dlswang.top)](https://dlswang.top) | `https://dlswang.top` | `unreachable` | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) TLS connect error: error:10000458:SSL routines:OP... | 目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。 |
+| `lalakunaozi` | [拉拉酷脑子 AI (zh.lalakunaozi.fun)](https://zh.lalakunaozi.fun) | `https://zh.lalakunaozi.fun` | `unreachable` | 状态异常=unreachable (无HTTP状态): SSLError: Failed to perform, curl: (35) Recv failure: Connection was reset. See https://c... | 目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。 |
 
 ---
 
@@ -138,8 +143,8 @@
 ### `openprice` — OpenPrice (openprice.club)
 
 - **官网**：https://openprice.club | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:01+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`markdown_feed` | **耗时**：`3523 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:01+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:50:11+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`markdown_feed` | **耗时**：`3277 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:11+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **10907** 条
 - **未产出原因**：`-` — -
 - **源头背景说明**：聚合 1,950+ 家第三方卡网 AI 订阅报价；含低价成品号与代充，须与实名资产隔离使用。
@@ -147,13 +152,13 @@
 ### `aiprice_club` — AI价网全库 (aiprice.club)
 
 - **官网**：https://aiprice.club/market | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:12+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`16235 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:12+00:00` | 最近失败 `2026-12-28T12:41:36+00:00`
-- **数量**：本轮抓到 **110691** 条（较上轮 +60），库内活跃 **110691** 条
-- **价格与币种**：CNY: 0.01 ~ 1e+08 (110691条)
+- **最近拉取**：`2027-01-02T13:49:20+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`29531 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:20+00:00` | 最近失败 `2026-12-28T12:41:36+00:00`
+- **数量**：本轮抓到 **110860** 条（较上轮 +169），库内活跃 **110860** 条
+- **价格与币种**：CNY: 0.01 ~ 1e+08 (110860条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `digital_goods`, `software`, `streaming_shared`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
-- **采集实况**：单次 JSON 拉取 2216 家店铺，去重入库 110691 条实时报价
+- **采集实况**：单次 JSON 拉取 2188 家店铺，去重入库 110860 条实时报价
 - **真实样本对照（前 3 条）**：
   - `f0942c95fde482a61c42199c3f34f374:20ctij` | 【正规秒充】G pro50x 官方充值 | `CNY 3380.0` | 质保=`-` | https://wzyp.cn/item/20ctij
   - `f0942c95fde482a61c42199c3f34f374:hxeoy0` | 【正规秒充】G pro20x 新开官方充值 | `CNY 1280.0` | 质保=`-` | https://wzyp.cn/item/hxeoy0
@@ -163,24 +168,24 @@
 ### `nine_aipay` — AI圈货源广场 (9aipay.com)
 
 - **官网**：https://9aipay.com | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:01+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`6027 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:01+00:00` | 最近失败 `2026-12-23T08:46:52+00:00`
-- **数量**：本轮抓到 **846** 条（较上轮 -3），库内活跃 **846** 条
-- **价格与币种**：CNY: 0.01 ~ 6888 (846条)
-- **类目**：`account_goods`, `ai_api`, `ai_subscription`, `software`, `streaming_shared`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 99.6%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
-- **采集实况**：通过 /api/storefront 拉取并去重入库 846 条 AI 批发/零售报价
+- **最近拉取**：`2027-01-02T13:50:08+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`9490 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:08+00:00` | 最近失败 `2026-12-23T08:46:52+00:00`
+- **数量**：本轮抓到 **621** 条（较上轮 -225），库内活跃 **621** 条
+- **价格与币种**：CNY: 0.01 ~ 6888 (621条)
+- **类目**：`account_goods`, `ai_api`, `ai_subscription`, `streaming_shared`
+- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 99.7%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
+- **采集实况**：通过 /api/storefront 拉取并去重入库 621 条 AI 批发/零售报价
 - **真实样本对照（前 3 条）**：
-  - `8571` | SQK邮箱平台500元余额充值卡｜Gmail账号·邮箱接M｜网页/API通用 | `CNY 500.0` | 质保=`-` | https://9aipay.com/offers/8571
-  - `8570` | 【美区接码-单次】GPT/Codex，实体号池，速度巨快，绝不做垃圾货 | `CNY 3.49` | 质保=`-` | https://9aipay.com/offers/8570
-  - `8568` | Codex 1000 积分充值卡（40刀） | `CNY 279.0` | 质保=`-` | https://9aipay.com/offers/8568
+  - `8578` | codex接🐎 美区成功率99.99接马 | `CNY 4.05` | 质保=`-` | https://9aipay.com/offers/8578
+  - `8577` | Codex 手机号过验证接马专用 | `CNY 3.8` | 质保=`-` | https://9aipay.com/offers/8577
+  - `8576` | 【直充】G Plus 菲区充值 【质保一个月】 | `CNY 133.9` | 质保=`-` | https://9aipay.com/offers/8576
 - **源头背景说明**：公开 /api/storefront JSON 直出 16688/链动小铺/云猫寄售 2,700+ AI 批发供货报价（同时含供货价、售价、商户对接ID与完整质保条款）。
 
 ### `cardnav` — 卡网大全 CardNav (cardnav.xyz)
 
 - **官网**：https://cardnav.xyz | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:32+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`ssr_html` | **耗时**：`829 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `115` 次 | 上次成功 `2026-12-21T09:27:34+00:00` | 最近失败 `2027-01-02T04:18:32+00:00`
+- **最近拉取**：`2027-01-02T13:49:33+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`ssr_html` | **耗时**：`1583 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `116` 次 | 上次成功 `2026-12-21T09:27:34+00:00` | 最近失败 `2027-01-02T13:49:33+00:00`
 - **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **5996** 条
 - **未产出原因**：`cloudflare_challenge` — HTTP 403 Cloudflare challenge page
 - **处理建议**：目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。
@@ -189,13 +194,13 @@
 ### `aiapiprice` — 别买贵 (aiapiprice.com)
 
 - **官网**：https://aiapiprice.com | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:12+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`23802 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:12+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **9683** 条（较上轮 +0），库内活跃 **9683** 条
-- **价格与币种**：CNY: 0 ~ 4500 (9677条)
+- **最近拉取**：`2027-01-02T13:49:20+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`75570 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:20+00:00` | 最近失败 `-`
+- **数量**：本轮抓到 **9495** 条（较上轮 -188），库内活跃 **9495** 条
+- **价格与币种**：CNY: 0 ~ 4500 (9489条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `digital_goods`, `software`, `streaming_shared`
-- **字段真实覆盖率**：`price` 99.9%, `currency` 99.9%, `url` 100.0%, `in_stock` 99.2%, `warranty` 37.8%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
-- **采集实况**：抓取 60 个干净品类 JSON + 533 家 API 中转站，共 9683 条实时报价（失败 SKU: 0）
+- **字段真实覆盖率**：`price` 99.9%, `currency` 99.9%, `url` 100.0%, `in_stock` 99.2%, `warranty` 37.4%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
+- **采集实况**：抓取 60 个干净品类 JSON + 533 家 API 中转站，共 9495 条实时报价（失败 SKU: 0）
 - **真实样本对照（前 3 条）**：
   - `sku:antigravity:5d760a64b2e82e04` | 废料谷歌反重力成品号（小白勿拍） | `CNY 3.0` | 质保=`-` | https://wzyp.cn/item/g25f32
   - `sku:antigravity:ab65430ff5a7ab15` | 反重力代过扫码百分百包过【全网独家，真人交付】Antigravity二验 | `CNY 7.98` | 质保=`-` | https://wzyp.cn/item/5qjp2a
@@ -205,24 +210,24 @@
 ### `quanqusou` — 全渠搜 (quanqusou.com)
 
 - **官网**：https://quanqusou.com | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:10+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`ssr_html` | **耗时**：`27455 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:10+00:00` | 最近失败 `2026-12-28T02:18:02+00:00`
-- **数量**：本轮抓到 **2193** 条（较上轮 +8），库内活跃 **2193** 条
-- **价格与币种**：CNY: 0.01 ~ 1e+08 (2175条) | USD: 5 ~ 505.83 (18条)
+- **最近拉取**：`2027-01-02T13:50:29+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`ssr_html` | **耗时**：`72557 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:29+00:00` | 最近失败 `2026-12-28T02:18:02+00:00`
+- **数量**：本轮抓到 **2205** 条（较上轮 +12），库内活跃 **2205** 条
+- **价格与币种**：CNY: 0.01 ~ 1e+08 (2187条) | USD: 5 ~ 505.83 (18条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `digital_goods`, `software`, `streaming_shared`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 88.1%, `warranty` 100.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
-- **采集实况**：遍历 54/54 个全渠搜频道，去重入库 2193 条报价
+- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 88.6%, `warranty` 100.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
+- **采集实况**：遍历 54/54 个全渠搜频道，去重入库 2205 条报价
 - **真实样本对照（前 3 条）**：
   - `raw_d9e20810-ba22-410a-b461-00006a3a1613` | ChatGPT Plus Gmail 成品账号 | Codex · 非日抛 · 邮箱质保首登 · 支持登录网页 | `CNY 8.35` | 质保=`仅首登质保（1小时内）` | https://www.16688.store/goods/G37328421
-  - `raw_ccf984a6-3210-4947-a127-a3cc559cec3d` | ChatGPT Plus 独享成品号（Codex已绑） | 订阅有效期6-9天周期 · 双质保1小时 · 账密2fa发货 · 满额度 · 不找回 | `CNY 18.0` | 质保=`质保1小时` | https://www.16688.store/goods/G74217543
   - `raw_9e1e7977-bfac-4c52-be5a-bad116e0074c` | ChatGPT Plus Codex 独享账号 | 租1天押金40 · 到期还号退押金 · 只发登录邮箱，不发密码 · 质保1天 | `CNY 18.5` | 质保=`质保1天` | https://www.16688.store/goods/G35624610
+  - `raw_388b49b0-80d4-4517-bfd1-7339a5d18ac2` | 临期 Plus 成品号 | 临期10-15天到期老号 · 带精品ic邮箱url · 随机upi/gp/pix渠道 · 质保6小时 | `CNY 20.0` | 质保=`质保6小时` | https://www.16688.store/goods/G44407028
 - **源头背景说明**：按细类目直接输出 16688/链动小铺/独角数卡等在售商品、库存、质保、销量与直达买链（含 Apple ID/接码/AI）。
 
 ### `aiguangchang` — AI 广场 (aiguangchang.cn)
 
 - **官网**：https://www.aiguangchang.cn | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:31:38+00:00` | **状态**：`no_public_catalog` (HTTP `200`) | **方式**：`json_api` | **耗时**：`805687 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `46` 次 | 上次成功 `2026-12-28T21:12:56+00:00` | 最近失败 `2027-01-02T04:31:38+00:00`
+- **最近拉取**：`2027-01-02T14:02:47+00:00` | **状态**：`no_public_catalog` (HTTP `200`) | **方式**：`json_api` | **耗时**：`807102 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `47` 次 | 上次成功 `2026-12-28T21:12:56+00:00` | 最近失败 `2027-01-02T14:02:47+00:00`
 - **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **209** 条
 - **未产出原因**：`empty_price_check` — /price-check/query 均未返回有效数据（失败关键词 13/13）
 - **源头背景说明**：32 个 AI 代充/账号卡网实时比价 + 收录站点导航。
@@ -230,13 +235,13 @@
 ### `apppricelens` — AppPriceLens (apppricelens.com)
 
 - **官网**：https://apppricelens.com | **定位**：`radar_reference` / `compliant` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:14+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`16624 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:14+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **12** 条（较上轮 +0），库内活跃 **13** 条
-- **价格与币种**：USD: 1 ~ 108.03 (12条)
+- **最近拉取**：`2027-01-02T13:49:22+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`34557 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:22+00:00` | 最近失败 `-`
+- **数量**：本轮抓到 **11** 条（较上轮 -1），库内活跃 **12** 条（本轮过期下线 1 条）
+- **价格与币种**：USD: 1.5 ~ 108.03 (11条)
 - **类目**：`ai_subscription`, `digital_goods`, `streaming_shared`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：从 AppPriceLens 解析 12 款核心 AI/效率工具的全球最低官方区与折合美元价
+- **采集实况**：从 AppPriceLens 解析 11 款核心 AI/效率工具的全球最低官方区与折合美元价
 - **真实样本对照（前 3 条）**：
   - `chatgpt-6448311069` | ChatGPT（全球最低 🇮🇩 Indonesia Asia） | `USD 4.05` | 质保=`-` | https://apppricelens.com/app/chatgpt-6448311069
   - `claude-by-anthropic-6473753684` | Claude by Anthropic（全球最低 🇮🇩 Indonesia Asia） | `USD 108.03` | 质保=`-` | https://apppricelens.com/app/claude-by-anthropic-6473753684
@@ -246,29 +251,29 @@
 ### `pricememo` — AI Price Memory (ai.pricememo.cn)
 
 - **官网**：https://ai.pricememo.cn | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:07+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`38630 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:07+00:00` | 最近失败 `2026-12-14T03:01:02+00:00`
-- **数量**：本轮抓到 **8000** 条（较上轮 +1300），库内活跃 **8000** 条
-- **价格与币种**：CNY: 0.01 ~ 615 (8000条)
-- **类目**：`account_goods`, `ai_api`, `ai_subscription`, `software`, `streaming_shared`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 60.6%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
-- **采集实况**：通过 /api/v1/catalog/groups 拉取 8000 条在售代表报价（失败 0 页）
+- **最近拉取**：`2027-01-02T13:50:21+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`145231 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:21+00:00` | 最近失败 `2026-12-14T03:01:02+00:00`
+- **数量**：本轮抓到 **7998** 条（较上轮 -2），库内活跃 **7998** 条
+- **价格与币种**：CNY: 0.01 ~ 1243 (7998条)
+- **类目**：`account_goods`, `ai_api`, `ai_subscription`, `streaming_shared`
+- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 64.8%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
+- **采集实况**：通过 /api/v1/catalog/groups 拉取 7998 条在售代表报价（失败 0 页）
 - **真实样本对照（前 3 条）**：
   - `86314` | 全新 iCloud 邮箱｜快餐质保1h｜ 【支持分裂】 【1000件起 0.01】 | `CNY 0.01` | 质保=`one_hour` | https://wzyp.cn/item/j1uvh9
-  - `120708` | Muse Ai 邀请码，另有10亿成品账号 代邀请服务 全网muse源头支付不了关闭魔法！ | `CNY 0.02` | 质保=`one_day` | https://www.16688.store/goods/G36268106
-  - `116492` | 【未被使用过】Outlook Hotmail-OAuth2 账号 [Graph/IMAP/POP3] | `CNY 0.02` | 质保=`-` | https://www.16688.store/goods/G49077716
+  - `85880` | 【当天制作】iCloud 隐私邮箱｜无限收件｜ (全新不分裂-用起来不烧心-可对接api批发) | `CNY 0.01` | 质保=`one_day` | https://wzyp.cn/item/yq4zit
+  - `101909` | G free普号 |icloud | AT | 2FA | 一号一住宅ip | 未接🐴| 可定制 | `CNY 0.02` | 质保=`-` | https://www.16688.store/goods/G71947035
 - **源头背景说明**：开源 AI 订阅比价雷达，覆盖链动/16688/独角/ACG 等卡网在售最低代表报价与店铺直链。
 
 ### `kawanghub` — 卡网Hub (kawanghub.com)
 
 - **官网**：https://kawanghub.com | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:45+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`99470 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:45+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **17589** 条（较上轮 -237），库内活跃 **17589** 条
-- **价格与币种**：CNY: 0.01 ~ 10450 (17589条)
+- **最近拉取**：`2027-01-02T13:49:59+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`107710 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:59+00:00` | 最近失败 `-`
+- **数量**：本轮抓到 **18244** 条（较上轮 +655），库内活跃 **18244** 条
+- **价格与币种**：CNY: 0.01 ~ 109999 (18244条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `software`, `streaming_shared`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
-- **采集实况**：分页抓取 kawanghub.com 共 17589 条链动现货（失败 0 页）
+- **采集实况**：分页抓取 kawanghub.com 共 18244 条链动现货（失败 0 页）
 - **真实样本对照（前 3 条）**：
   - `9103c63f4ab89dcc` | 大白科技小铺官网 邀请码 | `CNY 0.01` | 质保=`-` | https://wzyp.cn/item/r6y816
   - `bb4b7d2367f0dd8f` | 小白学会使用G完整教程 | `CNY 0.01` | 质保=`-` | https://wzyp.cn/item/mw6sdr
@@ -278,93 +283,93 @@
 ### `biwu_ai` — BiWu.Ai 比物 (biwu.ai)
 
 - **官网**：https://biwu.ai | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:15+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`42866 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:15+00:00` | 最近失败 `2026-12-27T22:00:33+00:00`
-- **数量**：本轮抓到 **5933** 条（较上轮 +2），库内活跃 **5933** 条
-- **价格与币种**：CNY: 0.01 ~ 109999 (5933条)
+- **最近拉取**：`2027-01-02T13:49:23+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`37789 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:23+00:00` | 最近失败 `2026-12-27T22:00:33+00:00`
+- **数量**：本轮抓到 **5946** 条（较上轮 +13），库内活跃 **5946** 条
+- **价格与币种**：CNY: 0.01 ~ 109999 (5946条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 98.2%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
-- **采集实况**：通过 biwu.ai /api/offers 拉取并去重入库 5933 条报价（失败切片 0 个）
+- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 97.9%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
+- **采集实况**：通过 biwu.ai /api/offers 拉取并去重入库 5946 条报价（失败切片 0 个）
 - **真实样本对照（前 3 条）**：
-  - `priceai-edaf259fdeb1b84f04419b0746695b23` | (源头)G Free 普号|GO半价订阅资格|1–3个月随机|质保3天 | `CNY 0.02` | 质保=`-` | https://www.16688.com.cn/goods/G25748205
-  - `priceai-f96202ab8cce8696ff861b77dcd5583c` | GFree-iCloud邮箱丨未接马丨发货格式:邮箱---账密---2fa | `CNY 0.02` | 质保=`-` | https://wzyp.cn/item/wehitu
   - `priceai-8e56ca7caa8194b495259d98465fe945` | G Free|账户-密码-2FA-带AT-带收件链接发货|未接🐎|高品质生图|非撞试用大残号(量大批发)已售69w+ | `CNY 0.02` | 质保=`-` | https://wzyp.cn/item/xxd0zw
+  - `priceai-f96202ab8cce8696ff861b77dcd5583c` | GFree-iCloud邮箱丨未接马丨发货格式:邮箱---账密---2fa | `CNY 0.02` | 质保=`-` | https://wzyp.cn/item/wehitu
+  - `priceai-edaf259fdeb1b84f04419b0746695b23` | (源头)G Free 普号|GO半价订阅资格|1–3个月随机|质保3天 | `CNY 0.02` | 质保=`-` | https://www.16688.com.cn/goods/G25748205
 - **源头背景说明**：聚合 280+ 卡网 7,000+ 实时在售 AI 报价，/api/offers 支持 limit=200 分页与关键词切片。
 
 ### `priceai_cc` — PriceAI (priceai.cc)
 
 - **官网**：https://priceai.cc/channels | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:06+00:00` | **状态**：`partial` (HTTP `200`) | **方式**：`json_api` | **耗时**：`47951 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:06+00:00` | 最近失败 `2026-12-31T18:43:40+00:00`
-- **数量**：本轮抓到 **644** 条（较上轮 +5），库内活跃 **1125** 条
-- **价格与币种**：CNY: 0.01 ~ 1250 (644条)
+- **最近拉取**：`2027-01-02T13:50:20+00:00` | **状态**：`partial` (HTTP `200`) | **方式**：`json_api` | **耗时**：`29015 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:20+00:00` | 最近失败 `2026-12-31T18:43:40+00:00`
+- **数量**：本轮抓到 **646** 条（较上轮 +2），库内活跃 **1157** 条
+- **价格与币种**：CNY: 0.01 ~ 1250 (646条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `streaming_shared`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 98.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
-- **采集实况**：按 limit=30 关键词切片拉取 priceai.cc 共 644 条去重报价（触发 429 温柔提前收口）
+- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 97.7%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
+- **采集实况**：按 limit=30 关键词切片拉取 priceai.cc 共 646 条去重报价（触发 429 温柔提前收口）
 - **真实样本对照（前 3 条）**：
-  - `id-wersfv` | G free普号 | 2FA| AT | 生图 | 一号一住宅ip | 未接🐴 | 可定制 | `CNY 0.02` | 质保=`-` | https://www.16688.com.cn/goods/G65115305
-  - `id-1skkw4b` | G free普号 |icloud | AT | 2FA | 一号一住宅ip | 未接🐴| 可定制 | `CNY 0.02` | 质保=`-` | https://www.16688.com.cn/goods/G51285290
-  - `id-auqzgw` | （源头）G Free 普号｜GO半价订阅资格｜1–3个月随机｜质保3天 | `CNY 0.02` | 质保=`-` | https://www.16688.com.cn/goods/G25748205
+  - `id-j2luce` | G - Go的半价名额｜iCloud｜不是成品Go｜不是代充｜无售后｜邮箱+G密码+2FA｜一号一住宅IP | `CNY 0.02` | 质保=`-` | https://wzyp.cn/item/4kfoqg
+  - `id-1b05dd` | G free普号 |icloud | AT | 2FA | 一号一住宅ip | 未接🐴| 可定制 | `CNY 0.02` | 质保=`-` | https://www.16688.com.cn/goods/G71947035
+  - `id-1p3ec87` | G Free|账户-密码-2FA-带AT-带收件链接发货|未接🐎|高品质生图|非撞试用大残号(量大批发)已售69w+ | `CNY 0.02` | 质保=`-` | https://wzyp.cn/item/xxd0zw
 - **源头背景说明**：独立开源 AI 比价雷达 (1.7 万+ 库)，严格按 limit=30 / 多关键词低并发温柔切片拉取防 429。
 
 ### `openprice_cc` — OpenPrice (openprice.cc)
 
 - **官网**：https://www.openprice.cc/card-products/all | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:03+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`ssr_rsc` | **耗时**：`70793 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:03+00:00` | 最近失败 `2026-12-07T12:25:49+00:00`
+- **最近拉取**：`2027-01-02T13:50:14+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`ssr_rsc` | **耗时**：`62847 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:14+00:00` | 最近失败 `2026-12-07T12:25:49+00:00`
 - **数量**：本轮抓到 **50** 条（较上轮 +0），库内活跃 **50** 条
-- **价格与币种**：CNY: 14.9 ~ 29.33 (50条)
+- **价格与币种**：CNY: 12.73 ~ 30.9 (50条)
 - **类目**：`ai_subscription`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 0.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
 - **采集实况**：遍历 openprice.cc 69 个子页提取去重 50 条报价（失败 0 页）
 - **真实样本对照（前 3 条）**：
-  - `03acfb3c-40b4-438e-8f29-58d370ba7519` | Gemini 成品号 高权重美区反重力普号 （保一小时首登封号）真机注册抗封 可订阅utral和pro 带rt 过薅羊毛概率高，但是不质保必过 | `CNY 14.9` | 质保=`-` | -
-  - `dd8eaf44-3bf5-4c5a-895e-b7f9c8129ba4` | Gemini 高权重美区 反重力资格普号 （保一小时内首登封号） 适合订阅utral和pro 带rt 过代c概率高 | `CNY 15.35` | 质保=`-` | -
-  - `f9f40a51-5262-5780-a72c-f0e033cc6907` | 【Gmail邮箱精养尖货】个人Gmail+2FA｜全项目可测｜支持反重力/Claude/OpenAI/Gemini注册订阅(不含会员)｜质保6h | `CNY 15.36` | 质保=`-` | -
+  - `422e0345-be16-4432-b9f8-510db4f300bc` | 【人机号】谷歌人机反重力邮箱gmail~先自己搞定谷歌登录扫码【邮箱有反重力资质~反重力自己过扫脸就行】 | `CNY 12.73` | 质保=`-` | -
+  - `df86b8c5-e0ef-5118-827a-156685147966` | 【纯正美区·2FA直登】Google反重力Antigravity资格白号｜电脑网页100%直登·公邮辅邮+32位2FA（不含RT需自过验证） | `CNY 14.88` | 质保=`-` | -
+  - `f9f40a51-5262-5780-a72c-f0e033cc6907` | 【Gmail邮箱精养尖货】个人Gmail+2FA｜全项目可测｜支持反重力/Claude/OpenAI/Gemini注册订阅(不含会员)｜质保6h | `CNY 14.89` | 质保=`-` | -
 - **源头背景说明**：独立于 openprice.club 的 700+ 渠道 AI 比价雷达，联合提取 RSC payload 与静态产品页报价卡片。
 
 ### `aihaotan` — AI好摊 (aihaotan.com)
 
 - **官网**：https://aihaotan.com | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:12+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2067 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:12+00:00` | 最近失败 `2027-01-01T14:53:39+00:00`
+- **最近拉取**：`2027-01-02T13:49:20+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2589 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:20+00:00` | 最近失败 `2027-01-01T14:53:39+00:00`
 - **数量**：本轮抓到 **24** 条（较上轮 +0），库内活跃 **24** 条
-- **价格与币种**：CNY: 0.02 ~ 0.03 (24条)
+- **价格与币种**：CNY: 0.02 ~ 0.02 (24条)
 - **类目**：`account_goods`, `ai_subscription`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
 - **采集实况**：通过 aihaotan.com /api/goods 拉取 24 条精选链动商品
 - **真实样本对照（前 3 条）**：
-  - `f8a102ef-47fb-423d-981c-ff48be94e425` | gro普号（库存） | `CNY 0.02` | 质保=`-` | https://wzyp.cn/item/j4y73x
-  - `2b4e6185-b62d-45bc-8ff0-8cefb892278c` | gro普号（库存） | `CNY 0.02` | 质保=`-` | https://wzyp.cn/item/swk7oi
-  - `c2295fe3-87b1-4acf-acf4-59deba38df8b` | gro普号（库存） | `CNY 0.02` | 质保=`-` | https://wzyp.cn/item/s3oett
+  - `94522392-ae2b-4cf3-84ed-6116b5af0b32` | gro普号（库存） | `CNY 0.02` | 质保=`-` | https://wzyp.cn/item/j4y73x
+  - `5b3a3cc0-c591-4725-b549-25652c72b65c` | gro普号（库存） | `CNY 0.02` | 质保=`-` | https://wzyp.cn/item/swk7oi
+  - `7c0f086e-8849-4b56-a94b-1c0acdb445f8` | gro普号（库存） | `CNY 0.02` | 质保=`-` | https://wzyp.cn/item/s3oett
 - **源头背景说明**：链动小铺精选好摊目录，/api/goods 直接返回带富文本 HTML 描述与 wzyp.cn/ldxp.cn 外链的商品。
 
 ### `mengzeshop` — 梦泽 AI 货盘 (compare.mengzeshop.com)
 
 - **官网**：https://compare.mengzeshop.com | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:58+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`9615 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:58+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **2206** 条（较上轮 -20），库内活跃 **2206** 条
-- **价格与币种**：CNY: 0.01 ~ 7102 (2206条)
+- **最近拉取**：`2027-01-02T13:50:03+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`26009 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:03+00:00` | 最近失败 `-`
+- **数量**：本轮抓到 **2181** 条（较上轮 -25），库内活跃 **2181** 条
+- **价格与币种**：CNY: 0.01 ~ 7102 (2181条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `software`, `streaming_shared`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
-- **采集实况**：遍历梦泽货盘 23 页拉取去重 2206 条报价（失败 0 页）
+- **采集实况**：遍历梦泽货盘 22 页拉取去重 2181 条报价（失败 0 页）
 - **真实样本对照（前 3 条）**：
-  - `liandong:jelo1c` | 【官方充值】Codex Plus [菲区] CDK 质保订阅30天 | `CNY 116.07` | 质保=`-` | https://wzyp.cn/item/jelo1c
   - `liandong:1i4whc` | plus直充 官方 日本 一卡一充 保订阅 30天 | `CNY 132.0` | 质保=`-` | https://wzyp.cn/item/1i4whc
+  - `liandong:jelo1c` | 【官方充值】Codex Plus [菲区] CDK 质保订阅30天 | `CNY 116.07` | 质保=`-` | https://wzyp.cn/item/jelo1c
   - `liandong:73x5dy` | OpenAI Plus 美区正价代充【美区ios渠道秒充值】【质保一个月】【可开票】 | `CNY 132.99` | 质保=`-` | https://wzyp.cn/item/73x5dy
 - **源头背景说明**：梦泽自建全量在售货盘目录（覆盖 wzyp.cn/shop/mengze 与 16688.com.cn/shop/MENGZE，带详细库存与说明）。
 
 ### `aibijia` — Aibijia 比价 (aibijia.org)
 
 - **官网**：https://aibijia.org | **定位**：`radar_reference` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:12+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`ssr_html` | **耗时**：`1610 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:12+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **278** 条（较上轮 -2），库内活跃 **278** 条
-- **价格与币种**：CNY: 1.01 ~ 3199.98 (278条)
+- **最近拉取**：`2027-01-02T13:49:20+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`ssr_html` | **耗时**：`984 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:20+00:00` | 最近失败 `-`
+- **数量**：本轮抓到 **277** 条（较上轮 -1），库内活跃 **277** 条
+- **价格与币种**：CNY: 1.01 ~ 3199.98 (277条)
 - **类目**：`ai_api`, `ai_subscription`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
-- **采集实况**：直采 Aibijia 首页 278 条实时卡网报价
+- **采集实况**：直采 Aibijia 首页 277 条实时卡网报价
 - **真实样本对照（前 3 条）**：
   - `985b303a54a660ce` | 【Ch-at Free号】已绑手机+微软邮箱可接马 美国家宽|带2FA｜Codex/网页双用|支持5.6-Terra | `CNY 1.24` | 质保=`-` | https://wzyp.cn/item/mvktu2
   - `e3f511b68550e94f` | 【Ch-at Free号】已绑手机+微软邮箱可接马 美国家宽|带2FA｜Codex/网页双用|支持5.6-Terra | `CNY 1.3` | 质保=`-` | https://wzyp.cn/item/kooymh
@@ -374,13 +379,13 @@
 ### `accsmarket` — AccsMarket (accsmarket.com)
 
 - **官网**：https://accsmarket.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:12+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`22698 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:12+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **1490** 条（较上轮 +0），库内活跃 **1490** 条
-- **价格与币种**：USD: 0.005 ~ 652.5 (1490条)
+- **最近拉取**：`2027-01-02T13:49:20+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`14651 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:20+00:00` | 最近失败 `-`
+- **数量**：本轮抓到 **1485** 条（较上轮 -5），库内活跃 **1485** 条
+- **价格与币种**：USD: 0.005 ~ 652.5 (1485条)
 - **类目**：`account_goods`, `ai_subscription`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 0.0%
-- **采集实况**：从公开页面解析到 1490 条定价/商品方案
+- **采集实况**：从公开页面解析到 1485 条定价/商品方案
 - **真实样本对照（前 3 条）**：
   - `38290` | GMail accounts | mix. May require confirmation via SMS. Email included without password. 2fa is included in set. Registered with MIX ip. | `USD 0.074` | 质保=`-` | https://www.accsmarket.com/en/item/gmail-accounts--mix-may-require-confirmation-via-sms-email-included-without-password-2fa-is-included-in-set-registered-with-mix-ip
   - `38291` | GMail accounts | mix. Email included without password. 2fa is included in set. Registered with India ip. | `USD 0.093` | 质保=`-` | https://www.accsmarket.com/en/item/gmail-accounts--mix-email-included-without-password-2fa-is-included-in-set-registered-with-india-ip
@@ -390,49 +395,49 @@
 ### `darkstore` — DarkStore (dark.shopping)
 
 - **官网**：https://dark.shopping | **定位**：`resale_api` / `isolated_grey` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:36+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`21571 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:36+00:00` | 最近失败 `2026-12-31T00:41:50+00:00`
+- **最近拉取**：`2027-01-02T13:49:36+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`23085 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:36+00:00` | 最近失败 `2026-12-31T00:41:50+00:00`
 - **数量**：本轮抓到 **2** 条（较上轮 +0），库内活跃 **2** 条
-- **价格与币种**：RUB: 21.75 ~ 232 (2条)
+- **价格与币种**：RUB: 21.75 ~ 199.52 (2条)
 - **类目**：`account_goods`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 0.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
 - **采集实况**：从公开页面解析到 2 条定价/商品方案
 - **真实样本对照（前 3 条）**：
   - `6fd9016a7da069e8` | DarkStore (dark.shopping) - Самые продаваемые товары | `RUB 21.75` | 质保=`-` | https://darkstore.bz/
-  - `ee4f04d0eb250a83` | DarkStore (dark.shopping) - Лучшие предложения | `RUB 232.0` | 质保=`-` | https://darkstore.bz/
+  - `ee4f04d0eb250a83` | DarkStore (dark.shopping) - Лучшие предложения | `RUB 199.52` | 质保=`-` | https://darkstore.bz/
 - **源头背景说明**：俄区自动化批量账号发卡大市，公开卢布报价与库存。
 
 ### `firstmail` — FirstMail (firstmail.ltd)
 
 - **官网**：https://firstmail.ltd/shop/ | **定位**：`resale_api` / `isolated_grey` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:39+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`7086 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:39+00:00` | 最近失败 `2026-12-22T14:14:44+00:00`
-- **数量**：本轮抓到 **7** 条（较上轮 +0），库内活跃 **7** 条
-- **价格与币种**：EUR: 0.001 ~ 0.75 (7条)
-- **类目**：`account_goods`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 0.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：从公开页面解析到 7 条定价/商品方案
-- **真实样本对照（前 3 条）**：
-  - `745844614106f231` | FirstMail (firstmail.ltd) - Email on a personal domain | `EUR 0.75` | 质保=`-` | https://firstmail.ltd/en/shop/
-  - `a9751d3de50fb72f` | FirstMail (firstmail.ltd) - Firstmail email accounts | `EUR 0.0015` | 质保=`-` | https://firstmail.ltd/en/shop/
-  - `397ce7238a5ac403` | FirstMail (firstmail.ltd) - Eternal | `EUR 0.0015` | 质保=`-` | https://firstmail.ltd/en/shop/
+- **最近拉取**：`2027-01-02T13:49:52+00:00` | **状态**：`no_public_catalog` (HTTP `200`) | **方式**：`browser_render` | **耗时**：`7106 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `1` 次 | 上次成功 `2027-01-02T04:18:39+00:00` | 最近失败 `2027-01-02T13:49:52+00:00`
+- **数量**：本轮抓到 **0** 条（较上轮 -7），库内活跃 **7** 条
+- **未产出原因**：`no_structured_prices` — 页面 HTTP 200 可达，但未在静态 HTML 中识别到结构化商品/定价卡片（可能为登录后台可见、前端动态脚本渲染或定制询价）
+- **处理建议**：全球极低价 IMAP/OAuth 批发邮箱 API，解析 /shop/ 与官网定价。
 - **源头背景说明**：全球极低价 IMAP/OAuth 批发邮箱 API，解析 /shop/ 与官网定价。
 
 ### `zhanghaoya` — 账号鸭 (zhanghaoya.com)
 
 - **官网**：https://www.zhanghaoya.com | **定位**：`resale_api` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:54+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`html_parse` | **耗时**：`955 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `255` 次 | 上次成功 `2026-12-08T09:38:52+00:00` | 最近失败 `2027-01-02T04:19:54+00:00`
-- **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **1691** 条
-- **未产出原因**：`cloudflare_challenge` — Header cf-mitigated=challenge
-- **处理建议**：目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。
+- **最近拉取**：`2027-01-02T13:50:50+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`36470 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:50+00:00` | 最近失败 `2027-01-02T04:19:54+00:00`
+- **数量**：本轮抓到 **1874** 条（较上轮 +1874），库内活跃 **1874** 条
+- **价格与币种**：CNY: 0.01 ~ 2450 (1874条)
+- **类目**：`account_goods`
+- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 0.0%
+- **采集实况**：从首页解析 1874 条账号商品与实时库存（其中 28 条已补齐详情页卡密格式/教程/购买提醒）
+- **真实样本对照（前 3 条）**：
+  - `1444235981422094338` | [货号1624]🟥Instagram账号 | 注册6-10个月 | 2FA登录 | 高质量 | `CNY 6.95` | 质保=`-` | https://www.zhanghaoya.com/goods/1444235981422094338.html
+  - `1323139422467680258` | [货号5643]♒Discord 账号 | 安卓实机注册 | 三绑 - 无头像 | @rambler邮箱可用 | 支持token登录+2FA登录 | `CNY 3.75` | 质保=`-` | https://www.zhanghaoya.com/goods/1323139422467680258.html
+  - `1583097975771523074` | [货号1249]🟦Telegram飞机号/电报账号 | +1 美国 | 7天+ 成品号 | API接码登录 | 任何设备可用 | `CNY 9.16` | 质保=`-` | https://www.zhanghaoya.com/goods/1583097975771523074.html
 - **源头背景说明**：主售海外社媒/邮箱/Google/Apple ID，属高敏灰区；有卡密提取 API (/store/ga/account)。
 
 ### `buyaccs` — BuyAccs / TrueAccs (buyaccs.com)
 
 - **官网**：https://buyaccs.com/en/ | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:29+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`4493 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:29+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:49:24+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`7011 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:24+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **276** 条（较上轮 +0），库内活跃 **276** 条
 - **价格与币种**：USD: 0.005 ~ 350 (276条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `streaming_shared`
@@ -447,8 +452,8 @@
 ### `accountboy` — 账号星球 AccountBoy (accountboy.com)
 
 - **官网**：https://accountboy.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:12+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`37607 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:12+00:00` | 最近失败 `2026-12-22T08:03:32+00:00`
+- **最近拉取**：`2027-01-02T13:49:20+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`14677 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:20+00:00` | 最近失败 `2026-12-22T08:03:32+00:00`
 - **数量**：本轮抓到 **125** 条（较上轮 +0），库内活跃 **125** 条
 - **价格与币种**：CNY: 13 ~ 9999.99 (125条)
 - **类目**：`account_goods`, `ai_subscription`, `streaming_shared`
@@ -463,8 +468,8 @@
 ### `bitrefill` — Bitrefill (bitrefill.com)
 
 - **官网**：https://www.bitrefill.com | **定位**：`resale_manual` / `compliant` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:20:06+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`json_api` | **耗时**：`747 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `284` 次 | 上次成功 `-` | 最近失败 `2027-01-02T04:20:06+00:00`
+- **最近拉取**：`2027-01-02T13:51:20+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`json_api` | **耗时**：`3739 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `285` 次 | 上次成功 `-` | 最近失败 `2027-01-02T13:51:20+00:00`
 - **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **0** 条
 - **未产出原因**：`cloudflare_challenge` — Header cf-mitigated=challenge
 - **处理建议**：目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。
@@ -473,13 +478,13 @@
 ### `plati_market` — Plati.market / Digiseller (plati.io)
 
 - **官网**：https://plati.market | **定位**：`cps_affiliate` / `isolated_grey` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:20:14+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`98756 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:20:14+00:00` | 最近失败 `2026-12-19T01:53:04+00:00`
-- **数量**：本轮抓到 **528** 条（较上轮 +0），库内活跃 **656** 条（本轮过期下线 2 条）
-- **价格与币种**：USD: 0.04 ~ 287.95 (528条)
+- **最近拉取**：`2027-01-02T13:51:27+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`55107 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:51:27+00:00` | 最近失败 `2026-12-19T01:53:04+00:00`
+- **数量**：本轮抓到 **527** 条（较上轮 -1），库内活跃 **656** 条（本轮过期下线 7 条）
+- **价格与币种**：USD: 0.04 ~ 287.95 (527条)
 - **类目**：`account_goods`, `ai_subscription`, `game_giftcard`, `software`, `streaming_shared`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 100.0%
-- **采集实况**：通过 Digiseller search.ashx 检索 21 类核心关键词，入库 528 件商品
+- **采集实况**：通过 Digiseller search.ashx 检索 21 类核心关键词，入库 527 件商品
 - **真实样本对照（前 3 条）**：
   - `3636620` | 24/7 | AUTO | Chat GPT 6 ASTRA | PLUS | PRO | CODEX | PERSONAL ACC | `USD 10.23` | 质保=`-` | https://plati.market/itm/3636620
   - `3714311` | [24/7 АUTO] Chat GPT 6.1 + 6 ASTRA | PLUS | PRO | GO | RENEWAL | `USD 4.28` | 质保=`-` | https://plati.market/itm/3714311
@@ -489,13 +494,13 @@
 ### `wmcentre` — WMCentre (wmcentre.net)
 
 - **官网**：https://wmcentre.net/en/ | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:20:15+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`32253 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:20:15+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **168** 条（较上轮 -8），库内活跃 **168** 条
-- **价格与币种**：USD: 0.04 ~ 358.65 (168条)
+- **最近拉取**：`2027-01-02T13:51:28+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`16159 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:51:28+00:00` | 最近失败 `-`
+- **数量**：本轮抓到 **176** 条（较上轮 +8），库内活跃 **176** 条
+- **价格与币种**：USD: 0.04 ~ 358.65 (176条)
 - **类目**：`ai_api`, `ai_subscription`, `game_giftcard`, `software`, `streaming_shared`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 0.0%
-- **采集实况**：从公开页面解析到 168 条定价/商品方案
+- **采集实况**：从公开页面解析到 176 条定价/商品方案
 - **真实样本对照（前 3 条）**：
   - `a743310c12e8e930` | Crimson Desert Enhanced: Charting the Unknown [Deluxe + ALL DLC] STEAM [+ Bonuses] offline | `USD 4.9` | 质保=`-` | https://wmcentre.su/en/item/crimson-desert-enhanced-charting-the-unknown-deluxe-vse-dlc-steam-bonusy-offlayn-5726914
   - `43652fcabf19646d` | Windows 10 | 11 PRO - HOME | ONLINE | BINDING | `USD 4.2` | 质保=`-` | https://wmcentre.su/en/item/windows-10-11-pro-domashnyaya-onlayn-privyazka-3720021
@@ -505,13 +510,13 @@
 ### `ggsel` — GGsel (ggsel.net)
 
 - **官网**：https://ggsel.net/en/ | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:20:08+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`49632 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:20:08+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **598** 条（较上轮 +1），库内活跃 **598** 条
-- **价格与币种**：USD: 0.03 ~ 986 (598条)
+- **最近拉取**：`2027-01-02T13:51:22+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`36391 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:51:22+00:00` | 最近失败 `-`
+- **数量**：本轮抓到 **597** 条（较上轮 -1），库内活跃 **597** 条
+- **价格与币种**：USD: 0.03 ~ 986 (597条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `game_giftcard`, `software`, `streaming_shared`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 0.0%
-- **采集实况**：从公开页面解析到 598 条定价/商品方案
+- **采集实况**：从公开页面解析到 597 条定价/商品方案
 - **真实样本对照（前 3 条）**：
   - `894f77305b817a79` | 24/7 AUTO | NO LOGIN | ChatGPT 6.3 (ASTRA) PLUS | ACTIVATION BY USER ID | 1 MONTH | `USD 28.0` | 质保=`-` | https://ggsel.net/en/catalog/product/24-7-auto-no-login-chatgpt-plus-activation-by-user-id-1-month-104006171
   - `93f7cf69ae9f4044` | 24/7 | ChatGPT 6.3 (ASTRA) PLUS | SUBSCRIPTION VIA TOKEN | 1 MONTH GPT | `USD 28.0` | 质保=`-` | https://ggsel.net/en/catalog/product/24-7-chatgpt-6-astra-5-6-plus-subscription-via-token-1-month-gpt-4378425
@@ -521,9 +526,9 @@
 ### `g2g` — G2G (g2g.com)
 
 - **官网**：https://www.g2g.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:21:54+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`106921 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:21:54+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **184** 条（较上轮 +0），库内活跃 **212** 条
+- **最近拉取**：`2027-01-02T13:52:42+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`81569 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:52:42+00:00` | 最近失败 `-`
+- **数量**：本轮抓到 **184** 条（较上轮 +0），库内活跃 **208** 条（本轮过期下线 6 条）
 - **价格与币种**：USD: 0.5 ~ 450 (184条)
 - **类目**：`account_goods`, `ai_subscription`, `game_giftcard`, `streaming_shared`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 0.0%
@@ -536,50 +541,50 @@
 ### `funpay` — FunPay (funpay.com)
 
 - **官网**：https://funpay.com/en/ | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:21:31+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`84811 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:21:31+00:00` | 最近失败 `2026-12-19T01:52:56+00:00`
-- **数量**：本轮抓到 **263** 条（较上轮 +0），库内活跃 **434** 条（本轮过期下线 1 条）
-- **价格与币种**：USD: 0.00129 ~ 32.13 (263条)
-- **类目**：`account_goods`, `ai_api`, `ai_subscription`, `digital_goods`, `streaming_shared`
+- **最近拉取**：`2027-01-02T13:51:28+00:00` | **状态**：`partial` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`10718 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:51:28+00:00` | 最近失败 `2026-12-19T01:52:56+00:00`
+- **数量**：本轮抓到 **83** 条（较上轮 -180），库内活跃 **446** 条
+- **价格与币种**：USD: 0.009 ~ 2.04 (83条)
+- **类目**：`account_goods`, `ai_subscription`, `digital_goods`, `streaming_shared`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 100.0%, `specs` 0.0%
 - **真实样本对照（前 3 条）**：
   - `83791663` | [Canva] 🔥 7 GB AVATAR PACK: ANIME, ZXC, MATCHING, MEMES 📦 15 ARCHIVES 🚀 INSTANT DELIVERY 24/7, Without a subscription | `USD 0.0135` | 质保=`-` | https://funpay.com/en/lots/offer?id=83791663
   - `82882490` | [Canva] ✅【 FULL OPTIMIZATION + FPS BOOST 】✅, Without a subscription | `USD 0.0135` | 质保=`-` | https://funpay.com/en/lots/offer?id=82882490
-  - `75336548` | [Canva] ➤ 🕸️🟦「 AUTOMATIC ISSUE, Canva Pro 6 months, activation by link, only you can see your projects」🕸️🟦, With a subscription, Pro | `USD 0.175` | 质保=`-` | https://funpay.com/en/lots/offer?id=75336548
+  - `87003929` | [Canva] 🔥CANVA FREE✅ CLEAN VERIFIED ACCOUNT (NO SUBSCRIPTION) ⚡INSTANT 24/7 + AUTO-CODE⚡, Without a subscription | `USD 0.081` | 质保=`-` | https://funpay.com/en/lots/offer?id=87003929
 - **源头背景说明**：俄罗斯最大 C2C 虚拟品集市（直连抓 AI/软件/流媒体/礼品卡类目页 tc-price 实时报价）。
 
 ### `coinsbee` — Coinsbee (coinsbee.com)
 
 - **官网**：https://www.coinsbee.com/en/shop | **定位**：`resale_manual` / `compliant` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:20:07+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`html_parse` | **耗时**：`1145 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `284` 次 | 上次成功 `-` | 最近失败 `2027-01-02T04:20:07+00:00`
+- **最近拉取**：`2027-01-02T13:51:31+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`browser_render` | **耗时**：`14205 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `285` 次 | 上次成功 `-` | 最近失败 `2027-01-02T13:51:31+00:00`
 - **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **0** 条
-- **未产出原因**：`cloudflare_challenge` — Header cf-mitigated=challenge
+- **未产出原因**：`cloudflare_challenge` — HTTP 403 Cloudflare challenge page
 - **处理建议**：目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。
 - **源头背景说明**：全球加密货币直购各国 Apple/Google/流媒体礼品卡平台（良性 SPA 提取）。
 
 ### `z2u` — Z2U AI账号集市 (z2u.com)
 
 - **官网**：https://www.z2u.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:20:18+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`60747 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:20:18+00:00` | 最近失败 `2026-12-27T03:05:51+00:00`
-- **数量**：本轮抓到 **189** 条（较上轮 -12），库内活跃 **189** 条
-- **价格与币种**：USD: 0.407 ~ 652.75 (189条)
+- **最近拉取**：`2027-01-02T13:51:30+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`18080 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:51:30+00:00` | 最近失败 `2026-12-27T03:05:51+00:00`
+- **数量**：本轮抓到 **208** 条（较上轮 +19），库内活跃 **208** 条
+- **价格与币种**：USD: 0.44 ~ 880 (208条)
 - **类目**：`ai_api`, `ai_subscription`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：从公开页面解析到 189 条定价/商品方案
+- **采集实况**：从公开页面解析到 208 条定价/商品方案
 - **真实样本对照（前 3 条）**：
-  - `c8c814bdd451521c` | ChatGPT Plus Individual 1 Month Account - Exclusive Account - One Time Payment | `USD 9.52` | 质保=`-` | https://www.z2u.com/product-7942/CG-Plus-personal-exclusive-Account.html
-  - `3a86433d9ae1abe5` | ChatGPT Plus Individual 2 Months Account - Exclusive Account | `USD 36.29` | 质保=`-` | https://www.z2u.com/product-683726/CG-Plus-Individual-2-Months-Account-Exclusive-Account.html
+  - `c8c814bdd451521c` | ChatGPT Plus Individual 1 Month Account - Exclusive Account - One Time Payment | `USD 9.6` | 质保=`-` | https://www.z2u.com/product-7942/CG-Plus-personal-exclusive-Account.html
+  - `3a86433d9ae1abe5` | ChatGPT Plus Individual 2 Months Account - Exclusive Account | `USD 41.28` | 质保=`-` | https://www.z2u.com/product-683726/CG-Plus-Individual-2-Months-Account-Exclusive-Account.html
   - `226ecda50504e652` | ChatGPT Plus Individual 3 Months Account - Exclusive Account | `USD 45.67` | 质保=`-` | https://www.z2u.com/product-671808/CG-Plus-Individual-3-Months-Account-Exclusive-Account-One-Time-Payment.html
 - **源头背景说明**：海外大型 C2C AI 账号与数字商品集市（原生支持支付宝结算），覆盖 ChatGPT/Gemini/Claude/Cursor/Perplexity/Grok/Midjourney/Copilot 等 10 大 AI 账号品类。
 
 ### `stacksocial` — StackSocial (stacksocial.com)
 
 - **官网**：https://www.stacksocial.com | **定位**：`cps_affiliate` / `compliant` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:59+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`7234 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:59+00:00` | 最近失败 `2026-12-19T01:52:40+00:00`
-- **数量**：本轮抓到 **84** 条（较上轮 +1），库内活跃 **87** 条
+- **最近拉取**：`2027-01-02T13:51:05+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`11458 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:51:05+00:00` | 最近失败 `2026-12-19T01:52:40+00:00`
+- **数量**：本轮抓到 **84** 条（较上轮 +0），库内活跃 **87** 条
 - **价格与币种**：USD: 9.97 ~ 1999.99 (84条)
 - **类目**：`ai_subscription`, `software`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
@@ -593,63 +598,51 @@
 ### `dealmirror` — DealMirror (dealmirror.com)
 
 - **官网**：https://dealmirror.com | **定位**：`cps_affiliate` / `compliant` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:55+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`3979 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:55+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:50:55+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`2460 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:55+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **24** 条（较上轮 +0），库内活跃 **24** 条
 - **价格与币种**：USD: 7 ~ 299 (24条)
 - **类目**：`software`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 0.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
 - **采集实况**：从公开页面解析到 24 条定价/商品方案
 - **真实样本对照（前 3 条）**：
-  - `9f51a804752590d2` | DealMirror (dealmirror.com) - Grab LifeFlix Lifetime Deal (Exclusive Offer) | `USD 63.0` | 质保=`-` | https://dealmirror.com
-  - `3561df207f5bb8cd` | DealMirror (dealmirror.com) - Grab Wasla Lifetime Deal (Exclusive Offer) | `USD 39.0` | 质保=`-` | https://dealmirror.com
-  - `84b128a7655ba737` | DealMirror (dealmirror.com) - Grab JoJoHost Lifetime Deal (Exclusive Offer) | `USD 23.0` | 质保=`-` | https://dealmirror.com
+  - `9f51a804752590d2` | DealMirror (dealmirror.com) - Grab LifeFlix Lifetime Deal (Exclusive Offer) | `USD 63.0` | 质保=`-` | https://dealmirror.com/
+  - `3561df207f5bb8cd` | DealMirror (dealmirror.com) - Grab Wasla Lifetime Deal (Exclusive Offer) | `USD 39.0` | 质保=`-` | https://dealmirror.com/
+  - `271f78ef87a1e172` | DealMirror (dealmirror.com) - DealMirror Exclusive | `USD 29.0` | 质保=`-` | https://dealmirror.com/
 - **源头背景说明**：海外 SaaS 与 AI 工具终身买断特惠站，高佣 CPS（首页直采 50+ 买断特惠 SKU）。
 
 ### `codecanyon` — CodeCanyon (codecanyon.net)
 
 - **官网**：https://codecanyon.net/popular_item/by_category?category=php-scripts | **定位**：`cps_affiliate` / `compliant` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:55+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`2761 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:55+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **30** 条（较上轮 +0），库内活跃 **30** 条
-- **价格与币种**：USD: 14 ~ 99 (30条)
-- **类目**：`software`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 0.0%
-- **采集实况**：从公开页面解析到 30 条定价/商品方案
-- **真实样本对照（前 3 条）**：
-  - `22256829` | SalePro – All-in-One POS, Inventory, ERP & eCommerce | `USD 39.0` | 质保=`-` | https://codecanyon.net/item/lims-stock-manager-pro-with-pos/22256829
-  - `65907700` | Visigoo | AI Visibility Tracker SaaS | `USD 19.0` | 质保=`-` | https://codecanyon.net/item/visigoo-ai-visibility-tracker-saas/65907700
-  - `64055507` | Hyper POS - Laravel Point of Sale, Inventory, ERP, Online & Offline POS, Invoicing, Accounting | `USD 19.0` | 质保=`-` | https://codecanyon.net/item/hyper-pos-laravel-point-of-sale-inventory-erp-online-offline-pos-invoicing-accounting/64055507
+- **最近拉取**：`2027-01-02T13:50:55+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`html_parse` | **耗时**：`2824 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `1` 次 | 上次成功 `2027-01-02T04:19:55+00:00` | 最近失败 `2027-01-02T13:50:55+00:00`
+- **数量**：本轮抓到 **0** 条（较上轮 -30），库内活跃 **30** 条
+- **未产出原因**：`cloudflare_challenge` — Header cf-mitigated=challenge
+- **处理建议**：目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。
 - **源头背景说明**：Envato 旗下 PHP/JS 成品脚本、SaaS 源码与插件市场（高毛利可二次打包/CPS）。
 
 ### `themeforest` — ThemeForest (themeforest.net)
 
 - **官网**：https://themeforest.net/popular_item/by_category?category=wordpress | **定位**：`cps_affiliate` / `compliant` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:59+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`2426 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:59+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **30** 条（较上轮 +0），库内活跃 **30** 条
-- **价格与币种**：USD: 39 ~ 89 (30条)
-- **类目**：`software`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 0.0%
-- **采集实况**：从公开页面解析到 30 条定价/商品方案
-- **真实样本对照（前 3 条）**：
-  - `2833226` | Avada | Website Builder For WordPress & eCommerce | `USD 69.0` | 质保=`-` | https://themeforest.net/item/avada-responsive-multipurpose-theme/2833226
-  - `20264492` | WoodMart - Multipurpose WooCommerce Theme | `USD 69.0` | 质保=`-` | https://themeforest.net/item/woodmart-woocommerce-wordpress-theme/20264492
-  - `5484319` | Flatsome | Multi-Purpose Responsive WooCommerce Theme | `USD 59.0` | 质保=`-` | https://themeforest.net/item/flatsome-multipurpose-responsive-woocommerce-theme/5484319
+- **最近拉取**：`2027-01-02T13:51:06+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`html_parse` | **耗时**：`383 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `1` 次 | 上次成功 `2027-01-02T04:19:59+00:00` | 最近失败 `2027-01-02T13:51:06+00:00`
+- **数量**：本轮抓到 **0** 条（较上轮 -30），库内活跃 **30** 条
+- **未产出原因**：`cloudflare_challenge` — Header cf-mitigated=challenge
+- **处理建议**：目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。
 - **源头背景说明**：Envato 旗下全球最大 WordPress 主题与网站模板市场（高单价商业源码模板 CPS）。
 
 ### `gumroad` — Gumroad Discover (gumroad.com)
 
 - **官网**：https://gumroad.com/discover | **定位**：`cps_affiliate` / `compliant` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:56+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`browser_render` | **耗时**：`11675 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:56+00:00` | 最近失败 `2026-12-28T21:14:38+00:00`
-- **数量**：本轮抓到 **12** 条（较上轮 -1），库内活跃 **12** 条
-- **价格与币种**：EUR: 15 ~ 15 (1条) | USD: 8 ~ 149 (11条)
+- **最近拉取**：`2027-01-02T13:50:57+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`browser_render` | **耗时**：`7215 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:57+00:00` | 最近失败 `2026-12-28T21:14:38+00:00`
+- **数量**：本轮抓到 **12** 条（较上轮 +0），库内活跃 **12** 条
+- **价格与币种**：EUR: 15 ~ 38 (2条) | USD: 8 ~ 149 (10条)
 - **类目**：`software`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 0.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
 - **采集实况**：已从公开页面抓取 12 条展示条目；
 - **真实样本对照（前 3 条）**：
-  - `f8dd9261ba5efd5c` | Gumroad Discover (gumroad.com) - V.I.P Supporters | `USD 10.0` | 质保=`-` | https://gumroad.com/discover
+  - `fe4e8d3d43997164` | Gumroad Discover (gumroad.com) - DOLCE Combi - Dolce Journal + Club (nl-fr) | `EUR 38.0` | 质保=`-` | https://gumroad.com/discover
   - `28c339b08b8759cb` | Gumroad Discover (gumroad.com) - 💸 Paycheck to Portfolio Membership | `USD 29.0` | 质保=`-` | https://gumroad.com/discover
   - `cee6dac47c1a9afb` | Gumroad Discover (gumroad.com) - GeoImgr Pro Subscription | `USD 12.9` | 质保=`-` | https://gumroad.com/discover
 - **源头背景说明**：Discover 列表由前端动态加载，启用良性 SPA 只读渲染提取公开带价商品。
@@ -657,8 +650,8 @@
 ### `appsumo` — AppSumo (appsumo.com)
 
 - **官网**：https://appsumo.com | **定位**：`cps_affiliate` / `compliant` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:55+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`html_parse` | **耗时**：`1084 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `284` 次 | 上次成功 `-` | 最近失败 `2027-01-02T04:19:55+00:00`
+- **最近拉取**：`2027-01-02T13:50:52+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`html_parse` | **耗时**：`577 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `285` 次 | 上次成功 `-` | 最近失败 `2027-01-02T13:50:52+00:00`
 - **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **0** 条
 - **未产出原因**：`cloudflare_challenge` — Header cf-mitigated=challenge
 - **处理建议**：目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。
@@ -667,8 +660,8 @@
 ### `whop` — Whop Marketplace (whop.com)
 
 - **官网**：https://whop.com/discover/ | **定位**：`cps_affiliate` / `compliant` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:20:00+00:00` | **状态**：`no_public_catalog` (HTTP `200`) | **方式**：`probe_only` | **耗时**：`14780 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `284` 次 | 上次成功 `-` | 最近失败 `2027-01-02T04:20:00+00:00`
+- **最近拉取**：`2027-01-02T13:51:06+00:00` | **状态**：`no_public_catalog` (HTTP `200`) | **方式**：`probe_only` | **耗时**：`11182 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `285` 次 | 上次成功 `-` | 最近失败 `2027-01-02T13:51:06+00:00`
 - **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **0** 条
 - **未产出原因**：`no_public_catalog` — 站点可达（HTTP 200，https://whop.com/），官网仅展示品牌介绍或跳转入口，未公开可机读的标准化商品报价列表。
 - **处理建议**：需在 https://whop.com/discover/ 注册推广者账号进后台浏览 Marketplace，或在正常浏览器访问动态目录。
@@ -677,18 +670,18 @@
 ### `apsdai` — 软代 (apsdai.com)
 
 - **官网**：https://www.apsdai.com | **定位**：`resale_manual` / `compliant` | **需代理**：`False` | **需密钥**：`True`
-- **最近拉取**：`2027-01-02T04:19:54+00:00` | **状态**：`auth_required` (HTTP `200`) | **方式**：`probe_only` | **耗时**：`98 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `284` 次 | 上次成功 `-` | 最近失败 `2027-01-02T04:19:54+00:00`
+- **最近拉取**：`2027-01-02T13:50:52+00:00` | **状态**：`auth_required` (HTTP `200`) | **方式**：`probe_only` | **耗时**：`87 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `285` 次 | 上次成功 `-` | 最近失败 `2027-01-02T13:50:52+00:00`
 - **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **0** 条
-- **未产出原因**：`login_or_api_key_required` — 站点可达（HTTP 200，https://www.apsdai.com），但实时商品价格/库存目录仅对已登录/已配置 API 凭证的账户开放。
+- **未产出原因**：`login_or_api_key_required` — 站点可达（HTTP 200，https://www.apsdai.com/），但实时商品价格/库存目录仅对已登录/已配置 API 凭证的账户开放。
 - **处理建议**：注册并登录软代 https://www.apsdai.com 分销体系后方可查看代理价与分销目录。
 - **源头背景说明**：需注册软代分销账号登录查看正版软件代销拿货价。
 
 ### `geopriced` — GeoPriced (geopriced.com)
 
 - **官网**：https://geopriced.com | **定位**：`radar_reference` / `compliant` | **需代理**：`True` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:38+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`58412 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:38+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:50:34+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`40978 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:34+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **240** 条（较上轮 +0），库内活跃 **240** 条
 - **价格与币种**：USD: 0.54 ~ 29.38 (240条)
 - **类目**：`account_goods`, `ai_subscription`, `software`, `streaming_shared`
@@ -702,8 +695,8 @@
 ### `goingbus` — 环球巴士 (goingbus.com)
 
 - **官网**：https://cn.goingbus.com | **定位**：`cps_affiliate` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:20:02+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`15538 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:20:02+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:51:14+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`7790 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:51:14+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **53** 条（较上轮 +0），库内活跃 **53** 条
 - **价格与币种**：CNY: 8.88 ~ 999.99 (53条)
 - **类目**：`ai_subscription`, `streaming_shared`
@@ -718,18 +711,24 @@
 ### `gamsgo` — GamsGo (gamsgo.com)
 
 - **官网**：https://www.gamsgo.com | **定位**：`cps_affiliate` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:20:02+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`html_parse` | **耗时**：`1079 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `284` 次 | 上次成功 `-` | 最近失败 `2027-01-02T04:20:02+00:00`
-- **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **0** 条
-- **未产出原因**：`cloudflare_challenge` — HTTP 403 Cloudflare challenge page
-- **处理建议**：目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。
+- **最近拉取**：`2027-01-02T13:51:07+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`6706 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:51:07+00:00` | 最近失败 `2027-01-02T04:20:02+00:00`
+- **数量**：本轮抓到 **40** 条（较上轮 +40），库内活跃 **40** 条
+- **价格与币种**：KRW: 399 ~ 97162 (40条)
+- **类目**：`account_goods`, `ai_api`, `ai_subscription`, `software`, `streaming_shared`
+- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
+- **采集实况**：从 GamsGo SSR __NUXT_DATA__ 解码 40 个高性价比 AI/流媒体合租方案
+- **真实样本对照（前 3 条）**：
+  - `youtube` | GamsGo - YouTube | `KRW 5550.0` | 质保=`-` | https://www.gamsgo.com/sid/youtube
+  - `chatgpt` | GamsGo - ChatGPT | `KRW 6429.0` | 质保=`-` | https://www.gamsgo.com/sid/chatgpt
+  - `disneyplus` | GamsGo - Disney+ | `KRW 4605.0` | 质保=`-` | https://www.gamsgo.com/sid/disneyplus
 - **源头背景说明**：全球头部 AI 与流媒体合租平台（直连可正常返回 Nuxt SSR，代理节点易触发 Cloudflare 403）。
 
 ### `nf_video` — 银河录像局 (nf.video)
 
 - **官网**：https://nf.video | **定位**：`cps_affiliate` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:20:04+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`745 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:20:04+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:51:16+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`909 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:51:16+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **28** 条（较上轮 +0），库内活跃 **28** 条
 - **价格与币种**：CNY: 1 ~ 7100 (28条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `streaming_shared`
@@ -744,24 +743,18 @@
 ### `kelie_faka` — 可列卡网 (123456787kelie.top)
 
 - **官网**：https://123456787kelie.top | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:46+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`42855 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:46+00:00` | 最近失败 `2026-12-07T02:06:59+00:00`
-- **数量**：本轮抓到 **142** 条（较上轮 -1），库内活跃 **142** 条
-- **价格与币种**：CNY: 0.03 ~ 856 (142条)
-- **类目**：`account_goods`, `ai_api`, `ai_subscription`, `digital_goods`, `streaming_shared`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：成功抓取 11 个分类、去重后 142 条商品（已按目录列表字段快速采数，跳过详情页并发请求）（完整快照）
-- **真实样本对照（前 3 条）**：
-  - `2907` | Outlook.com别名 OAuth2 [Graph/IMAP/POP3] | 已活跃 12-36 个月 | 100% 新账号 | 仅限 OAuth2 (购买前请仔细阅读产品描述) | `CNY 0.03` | 质保=`-` | https://123456787kelie.top/#/?commodityId=2907
-  - `2812` | [CDK] 租用 Gmail. OTP 号码验证 | `CNY 3.07` | 质保=`-` | https://123456787kelie.top/#/?commodityId=2812
-  - `2782` | ChatGPT Plus成品 Pix ，30天 - 不质保 | `CNY 43.7` | 质保=`-` | https://123456787kelie.top/#/?commodityId=2782
+- **最近拉取**：`2027-01-02T13:50:02+00:00` | **状态**：`challenge_blocked` (HTTP `403`) | **方式**：`json_api` | **耗时**：`1883 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `1` 次 | 上次成功 `2027-01-02T04:18:46+00:00` | 最近失败 `2027-01-02T13:50:02+00:00`
+- **数量**：本轮抓到 **0** 条（较上轮 -142），库内活跃 **142** 条
+- **未产出原因**：`cloudflare_challenge` — HTTP 403 Cloudflare challenge page
+- **处理建议**：目标站点触发反爬/人机验证或 WAF 拦截；遵循安全规则不绕过验证码，需官方 API 合作、授权账号或人工在正常浏览器查看。
 - **源头背景说明**：ACG-Faka 免登 JSON 接口；Grok Plus / 低价 Gmail 与普号源头站。
 
 ### `tuzifaka` — 兔子发卡 (tuzifaka.net)
 
 - **官网**：https://tuzifaka.net | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:30+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`2312 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:30+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:50:34+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`html_parse` | **耗时**：`2746 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:34+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **90** 条（较上轮 +0），库内活跃 **90** 条
 - **价格与币种**：CNY: 2 ~ 4000 (90条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `digital_goods`
@@ -776,8 +769,8 @@
 ### `qifeng_ai` — 奇风 AI (shop.qifeng-ai.com)
 
 - **官网**：https://shop.qifeng-ai.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:07+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2376 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:07+00:00` | 最近失败 `2026-12-12T15:56:12+00:00`
+- **最近拉取**：`2027-01-02T13:50:27+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`1244 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:27+00:00` | 最近失败 `2026-12-12T15:56:12+00:00`
 - **数量**：本轮抓到 **14** 条（较上轮 +0），库内活跃 **14** 条
 - **价格与币种**：CNY: 5 ~ 99999 (14条)
 - **类目**：`ai_subscription`
@@ -792,24 +785,18 @@
 ### `yitai_ai` — 以太 AI (google7676.top)
 
 - **官网**：https://google7676.top | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:48+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`4769 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:48+00:00` | 最近失败 `2026-12-28T00:12:37+00:00`
-- **数量**：本轮抓到 **10** 条（较上轮 +0），库内活跃 **10** 条
-- **价格与币种**：CNY: 30 ~ 3100 (10条)
-- **类目**：`ai_subscription`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：成功抓取 1 个分类、去重后 10 条商品（已用 commodityDetail 校验真实标价与预定状态）（完整快照）
-- **真实样本对照（前 3 条）**：
-  - `9` | Gemini Pro 3-12个月Pro 随机22-26年邮箱 | `CNY 34.0` | 质保=`-` | https://google7676.top/item/9
-  - `29` | Gemini Pro 3-12个月Pro 包能用Flow | `CNY 35.0` | 质保=`-` | https://google7676.top/item/29
-  - `10` | Gemini Pro 3个月Pro包反重力可用GCP正常 随机22-26年邮箱 | `CNY 60.0` | 质保=`-` | https://google7676.top/item/10
+- **最近拉取**：`2027-01-02T13:50:50+00:00` | **状态**：`unreachable` (HTTP `-`) | **方式**：`json_api` | **耗时**：`1766 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `1` 次 | 上次成功 `2027-01-02T04:19:48+00:00` | 最近失败 `2027-01-02T13:50:50+00:00`
+- **数量**：本轮抓到 **0** 条（较上轮 -10），库内活跃 **10** 条
+- **未产出原因**：`ssl_error` — SSLError: Failed to perform, curl: (35) Recv failure: Connection was reset. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.
+- **处理建议**：目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。
 - **源头背景说明**：ACG-Faka 免登 JSON 接口；Gemini Pro / Antigravity / ChatGPT / Claude 自助直充与成品号源头站（antigravityup.top 关联店铺）。
 
 ### `partnershare` — PartnerShare (partnershare.net)
 
 - **官网**：https://www.partnershare.net | **定位**：`cps_affiliate` / `compliant` | **需代理**：`False` | **需密钥**：`True`
-- **最近拉取**：`2027-01-02T04:19:57+00:00` | **状态**：`auth_required` (HTTP `200`) | **方式**：`probe_only` | **耗时**：`1601 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `284` 次 | 上次成功 `-` | 最近失败 `2027-01-02T04:19:57+00:00`
+- **最近拉取**：`2027-01-02T13:51:04+00:00` | **状态**：`auth_required` (HTTP `200`) | **方式**：`probe_only` | **耗时**：`625 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `285` 次 | 上次成功 `-` | 最近失败 `2027-01-02T13:51:04+00:00`
 - **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **0** 条
 - **未产出原因**：`login_or_api_key_required` — 站点可达（HTTP 200，https://www.partnershare.net/saas/），但实时商品价格/库存目录仅对已登录/已配置 API 凭证的账户开放。
 - **处理建议**：免费注册 https://www.partnershare.net 推广者账号并在后台获取 conversion_token，写入 config.local.json -> supply.sources.partnershare.conversion_token。
@@ -818,8 +805,8 @@
 ### `fanxiaoqin` — 范小钦杂货铺 (shop.fanxiaoqin0852.com)
 
 - **官网**：https://shop.fanxiaoqin0852.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:37+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`3067 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:37+00:00` | 最近失败 `2027-01-01T23:50:29+00:00`
+- **最近拉取**：`2027-01-02T13:49:50+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`3380 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:50+00:00` | 最近失败 `2027-01-01T23:50:29+00:00`
 - **数量**：本轮抓到 **48** 条（较上轮 +0），库内活跃 **48** 条
 - **价格与币种**：CNY: 0.9 ~ 688 (48条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `streaming_shared`
@@ -834,13 +821,13 @@
 ### `zhanghao66` — 张号66 (www.zhanghao66.com)
 
 - **官网**：https://www.zhanghao66.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:52+00:00` | **状态**：`partial` (HTTP `200`) | **方式**：`json_api` | **耗时**：`67853 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:52+00:00` | 最近失败 `2026-12-31T11:59:26+00:00`
+- **最近拉取**：`2027-01-02T13:50:49+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`40580 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:49+00:00` | 最近失败 `2026-12-31T11:59:26+00:00`
 - **数量**：本轮抓到 **40** 条（较上轮 +0），库内活跃 **40** 条
 - **价格与币种**：CNY: 1 ~ 3050 (40条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `digital_goods`, `software`, `streaming_shared`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：成功抓取 17 个分类、去重后 40 条商品（已用 commodityDetail 校验真实标价与预定状态）（2 个分类请求失败）
+- **采集实况**：成功抓取 17 个分类、去重后 40 条商品（已用 commodityDetail 校验真实标价与预定状态）（完整快照）
 - **真实样本对照（前 3 条）**：
   - `513` | 🔥Gemini正规充值pro1个月成品账号（ 反重力封禁可换，可用最新模型） | `CNY 70.0` | 质保=`-` | https://www.zhanghao66.com/item/513
   - `515` | CapCut（国际剪映）个人版 pro 账号 1 个月会员 | `CNY 18.0` | 质保=`-` | https://www.zhanghao66.com/item/515
@@ -850,8 +837,8 @@
 ### `catcard` — 猫咔 AI (catcard.uk)
 
 - **官网**：https://catcard.uk | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:32+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2491 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:32+00:00` | 最近失败 `2026-12-28T12:42:22+00:00`
+- **最近拉取**：`2027-01-02T13:49:33+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2574 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:33+00:00` | 最近失败 `2026-12-28T12:42:22+00:00`
 - **数量**：本轮抓到 **25** 条（较上轮 +0），库内活跃 **25** 条
 - **价格与币种**：CNY: 0.8 ~ 3150 (25条)
 - **类目**：`account_goods`, `ai_subscription`, `digital_goods`
@@ -866,8 +853,8 @@
 ### `onlyai` — OnlyAI (onlyai.pro)
 
 - **官网**：https://onlyai.pro | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:01+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`11541 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:01+00:00` | 最近失败 `2027-01-01T08:12:59+00:00`
+- **最近拉取**：`2027-01-02T13:50:10+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`16989 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:10+00:00` | 最近失败 `2027-01-01T08:12:59+00:00`
 - **数量**：本轮抓到 **35** 条（较上轮 +0），库内活跃 **35** 条
 - **价格与币种**：CNY: 5 ~ 3030 (35条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `streaming_shared`
@@ -882,17 +869,24 @@
 ### `dalooai` — DalooAI (dalooai.com)
 
 - **官网**：https://dalooai.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:41+00:00` | **状态**：`unreachable` (HTTP `502`) | **方式**：`json_api` | **耗时**：`5227 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `1` 次 | 上次成功 `2027-01-02T02:04:30+00:00` | 最近失败 `2027-01-02T04:18:41+00:00`
-- **数量**：本轮抓到 **0** 条（较上轮 -40），库内活跃 **40** 条
-- **未产出原因**：`http_502` — Unexpected HTTP 502 from https://dalooai.com/user/api/index/data
+- **最近拉取**：`2027-01-02T13:49:36+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`45501 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:36+00:00` | 最近失败 `2027-01-02T04:18:41+00:00`
+- **数量**：本轮抓到 **40** 条（较上轮 +40），库内活跃 **40** 条
+- **价格与币种**：CNY: 3 ~ 3120 (40条)
+- **类目**：`account_goods`, `ai_api`, `ai_subscription`, `digital_goods`, `software`, `streaming_shared`
+- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
+- **采集实况**：成功抓取 12 个分类、去重后 40 条商品（已用 commodityDetail 校验真实标价与预定状态）（完整快照）
+- **真实样本对照（前 3 条）**：
+  - `46` | Claude pro【官方直充｜月卡｜风控变低，但请看清楚商品介绍】 | `CNY 138.0` | 质保=`-` | https://dalooai.com/item/46
+  - `51` | GPT PLUS【官方直充｜月卡｜质保30天订阅】 | `CNY 125.0` | 质保=`-` | https://dalooai.com/item/51
+  - `84` | 🔥 已过接码--GPT Plus 一个月成品账号【质保全程订阅和封号】 | `CNY 93.0` | 质保=`-` | https://dalooai.com/item/84
 - **源头背景说明**：ACG-Faka 免登 JSON 接口；主售 AI 账号与代充，须物理隔离。
 
 ### `aisou_pro` — Aisou 智充 (aisou.pro)
 
 - **官网**：https://aisou.pro | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:12+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`48801 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:12+00:00` | 最近失败 `2027-01-01T03:42:14+00:00`
+- **最近拉取**：`2027-01-02T13:49:20+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`39519 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:20+00:00` | 最近失败 `2027-01-01T03:42:14+00:00`
 - **数量**：本轮抓到 **43** 条（较上轮 +0），库内活跃 **43** 条
 - **价格与币种**：CNY: 1.2 ~ 66666 (43条)
 - **类目**：`ai_api`, `ai_subscription`, `digital_goods`
@@ -907,8 +901,8 @@
 ### `tehuio` — 特惠 AI (tehuio.com)
 
 - **官网**：https://tehuio.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:28+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`27710 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:28+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:50:31+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`34059 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:31+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **24** 条（较上轮 +0），库内活跃 **24** 条
 - **价格与币种**：CNY: 5 ~ 3000 (24条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`
@@ -923,8 +917,8 @@
 ### `cccrad` — CC 卡网 (cccrad.uk)
 
 - **官网**：https://cccrad.uk | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:33+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`3594 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:33+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:49:35+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`1256 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:35+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **7** 条（较上轮 +0），库内活跃 **7** 条
 - **价格与币种**：CNY: 29.99 ~ 3100 (7条)
 - **类目**：`ai_subscription`
@@ -939,8 +933,8 @@
 ### `ai_iq6` — IQ6 AI (ai.iq6.cn)
 
 - **官网**：https://ai.iq6.cn | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:12+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2354 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:12+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:49:20+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`1892 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:20+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **10** 条（较上轮 +0），库内活跃 **10** 条
 - **价格与币种**：CNY: 1 ~ 3300 (10条)
 - **类目**：`ai_subscription`
@@ -955,24 +949,18 @@
 ### `aixuvo` — 云际小铺 (aixuvo.top)
 
 - **官网**：https://aixuvo.top | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:14+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`25274 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:14+00:00` | 最近失败 `2026-12-10T07:29:01+00:00`
-- **数量**：本轮抓到 **437** 条（较上轮 +0），库内活跃 **437** 条
-- **价格与币种**：CNY: 1 ~ 2002 (437条)
-- **类目**：`account_goods`, `ai_api`, `ai_subscription`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：通过 Dujiao-Next /api/v1/public/products 抓取 437 个商品（币种 CNY）
-- **真实样本对照（前 3 条）**：
-  - `1601` | MUSE AI 10亿 TOKEN -质保2小时 | `CNY 1.0` | 质保=`-` | https://aixuvo.top/products/upstream-8-2469-1798719712261
-  - `1364` | Instagram API 软件注册号 | 仅限Cookie/IAM登录 | 邮箱注册 | 混合IP | `CNY 2.0` | 质保=`-` | https://aixuvo.top/products/8568
-  - `1239` | X账号 成品号 | 附带邮箱使用权可改密码与邮箱 | 首登保30分钟 | `CNY 2.88` | 质保=`-` | https://aixuvo.top/products/yun-xzhanghao
+- **最近拉取**：`2027-01-02T13:49:24+00:00` | **状态**：`unreachable` (HTTP `-`) | **方式**：`json_api` | **耗时**：`2976 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `1` 次 | 上次成功 `2027-01-02T04:18:14+00:00` | 最近失败 `2027-01-02T13:49:24+00:00`
+- **数量**：本轮抓到 **0** 条（较上轮 -437），库内活跃 **437** 条
+- **未产出原因**：`ssl_error` — SSLError: Failed to perform, curl: (35) Recv failure: Connection was reset. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.
+- **处理建议**：目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。
 - **源头背景说明**：Dujiao-Next 公开接口直连；Grok Plus 与 AI 成品号源头站。
 
 ### `xxxyan` — 乄杂货小店 (xxxyan.cc)
 
 - **官网**：https://xxxyan.cc | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:38+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2614 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:38+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:50:41+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2976 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:41+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **28** 条（较上轮 +0），库内活跃 **28** 条
 - **价格与币种**：CNY: 2 ~ 640 (28条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`
@@ -987,34 +975,28 @@
 ### `tcc99` — TCC99 账号批发 (tcc99.top)
 
 - **官网**：https://tcc99.top | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:48+00:00` | **状态**：`unreachable` (HTTP `-`) | **方式**：`json_api` | **耗时**：`35116 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `262` 次 | 上次成功 `2026-12-07T19:13:39+00:00` | 最近失败 `2027-01-02T04:19:48+00:00`
+- **最近拉取**：`2027-01-02T13:50:34+00:00` | **状态**：`unreachable` (HTTP `-`) | **方式**：`json_api` | **耗时**：`5226 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `263` 次 | 上次成功 `2026-12-07T19:13:39+00:00` | 最近失败 `2027-01-02T13:50:34+00:00`
 - **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **285** 条
-- **未产出原因**：`connect_error` — URLError: <urlopen error [WinError 10054] 远程主机强迫关闭了一个现有的连接。>
-- **处理建议**：检查本地代理/网络连通性或核实目标站点最新可用域名。
+- **未产出原因**：`ssl_error` — SSLError: Failed to perform, curl: (35) Recv failure: Connection was reset. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.
+- **处理建议**：目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。
 - **源头背景说明**：ACG-Faka 公开 JSON；Google/Gmail/Threads/TG 批量批发源头站（280+ SKU）。
 
 ### `web3chirou` — 蔚莱云发卡 (web3chirou.com)
 
 - **官网**：https://web3chirou.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:36+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`58123 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:36+00:00` | 最近失败 `2026-12-22T20:28:32+00:00`
-- **数量**：本轮抓到 **342** 条（较上轮 +0），库内活跃 **342** 条
-- **价格与币种**：CNY: 0.05 ~ 3200 (342条)
-- **类目**：`account_goods`, `ai_subscription`, `digital_goods`, `streaming_shared`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：成功抓取 26 个分类、去重后 342 条商品（已按目录列表字段快速采数，跳过详情页并发请求）（完整快照）
-- **真实样本对照（前 3 条）**：
-  - `262` | codex 美区TM实卡接码 | `CNY 10.0` | 质保=`-` | https://web3chirou.com/#/?commodityId=262
-  - `483` | TK随机地区满月白 | `CNY 2.0` | 质保=`-` | https://web3chirou.com/#/?commodityId=483
-  - `705` | Gemini pro 1个月5TB代充 正价质保订阅 勿囤卡 | `CNY 138.0` | 质保=`-` | https://web3chirou.com/#/?commodityId=705
+- **最近拉取**：`2027-01-02T13:50:41+00:00` | **状态**：`unreachable` (HTTP `-`) | **方式**：`json_api` | **耗时**：`5060 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `1` 次 | 上次成功 `2027-01-02T04:19:36+00:00` | 最近失败 `2027-01-02T13:50:41+00:00`
+- **数量**：本轮抓到 **0** 条（较上轮 -342），库内活跃 **342** 条
+- **未产出原因**：`ssl_error` — SSLError: Failed to perform, curl: (35) Recv failure: Connection was reset. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.
+- **处理建议**：目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。
 - **源头背景说明**：ACG-Faka 公开 JSON；Gemini Pro/TikTok/AI 账号与代充源头站（360+ SKU）。
 
 ### `ai1hc` — AI1HC 卡网 (ai1hc.com)
 
 - **官网**：https://ai1hc.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:12+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`26321 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:12+00:00` | 最近失败 `2027-01-01T08:11:17+00:00`
+- **最近拉取**：`2027-01-02T13:49:20+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`31828 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:20+00:00` | 最近失败 `2027-01-01T08:11:17+00:00`
 - **数量**：本轮抓到 **36** 条（较上轮 +0），库内活跃 **36** 条
 - **价格与币种**：CNY: 7 ~ 3010 (36条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `digital_goods`, `streaming_shared`
@@ -1029,8 +1011,8 @@
 ### `ycloudshop` — YCloud 商城 (ycloudshop.com)
 
 - **官网**：https://ycloudshop.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:40+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`24239 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:40+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:50:41+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`26232 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:41+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **36** 条（较上轮 +0），库内活跃 **36** 条
 - **价格与币种**：CNY: 16 ~ 498 (36条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `software`, `streaming_shared`
@@ -1045,8 +1027,8 @@
 ### `ellaixshop` — EllaiX 小铺 (ellaixshop.com)
 
 - **官网**：https://ellaixshop.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:37+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`23607 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:37+00:00` | 最近失败 `2026-12-31T02:57:05+00:00`
+- **最近拉取**：`2027-01-02T13:49:38+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`25285 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:38+00:00` | 最近失败 `2026-12-31T02:57:05+00:00`
 - **数量**：本轮抓到 **30** 条（较上轮 +0），库内活跃 **30** 条
 - **价格与币种**：CNY: 0.15 ~ 9999 (30条)
 - **类目**：`ai_subscription`, `digital_goods`
@@ -1061,18 +1043,18 @@
 ### `dlswang` — DLSWang AI 铺 (dlswang.top)
 
 - **官网**：https://dlswang.top | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:37+00:00` | **状态**：`unreachable` (HTTP `-`) | **方式**：`json_api` | **耗时**：`620 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `204` 次 | 上次成功 `2026-12-12T13:51:40+00:00` | 最近失败 `2027-01-02T04:18:37+00:00`
+- **最近拉取**：`2027-01-02T13:49:38+00:00` | **状态**：`unreachable` (HTTP `-`) | **方式**：`json_api` | **耗时**：`613 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `205` 次 | 上次成功 `2026-12-12T13:51:40+00:00` | 最近失败 `2027-01-02T13:49:38+00:00`
 - **数量**：本轮抓到 **0** 条（较上轮 +0），库内活跃 **18** 条
-- **未产出原因**：`ssl_error` — URLError: [SSL: TLSV1_UNRECOGNIZED_NAME] tlsv1 unrecognized name (_ssl.c:1010)
+- **未产出原因**：`ssl_error` — SSLError: Failed to perform, curl: (35) TLS connect error: error:10000458:SSL routines:OPENSSL_internal:TLSV1_ALERT_UNRECOGNIZED_NAME. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.
 - **处理建议**：目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。
 - **源头背景说明**：ACG-Faka 公开 JSON；ChatGPT Plus / Go 兑换码与 AI 账号源头站。
 
 ### `yh_mo` — YH-MO 反重力铺 (yh-mo.xyz)
 
 - **官网**：https://yh-mo.xyz | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:45+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`7351 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:45+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:50:44+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`4718 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:44+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **5** 条（较上轮 +0），库内活跃 **5** 条
 - **价格与币种**：CNY: 10 ~ 23 (5条)
 - **类目**：`ai_subscription`
@@ -1087,8 +1069,8 @@
 ### `vipagii` — VipAGII (gpt.vipagii.com)
 
 - **官网**：https://gpt.vipagii.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:32+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`4548 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:32+00:00` | 最近失败 `2026-12-20T15:56:06+00:00`
+- **最近拉取**：`2027-01-02T13:50:34+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`6725 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:34+00:00` | 最近失败 `2026-12-20T15:56:06+00:00`
 - **数量**：本轮抓到 **25** 条（较上轮 +0），库内活跃 **25** 条
 - **价格与币种**：CNY: 0 ~ 3020 (25条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`
@@ -1103,24 +1085,18 @@
 ### `lalakunaozi` — 拉拉酷脑子 AI (zh.lalakunaozi.fun)
 
 - **官网**：https://zh.lalakunaozi.fun | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:50+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2166 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:50+00:00` | 最近失败 `2026-12-13T14:37:11+00:00`
-- **数量**：本轮抓到 **14** 条（较上轮 +0），库内活跃 **14** 条
-- **价格与币种**：CNY: 1.5 ~ 1250 (14条)
-- **类目**：`ai_subscription`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：通过 Dujiao-Next /api/v1/public/products 抓取 14 个商品（币种 CNY）
-- **真实样本对照（前 3 条）**：
-  - `1` | ChatGPT Plus | `CNY 120.0` | 质保=`-` | https://zh.lalakunaozi.fun/products/gpt-plus
-  - `2` | ChatGPT Plus 成品号 | `CNY 85.0` | 质保=`-` | https://zh.lalakunaozi.fun/products/gpt-plus-account
-  - `3` | ChatGPT Pro 5x 100刀 | `CNY 629.0` | 质保=`-` | https://zh.lalakunaozi.fun/products/gpt-pro-5x
+- **最近拉取**：`2027-01-02T13:50:11+00:00` | **状态**：`unreachable` (HTTP `-`) | **方式**：`json_api` | **耗时**：`10028 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `1` 次 | 上次成功 `2027-01-02T04:18:50+00:00` | 最近失败 `2027-01-02T13:50:11+00:00`
+- **数量**：本轮抓到 **0** 条（较上轮 -14），库内活跃 **14** 条
+- **未产出原因**：`ssl_error` — SSLError: Failed to perform, curl: (35) Recv failure: Connection was reset. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.
+- **处理建议**：目标域名存在 TLS 证书异常或网络不可达，需人工核查最新官方域名或网络连通性。
 - **源头背景说明**：Dujiao-Next 公开 JSON；ChatGPT Plus / Pro 5x 成品号源头站。
 
 ### `payforgpt` — PayForGPT (payforgpt.com)
 
 - **官网**：https://payforgpt.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:05+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`1911 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:05+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:50:18+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2412 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:18+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **11** 条（较上轮 +0），库内活跃 **11** 条
 - **价格与币种**：CNY: 10 ~ 2799 (11条)
 - **类目**：`ai_subscription`
@@ -1135,8 +1111,8 @@
 ### `hh681ai` — HH681 AI (hh681ai.vip)
 
 - **官网**：https://hh681ai.vip | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:41+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`3319 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:41+00:00` | 最近失败 `-`
+- **最近拉取**：`2027-01-02T13:49:59+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2524 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:59+00:00` | 最近失败 `-`
 - **数量**：本轮抓到 **3** 条（较上轮 +0），库内活跃 **3** 条
 - **价格与币种**：CNY: 110 ~ 1288 (3条)
 - **类目**：`ai_subscription`
@@ -1151,8 +1127,8 @@
 ### `llid_me` — 老霖出海 (llid.me)
 
 - **官网**：https://llid.me | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:52+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`8947 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:52+00:00` | 最近失败 `2026-12-25T17:25:27+00:00`
+- **最近拉取**：`2027-01-02T13:50:02+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`6668 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:02+00:00` | 最近失败 `2026-12-25T17:25:27+00:00`
 - **数量**：本轮抓到 **55** 条（较上轮 +0），库内活跃 **55** 条
 - **价格与币种**：CNY: 1.9 ~ 98 (55条)
 - **类目**：`account_goods`, `ai_subscription`
@@ -1167,13 +1143,13 @@
 ### `goodyhop` — GoodyHop (goodyhop.com)
 
 - **官网**：https://goodyhop.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:40+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`11083 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:40+00:00` | 最近失败 `2026-12-27T13:31:06+00:00`
-- **数量**：本轮抓到 **278** 条（较上轮 +0），库内活跃 **278** 条
-- **价格与币种**：CNY: 0.04 ~ 3377.2 (278条)
+- **最近拉取**：`2027-01-02T13:49:57+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`6043 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:57+00:00` | 最近失败 `2026-12-27T13:31:06+00:00`
+- **数量**：本轮抓到 **279** 条（较上轮 +1），库内活跃 **279** 条
+- **价格与币种**：CNY: 0.04 ~ 3377.2 (279条)
 - **类目**：`account_goods`, `ai_subscription`, `streaming_shared`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：通过 Dujiao-Next /api/v1/public/products 抓取 278 个商品（币种 CNY）
+- **采集实况**：通过 Dujiao-Next /api/v1/public/products 抓取 279 个商品（币种 CNY）
 - **真实样本对照（前 3 条）**：
   - `6017` | Grok Plus 代充（美区·一个月） | `CNY 86.1` | 质保=`-` | https://goodyhop.com/products/grok-plus-us
   - `6018` | Grok Premium 代充（美区·一个月） | `CNY 250.0` | 质保=`-` | https://goodyhop.com/products/grok-premium-us
@@ -1183,25 +1159,25 @@
 ### `maihao_ai` — 买号 AI (maihao.ai)
 
 - **官网**：https://maihao.ai | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:57+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`32087 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:57+00:00` | 最近失败 `2026-12-15T20:36:30+00:00`
+- **最近拉取**：`2027-01-02T13:50:03+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`28658 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:03+00:00` | 最近失败 `2026-12-15T20:36:30+00:00`
 - **数量**：本轮抓到 **1000** 条（较上轮 +0），库内活跃 **1000** 条
 - **价格与币种**：CNY: 0.1 ~ 8670.66 (1000条)
 - **类目**：`account_goods`, `ai_api`, `ai_subscription`, `software`, `streaming_shared`
-- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 62.9%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
+- **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 63.1%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
 - **采集实况**：通过 Dujiao-Next /api/v1/public/products 抓取 1000 个商品（币种 CNY）
 - **真实样本对照（前 3 条）**：
-  - `43715` | Netflix 席位 4K 独享 1 个月 | `CNY 27.41` | 质保=`-` | https://maihao.ai/products/netflix-slot-4k-private-1-month-p43715
-  - `43714` | Netflix 席位 4K 独享 12 个月 | `CNY 338.58` | 质保=`-` | https://maihao.ai/products/netflix-slot-4k-private-12-months-p43714
-  - `43713` | Netflix 席位 4K 独享 3 个月 | `CNY 83.14` | 质保=`-` | https://maihao.ai/products/netflix-slot-4k-private-3-months-p43713
+  - `43721` | Gmail 新注册账号 | 高质量 | 手机创建 | 未绑定手机号 | 未添加辅助邮箱 | 3-小时质保 | 混合邮箱. | 混合 IP | `CNY 8.55` | 质保=`-` | https://maihao.ai/products/gmail-fresh-accounts-high-quality-phone-created-no-phone-number-linked-no-recovery-added-p43721
+  - `43719` | Instagram 浏览量 + 覆盖人数 + 展示次数 [最大值: 2M] [开始时间: 0-1 小时] [速度: 500k/天] 💧 | `CNY 0.9` | 质保=`-` | https://maihao.ai/products/instagram-views-plus-reach-plus-impression-max-2m-start-time-0-1-hour-speed-500k-day-p43719
+  - `43717` | Battle.net 礼品卡 (MX) | `CNY 54.67` | 质保=`-` | https://maihao.ai/products/battle-net-gift-cards-mx-p43717
 - **源头背景说明**：Dujiao-Next 公开 JSON；LinkedIn / Gmail / YouTube YPP / AI 批发大站。
 
 ### `cdstools` — CDS Tools (cdstools.shop)
 
 - **官网**：https://cdstools.shop | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:34+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`1898 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:34+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **20** 条（较上轮 +2），库内活跃 **20** 条
+- **最近拉取**：`2027-01-02T13:49:35+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`1067 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:35+00:00` | 最近失败 `-`
+- **数量**：本轮抓到 **20** 条（较上轮 +0），库内活跃 **20** 条
 - **价格与币种**：CNY: 0.01 ~ 3150 (20条)
 - **类目**：`account_goods`, `ai_subscription`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
@@ -1215,13 +1191,13 @@
 ### `dali2897` — 大力 AI 卡网 (card.dali2897.com)
 
 - **官网**：https://card.dali2897.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:35+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`2350 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:35+00:00` | 最近失败 `2026-12-31T20:57:34+00:00`
-- **数量**：本轮抓到 **49** 条（较上轮 +0），库内活跃 **49** 条
-- **价格与币种**：CNY: 0.01 ~ 3000 (49条)
+- **最近拉取**：`2027-01-02T13:49:35+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`1843 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:49:35+00:00` | 最近失败 `2026-12-31T20:57:34+00:00`
+- **数量**：本轮抓到 **50** 条（较上轮 +1），库内活跃 **50** 条
+- **价格与币种**：CNY: 0.01 ~ 3000 (50条)
 - **类目**：`account_goods`, `ai_subscription`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：通过 Dujiao-Next /api/v1/public/products 抓取 49 个商品（币种 CNY）
+- **采集实况**：通过 Dujiao-Next /api/v1/public/products 抓取 50 个商品（币种 CNY）
 - **真实样本对照（前 3 条）**：
   - `21` | 账号交流群 | `CNY 0.01` | 质保=`-` | https://card.dali2897.com/products/qxvx-card-12572
   - `109` | muse成品号和充值 | `CNY 1.0` | 质保=`-` | https://card.dali2897.com/products/muse-mu
@@ -1231,29 +1207,29 @@
 ### `xinghaopu` — 星号铺 (xinghaopu.com)
 
 - **官网**：https://xinghaopu.com | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:19:37+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`22566 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:19:37+00:00` | 最近失败 `-`
-- **数量**：本轮抓到 **570** 条（较上轮 -1），库内活跃 **570** 条
-- **价格与币种**：CNY: 0.05 ~ 1029 (570条)
+- **最近拉取**：`2027-01-02T13:50:37+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`14357 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:37+00:00` | 最近失败 `-`
+- **数量**：本轮抓到 **572** 条（较上轮 +2），库内活跃 **572** 条
+- **价格与币种**：CNY: 0.05 ~ 1029 (572条)
 - **类目**：`account_goods`, `ai_subscription`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：通过 Dujiao-Next /api/v1/public/products 抓取 570 个商品（币种 CNY）
+- **采集实况**：通过 Dujiao-Next /api/v1/public/products 抓取 572 个商品（币种 CNY）
 - **真实样本对照（前 3 条）**：
+  - `953` | 长效微软邮箱令牌号子邮箱『Outlook后戳，双令牌取件，子邮箱无邮箱密码，全新正规』『海外平台注册收验证码，游戏账号绑定』丨质保当天首登，自购买日起算j | `CNY 0.05` | 质保=`-` | https://xinghaopu.com/products/kayixin-6645
   - `1048` | 长效微软邮箱令牌号子邮箱『Outlook后戳，双令牌取件，子邮箱无邮箱密码，全新正规』『海外平台注册收验证码，游戏账号绑定』丨质保24小时内首登，自购买日起算M | `CNY 0.05` | 质保=`-` | https://xinghaopu.com/products/kayixin-6669
   - `284` | 长效微软邮箱令牌号子邮箱随机国家二级域名『全球随机国家，双令牌取件，众多混合域名，子邮箱无邮箱密码，二级域名，全新正规』『海外平台注册收验证码，游戏账号绑定』丨质保当天首登，自购买日起算w | `CNY 0.07` | 质保=`-` | https://xinghaopu.com/products/kayixin-6135
-  - `293` | 长效微软邮箱令牌号子邮箱『Outlook后戳，双令牌取件，子邮箱无邮箱密码，全新正规』『海外平台注册收验证码，游戏账号绑定』丨质保当天首登，自购买日起算w | `CNY 0.07` | 质保=`-` | https://xinghaopu.com/products/kayixin-5499
 - **源头背景说明**：Dujiao-Next 公开 JSON；长效微软邮箱令牌号 / AI 账号批发源头站（160+ SKU）。
 
 ### `linshou` — 临手 AI (linshou.me)
 
 - **官网**：https://linshou.me | **定位**：`resale_manual` / `isolated_grey` | **需代理**：`False` | **需密钥**：`False`
-- **最近拉取**：`2027-01-02T04:18:51+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`12073 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:18:51+00:00` | 最近失败 `2026-12-23T06:43:55+00:00`
-- **数量**：本轮抓到 **270** 条（较上轮 +0），库内活跃 **270** 条
-- **价格与币种**：CNY: 0.1 ~ 700 (270条)
+- **最近拉取**：`2027-01-02T13:50:02+00:00` | **状态**：`ok` (HTTP `200`) | **方式**：`json_api` | **耗时**：`8930 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T13:50:02+00:00` | 最近失败 `2026-12-23T06:43:55+00:00`
+- **数量**：本轮抓到 **269** 条（较上轮 -1），库内活跃 **269** 条
+- **价格与币种**：CNY: 0.1 ~ 700 (269条)
 - **类目**：`account_goods`, `ai_subscription`
 - **字段真实覆盖率**：`price` 100.0%, `currency` 100.0%, `url` 100.0%, `in_stock` 100.0%, `warranty` 0.0%, `summary` 100.0%, `shop_name` 0.0%, `specs` 100.0%
-- **采集实况**：通过 Dujiao-Next /api/v1/public/products 抓取 270 个商品（币种 CNY）
+- **采集实况**：通过 Dujiao-Next /api/v1/public/products 抓取 269 个商品（币种 CNY）
 - **真实样本对照（前 3 条）**：
   - `20` | 官方 大流量手机卡套餐｜千兆光纤宽带办理（首次打开需要刷新几次才能正常显示 | 172号卡邀请码：66028） | `CNY 0.1` | 质保=`-` | https://linshou.me/products/haoka
   - `2` | Codex 美区实卡接码号码｜20–30天使用期 | `CNY 7.0` | 质保=`-` | https://linshou.me/products/sms
@@ -1263,25 +1239,25 @@
 ### `faka_16688` — 16688 卡网货源广场 (16688.com.cn)
 
 - **官网**：https://www.16688.com.cn | **定位**：`resale_api` / `isolated_grey` | **需代理**：`False` | **需密钥**：`True`
-- **最近拉取**：`2027-01-02T04:56:26+00:00` | **状态**：`ok` (HTTP `-`) | **方式**：`faka_16688_square_sync` | **耗时**：`1323327 ms` | **全量快照**：`True`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T04:56:26+00:00` | 最近失败 `2026-12-31T08:57:42+00:00`
-- **数量**：本轮抓到 **4160** 条（较上轮 +7），库内活跃 **4160** 条（本轮过期下线 14 条）
+- **最近拉取**：`2027-01-02T15:05:07+00:00` | **状态**：`ok` (HTTP `-`) | **方式**：`faka_16688_square_sync` | **耗时**：`4547375 ms` | **全量快照**：`True`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T15:05:07+00:00` | 最近失败 `2026-12-31T08:57:42+00:00`
+- **数量**：本轮抓到 **4169** 条（较上轮 +9），库内活跃 **4169** 条（本轮过期下线 62 条）
 - **价格与币种**：-
 - **类目**：-
 - **字段真实覆盖率**：
-- **采集实况**：广场/发现商家=1007 | 商品拉取=1024/1024(跳过近期=0, 失败=0) | 新店铺档案=0/0 | 模型提码=1(验真=0, 新增商家=0)
+- **采集实况**：广场/发现商家=1008 | 商品拉取=1026/1026(跳过近期=0, 失败=0) | 新店铺档案=4/4 | 模型提码=1(验真=0, 新增商家=0)
 - **源头背景说明**：需配置本机商户后台 Merchant-Token（localStorage['merchant-token']），支持拉取 16688 货源供货商名片与货源商品。
 
 ### `ldxp` — 链动小铺货源广场 (wzyp.cn)
 
 - **官网**：https://wzyp.cn | **定位**：`resale_api` / `isolated_grey` | **需代理**：`False` | **需密钥**：`True`
-- **最近拉取**：`2027-01-02T03:21:28+00:00` | **状态**：`partial` (HTTP `-`) | **方式**：`ldxp_square_sync` | **耗时**：`447000 ms` | **全量快照**：`False`
-- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T03:21:28+00:00` | 最近失败 `2026-12-31T07:38:56+00:00`
-- **数量**：本轮抓到 **6886** 条（较上轮 +1），库内活跃 **6995** 条（本轮过期下线 6 条）
+- **最近拉取**：`2027-01-02T14:08:18+00:00` | **状态**：`partial` (HTTP `-`) | **方式**：`ldxp_square_sync` | **耗时**：`1138343 ms` | **全量快照**：`False`
+- **通道健康**：连续失败 `0` 次 | 上次成功 `2027-01-02T14:08:18+00:00` | 最近失败 `2026-12-31T07:38:56+00:00`
+- **数量**：本轮抓到 **6902** 条（较上轮 +16），库内活跃 **7012** 条（本轮过期下线 49 条）
 - **价格与币种**：-
 - **类目**：-
 - **字段真实覆盖率**：
-- **采集实况**：广场/发现商家=1363 | 商品拉取=838/847(跳过近期=0, 失败=9) | 新店铺档案=0/1 | 模型提码=0(验真=0, 新增商家=0)
+- **采集实况**：广场/发现商家=1363 | 商品拉取=837/846(跳过近期=0, 失败=9) | 新店铺档案=0/1 | 模型提码=0(验真=0, 新增商家=0)
 - **源头背景说明**：需配置本机商户后台 Merchant-Token（localStorage['auth-token']），支持拉取货源广场全部商家名片与商品。
 
 ---

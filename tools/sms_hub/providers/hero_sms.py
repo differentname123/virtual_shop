@@ -15,6 +15,7 @@ from ..models import (
     ProviderError,
     SmsOrder,
     SmsPollResult,
+    lookup_dial_code,
     split_phone,
 )
 from .base import BaseSmsProvider
@@ -151,7 +152,8 @@ class HeroSmsProvider(BaseSmsProvider):
             if min_usd <= 0:
                 continue
             cinfo = cmap.get(cid) or {}
-            cname = " ".join(p for p in (str(cinfo.get("chn") or "").strip(), str(cinfo.get("eng") or "").strip()) if p) or f"Country#{cid}"
+            eng_name = str(cinfo.get("eng") or "").strip()
+            cname = " ".join(p for p in (str(cinfo.get("chn") or "").strip(), eng_name) if p) or f"Country#{cid}"
             cny = round(min_usd * self.hub_cfg.usd_to_cny, 3)
             quotes.append(
                 MarketQuote(
@@ -162,7 +164,7 @@ class HeroSmsProvider(BaseSmsProvider):
                     service_key=service_code,
                     country_code=str(cid),
                     country_name=cname,
-                    dial_code="",
+                    dial_code=lookup_dial_code(eng_name),
                     operator_or_tier="any",
                     nominal_price_raw=min_usd,
                     currency="USD",
@@ -215,9 +217,9 @@ class HeroSmsProvider(BaseSmsProvider):
             canonical_app=canonical_app,
             service_key=service_code,
             country_code=str(country_code),
-            country_name=str(country_code),
+            country_name=str((extra or {}).get("country_name") or country_code),
             phone_full=full,
-            dial_code=dial,
+            dial_code=dial or str((extra or {}).get("dial_code") or ""),
             phone_local=local,
             cost_cny=round(cost_usd * self.hub_cfg.usd_to_cny, 3),
             billing_model="pay_on_sms",

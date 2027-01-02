@@ -14,6 +14,7 @@ from ..models import (
     ProviderError,
     SmsOrder,
     SmsPollResult,
+    lookup_dial_code,
     split_phone,
 )
 from .base import BaseSmsProvider
@@ -115,7 +116,8 @@ class GrizzlySmsProvider(BaseSmsProvider):
             if stock < 20 or price_usd <= 0:
                 continue
             cinfo = cmap.get(str(cid_str)) or {}
-            cname = " ".join(p for p in (str(cinfo.get("chn") or "").strip(), str(cinfo.get("eng") or "").strip()) if p) or f"Country#{cid_str}"
+            eng_name = str(cinfo.get("eng") or "").strip()
+            cname = " ".join(p for p in (str(cinfo.get("chn") or "").strip(), eng_name) if p) or f"Country#{cid_str}"
             cny = round(price_usd * self.hub_cfg.usd_to_cny, 3)
             quotes.append(
                 MarketQuote(
@@ -126,7 +128,7 @@ class GrizzlySmsProvider(BaseSmsProvider):
                     service_key=service_code,
                     country_code=str(cid_str),
                     country_name=cname,
-                    dial_code="",
+                    dial_code=lookup_dial_code(eng_name),
                     operator_or_tier="any",
                     nominal_price_raw=price_usd,
                     currency="USD",
@@ -177,9 +179,9 @@ class GrizzlySmsProvider(BaseSmsProvider):
             canonical_app=canonical_app,
             service_key=service_code,
             country_code=str(country_code),
-            country_name=str(country_code),
+            country_name=str((extra or {}).get("country_name") or country_code),
             phone_full=full,
-            dial_code=dial,
+            dial_code=dial or str((extra or {}).get("dial_code") or ""),
             phone_local=local,
             cost_cny=round(cost_usd * self.hub_cfg.usd_to_cny, 3),
             billing_model="pay_on_sms",

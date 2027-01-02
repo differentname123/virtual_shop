@@ -5,6 +5,7 @@ from __future__ import annotations
 import html as html_lib
 import json
 import re
+import time
 from typing import Any
 from urllib.parse import urljoin
 
@@ -629,10 +630,15 @@ class FunPayAdapter(BaseSourceAdapter):
         offers: list[SupplyOffer] = []
         seen_oids: set[str] = set()
         failed = 0
-        for label, lot_url in lots:
+        for idx, (label, lot_url) in enumerate(lots):
+            if idx > 0:
+                # 温和错峰（共享代理节点访问 FunPay >2 req/s 易触发 429，保持 ~0.8s 节奏可稳定拉全 22 个类目）
+                time.sleep(0.55)
             r = client.get(lot_url, use_proxy=True)
             if not r.ok:
                 failed += 1
+                if r.challenge and r.challenge.blocked:
+                    break
                 continue
             for off in self.parse_lot_page(r.text or "", label, self, now):
                 if off.external_id not in seen_oids:

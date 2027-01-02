@@ -181,6 +181,12 @@ def is_local_host(host: str) -> bool:
     return not h or h in _LOCAL_HOSTS
 
 
+def is_high_sensitivity_host(host: str) -> bool:
+    """判定目标域名是否属于高敏核心发卡/收款平台（16688 / 链动小铺，采用最高强度拟人与冷却保护）。"""
+    h = extract_host(host)
+    return bool(h) and any(h == dom or h.endswith("." + dom) for dom in _HIGH_SENSITIVITY_DOMAINS)
+
+
 def resolve_pacing_for_host(host: str) -> tuple[float, float]:
     """
     按目标域名敏感等级返回 (min_interval_sec, max_jitter_sec)：
@@ -191,7 +197,7 @@ def resolve_pacing_for_host(host: str) -> tuple[float, float]:
     h = extract_host(host)
     if is_local_host(h):
         return 0.0, 0.0
-    if any(h == dom or h.endswith("." + dom) for dom in _HIGH_SENSITIVITY_DOMAINS):
+    if is_high_sensitivity_host(h):
         return 0.65, 0.55
     return 0.25, 0.20
 
@@ -619,11 +625,19 @@ class HostTrafficGuard:
             if base_seconds is not None:
                 duration = max(5.0, float(base_seconds))
             elif kind == "rate_429":
-                # 429 / Tengine 频控：20s -> 60s -> 180s
-                duration = min(180.0, 20.0 * (3 ** min(st.strikes - 1, 2)))
+                if is_high_sensitivity_host(host):
+                    # 高敏核心站（16688 / 链动）严格保护：20s -> 60s -> 180s
+                    duration = min(180.0, 20.0 * (3 ** min(st.strikes - 1, 2)))
+                else:
+                    # 独立常规比价/货源小站按域名隔离且不过度严苛：6s -> 20s -> 60s
+                    duration = (6.0, 20.0, 60.0)[min(st.strikes - 1, 2)]
             else:
-                # 403 WAF / ESA / CAPTCHA：5 分钟 -> 10 分钟 -> 15 分钟
-                duration = min(900.0, 300.0 * min(st.strikes, 3))
+                if is_high_sensitivity_host(host):
+                    # 高敏核心站 403 WAF / ESA / CAPTCHA：5 分钟 -> 10 分钟 -> 15 分钟
+                    duration = min(900.0, 300.0 * min(st.strikes, 3))
+                else:
+                    # 独立常规小站 403/CF 挑战：2 分钟 -> 5 分钟 -> 10 分钟（迅速停手但不过度长锁）
+                    duration = (120.0, 300.0, 600.0)[min(st.strikes - 1, 2)]
             st.cooldown_until_mono = max(st.cooldown_until_mono, now + duration)
             st.cooldown_reason = str(reason or kind).strip()
             stamp = self._persist_scope_to_disk_locked(

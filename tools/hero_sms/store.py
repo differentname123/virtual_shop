@@ -1,11 +1,15 @@
-"""卡密与接码记录 SQLite 持久化层。
+"""卡密、接码明细、服务来源配置与行情观测日志 SQLite 持久化层。
 
-单一职责：管理 redeem_codes 与 activations 两张表的原子读写。
-不包含任何外部 HTTP 请求、套餐策略或 Web 路由逻辑。
+单一职责：管理 SQLite WAL 原子读写，包含 4 张职责清晰的小表：
+1. redeem_codes:      卡密状态与绑定商品；
+2. activations:       每笔上游取号明细（含来源上游 provider、国家码、国家名、人民币成本）；
+3. plan_settings:     管理员在后台实时调整的“每个服务允许采购的上游来源 + 封顶价”；
+4. market_snapshots:  定时行情雷达落盘的核心观测日志（全网理论第1名 vs 实际可买第1名）。
 """
 
 from __future__ import annotations
 
+import json
 import secrets
 import sqlite3
 import threading
@@ -59,6 +63,21 @@ class ActivationRecord:
     created_at: int
     expires_at: int
     updated_at: int
+    provider: str = "hero_sms"
+    country_code: str = ""
+    country_name: str = ""
+    cost_cny: float = 0.0
+    raw_meta_json: str = "{}"
+
+
+@dataclass(frozen=True)
+class PlanOverrideRecord:
+    """管理页保存的单个服务采购来源覆盖配置。"""
+
+    plan_id: str
+    allowed_providers: tuple[str, ...]
+    max_price_cny: float
+    updated_at: int
 
 
 def normalize_code(raw: str) -> str:
@@ -66,6 +85,7 @@ def normalize_code(raw: str) -> str:
 
 
 def _row_to_code(row: sqlite3.Row) -> RedeemCodeRecord:
+    keys = row.keys()
     return RedeemCodeRecord(
         code=row["code"],
         plan_id=row["plan_id"],
@@ -80,12 +100,13 @@ def _row_to_code(row: sqlite3.Row) -> RedeemCodeRecord:
         created_at=int(row["created_at"]),
         completed_at=int(row["completed_at"]),
         updated_at=int(row["updated_at"]),
-        void_reason=str(row["void_reason"]) if "void_reason" in row.keys() else "",
-        admin_note=str(row["admin_note"]) if "admin_note" in row.keys() else "",
+        void_reason=str(row["void_reason"]) if "void_reason" in keys else "",
+        admin_note=str(row["admin_note"]) if "admin_note" in keys else "",
     )
 
 
 def _row_to_activation(row: sqlite3.Row) -> ActivationRecord:
+    keys = row.keys()
     return ActivationRecord(
         activation_id=row["activation_id"],
         code=row["code"],
@@ -103,11 +124,16 @@ def _row_to_activation(row: sqlite3.Row) -> ActivationRecord:
         created_at=int(row["created_at"]),
         expires_at=int(row["expires_at"]),
         updated_at=int(row["updated_at"]),
+        provider=str(row["provider"]) if "provider" in keys else "hero_sms",
+        country_code=str(row["country_code"]) if "country_code" in keys else "",
+        country_name=str(row["country_name"]) if "country_name" in keys else "",
+        cost_cny=float(row["cost_cny"]) if "cost_cny" in keys else 0.0,
+        raw_meta_json=str(row["raw_meta_json"]) if "raw_meta_json" in keys else "{}",
     )
 
 
 class SmsStore:
-    """基于 SQLite WAL 的线程安全卡密状态库。"""
+    """基于 SQLite WAL 的线程安全持久化层。"""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -149,7 +175,7 @@ class SmsStore:
                     activation_id TEXT PRIMARY KEY,
                     code TEXT NOT NULL,
                     service TEXT NOT NULL,
-                    country_id INTEGER NOT NULL,
+                    country_id INTEGER NOT NULL DEFAULT 0,
                     operator TEXT NOT NULL DEFAULT '',
                     phone_full TEXT NOT NULL,
                     dial_code TEXT NOT NULL DEFAULT '',
@@ -162,18 +188,49 @@ class SmsStore:
                     created_at INTEGER NOT NULL,
                     expires_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
+                    provider TEXT NOT NULL DEFAULT 'hero_sms',
+                    country_code TEXT NOT NULL DEFAULT '',
+                    country_name TEXT NOT NULL DEFAULT '',
+                    cost_cny REAL NOT NULL DEFAULT 0.0,
+                    raw_meta_json TEXT NOT NULL DEFAULT '{}',
                     FOREIGN KEY (code) REFERENCES redeem_codes(code)
+                );
+
+                CREATE TABLE IF NOT EXISTS plan_settings (
+                    plan_id TEXT PRIMARY KEY,
+                    allowed_providers_json TEXT NOT NULL,
+                    max_price_cny REAL NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS market_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sampled_at INTEGER NOT NULL,
+                    plan_id TEXT NOT NULL,
+                    canonical_app TEXT NOT NULL,
+                    theoretical_provider TEXT NOT NULL DEFAULT '',
+                    theoretical_country TEXT NOT NULL DEFAULT '',
+                    theoretical_rate REAL,
+                    theoretical_price_cny REAL,
+                    actionable_provider TEXT NOT NULL DEFAULT '',
+                    actionable_country TEXT NOT NULL DEFAULT '',
+                    actionable_price_cny REAL,
+                    payload_json TEXT NOT NULL DEFAULT '{}'
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_redeem_codes_status
                     ON redeem_codes(status, updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_activations_code
                     ON activations(code, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_market_snapshots_plan_time
+                    ON market_snapshots(plan_id, sampled_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_market_snapshots_time
+                    ON market_snapshots(sampled_at DESC);
                 """
             )
-            # 兼容既有数据库自动补齐 first_used_at / void_reason / admin_note
-            cols = {row["name"] for row in conn.execute("PRAGMA table_info(redeem_codes)").fetchall()}
-            if "first_used_at" not in cols:
+            # 自动兼容旧版数据库补列
+            code_cols = {row["name"] for row in conn.execute("PRAGMA table_info(redeem_codes)").fetchall()}
+            if "first_used_at" not in code_cols:
                 conn.execute("ALTER TABLE redeem_codes ADD COLUMN first_used_at INTEGER NOT NULL DEFAULT 0")
                 conn.execute(
                     """
@@ -185,10 +242,22 @@ class SmsStore:
                     WHERE first_used_at = 0
                     """
                 )
-            if "void_reason" not in cols:
+            if "void_reason" not in code_cols:
                 conn.execute("ALTER TABLE redeem_codes ADD COLUMN void_reason TEXT NOT NULL DEFAULT ''")
-            if "admin_note" not in cols:
+            if "admin_note" not in code_cols:
                 conn.execute("ALTER TABLE redeem_codes ADD COLUMN admin_note TEXT NOT NULL DEFAULT ''")
+
+            act_cols = {row["name"] for row in conn.execute("PRAGMA table_info(activations)").fetchall()}
+            if "provider" not in act_cols:
+                conn.execute("ALTER TABLE activations ADD COLUMN provider TEXT NOT NULL DEFAULT 'hero_sms'")
+            if "country_code" not in act_cols:
+                conn.execute("ALTER TABLE activations ADD COLUMN country_code TEXT NOT NULL DEFAULT ''")
+            if "country_name" not in act_cols:
+                conn.execute("ALTER TABLE activations ADD COLUMN country_name TEXT NOT NULL DEFAULT ''")
+            if "cost_cny" not in act_cols:
+                conn.execute("ALTER TABLE activations ADD COLUMN cost_cny REAL NOT NULL DEFAULT 0.0")
+            if "raw_meta_json" not in act_cols:
+                conn.execute("ALTER TABLE activations ADD COLUMN raw_meta_json TEXT NOT NULL DEFAULT '{}'")
 
     @staticmethod
     def _generate_token(prefix: str) -> str:
@@ -201,7 +270,7 @@ class SmsStore:
         plan_id: str,
         count: int = 1,
         *,
-        prefix: str = "HS",
+        prefix: str = "GG",
         max_swaps: int = 5,
         note: str = "",
         now: int | None = None,
@@ -209,7 +278,7 @@ class SmsStore:
         if count <= 0:
             raise ValueError("发卡数量必须大于 0")
         ts = int(time.time()) if now is None else int(now)
-        clean_prefix = (prefix or "HS").strip().upper()
+        clean_prefix = (prefix or "GG").strip().upper()
         created: list[str] = []
 
         with self._lock:
@@ -247,10 +316,7 @@ class SmsStore:
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute(
-                    "SELECT * FROM redeem_codes WHERE code = ?",
-                    (code,),
-                ).fetchone()
+                row = conn.execute("SELECT * FROM redeem_codes WHERE code = ?", (code,)).fetchone()
                 return _row_to_code(row) if row else None
             finally:
                 conn.close()
@@ -262,10 +328,7 @@ class SmsStore:
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute(
-                    "SELECT * FROM activations WHERE activation_id = ?",
-                    (aid,),
-                ).fetchone()
+                row = conn.execute("SELECT * FROM activations WHERE activation_id = ?", (aid,)).fetchone()
                 return _row_to_activation(row) if row else None
             finally:
                 conn.close()
@@ -276,14 +339,19 @@ class SmsStore:
         *,
         activation_id: str,
         service: str,
-        country_id: int,
-        operator: str,
+        country_id: int = 0,
+        operator: str = "",
         phone_full: str,
         dial_code: str,
         phone_local: str,
-        cost_usd: float,
+        cost_usd: float = 0.0,
         expires_at: int,
         client_ip: str = "",
+        provider: str = "hero_sms",
+        country_code: str = "",
+        country_name: str = "",
+        cost_cny: float = 0.0,
+        raw_meta_json: str = "{}",
         now: int | None = None,
     ) -> tuple[RedeemCodeRecord, ActivationRecord]:
         code = normalize_code(raw_code)
@@ -293,10 +361,7 @@ class SmsStore:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute(
-                    "SELECT * FROM redeem_codes WHERE code = ?",
-                    (code,),
-                ).fetchone()
+                row = conn.execute("SELECT * FROM redeem_codes WHERE code = ?", (code,)).fetchone()
                 if row is None:
                     raise KeyError(f"卡密不存在: {code}")
                 if row["status"] != "unused":
@@ -307,8 +372,9 @@ class SmsStore:
                     INSERT INTO activations (
                         activation_id, code, service, country_id, operator,
                         phone_full, dial_code, phone_local, cost_usd, status,
-                        sms_code, sms_text, client_ip, created_at, expires_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', '', '', ?, ?, ?, ?)
+                        sms_code, sms_text, client_ip, created_at, expires_at, updated_at,
+                        provider, country_code, country_name, cost_cny, raw_meta_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         activation_id,
@@ -324,6 +390,11 @@ class SmsStore:
                         ts,
                         int(expires_at),
                         ts,
+                        str(provider or "hero_sms"),
+                        str(country_code or (str(country_id) if country_id else "")),
+                        str(country_name or ""),
+                        float(cost_cny),
+                        str(raw_meta_json or "{}"),
                     ),
                 )
                 conn.execute(
@@ -338,10 +409,7 @@ class SmsStore:
                     (activation_id, ts, ts, code),
                 )
                 code_row = conn.execute("SELECT * FROM redeem_codes WHERE code = ?", (code,)).fetchone()
-                act_row = conn.execute(
-                    "SELECT * FROM activations WHERE activation_id = ?",
-                    (activation_id,),
-                ).fetchone()
+                act_row = conn.execute("SELECT * FROM activations WHERE activation_id = ?", (activation_id,)).fetchone()
                 conn.execute("COMMIT")
                 return _row_to_code(code_row), _row_to_activation(act_row)
             except Exception:
@@ -388,10 +456,7 @@ class SmsStore:
                     (activation_id, sms_code, sms_text, ts, ts, code),
                 )
                 code_row = conn.execute("SELECT * FROM redeem_codes WHERE code = ?", (code,)).fetchone()
-                act_row = conn.execute(
-                    "SELECT * FROM activations WHERE activation_id = ?",
-                    (activation_id,),
-                ).fetchone()
+                act_row = conn.execute("SELECT * FROM activations WHERE activation_id = ?", (activation_id,)).fetchone()
                 conn.execute("COMMIT")
                 return _row_to_code(code_row), _row_to_activation(act_row)
             except Exception:
@@ -455,7 +520,6 @@ class SmsStore:
         activation_id: str = "",
         now: int | None = None,
     ) -> RedeemCodeRecord:
-        """将超过 1 小时首次使用有效期且未收码的卡密标记为已失效。"""
         code = normalize_code(raw_code)
         ts = int(time.time()) if now is None else int(now)
 
@@ -492,7 +556,6 @@ class SmsStore:
                 conn.close()
 
     def get_latest_activation_for_code(self, raw_code: str) -> ActivationRecord | None:
-        """返回某张卡密最近一次领号记录（供管理页核对状态）。"""
         code = normalize_code(raw_code)
         if not code:
             return None
@@ -508,7 +571,6 @@ class SmsStore:
                 conn.close()
 
     def list_activations_for_code(self, raw_code: str) -> list[ActivationRecord]:
-        """按时间正序返回某张卡密的全部领号/换号明细（供管理页核对使用历史）。"""
         code = normalize_code(raw_code)
         if not code:
             return []
@@ -531,7 +593,6 @@ class SmsStore:
         append: bool = True,
         now: int | None = None,
     ) -> RedeemCodeRecord:
-        """仅更新或追加卡密的管理员备注，绝不改变卡密当前状态。"""
         code = normalize_code(raw_code)
         clean_note = str(admin_note or "").strip()[:500]
         if not clean_note:
@@ -569,7 +630,6 @@ class SmsStore:
         admin_note: str = "",
         now: int | None = None,
     ) -> RedeemCodeRecord:
-        """作废卡密。默认 Fail-Closed：拒绝作废已收码或正在接码中的卡密，防止误操作导致账务/活跃号码失控。"""
         code = normalize_code(raw_code)
         ts = int(time.time()) if now is None else int(now)
         clean_reason = str(reason or "").strip()[:120]
@@ -615,12 +675,7 @@ class SmsStore:
             finally:
                 conn.close()
 
-    def list_codes(
-        self,
-        *,
-        status: str | None = None,
-        limit: int = 50,
-    ) -> list[RedeemCodeRecord]:
+    def list_codes(self, *, status: str | None = None, limit: int = 50) -> list[RedeemCodeRecord]:
         with self._lock:
             conn = self._connect()
             try:
@@ -638,8 +693,193 @@ class SmsStore:
             finally:
                 conn.close()
 
+    # ------------------------------------------------------------------
+    # 管理页控制每个服务的采购来源 & 封顶价（即时持久化，重启不丢失）
+    # ------------------------------------------------------------------
+
+    def get_plan_overrides(self) -> dict[str, PlanOverrideRecord]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM plan_settings").fetchall()
+                out: dict[str, PlanOverrideRecord] = {}
+                for r in rows:
+                    try:
+                        provs = tuple(str(x) for x in json.loads(r["allowed_providers_json"]))
+                    except Exception:
+                        provs = ()
+                    out[r["plan_id"]] = PlanOverrideRecord(
+                        plan_id=r["plan_id"],
+                        allowed_providers=provs,
+                        max_price_cny=float(r["max_price_cny"]),
+                        updated_at=int(r["updated_at"]),
+                    )
+                return out
+            finally:
+                conn.close()
+
+    def save_plan_override(
+        self,
+        plan_id: str,
+        *,
+        allowed_providers: list[str] | tuple[str, ...],
+        max_price_cny: float,
+        now: int | None = None,
+    ) -> PlanOverrideRecord:
+        if max_price_cny <= 0:
+            raise ValueError("采购封顶价必须大于 0")
+        ts = int(time.time()) if now is None else int(now)
+        clean_provs = tuple(dict.fromkeys(str(p).strip().lower() for p in allowed_providers if str(p).strip()))
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO plan_settings (plan_id, allowed_providers_json, max_price_cny, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(plan_id) DO UPDATE SET
+                        allowed_providers_json = excluded.allowed_providers_json,
+                        max_price_cny = excluded.max_price_cny,
+                        updated_at = excluded.updated_at
+                    """,
+                    (plan_id, json.dumps(list(clean_provs), ensure_ascii=False), float(max_price_cny), ts),
+                )
+            finally:
+                conn.close()
+        return PlanOverrideRecord(plan_id=plan_id, allowed_providers=clean_provs, max_price_cny=float(max_price_cny), updated_at=ts)
+
+    # ------------------------------------------------------------------
+    # 核心行情观测日志（零充值连续记录，供决策往哪个平台充钱）
+    # ------------------------------------------------------------------
+
+    def record_market_snapshot(
+        self,
+        *,
+        sampled_at: int,
+        plan_id: str,
+        canonical_app: str,
+        theoretical_provider: str,
+        theoretical_country: str,
+        theoretical_rate: float | None,
+        theoretical_price_cny: float | None,
+        actionable_provider: str,
+        actionable_country: str,
+        actionable_price_cny: float | None,
+        payload: dict[str, Any],
+    ) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO market_snapshots (
+                        sampled_at, plan_id, canonical_app,
+                        theoretical_provider, theoretical_country, theoretical_rate, theoretical_price_cny,
+                        actionable_provider, actionable_country, actionable_price_cny,
+                        payload_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(sampled_at),
+                        plan_id,
+                        canonical_app,
+                        theoretical_provider,
+                        theoretical_country,
+                        theoretical_rate,
+                        theoretical_price_cny,
+                        actionable_provider,
+                        actionable_country,
+                        actionable_price_cny,
+                        json.dumps(payload, ensure_ascii=False),
+                    ),
+                )
+                # 有界清理：仅保留最近 30 天快照，防止长期挂机撑大数据库
+                cutoff = int(sampled_at) - 30 * 86400
+                conn.execute("DELETE FROM market_snapshots WHERE sampled_at < ?", (cutoff,))
+            finally:
+                conn.close()
+
+    def list_market_snapshots(
+        self,
+        *,
+        plan_id: str = "",
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                if plan_id:
+                    rows = conn.execute(
+                        "SELECT * FROM market_snapshots WHERE plan_id = ? ORDER BY sampled_at DESC, id DESC LIMIT ?",
+                        (plan_id, max(1, min(200, int(limit)))),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM market_snapshots ORDER BY sampled_at DESC, id DESC LIMIT ?",
+                        (max(1, min(200, int(limit))),),
+                    ).fetchall()
+                out: list[dict[str, Any]] = []
+                for r in rows:
+                    try:
+                        extra = json.loads(r["payload_json"])
+                    except Exception:
+                        extra = {}
+                    out.append(
+                        {
+                            "id": int(r["id"]),
+                            "sampled_at": int(r["sampled_at"]),
+                            "plan_id": r["plan_id"],
+                            "canonical_app": r["canonical_app"],
+                            "theoretical_provider": r["theoretical_provider"],
+                            "theoretical_country": r["theoretical_country"],
+                            "theoretical_rate": r["theoretical_rate"],
+                            "theoretical_price_cny": r["theoretical_price_cny"],
+                            "actionable_provider": r["actionable_provider"],
+                            "actionable_country": r["actionable_country"],
+                            "actionable_price_cny": r["actionable_price_cny"],
+                            "payload": extra,
+                        }
+                    )
+                return out
+            finally:
+                conn.close()
+
+    def get_provider_win_stats(self, *, hours: int = 24) -> dict[str, list[dict[str, Any]]]:
+        """汇总近 N 小时内每个商品“全网理论第 1 名”各上游夺冠次数、均胜率、均价（零充值看日志决策充哪家）。"""
+        cutoff = int(time.time()) - max(1, int(hours)) * 3600
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        plan_id,
+                        theoretical_provider AS provider,
+                        COUNT(*) AS wins,
+                        ROUND(AVG(theoretical_rate), 1) AS avg_rate,
+                        ROUND(AVG(theoretical_price_cny), 2) AS avg_price_cny
+                    FROM market_snapshots
+                    WHERE sampled_at >= ? AND theoretical_provider != ''
+                    GROUP BY plan_id, theoretical_provider
+                    ORDER BY plan_id ASC, wins DESC
+                    """,
+                    (cutoff,),
+                ).fetchall()
+                grouped: dict[str, list[dict[str, Any]]] = {}
+                for r in rows:
+                    grouped.setdefault(r["plan_id"], []).append(
+                        {
+                            "provider": r["provider"],
+                            "wins": int(r["wins"]),
+                            "avg_rate": r["avg_rate"],
+                            "avg_price_cny": r["avg_price_cny"],
+                        }
+                    )
+                return grouped
+            finally:
+                conn.close()
+
     def backup_to(self, dest_path: str | Path) -> Path:
-        """使用 SQLite 原生在线热备 API 安全导出 WAL 一致性快照（不锁在线写入，零外部依赖）。"""
         target = Path(dest_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(target.suffix + ".tmp")
@@ -661,15 +901,14 @@ class SmsStore:
             try:
                 counts = {
                     row["status"]: int(row["cnt"])
-                    for row in conn.execute(
-                        "SELECT status, COUNT(*) AS cnt FROM redeem_codes GROUP BY status"
-                    ).fetchall()
+                    for row in conn.execute("SELECT status, COUNT(*) AS cnt FROM redeem_codes GROUP BY status").fetchall()
                 }
                 cost_row = conn.execute(
                     """
                     SELECT
                         COUNT(*) AS received_activations,
-                        COALESCE(SUM(cost_usd), 0.0) AS received_cost_usd
+                        COALESCE(SUM(cost_usd), 0.0) AS received_cost_usd,
+                        COALESCE(SUM(cost_cny), 0.0) AS received_cost_cny
                     FROM activations
                     WHERE status = 'received'
                     """
@@ -682,6 +921,7 @@ class SmsStore:
                     "voided": counts.get("voided", 0),
                     "received_activations": int(cost_row["received_activations"]),
                     "received_cost_usd": round(float(cost_row["received_cost_usd"]), 4),
+                    "received_cost_cny": round(float(cost_row["received_cost_cny"]), 2),
                 }
             finally:
                 conn.close()

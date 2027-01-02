@@ -873,7 +873,7 @@ def test_cli_roundtrip_and_rank_formatter(tmp_path: Path, capsys: pytest.Capture
     export_file = tmp_path / "batch_codes.txt"
     assert cli.main(["--config", str(cfg_file), "gen", "--count", "2", "--note", "smoke", "--out", str(export_file)]) == 0
     stdout_gen = capsys.readouterr().out
-    codes = [line.strip() for line in stdout_gen.splitlines() if line.startswith("HS-")]
+    codes = [line.strip() for line in stdout_gen.splitlines() if line.startswith("GG-")]
     assert len(codes) == 2
     assert export_file.exists()
     assert export_file.read_text(encoding="utf-8").splitlines() == codes
@@ -897,7 +897,7 @@ def test_cli_roundtrip_and_rank_formatter(tmp_path: Path, capsys: pytest.Capture
     )
     capsys.readouterr()
     url_lines = url_export.read_text(encoding="utf-8").splitlines()
-    assert len(url_lines) == 1 and " | https://sms.easyeverything.top/?code=HS-" in url_lines[0]
+    assert len(url_lines) == 1 and " | https://sms.easyeverything.top/?code=GG-" in url_lines[0]
 
     assert cli.main(["--config", str(cfg_file), "list"]) == 0
     assert "unused=3" in capsys.readouterr().out

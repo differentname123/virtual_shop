@@ -181,6 +181,8 @@ class SupplyHttpClient:
         # 按目标域名拆分 pool_key：既确保同站复用单一 HTTP/2 长连接，又避免 76 源 10 线程并发时互相抢同一会话锁
         host = extract_host(url)
         scoped_pool_key = f"{self._pool_key}:{host}" if host else self._pool_key
+        # 允许直连→代理回退时，直连阶段最多重试 1 次（快速切代理，避免对被重置/阻塞的直连链路反复空等超时）
+        first_retries = min(1, self.max_retries) if (auto_proxy_fallback and not resolved_proxy and self._proxy_url) else self.max_retries
         resp = SESSION_POOL.request_chrome(
             method.upper(),
             url,
@@ -192,7 +194,7 @@ class SupplyHttpClient:
             proxy_url=resolved_proxy,
             timeout=req_timeout,
             is_json_api=is_json,
-            max_retries=self.max_retries,
+            max_retries=first_retries,
         )
         if (
             auto_proxy_fallback

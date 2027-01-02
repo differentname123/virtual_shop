@@ -5,39 +5,51 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
   <link rel="icon" href="data:," />
-  <title>卡密查询与作废管理</title>
+  <title>接码运营管理控制台</title>
   <style>
     :root {
       --bg: #f1f5f9;
       --card: #ffffff;
+      --subtle: #f8fafc;
       --border: #dbe3ee;
       --text: #0f172a;
       --muted: #64748b;
       --primary: #1d4ed8;
       --primary-hover: #1e40af;
+      --success: #047857;
+      --success-bg: #ecfdf5;
+      --success-border: #6ee7b7;
+      --warn: #b45309;
+      --warn-bg: #fffbeb;
+      --warn-border: #fcd34d;
       --danger: #dc2626;
       --danger-hover: #b91c1c;
+      --danger-bg: #fef2f2;
+      --danger-border: #fca5a5;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 24px 20px;
+      padding: 20px 18px 48px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       background: var(--bg);
       color: var(--text);
+      line-height: 1.5;
     }
-    .wrap { max-width: 720px; margin: 0 auto; }
+    .wrap { max-width: 1160px; margin: 0 auto; }
+
     .topbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 10px;
-      margin-bottom: 16px;
+      gap: 12px;
+      margin-bottom: 14px;
     }
-    .topbar h1 { margin: 0; font-size: 20px; font-weight: 800; }
+    .topbar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .topbar h1 { margin: 0; font-size: 21px; font-weight: 800; letter-spacing: -0.02em; }
     .guard-pill {
-      padding: 4px 10px;
+      padding: 3px 10px;
       border-radius: 999px;
       background: #eff6ff;
       color: #1d4ed8;
@@ -45,55 +57,210 @@
       font-weight: 700;
       border: 1px solid #bfdbfe;
     }
+    .topbar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .refresh-meta { font-size: 12.5px; color: var(--muted); }
+
+    .stat-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .stat-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); }
+    .stat-val { font-size: 20px; font-weight: 800; margin-top: 2px; font-family: ui-monospace, Consolas, monospace; }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 0;
+    }
+    .tab-btn {
+      padding: 10px 18px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      border-bottom: 2.5px solid transparent;
+      margin-bottom: -2px;
+      border-radius: 8px 8px 0 0;
+      transition: color 0.15s, background-color 0.15s, border-color 0.15s;
+    }
+    .tab-btn:hover { color: var(--text); background: #e2e8f0; }
+    .tab-btn.active {
+      color: var(--primary);
+      border-bottom-color: var(--primary);
+      background: #ffffff;
+    }
+
     .panel {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 14px;
       padding: 18px;
-      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
       margin-bottom: 14px;
     }
-    .inline-row {
+    .panel-title {
+      font-size: 15.5px;
+      font-weight: 800;
+      margin: 0 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .sub { font-size: 12.5px; font-weight: 500; color: var(--muted); }
+
+    .balance-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 10px;
+    }
+    .bal-card {
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 11px 12px;
+      background: var(--subtle);
+    }
+    .bal-card.funded {
+      background: var(--success-bg);
+      border-color: var(--success-border);
+    }
+    .bal-card.err {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+    }
+    .bal-name { font-size: 13px; font-weight: 800; margin-bottom: 4px; }
+    .bal-amt { font-size: 16px; font-weight: 800; font-family: ui-monospace, Consolas, monospace; }
+    .bal-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; word-break: break-word; }
+
+    .filter-row {
       display: flex;
       gap: 8px;
       align-items: center;
       flex-wrap: wrap;
+      margin-bottom: 12px;
     }
-    .inline-row input { flex: 1; min-width: 200px; }
-    .field { margin-bottom: 14px; }
-    .field:last-child { margin-bottom: 0; }
-    .field label {
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-      font-size: 13px;
-      font-weight: 700;
-      margin-bottom: 6px;
-    }
-    .sub { font-size: 12px; font-weight: 500; color: var(--muted); }
-    input[type="text"], textarea {
-      width: 100%;
-      padding: 10px 12px;
+
+    .plan-card {
       border: 1px solid var(--border);
-      border-radius: 9px;
-      font-size: 14px;
-      font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace;
-      background: #fafcff;
-      outline: none;
-    }
-    textarea { resize: vertical; min-height: 72px; line-height: 1.5; font-family: inherit; font-size: 13.5px; }
-    input[type="text"]:focus, textarea:focus {
+      border-radius: 12px;
+      padding: 15px 16px;
+      margin-bottom: 12px;
       background: #fff;
-      border-color: var(--primary);
-      box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
     }
-    .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+    .plan-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 11px;
+    }
+    .plan-title { font-size: 15px; font-weight: 800; }
+    .prefix-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: #0f172a;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      font-family: ui-monospace, Consolas, monospace;
+      margin-right: 6px;
+    }
+
+    .dual-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .dual-box {
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 13px;
+    }
+    .dual-box.theo {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+    }
+    .dual-box.act-ok {
+      background: var(--success-bg);
+      border: 1px solid var(--success-border);
+    }
+    .dual-box.act-empty {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+    }
+    .dual-label { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+    .dual-main { font-size: 14px; font-weight: 800; color: var(--text); }
+    .dual-meta { font-size: 12px; color: #334155; margin-top: 3px; }
+
+    .unrated-line {
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--subtle);
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      margin-bottom: 10px;
+    }
+
+    .source-ctrl {
+      border-top: 1px solid #e2e8f0;
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .source-checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      align-items: center;
+    }
+    .source-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+    }
+    .source-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .price-input {
+      width: 92px;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-size: 13.5px;
+      font-family: ui-monospace, Consolas, monospace;
+    }
+
     .btn {
-      padding: 9px 14px;
+      padding: 8px 14px;
       border-radius: 9px;
       border: 1px solid transparent;
-      font-size: 13.5px;
+      font-size: 13px;
       font-weight: 700;
       cursor: pointer;
       display: inline-flex;
@@ -109,6 +276,75 @@
     .btn-danger { background: var(--danger); color: #fff; }
     .btn-danger:hover:not(:disabled) { background: var(--danger-hover); }
     .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
+    .tag {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .tag-ok { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
+    .tag-warn { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-border); }
+    .tag-err { background: var(--danger-bg); color: #b91c1c; border: 1px solid var(--danger-border); }
+    .tag-muted { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid #e2e8f0;
+      vertical-align: top;
+    }
+    th {
+      background: var(--subtle);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .table-wrap { overflow-x: auto; }
+
+    .inline-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .inline-row input, .inline-row select { flex: 1; min-width: 180px; }
+    .field { margin-bottom: 14px; }
+    .field:last-child { margin-bottom: 0; }
+    .field label {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    input[type="text"], input[type="number"], select, textarea {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      font-size: 13.5px;
+      background: #fafcff;
+      outline: none;
+    }
+    input[type="text"], textarea.mono { font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace; }
+    textarea { resize: vertical; min-height: 76px; line-height: 1.5; }
+    input:focus, select:focus, textarea:focus {
+      background: #fff;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
     .actions { display: flex; gap: 10px; flex-wrap: wrap; }
     .actions .btn { flex: 1; min-width: 160px; }
     .divider { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
@@ -116,31 +352,25 @@
       margin-bottom: 12px;
       padding: 10px 12px;
       border-radius: 9px;
-      background: #fffbeb;
-      border: 1px solid #fcd34d;
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
       color: #92400e;
       font-size: 12.5px;
       display: flex;
       align-items: flex-start;
       gap: 8px;
-      line-height: 1.5;
     }
-    .force-box input { margin-top: 3px; flex-shrink: 0; }
     .info-card {
       margin-top: 14px;
       padding: 13px 15px;
       border-radius: 10px;
-      background: #f8fafc;
+      background: var(--subtle);
       border: 1px solid #cbd5e1;
       font-size: 13px;
       line-height: 1.75;
       word-break: break-word;
     }
-    .act-list {
-      margin-top: 8px;
-      padding-top: 8px;
-      border-top: 1px dashed #cbd5e1;
-    }
+    .act-list { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #cbd5e1; }
     .act-row {
       padding: 6px 8px;
       margin-top: 5px;
@@ -148,21 +378,8 @@
       background: #fff;
       border: 1px solid #e2e8f0;
       font-size: 12px;
-      line-height: 1.6;
       font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace;
     }
-    .tag {
-      display: inline-block;
-      padding: 1px 8px;
-      border-radius: 999px;
-      font-size: 11.5px;
-      font-weight: 700;
-      margin-left: 6px;
-    }
-    .tag-ok { background: #ecfdf5; color: #047857; border: 1px solid #6ee7b7; }
-    .tag-warn { background: #fffbeb; color: #b45309; border: 1px solid #fcd34d; }
-    .tag-err { background: #fef2f2; color: #b91c1c; border: 1px solid #fca5a5; }
-    .tag-muted { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
     .banner {
       margin-top: 12px;
       padding: 10px 12px;
@@ -170,103 +387,579 @@
       font-size: 13px;
       font-weight: 600;
     }
-    .banner-ok { background: #ecfdf5; color: #047857; border: 1px solid #6ee7b7; }
-    .banner-err { background: #fef2f2; color: #b91c1c; border: 1px solid #fca5a5; }
-    .history-title { font-size: 14px; font-weight: 700; margin-bottom: 8px; }
+    .banner-ok { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
+    .banner-err { background: var(--danger-bg); color: #b91c1c; border: 1px solid var(--danger-border); }
     .history-item {
       font-size: 12.5px;
       padding: 7px 10px;
       border-radius: 8px;
-      background: #f8fafc;
+      background: var(--subtle);
       border: 1px solid #e2e8f0;
       margin-bottom: 6px;
       font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace;
       word-break: break-all;
     }
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 24px;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+      z-index: 999;
+    }
+    .toast.show { opacity: 1; }
     .hidden { display: none !important; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="topbar">
-      <h1>卡密查询与作废管理</h1>
-      <span class="guard-pill">私密管理页 · 勿外泄网址</span>
+      <div class="topbar-left">
+        <h1>接码运营管理控制台</h1>
+        <span class="guard-pill">私密管理页 · 勿外泄网址</span>
+      </div>
+      <div class="topbar-right">
+        <span id="refresh-meta" class="refresh-meta">最近行情刷新：加载中...</span>
+        <button id="refresh-radar-btn" type="button" class="btn btn-primary">🔄 立即刷新 7 家行情与余额</button>
+      </div>
     </div>
 
-    <div class="panel">
-      <div class="field">
-        <label for="key-input">
-          <span>查询 / 管理卡密 *</span>
-          <span class="sub">输入卡密按回车或点击查询，查看使用时间、换号记录与验证码</span>
+    <div class="stat-strip">
+      <div class="stat-box"><div class="stat-label">未用卡密</div><div id="st-unused" class="stat-val">-</div></div>
+      <div class="stat-box"><div class="stat-label">正在接码</div><div id="st-active" class="stat-val">-</div></div>
+      <div class="stat-box"><div class="stat-label">已收码成单</div><div id="st-completed" class="stat-val">-</div></div>
+      <div class="stat-box"><div class="stat-label">累计上游实扣</div><div id="st-cost" class="stat-val">-</div></div>
+      <div class="stat-box"><div class="stat-label">已作废 / 已过期</div><div id="st-closed" class="stat-val">-</div></div>
+    </div>
+
+    <div class="tabs">
+      <button type="button" class="tab-btn active" data-tab="radar">① 行情雷达与采购来源控制</button>
+      <button type="button" class="tab-btn" data-tab="logs">② 观测日志与夺冠统计</button>
+      <button type="button" class="tab-btn" data-tab="gen">③ 批量发卡</button>
+      <button type="button" class="tab-btn" data-tab="cards">④ 卡密查询与作废管理</button>
+    </div>
+
+    <!-- Tab 1: 行情雷达与采购来源控制 -->
+    <section id="tab-radar">
+      <div class="panel">
+        <div class="panel-title">
+          <span>7 家一次性上游实时余额（充值后自动参与购买，无需改代码）</span>
+          <span class="sub">绿色 = 当前有余额可直接买号；未充值上游照常参与行情观测</span>
+        </div>
+        <div id="balance-grid" class="balance-grid"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">
+          <span>各商品「理论第 1 名 vs 当前实际会买谁」与采购来源勾选</span>
+          <div class="filter-row" style="margin-bottom:0;">
+            <button type="button" class="btn btn-xs btn-primary plan-filter-btn" data-mode="core">核心主推商品 (6)</button>
+            <button type="button" class="btn btn-xs btn-secondary plan-filter-btn" data-mode="all">全部商品</button>
+          </div>
+        </div>
+        <div id="plans-container"></div>
+      </div>
+    </section>
+
+    <!-- Tab 2: 观测日志与夺冠统计 -->
+    <section id="tab-logs" class="hidden">
+      <div class="panel">
+        <div class="panel-title">
+          <span>零充值决策看板：哪家上游持续排第 1 名？</span>
+          <div class="inline-row">
+            <select id="log-hours-select" style="width:auto; min-width:120px;">
+              <option value="24">近 24 小时</option>
+              <option value="168">近 7 天</option>
+            </select>
+            <select id="log-plan-select" style="width:auto; min-width:180px;">
+              <option value="">全部商品</option>
+            </select>
+            <button id="reload-logs-btn" type="button" class="btn btn-secondary">刷新日志</button>
+          </div>
+        </div>
+        <div class="sub" style="margin-bottom:10px;">
+          后台每 30 分钟自动采集一轮并写入本地数据库及 <code>logs/market_radar.jsonl</code>，先观察几小时或几天再决定往哪家充钱。
+        </div>
+        <div class="table-wrap" style="margin-bottom:18px;">
+          <table>
+            <thead>
+              <tr>
+                <th>商品</th>
+                <th>全网理论第 1 名夺冠排行（上游 / 夺冠次数 / 均胜率 / 均价）</th>
+              </tr>
+            </thead>
+            <tbody id="win-stats-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="panel-title"><span>最近拉取原始快照记录</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>采集时间</th>
+                <th>商品</th>
+                <th>全网理论第 1 名（不看余额）</th>
+                <th>当时实际会买谁（有余额）</th>
+              </tr>
+            </thead>
+            <tbody id="logs-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: 批量发卡 -->
+    <section id="tab-gen" class="hidden">
+      <div class="panel">
+        <div class="panel-title">
+          <span>按商品专属前缀批量生成卡密</span>
+          <span class="sub">不同商品自动使用专属前缀，买家在同一个核销页输入卡密即可自动识别</span>
+        </div>
+        <div class="form-grid">
+          <div class="field" style="margin-bottom:0;">
+            <label for="gen-plan">选择商品套餐</label>
+            <select id="gen-plan"></select>
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label for="gen-count">生成张数（1～200）</label>
+            <input id="gen-count" type="number" min="1" max="200" value="10" />
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label for="gen-swaps">免费换号上限（默认 5）</label>
+            <input id="gen-swaps" type="number" min="0" max="20" value="5" />
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label for="gen-note">发卡批次备注</label>
+            <input id="gen-note" type="text" placeholder="如：发卡站首批上架" />
+          </div>
+        </div>
+        <div class="actions" style="margin-bottom:14px;">
+          <button id="gen-btn" type="button" class="btn btn-primary">立即生成卡密</button>
+          <button id="gen-copy-btn" type="button" class="btn btn-secondary hidden">一键复制全部卡密</button>
+        </div>
+        <div id="gen-result-wrap" class="hidden">
+          <div id="gen-meta" class="sub" style="margin-bottom:6px;"></div>
+          <textarea id="gen-output" class="mono" rows="8" readonly></textarea>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: 卡密查询与作废管理 -->
+    <section id="tab-cards" class="hidden">
+      <div class="panel" style="max-width:780px;">
+        <div class="panel-title"><span>卡密查询与作废管理</span></div>
+        <div class="field">
+          <label for="key-input">
+            <span>查询 / 管理卡密 *</span>
+            <span class="sub">输入卡密按回车或点击查询，查看使用时间、来源上游、换号记录与验证码</span>
+          </label>
+          <div class="inline-row">
+            <input id="key-input" type="text" placeholder="粘贴卡密，例如 GG-XXXX-XXXX-XXXX / OA-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" />
+            <button id="inspect-btn" type="button" class="btn btn-primary">查询卡密状态</button>
+          </div>
+        </div>
+
+        <div id="info-card" class="info-card hidden"></div>
+        <div id="status-banner" class="banner hidden"></div>
+
+        <hr class="divider" />
+
+        <div class="field">
+          <label for="note-input">
+            <span>卡密备注（存入数据库）</span>
+            <span class="sub">可只保存备注不作废，也可配合下方作废一起写入</span>
+          </label>
+          <textarea id="note-input" placeholder="例如：订单号 20270102001234，买家咨询未收到码，已跟进/已退款"></textarea>
+        </div>
+
+        <div class="field">
+          <label for="reason-input"><span>作废原因（仅点击作废时生效）</span></label>
+          <input id="reason-input" type="text" value="售后退款作废" />
+          <div class="chips">
+            <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="售后退款作废">售后退款作废</button>
+            <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="换发新码作废">换发新码作废</button>
+            <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="测试卡密作废">测试卡密作废</button>
+          </div>
+        </div>
+
+        <label id="force-box" class="force-box hidden">
+          <input id="force-checkbox" type="checkbox" />
+          <span id="force-text">当前卡密处于活跃/已收码状态，默认受保护；确认核对无误后勾选此处才允许强制作废。</span>
         </label>
-        <div class="inline-row">
-          <input id="key-input" type="text" placeholder="粘贴卡密，例如 HS-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" />
-          <button id="inspect-btn" type="button" class="btn btn-primary">查询卡密状态</button>
+
+        <div class="actions">
+          <button id="save-note-btn" type="button" class="btn btn-secondary">仅保存备注（不作废）</button>
+          <button id="revoke-btn" type="button" class="btn btn-danger">确认作废此卡密</button>
         </div>
       </div>
 
-      <div id="info-card" class="info-card hidden"></div>
-      <div id="status-banner" class="banner hidden"></div>
-
-      <hr class="divider" />
-
-      <div class="field">
-        <label for="note-input">
-          <span>卡密备注（存入数据库）</span>
-          <span class="sub">可只保存备注不作废，也可配合下方作废一起写入</span>
-        </label>
-        <textarea id="note-input" placeholder="例如：订单号 20261229001234，买家咨询未收到码，已跟进/已退款"></textarea>
+      <div id="history-panel" class="panel hidden" style="max-width:780px;">
+        <div class="panel-title"><span>本次操作记录</span></div>
+        <div id="history-list"></div>
       </div>
-
-      <div class="field">
-        <label for="reason-input"><span>作废原因（仅点击作废时生效）</span></label>
-        <input id="reason-input" type="text" value="售后退款作废" />
-        <div class="chips">
-          <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="售后退款作废">售后退款作废</button>
-          <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="换发新码作废">换发新码作废</button>
-          <button type="button" class="btn btn-secondary btn-xs reason-chip" data-reason="测试卡密作废">测试卡密作废</button>
-        </div>
-      </div>
-
-      <label id="force-box" class="force-box hidden">
-        <input id="force-checkbox" type="checkbox" />
-        <span id="force-text">当前卡密处于活跃/已收码状态，默认受保护；确认核对无误后勾选此处才允许强制作废。</span>
-      </label>
-
-      <div class="actions">
-        <button id="save-note-btn" type="button" class="btn btn-secondary">仅保存备注（不作废）</button>
-        <button id="revoke-btn" type="button" class="btn btn-danger">确认作废此卡密</button>
-      </div>
-    </div>
-
-    <div id="history-panel" class="panel hidden">
-      <div class="history-title">本次操作记录</div>
-      <div id="history-list"></div>
-    </div>
+    </section>
   </div>
+
+  <div id="toast" class="toast"></div>
 
   <script>
     const BASE_PATH = window.location.pathname.replace(/\/+$/, "");
+    const CORE_PLAN_IDS = new Set(["google", "google_lite", "openai", "openai_us", "claude", "cursor"]);
 
-    const keyInput = document.getElementById("key-input");
-    const reasonInput = document.getElementById("reason-input");
-    const noteInput = document.getElementById("note-input");
-    const forceBox = document.getElementById("force-box");
-    const forceCheckbox = document.getElementById("force-checkbox");
-    const forceText = document.getElementById("force-text");
-    const inspectBtn = document.getElementById("inspect-btn");
-    const saveNoteBtn = document.getElementById("save-note-btn");
-    const revokeBtn = document.getElementById("revoke-btn");
-    const infoCard = document.getElementById("info-card");
-    const statusBanner = document.getElementById("status-banner");
-    const historyPanel = document.getElementById("history-panel");
-    const historyList = document.getElementById("history-list");
-
+    let cachedOverview = null;
+    let planFilterMode = "core";
     let lastInspected = null;
 
+    const $ = (id) => document.getElementById(id);
+
     function escapeHtml(s) {
-      return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
+
+    function showToast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+      ["radar", "logs", "gen", "cards"].forEach((t) => {
+        $("tab-" + t).classList.toggle("hidden", t !== name);
+      });
+      if (name === "logs") loadLogs();
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    function fmtQuoteSummary(q) {
+      if (!q) return "";
+      const rateTxt = q.official_rate !== null && q.official_rate !== undefined ? ` · 胜率 ${Number(q.official_rate).toFixed(1)}%` : " · 无官方率";
+      const stockTxt = q.stock > 0 ? ` · 库存 ${q.stock}` : "";
+      return `${q.provider_name} · ${q.country_name} (${q.dial_code || "-"}) · ¥${Number(q.price_cny).toFixed(2)}${rateTxt}${stockTxt}`;
+    }
+
+    function renderOverview(data) {
+      cachedOverview = data;
+      const ov = data.overview || {};
+      const sum = data.summary || {};
+
+      $("refresh-meta").textContent = `最近行情刷新：${ov.last_refreshed_text || "尚未刷新"}（每 ${Math.round((ov.refresh_interval_sec || 1800) / 60)} 分钟自动采一次）`;
+      $("st-unused").textContent = sum.unused ?? 0;
+      $("st-active").textContent = sum.active ?? 0;
+      $("st-completed").textContent = sum.completed ?? 0;
+      $("st-cost").textContent = `¥${Number(sum.received_cost_cny || 0).toFixed(2)}`;
+      $("st-closed").textContent = `${sum.voided ?? 0} / ${sum.expired ?? 0}`;
+
+      // 渲染 7 家上游余额卡片
+      const bals = Array.isArray(ov.balances) ? ov.balances : [];
+      $("balance-grid").innerHTML = bals.map((b) => {
+        const funded = b.ok && Number(b.balance_cny || 0) > 0;
+        const cls = funded ? "funded" : (!b.key_configured ? "" : (b.ok ? "" : "err"));
+        let statusTag = `<span class="tag tag-muted">未填密钥</span>`;
+        if (funded) statusTag = `<span class="tag tag-ok">有余额可买</span>`;
+        else if (b.key_configured && b.ok) statusTag = `<span class="tag tag-warn">已就绪 · 余额为0</span>`;
+        else if (b.key_configured && !b.ok) statusTag = `<span class="tag tag-err">连接异常</span>`;
+
+        const amtTxt = b.ok ? `¥${Number(b.balance_cny || 0).toFixed(2)}` : "-";
+        const rawTxt = b.ok ? `${Number(b.balance_raw || 0).toFixed(3)} ${b.currency}` : (b.error || "待填入密钥");
+        const ratingTxt = (b.meta && b.meta.rating !== undefined) ? ` · 信用分 ${b.meta.rating}` : "";
+        return `
+          <div class="bal-card ${cls}">
+            <div class="bal-name">${escapeHtml(b.provider_name)}</div>
+            <div style="margin-bottom:4px;">${statusTag}</div>
+            <div class="bal-amt">${escapeHtml(amtTxt)}</div>
+            <div class="bal-sub">${escapeHtml(rawTxt + ratingTxt)}</div>
+          </div>
+        `;
+      }).join("");
+
+      renderPlanCards();
+      populatePlanSelectors(ov.plans || []);
+    }
+
+    function populatePlanSelectors(plans) {
+      const genSel = $("gen-plan");
+      const logSel = $("log-plan-select");
+      const prevGen = genSel.value;
+      const prevLog = logSel.value;
+      genSel.innerHTML = plans.map((p) =>
+        `<option value="${escapeHtml(p.plan_id)}">[${escapeHtml(p.key_prefix)}-] ${escapeHtml(p.plan_name)}（封顶 ¥${Number(p.max_price_cny).toFixed(2)}）</option>`
+      ).join("");
+      if (prevGen && plans.some((p) => p.plan_id === prevGen)) genSel.value = prevGen;
+
+      logSel.innerHTML = `<option value="">全部商品</option>` + plans.map((p) =>
+        `<option value="${escapeHtml(p.plan_id)}">[${escapeHtml(p.key_prefix)}-] ${escapeHtml(p.plan_name)}</option>`
+      ).join("");
+      if (prevLog && plans.some((p) => p.plan_id === prevLog)) logSel.value = prevLog;
+    }
+
+    function renderPlanCards() {
+      if (!cachedOverview) return;
+      const ov = cachedOverview.overview || {};
+      const allProviders = ov.all_providers || [];
+      const plans = (ov.plans || []).filter((p) => planFilterMode === "all" || CORE_PLAN_IDS.has(p.plan_id));
+      const container = $("plans-container");
+
+      container.innerHTML = plans.map((p) => {
+        const t0 = (p.theoretical_top || [])[0];
+        const a0 = (p.actionable_top || [])[0];
+        const unrated = p.unrated_cheapest || [];
+        const allowedSet = new Set(p.allowed_providers || []);
+        const regionBadge = p.country_filter
+          ? `<span class="tag tag-warn">仅限 ${escapeHtml(p.country_filter)}</span>`
+          : `<span class="tag tag-muted">全球优选</span>`;
+
+        const theoHtml = t0
+          ? `<div class="dual-main">${escapeHtml(t0.provider_name)} · ${escapeHtml(t0.country_name)} · ¥${Number(t0.price_cny).toFixed(2)}</div>
+             <div class="dual-meta">${t0.official_rate !== null && t0.official_rate !== undefined ? `官方送达率 ${Number(t0.official_rate).toFixed(1)}%` : "无官方送达率"} · 库存 ${t0.stock} · 区号 ${escapeHtml(t0.dial_code || "-")}</div>`
+          : `<div class="dual-main">暂无数据或高于封顶价</div><div class="dual-meta">请点右上角刷新行情，或检查来源勾选与封顶价</div>`;
+
+        const actHtml = a0
+          ? `<div class="dual-main">${escapeHtml(a0.provider_name)} · ${escapeHtml(a0.country_name)} · ¥${Number(a0.price_cny).toFixed(2)}</div>
+             <div class="dual-meta">${a0.official_rate !== null && a0.official_rate !== undefined ? `官方送达率 ${Number(a0.official_rate).toFixed(1)}%` : "无官方送达率"} · 库存 ${a0.stock} · 当前有余额直接出号</div>`
+          : `<div class="dual-main">当前勾选来源均无可用余额</div><div class="dual-meta">若往左侧“理论第 1 名”平台充钱，2 分钟内将自动切换到该平台购买</div>`;
+
+        const unratedHtml = unrated.length > 0
+          ? `<div class="unrated-line"><strong>无官方胜率上游最低价对照：</strong>${unrated.map((u) => `${escapeHtml(u.provider_name)} ${escapeHtml(u.country_name)} ¥${Number(u.price_cny).toFixed(2)}`).join(" ｜ ")}</div>`
+          : "";
+
+        const top5List = (p.theoretical_top || []).slice(1, 5);
+        const top5Html = top5List.length > 0
+          ? `<details style="margin-bottom:10px;font-size:12px;color:#475569;"><summary style="cursor:pointer;">展开查看理论第 2～${top5List.length + 1} 名候补报价</summary><div style="margin-top:6px;line-height:1.7;">${top5List.map((q, i) => `#${i + 2} ${escapeHtml(fmtQuoteSummary(q))}`).join("<br />")}</div></details>`
+          : "";
+
+        const checksHtml = allProviders.map((prov) => `
+          <label class="source-check">
+            <input type="checkbox" class="prov-cb" value="${escapeHtml(prov.id)}" ${allowedSet.has(prov.id) ? "checked" : ""} />
+            <span>${escapeHtml(prov.name)}</span>
+          </label>
+        `).join("");
+
+        return `
+          <div class="plan-card" data-plan-id="${escapeHtml(p.plan_id)}">
+            <div class="plan-card-head">
+              <div class="plan-title"><span class="prefix-badge">${escapeHtml(p.key_prefix)}-</span>${escapeHtml(p.plan_name)}</div>
+              <div style="display:flex;gap:6px;align-items:center;">${regionBadge}<span class="tag tag-muted">免费换号 ${p.default_max_swaps} 次</span></div>
+            </div>
+
+            <div class="dual-grid">
+              <div class="dual-box theo">
+                <div class="dual-label">🏆 全网理论第 1 名（不看余额）</div>
+                ${theoHtml}
+              </div>
+              <div class="dual-box ${a0 ? "act-ok" : "act-empty"}">
+                <div class="dual-label">✅ 当前实际会买谁（已勾选且有余额）</div>
+                ${actHtml}
+              </div>
+            </div>
+
+            ${unratedHtml}
+            ${top5Html}
+
+            <div class="source-ctrl">
+              <div class="source-checks">${checksHtml}</div>
+              <div class="source-actions">
+                <span style="font-size:12.5px;color:var(--muted);font-weight:700;">单号采购封顶价(¥)：</span>
+                <input type="number" step="0.1" min="0.1" max="100" class="price-input" value="${Number(p.max_price_cny).toFixed(2)}" />
+                <button type="button" class="btn btn-xs btn-secondary select-all-btn">全选 7 家</button>
+                <button type="button" class="btn btn-xs btn-primary save-plan-btn">保存来源配置</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      container.querySelectorAll(".plan-card").forEach((card) => {
+        const planId = card.dataset.planId;
+        card.querySelector(".select-all-btn").addEventListener("click", () => {
+          card.querySelectorAll(".prov-cb").forEach((cb) => { cb.checked = true; });
+        });
+        card.querySelector(".save-plan-btn").addEventListener("click", async (e) => {
+          const btn = e.currentTarget;
+          const allowed = Array.from(card.querySelectorAll(".prov-cb:checked")).map((cb) => cb.value);
+          const maxCny = parseFloat(card.querySelector(".price-input").value);
+          if (!Number.isFinite(maxCny) || maxCny <= 0) {
+            showToast("采购封顶价必须大于 0");
+            return;
+          }
+          btn.disabled = true;
+          try {
+            const resp = await fetch(`${BASE_PATH}/api/plan-settings`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ plan_id: planId, allowed_providers: allowed, max_price_cny: maxCny }),
+            });
+            const res = await resp.json().catch(() => ({}));
+            if (!resp.ok || !res.ok) {
+              showToast(res.message || "保存失败");
+              return;
+            }
+            cachedOverview.overview = res.overview;
+            renderPlanCards();
+            showToast(`已保存 ${planId} 的来源配置并立即生效`);
+          } catch {
+            showToast("保存失败，请检查服务连接");
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+
+    document.querySelectorAll(".plan-filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        planFilterMode = btn.dataset.mode;
+        document.querySelectorAll(".plan-filter-btn").forEach((b) => {
+          b.className = `btn btn-xs plan-filter-btn ${b.dataset.mode === planFilterMode ? "btn-primary" : "btn-secondary"}`;
+        });
+        renderPlanCards();
+      });
+    });
+
+    async function loadOverview() {
+      try {
+        const resp = await fetch(`${BASE_PATH}/api/overview`, { cache: "no-store" });
+        const data = await resp.json();
+        if (resp.ok && data.ok) renderOverview(data);
+      } catch {
+        $("refresh-meta").textContent = "加载失败，请确认本地服务正在运行";
+      }
+    }
+
+    $("refresh-radar-btn").addEventListener("click", async () => {
+      const btn = $("refresh-radar-btn");
+      btn.disabled = true;
+      btn.textContent = "正在拉取 7 家实时行情...";
+      try {
+        const resp = await fetch(`${BASE_PATH}/api/radar/refresh`, { method: "POST" });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          showToast(data.message || "刷新失败");
+          return;
+        }
+        renderOverview(data);
+        showToast("已刷新全部 7 家上游余额与实时行情，并写入观测日志");
+      } catch {
+        showToast("刷新异常，请检查网络");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔄 立即刷新 7 家行情与余额";
+      }
+    });
+
+    // ---- Tab 2: 观测日志与夺冠统计 ----
+    async function loadLogs() {
+      const hours = $("log-hours-select").value || "24";
+      const planId = $("log-plan-select").value || "";
+      try {
+        const resp = await fetch(`${BASE_PATH}/api/logs?hours=${encodeURIComponent(hours)}&plan_id=${encodeURIComponent(planId)}&limit=80`, { cache: "no-store" });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) return;
+        const pnames = data.provider_names || {};
+        const plannames = data.plan_names || {};
+        const stats = data.win_stats || {};
+
+        const statKeys = Object.keys(stats).filter((pid) => !planId || pid === planId);
+        $("win-stats-tbody").innerHTML = statKeys.length === 0
+          ? `<tr><td colspan="2" style="color:var(--muted);">暂无观测日志，请先点击右上角「立即刷新 7 家行情与余额」或等待后台自动采集。</td></tr>`
+          : statKeys.map((pid) => {
+              const items = stats[pid].map((r) => {
+                const rt = r.avg_rate !== null && r.avg_rate !== undefined ? `均胜率 ${r.avg_rate}%` : "无官方率";
+                const pr = r.avg_price_cny !== null && r.avg_price_cny !== undefined ? `均价 ¥${Number(r.avg_price_cny).toFixed(2)}` : "";
+                return `<span class="tag tag-ok" style="margin:2px 4px 2px 0;">${escapeHtml(pnames[r.provider] || r.provider)} · 夺冠 ${r.wins} 次 · ${rt} · ${pr}</span>`;
+              }).join(" ");
+              return `<tr><td><strong>${escapeHtml(plannames[pid] || pid)}</strong></td><td>${items}</td></tr>`;
+            }).join("");
+
+        const snaps = data.snapshots || [];
+        $("logs-tbody").innerHTML = snaps.length === 0
+          ? `<tr><td colspan="4" style="color:var(--muted);">暂无快照记录</td></tr>`
+          : snaps.map((s) => {
+              const tPart = s.theoretical_provider
+                ? `${escapeHtml(s.theoretical_provider_name)} · ${escapeHtml(s.theoretical_country)} · ¥${Number(s.theoretical_price_cny || 0).toFixed(2)}${s.theoretical_rate !== null && s.theoretical_rate !== undefined ? ` (${Number(s.theoretical_rate).toFixed(1)}%)` : ""}`
+                : "-";
+              const aPart = s.actionable_provider
+                ? `${escapeHtml(s.actionable_provider_name)} · ${escapeHtml(s.actionable_country)} · ¥${Number(s.actionable_price_cny || 0).toFixed(2)}`
+                : "暂无余额";
+              return `<tr><td>${escapeHtml(s.sampled_at_text)}</td><td>${escapeHtml(plannames[s.plan_id] || s.plan_id)}</td><td>${tPart}</td><td>${aPart}</td></tr>`;
+            }).join("");
+      } catch {}
+    }
+    $("reload-logs-btn").addEventListener("click", loadLogs);
+    $("log-hours-select").addEventListener("change", loadLogs);
+    $("log-plan-select").addEventListener("change", loadLogs);
+
+    // ---- Tab 3: 批量发卡 ----
+    $("gen-btn").addEventListener("click", async () => {
+      const btn = $("gen-btn");
+      const planId = $("gen-plan").value;
+      const count = parseInt($("gen-count").value, 10) || 1;
+      const swaps = parseInt($("gen-swaps").value, 10);
+      const note = $("gen-note").value.trim();
+      btn.disabled = true;
+      try {
+        const resp = await fetch(`${BASE_PATH}/api/gen`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ plan_id: planId, count, max_swaps: Number.isFinite(swaps) ? swaps : null, note }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          showToast(data.message || "生成失败");
+          return;
+        }
+        $("gen-meta").textContent = `已成功生成 ${data.codes.length} 张【${data.plan_name}】卡密（前缀 ${data.prefix}-，换号上限 ${data.max_swaps} 次）`;
+        $("gen-output").value = data.codes.join("\n");
+        $("gen-result-wrap").classList.remove("hidden");
+        $("gen-copy-btn").classList.remove("hidden");
+        showToast(`已生成 ${data.codes.length} 张 ${data.prefix}- 卡密`);
+        loadOverview();
+      } catch {
+        showToast("发卡请求异常");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("gen-copy-btn").addEventListener("click", async () => {
+      const text = $("gen-output").value;
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("已复制全部卡密到剪贴板");
+      } catch {
+        $("gen-output").select();
+        document.execCommand("copy");
+        showToast("已复制全部卡密");
+      }
+    });
+
+    // ---- Tab 4: 卡密查询与作废管理 ----
+    const keyInput = $("key-input");
+    const reasonInput = $("reason-input");
+    const noteInput = $("note-input");
+    const forceBox = $("force-box");
+    const forceCheckbox = $("force-checkbox");
+    const forceText = $("force-text");
+    const inspectBtn = $("inspect-btn");
+    const saveNoteBtn = $("save-note-btn");
+    const revokeBtn = $("revoke-btn");
+    const infoCard = $("info-card");
+    const statusBanner = $("status-banner");
+    const historyPanel = $("history-panel");
+    const historyList = $("history-list");
 
     function statusBadge(st) {
       if (st === "voided") return `<span class="tag tag-err">已作废</span>`;
@@ -305,7 +998,7 @@
       if (k && (k.status === "active" || k.status === "completed")) {
         forceText.textContent = k.status === "completed"
           ? `警告：该卡密已成功收到验证码（${k.sms_code || "-"}）并已扣费！确认仍要强制标记作废请勾选此处。`
-          : "提示：该卡密处于「接码中（active）」状态（可能买家已关页未刷终态）。确认允许强制作废请勾选此处。";
+          : "提示：该卡密处于「接码中」状态（可能买家已关页未刷终态）。确认允许强制作废请勾选此处。";
         forceBox.classList.remove("hidden");
       } else {
         forceBox.classList.add("hidden");
@@ -314,18 +1007,17 @@
 
     function renderKeyCard(k) {
       const acts = Array.isArray(k.activations) ? k.activations : [];
-      const billedCost = acts
-        .filter((a) => a.status === "received")
-        .reduce((sum, a) => sum + Number(a.cost_usd || 0), 0);
+      const billedCny = acts.filter((a) => a.status === "received").reduce((s, a) => s + Number(a.cost_cny || 0), 0);
 
       let actsHtml = `<div><strong>领号明细：</strong>尚未使用（0 次领号）</div>`;
       if (acts.length > 0) {
         const rowsHtml = acts.map((a, idx) => {
           const phoneDisp = a.dial_code ? `${a.dial_code} ${a.phone_local}` : `+${a.phone_full}`;
           const smsPart = a.sms_code ? ` ｜ 验证码=${escapeHtml(a.sms_code)}` : "";
-          return `<div class="act-row">#${idx + 1} [${escapeHtml(a.created_at)} → ${escapeHtml(a.updated_at)}] <strong>${escapeHtml(actStatusLabel(a.status))}</strong> ｜ ${escapeHtml(a.country_name)} ${escapeHtml(phoneDisp)}<br />单号=${escapeHtml(a.activation_id)} ｜ IP=${escapeHtml(a.client_ip || "-")} ｜ 报价=$${Number(a.cost_usd || 0).toFixed(4)}${smsPart}</div>`;
+          const costPart = a.cost_cny ? `¥${Number(a.cost_cny).toFixed(2)}` : `$${Number(a.cost_usd || 0).toFixed(4)}`;
+          return `<div class="act-row">#${idx + 1} [${escapeHtml(a.created_at)} → ${escapeHtml(a.updated_at)}] <strong>${escapeHtml(actStatusLabel(a.status))}</strong> ｜ 来源=${escapeHtml(a.provider_name || a.provider)} ｜ ${escapeHtml(a.country_name)} ${escapeHtml(phoneDisp)}<br />单号=${escapeHtml(a.activation_id)} ｜ IP=${escapeHtml(a.client_ip || "-")} ｜ 成本=${costPart}${smsPart}</div>`;
         }).join("");
-        actsHtml = `<div class="act-list"><strong>全部领号 / 换号明细（共 ${acts.length} 次，上游实扣 $${billedCost.toFixed(4)}）：</strong>${rowsHtml}</div>`;
+        actsHtml = `<div class="act-list"><strong>全部领号 / 换号明细（共 ${acts.length} 次，上游实扣 ¥${billedCny.toFixed(2)}）：</strong>${rowsHtml}</div>`;
       }
 
       const smsHtml = k.sms_code
@@ -334,7 +1026,7 @@
 
       infoCard.innerHTML = `
         <div><strong>卡密：</strong>${escapeHtml(k.code)} ${statusBadge(k.status)}</div>
-        <div><strong>套餐：</strong>${escapeHtml(k.plan_name || k.plan_id)} ｜ <strong>换号次数：</strong>${k.swap_count}/${k.max_swaps} ｜ <strong>发卡批次：</strong>${escapeHtml(k.note || "-")}</div>
+        <div><strong>商品：</strong>${escapeHtml(k.plan_name || k.plan_id)} ｜ <strong>换号次数：</strong>${k.swap_count}/${k.max_swaps} ｜ <strong>发卡批次：</strong>${escapeHtml(k.note || "-")}</div>
         <div><strong>生成时间：</strong>${escapeHtml(k.created_at || "-")} ｜ <strong>首次使用：</strong>${escapeHtml(k.first_used_at || "尚未使用")} ｜ <strong>收码完成：</strong>${escapeHtml(k.completed_at || "-")}</div>
         ${smsHtml}
         ${k.void_reason ? `<div><strong>作废原因：</strong>${escapeHtml(k.void_reason)}</div>` : ""}
@@ -355,9 +1047,7 @@
       statusBanner.classList.add("hidden");
       inspectBtn.disabled = true;
       try {
-        const resp = await fetch(`${BASE_PATH}/api/inspect?code=${encodeURIComponent(val)}`, {
-          cache: "no-store",
-        });
+        const resp = await fetch(`${BASE_PATH}/api/inspect?code=${encodeURIComponent(val)}`, { cache: "no-store" });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
           lastInspected = null;
@@ -369,7 +1059,7 @@
         lastInspected = data.key;
         renderKeyCard(data.key);
         return data.key;
-      } catch (_e) {
+      } catch {
         showBanner("查询失败，请检查网络连接", true);
         return null;
       } finally {
@@ -379,16 +1069,9 @@
 
     async function saveNoteOnly() {
       const val = keyInput.value.trim().toUpperCase();
-      if (!val) {
-        showBanner("请先输入或粘贴卡密", true);
-        return;
-      }
+      if (!val) { showBanner("请先输入或粘贴卡密", true); return; }
       const noteVal = noteInput.value.trim();
-      if (!noteVal) {
-        showBanner("请先填写要保存的备注内容", true);
-        noteInput.focus();
-        return;
-      }
+      if (!noteVal) { showBanner("请先填写要保存的备注内容", true); noteInput.focus(); return; }
       keyInput.value = val;
       saveNoteBtn.disabled = true;
       try {
@@ -398,16 +1081,13 @@
           body: JSON.stringify({ code: val, admin_note: noteVal }),
         });
         const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) {
-          showBanner(data.message || data.detail || `保存备注失败 (${resp.status})`, true);
-          return;
-        }
+        if (!resp.ok || !data.ok) { showBanner(data.message || "保存备注失败", true); return; }
         lastInspected = data.key;
         renderKeyCard(data.key);
-        showBanner(`已为卡密 ${data.key.code} 保存备注（原状态 ${data.key.status} 未改动）`, false);
-        appendHistory(`[备注] ${data.key.code} | 状态=${data.key.status} | 备注=${noteVal}`);
+        showBanner(`已为卡密 ${data.key.code} 保存备注（原状态未改动）`, false);
+        appendHistory(`[备注] ${data.key.code} | 备注=${noteVal}`);
         noteInput.value = "";
-      } catch (_e) {
+      } catch {
         showBanner("请求异常，请检查网络连接", true);
       } finally {
         saveNoteBtn.disabled = false;
@@ -416,10 +1096,7 @@
 
     async function revokeKey() {
       const val = keyInput.value.trim().toUpperCase();
-      if (!val) {
-        showBanner("请先输入或粘贴要作废的卡密", true);
-        return;
-      }
+      if (!val) { showBanner("请先输入或粘贴要作废的卡密", true); return; }
       keyInput.value = val;
 
       const info = (lastInspected && lastInspected.code === val) ? lastInspected : await inspectKey();
@@ -427,26 +1104,15 @@
 
       const noteVal = noteInput.value.trim();
       if (info.status === "voided" && !noteVal) {
-        showBanner(`卡密 ${info.code} 已经是「已作废」状态（如需补充备注，填完备注点「仅保存备注」即可）。`, false);
+        showBanner(`卡密 ${info.code} 已经是「已作废」状态。`, false);
         return;
       }
-
       const needForce = info.status === "active" || info.status === "completed";
       if (needForce && !forceCheckbox.checked) {
-        showBanner("该卡密当前处于接码中或已收码状态，请核对信息并勾选上方黄色确认框后再点作废。", true);
+        showBanner("该卡密处于接码中或已收码状态，请先勾选上方黄色确认框。", true);
         return;
       }
-
-      const noteDesc = noteVal ? `\n备注：${noteVal}` : "";
-      const extraWarn = info.status === "completed"
-        ? `\n⚠️ 注意：该卡已收到验证码 ${info.sms_code || "-"}！`
-        : (info.status === "active" ? "\n⚠️ 注意：该卡处于接码中（active），将强制标为作废。" : "");
-      const confirmTitle = info.status === "voided"
-        ? `该卡密已作废，确认为其追加备注到数据库？\n\n卡密：${info.code}${noteDesc}`
-        : `确认立即作废以下卡密？作废后买家将无法继续使用：\n\n卡密：${info.code}\n当前状态：${info.status}${extraWarn}\n原因：${reasonInput.value.trim() || "售后退款作废"}${noteDesc}`;
-      if (!window.confirm(confirmTitle)) {
-        return;
-      }
+      if (!window.confirm(`确认作废卡密 ${info.code}？作废后买家将立即无法继续使用。`)) return;
 
       revokeBtn.disabled = true;
       try {
@@ -461,22 +1127,14 @@
           }),
         });
         const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) {
-          showBanner(data.message || data.detail || `作废失败 (${resp.status})`, true);
-          return;
-        }
+        if (!resp.ok || !data.ok) { showBanner(data.message || "作废失败", true); return; }
         lastInspected = data.key;
         renderKeyCard(data.key);
-        showBanner(
-          data.already_voided
-            ? `已为已作废卡密 ${data.key.code} 追加数据库备注`
-            : `已作废卡密 ${data.key.code}（立即生效，备注已写入数据库与日志）`,
-          false
-        );
-        const noteTag = noteVal ? ` | 备注=${noteVal}` : "";
-        appendHistory(`[作废] ${data.key.code} | 原因=${data.key.void_reason || "-"}${noteTag}`);
+        showBanner(data.already_voided ? `已追加备注到卡密 ${data.key.code}` : `已作废卡密 ${data.key.code}`, false);
+        appendHistory(`[作废] ${data.key.code} | 原因=${data.key.void_reason || "-"}`);
         noteInput.value = "";
-      } catch (_e) {
+        loadOverview();
+      } catch {
         showBanner("请求异常，请检查网络连接", true);
       } finally {
         revokeBtn.disabled = false;
@@ -484,26 +1142,19 @@
     }
 
     document.querySelectorAll(".reason-chip").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        reasonInput.value = btn.dataset.reason || "";
-      });
+      btn.addEventListener("click", () => { reasonInput.value = btn.dataset.reason || ""; });
     });
     inspectBtn.addEventListener("click", inspectKey);
     saveNoteBtn.addEventListener("click", saveNoteOnly);
     revokeBtn.addEventListener("click", revokeKey);
-    keyInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        inspectKey();
-      }
-    });
+    keyInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); inspectKey(); } });
 
+    loadOverview();
     const preset = new URLSearchParams(window.location.search).get("code") || new URLSearchParams(window.location.search).get("key");
     if (preset) {
+      switchTab("cards");
       keyInput.value = preset.trim().toUpperCase();
       inspectKey();
-    } else {
-      keyInput.focus();
     }
   </script>
 </body>

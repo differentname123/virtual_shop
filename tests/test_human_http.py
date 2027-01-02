@@ -868,6 +868,28 @@ class TestHumanHttpGovernance(unittest.TestCase):
         self.assertEqual(evs2[0]["event"], "REUSE_DEGRADED")
         self.assertEqual(evs2[0]["host"], "wzyp.cn")
 
+        # 5. TCP Reset 归类为 connect_error（允许 auto_proxy_fallback 切代理恢复），真实证书错保持 ssl_error
+        from core.http_contract import classify_transport_error
+        from core.human_http import is_high_sensitivity_host
+
+        self.assertEqual(
+            classify_transport_error(RuntimeError("SSLError: Failed to perform, curl: (35) Recv failure: Connection was reset")),
+            "connect_error",
+        )
+        self.assertEqual(
+            classify_transport_error(RuntimeError("SSLError: Failed to perform, curl: (35) TLS connect error: TLSV1_ALERT_UNRECOGNIZED_NAME")),
+            "ssl_error",
+        )
+        # 6. 分级冷却：高敏核心站（wzyp.cn / 16688）严格 20s/300s，独立小站（funpay.com）温和 6s/120s 且域名互不连坐
+        self.assertTrue(is_high_sensitivity_host("wzyp.cn"))
+        self.assertTrue(is_high_sensitivity_host("www.16688.com.cn"))
+        self.assertFalse(is_high_sensitivity_host("funpay.com"))
+        g_tier = HostTrafficGuard()
+        self.assertEqual(g_tier.trip_cooldown("wzyp.cn", kind="rate_429"), 20.0)
+        self.assertEqual(g_tier.trip_cooldown("funpay.com", kind="rate_429"), 6.0)
+        self.assertEqual(g_tier.trip_cooldown("www.16688.com.cn", kind="waf_403"), 300.0)
+        self.assertEqual(g_tier.trip_cooldown("cardnav.xyz", kind="waf_403"), 120.0)
+
 
 if __name__ == "__main__":
     unittest.main()

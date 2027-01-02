@@ -1,7 +1,9 @@
-"""面向买家的轻量 FastAPI HTTP 入口。
+"""面向买家与站长的轻量 FastAPI HTTP 入口（统一多上游一次性接码版）。
 
-单一职责：暴露 3 个极简业务接口（领号/查码/换号）、托管单页界面、
-在服务启停生命周期中管理每小时自动排名刷新与 HTTP 连接释放。
+单一职责：
+1. 面向买家暴露 3 个极简业务接口（领号 / 查码 / 换号）与统一单页核销界面；
+2. 面向站长在私密高熵路径下暴露管理控制台：行情双视图、按商品勾选允许采购来源、观测日志、批量发卡、卡密查改作废；
+3. 在服务生命周期中管理后台定时行情雷达与多上游 HTTP 长连接释放。
 """
 
 from __future__ import annotations
@@ -23,9 +25,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from .client import HeroSmsClient
-from .config import AppConfig, load_config
-from .ranker import HourlyRouteRanker
+from tools.sms_hub.config import load_hub_config
+from tools.sms_hub.router import MultiUpstreamRouter
+
+from .config import DISPOSABLE_PROVIDER_IDS, PROVIDER_DISPLAY_NAMES, AppConfig, load_config
+from .market_radar import MarketRadar
+from .multi_service import MultiSmsService
 from .service import HeroSmsService, ServiceError
 from .store import ActivationRecord, RedeemCodeRecord, SmsStore
 
@@ -180,6 +185,19 @@ class AdminNoteRequest(BaseModel):
     admin_note: str = Field(..., min_length=1, max_length=500, description="备注内容（存入数据库）")
 
 
+class AdminPlanSettingsRequest(BaseModel):
+    plan_id: str = Field(..., min_length=1, max_length=64, description="商品套餐 ID")
+    allowed_providers: list[str] = Field(default_factory=list, description="允许采购的上游 ID 列表")
+    max_price_cny: float = Field(..., gt=0.0, le=100.0, description="最高采购封顶价（人民币，上限 100 防手抖误输）")
+
+
+class AdminGenCodesRequest(BaseModel):
+    plan_id: str = Field(..., min_length=1, max_length=64, description="商品套餐 ID")
+    count: int = Field(default=10, ge=1, le=200, description="单次批量生成张数（限制 1~200 防误操作）")
+    max_swaps: int | None = Field(default=None, ge=0, le=20, description="可选覆盖换号上限（留空用套餐默认 5 次）")
+    note: str = Field(default="", max_length=120, description="发卡批次备注")
+
+
 def _sanitize_admin_path(raw: str) -> str:
     slug = str(raw or "").strip().strip("/")
     if not slug or slug.lower() in _RESERVED_ADMIN_PATHS or not _ADMIN_PATH_RE.fullmatch(slug):
@@ -202,17 +220,22 @@ def _summarize_admin_code(
 ) -> dict[str, Any]:
     act_items: list[dict[str, Any]] = []
     for act in acts:
-        cname = country_name_fn(act.country_id) if country_name_fn is not None else ""
+        cname = act.country_name or (country_name_fn(act.country_id) if country_name_fn is not None else "")
+        prov = act.provider or "hero_sms"
         act_items.append(
             {
                 "activation_id": act.activation_id,
+                "provider": prov,
+                "provider_name": PROVIDER_DISPLAY_NAMES.get(prov, prov),
                 "status": act.status,
                 "country_id": act.country_id,
+                "country_code": act.country_code or str(act.country_id),
                 "country_name": cname or f"国家 #{act.country_id}",
                 "dial_code": act.dial_code,
                 "phone_local": act.phone_local,
                 "phone_full": act.phone_full,
                 "cost_usd": act.cost_usd,
+                "cost_cny": round(act.cost_cny, 2),
                 "client_ip": act.client_ip,
                 "sms_code": act.sms_code,
                 "sms_text": act.sms_text,
@@ -243,7 +266,6 @@ def _summarize_admin_code(
 
 
 def _extract_client_ip(request: Request) -> str:
-    # 若上游 Nginx 已启用 real_ip 并清除未验真的 CF-Connecting-IP，则自动回落到 Nginx 校验后的 X-Forwarded-For / X-Real-IP
     cf_ip = request.headers.get("cf-connecting-ip", "").strip()
     if cf_ip:
         return cf_ip[:64]
@@ -258,52 +280,86 @@ def _extract_client_ip(request: Request) -> str:
     return "unknown"
 
 
+def _fallback_overview(svc: HeroSmsService | MultiSmsService) -> dict[str, Any]:
+    overrides = svc.store.get_plan_overrides()
+    plans_list: list[dict[str, Any]] = []
+    for pid, plan in svc.plans.items():
+        ov = overrides.get(pid)
+        plans_list.append(
+            {
+                "plan_id": pid,
+                "plan_name": plan.name,
+                "canonical_app": plan.canonical_app,
+                "key_prefix": plan.key_prefix,
+                "country_filter": plan.country_filter,
+                "default_max_swaps": plan.default_max_swaps,
+                "allowed_providers": list(ov.allowed_providers if ov else plan.allowed_providers),
+                "max_price_cny": ov.max_price_cny if ov else plan.max_price_cny,
+                "theoretical_top": [],
+                "actionable_top": [],
+                "unrated_cheapest": [],
+                "sampled_at": 0,
+            }
+        )
+    return {
+        "last_refreshed_at": 0,
+        "last_refreshed_text": "单源测试模式",
+        "refresh_interval_sec": 1800,
+        "refreshing": False,
+        "last_error": "",
+        "all_providers": [{"id": p, "name": PROVIDER_DISPLAY_NAMES.get(p, p)} for p in DISPOSABLE_PROVIDER_IDS],
+        "balances": [],
+        "plans": plans_list,
+    }
+
+
 def create_app(
     *,
-    service: HeroSmsService | None = None,
+    service: HeroSmsService | MultiSmsService | None = None,
     config: AppConfig | None = None,
     ip_guard: IpGuard | None = None,
+    radar: MarketRadar | None = None,
 ) -> FastAPI:
-    """构造 FastAPI 应用；测试场景可直接注入自定义 service 与 ip_guard。"""
+    """构造 FastAPI 应用；默认挂载多上游引擎与行情雷达，测试场景可直接注入自定义 service。"""
     cfg = config or load_config()
     guard = ip_guard or IpGuard()
-    owned_client: HeroSmsClient | None = None
-    owned_ranker: HourlyRouteRanker | None = None
+    owned_router: MultiUpstreamRouter | None = None
+    owned_radar: MarketRadar | None = None
 
     if service is None:
-        owned_client = HeroSmsClient(
-            api_key=cfg.api_key,
-            base_url=cfg.base_url,
-            fallback_base_urls=cfg.fallback_base_urls,
-            proxy=cfg.proxy,
-            timeout_sec=cfg.timeout_sec,
-        )
-        owned_ranker = HourlyRouteRanker(
-            client=owned_client,
+        hub_cfg = load_hub_config(cfg.hub_config_path)
+        owned_router = MultiUpstreamRouter(hub_cfg)
+        store = SmsStore(cfg.db_path)
+        owned_radar = radar or MarketRadar(
+            router=owned_router,
+            store=store,
             plans=cfg.plans,
             refresh_interval_sec=cfg.rank_refresh_sec,
+            log_jsonl_path=cfg.radar_log_path,
         )
-        svc = HeroSmsService(
-            client=owned_client,
-            store=SmsStore(cfg.db_path),
+        svc: HeroSmsService | MultiSmsService = MultiSmsService(
+            router=owned_router,
+            radar=owned_radar,
+            store=store,
             plans=cfg.plans,
-            route_provider=owned_ranker.get_routes,
-            country_name_lookup=owned_ranker.get_country_name,
+            usd_to_cny=cfg.usd_to_cny,
         )
+        active_radar: MarketRadar | None = owned_radar
     else:
         svc = service
+        active_radar = radar or getattr(service, "radar", None)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        if owned_ranker is not None:
-            owned_ranker.start()
+        if owned_radar is not None:
+            owned_radar.start()
         try:
             yield
         finally:
-            if owned_ranker is not None:
-                owned_ranker.stop()
-            if owned_client is not None:
-                owned_client.close()
+            if owned_radar is not None:
+                owned_radar.stop()
+            if owned_router is not None:
+                owned_router.close()
 
     app = FastAPI(title=cfg.site_title, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
@@ -328,11 +384,22 @@ def create_app(
 
     @app.get("/api/health")
     def health() -> JSONResponse:
-        payload: dict[str, Any] = {"ok": True, "service": "hero-sms", "site_title": cfg.site_title}
-        if owned_client is not None:
-            payload["active_base_url"] = owned_client.active_base_url
-        if owned_ranker is not None:
-            payload["ranker"] = owned_ranker.get_status()
+        payload: dict[str, Any] = {
+            "ok": True,
+            "service": "hero-sms",
+            "site_title": cfg.site_title,
+            "plans_count": len(svc.plans),
+        }
+        if active_radar is not None:
+            snap = active_radar.get_dashboard_snapshot()
+            payload["radar"] = {
+                "last_refreshed_at": snap["last_refreshed_at"],
+                "last_refreshed_text": snap["last_refreshed_text"],
+                "refresh_interval_sec": snap["refresh_interval_sec"],
+                "funded_providers": [
+                    b["provider"] for b in snap["balances"] if b.get("ok") and float(b.get("balance_cny") or 0) > 0
+                ],
+            }
         return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
 
     def _run_guarded(request: Request, *, bucket: str, fn: Callable[[str], Any]) -> dict[str, Any]:
@@ -349,7 +416,7 @@ def create_app(
             data["support_qq"] = cfg.support_qq
         return {"ok": True, "data": data}
 
-    # 3 个业务路由使用同步 def（交由 Starlette 线程池执行），避免同步 httpx 请求与线程锁阻塞主事件循环
+    # 3 个业务路由使用同步 def（交由 Starlette 线程池执行），避免同步网络请求与线程锁阻塞主事件循环
     @app.post("/api/sms/acquire")
     def acquire(payload: CodeRequest, request: Request) -> dict[str, Any]:
         return _run_guarded(request, bucket="write", fn=lambda ip: svc.acquire(payload.code, client_ip=ip))
@@ -362,13 +429,19 @@ def create_app(
     def swap(payload: CodeRequest, request: Request) -> dict[str, Any]:
         return _run_guarded(request, bucket="write", fn=lambda ip: svc.swap(payload.code, client_ip=ip))
 
-    # 云端私密卡密查询与作废页（Fail-Closed：仅当 admin_path 合法 >=12 位时才注册，未配置则全 404；不设二次口令，靠高熵私密网址直达）
+    # 私密运营管理控制台（Fail-Closed：仅当 admin_path 合法 >=12 位时才注册，未配置则全 404）
     admin_slug = _sanitize_admin_path(cfg.admin_path)
     if admin_slug:
-        def _guard_admin_request(request: Request) -> str:
+        def _guard_admin_request(request: Request, *, bucket: str = "write") -> str:
             client_ip = _extract_client_ip(request)
-            guard.check(client_ip, bucket="write")
+            guard.check(client_ip, bucket=bucket)
             return client_ip
+
+        def _code_lock_for(clean_code: str) -> threading.Lock:
+            pool = getattr(svc, "_code_locks", None)
+            if pool is not None:
+                return pool.get(clean_code)
+            return svc._lock
 
         def _build_admin_key_payload(rec: RedeemCodeRecord) -> dict[str, Any]:
             acts = svc.store.list_activations_for_code(rec.code)
@@ -379,10 +452,6 @@ def create_app(
                     preset = plan.find_route(cid)
                     if preset is not None and preset.country_name:
                         return preset.country_name
-                if owned_ranker is not None:
-                    looked = owned_ranker.get_country_name(cid)
-                    if looked:
-                        return looked
                 return f"国家 #{cid}"
 
             return _summarize_admin_code(
@@ -392,10 +461,25 @@ def create_app(
                 country_name_fn=_cname,
             )
 
+        def _build_overview_response() -> dict[str, Any]:
+            snap = active_radar.get_dashboard_snapshot() if active_radar is not None else _fallback_overview(svc)
+            return {
+                "ok": True,
+                "overview": snap,
+                "summary": svc.store.get_summary(),
+                "win_stats_24h": svc.store.get_provider_win_stats(hours=24),
+                "win_stats_7d": svc.store.get_provider_win_stats(hours=168),
+                "provider_names": PROVIDER_DISPLAY_NAMES,
+            }
+
         @app.get(f"/{admin_slug}")
         async def admin_revoke_page() -> FileResponse:
             if not STATIC_REVOKE.is_file():
-                raise ServiceError("MISSING_STATIC", "管理页面文件缺失，请确认 tools/hero_sms/static/revoke.html 已同步至服务器", http_status=500)
+                raise ServiceError(
+                    "MISSING_STATIC",
+                    "管理页面文件缺失，请确认 tools/hero_sms/static/revoke.html 已同步至服务器",
+                    http_status=500,
+                )
             return FileResponse(
                 STATIC_REVOKE,
                 media_type="text/html; charset=utf-8",
@@ -406,9 +490,127 @@ def create_app(
                 },
             )
 
+        @app.get(f"/{admin_slug}/api/overview")
+        def admin_overview(request: Request) -> JSONResponse:
+            _guard_admin_request(request, bucket="poll")
+            return JSONResponse(content=_build_overview_response(), headers={"Cache-Control": "no-store"})
+
+        @app.post(f"/{admin_slug}/api/radar/refresh")
+        def admin_radar_refresh(request: Request) -> JSONResponse:
+            client_ip = _guard_admin_request(request, bucket="write")
+            if active_radar is None:
+                raise ServiceError("RADAR_DISABLED", "当前运行模式未启用多上游行情雷达", http_status=400)
+            active_radar.refresh_once(persist_log=True)
+            logger.info("[管理台] 手动刷新 7 上游行情与余额 ip=%s", client_ip)
+            return JSONResponse(content=_build_overview_response(), headers={"Cache-Control": "no-store"})
+
+        @app.post(f"/{admin_slug}/api/plan-settings")
+        def admin_update_plan_settings(payload: AdminPlanSettingsRequest, request: Request) -> JSONResponse:
+            client_ip = _guard_admin_request(request, bucket="write")
+            plan_id = payload.plan_id.strip()
+            if plan_id not in svc.plans:
+                raise ServiceError("PLAN_NOT_FOUND", f"未找到商品套餐：{plan_id}", http_status=404)
+            cleaned: list[str] = []
+            for p in payload.allowed_providers:
+                pid = str(p or "").strip().lower()
+                if pid not in DISPOSABLE_PROVIDER_IDS:
+                    raise ServiceError("INVALID_PROVIDER", f"不支持的上游来源：{pid}", http_status=400)
+                if pid not in cleaned:
+                    cleaned.append(pid)
+
+            saved = svc.store.save_plan_override(
+                plan_id,
+                allowed_providers=cleaned,
+                max_price_cny=round(float(payload.max_price_cny), 2),
+            )
+            if active_radar is not None:
+                active_radar.recompute_plan_view(plan_id)
+            logger.info(
+                "[来源控制] plan=%s ip=%s max_cny=¥%.2f allowed=%s",
+                plan_id,
+                client_ip,
+                saved.max_price_cny,
+                ",".join(saved.allowed_providers) or "(全部关闭)",
+            )
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "plan_id": saved.plan_id,
+                    "allowed_providers": list(saved.allowed_providers),
+                    "max_price_cny": saved.max_price_cny,
+                    "overview": active_radar.get_dashboard_snapshot() if active_radar is not None else _fallback_overview(svc),
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
+        @app.get(f"/{admin_slug}/api/logs")
+        def admin_market_logs(
+            request: Request,
+            plan_id: str = "",
+            limit: int = 60,
+            hours: int = 24,
+        ) -> JSONResponse:
+            _guard_admin_request(request, bucket="poll")
+            clean_plan = str(plan_id or "").strip()
+            snaps = svc.store.list_market_snapshots(plan_id=clean_plan, limit=max(1, min(200, int(limit))))
+            for row in snaps:
+                row["sampled_at_text"] = _fmt_epoch(int(row["sampled_at"]))
+                row["theoretical_provider_name"] = PROVIDER_DISPLAY_NAMES.get(
+                    row["theoretical_provider"], row["theoretical_provider"]
+                )
+                row["actionable_provider_name"] = PROVIDER_DISPLAY_NAMES.get(
+                    row["actionable_provider"], row["actionable_provider"]
+                )
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "hours": max(1, min(720, int(hours))),
+                    "snapshots": snaps,
+                    "win_stats": svc.store.get_provider_win_stats(hours=max(1, min(720, int(hours)))),
+                    "provider_names": PROVIDER_DISPLAY_NAMES,
+                    "plan_names": {pid: p.name for pid, p in svc.plans.items()},
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
+        @app.post(f"/{admin_slug}/api/gen")
+        def admin_gen_codes(payload: AdminGenCodesRequest, request: Request) -> JSONResponse:
+            client_ip = _guard_admin_request(request, bucket="write")
+            plan = svc.plans.get(payload.plan_id.strip())
+            if plan is None:
+                raise ServiceError("PLAN_NOT_FOUND", f"未找到商品套餐：{payload.plan_id}", http_status=404)
+            max_swaps = plan.default_max_swaps if payload.max_swaps is None else int(payload.max_swaps)
+            codes = svc.store.create_codes(
+                plan.plan_id,
+                count=int(payload.count),
+                prefix=plan.key_prefix,
+                max_swaps=max_swaps,
+                note=payload.note.strip(),
+            )
+            logger.info(
+                "[发卡] plan=%s prefix=%s count=%d swaps=%d ip=%s note=%r",
+                plan.plan_id,
+                plan.key_prefix,
+                len(codes),
+                max_swaps,
+                client_ip,
+                payload.note.strip(),
+            )
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "plan_id": plan.plan_id,
+                    "plan_name": plan.name,
+                    "prefix": plan.key_prefix,
+                    "max_swaps": max_swaps,
+                    "codes": codes,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
         @app.get(f"/{admin_slug}/api/inspect")
         def admin_inspect_code(request: Request, code: str = "") -> JSONResponse:
-            _guard_admin_request(request)
+            _guard_admin_request(request, bucket="poll")
             clean_code = str(code or "").strip().upper()
             if not clean_code:
                 raise ServiceError("EMPTY_CODE", "请输入要查询的卡密", http_status=400)
@@ -422,14 +624,14 @@ def create_app(
 
         @app.post(f"/{admin_slug}/api/note")
         def admin_save_note(payload: AdminNoteRequest, request: Request) -> JSONResponse:
-            client_ip = _guard_admin_request(request)
+            client_ip = _guard_admin_request(request, bucket="write")
             clean_code = str(payload.code or "").strip().upper()
             clean_note = str(payload.admin_note or "").strip()[:500]
             if not clean_code:
                 raise ServiceError("EMPTY_CODE", "请输入要备注的卡密", http_status=400)
             if not clean_note:
                 raise ServiceError("EMPTY_NOTE", "请先填写备注内容", http_status=400)
-            with svc._lock:
+            with _code_lock_for(clean_code):
                 try:
                     updated = svc.store.update_admin_note(clean_code, clean_note, append=True)
                 except KeyError as exc:
@@ -445,13 +647,13 @@ def create_app(
 
         @app.post(f"/{admin_slug}/api/void")
         def admin_void_code(payload: AdminVoidRequest, request: Request) -> JSONResponse:
-            client_ip = _guard_admin_request(request)
+            client_ip = _guard_admin_request(request, bucket="write")
             clean_code = str(payload.code or "").strip().upper()
             if not clean_code:
                 raise ServiceError("EMPTY_CODE", "请输入要作废的卡密", http_status=400)
             clean_reason = str(payload.reason or "").strip()[:120] or "售后退款作废"
             clean_note = str(payload.admin_note or "").strip()[:500]
-            with svc._lock:
+            with _code_lock_for(clean_code):
                 before = svc.store.get_code(clean_code)
                 if before is None:
                     raise ServiceError("INVALID_CODE", f"未找到卡密：{clean_code}", http_status=404)
@@ -502,7 +704,6 @@ def configure_logging(*, log_file: str | Path | None = None) -> None:
     pkg_logger.handlers.clear()
     pkg_logger.addHandler(stream_handler)
 
-    # VIRTUAL_SHOP_LOG_DIR='-' 为全仓无盘单测开关；正式运行持久化到有界滚动日志（单文件 10MB × 10 份 = 100MB 上限，防丢不撑盘）
     if os.environ.get("VIRTUAL_SHOP_LOG_DIR", "").strip() != "-":
         target = Path(log_file) if log_file is not None else (Path(load_config().db_path).parent / "hero_sms.log")
         try:
@@ -521,7 +722,7 @@ def configure_logging(*, log_file: str | Path | None = None) -> None:
     pkg_logger.setLevel(logging.INFO)
     pkg_logger.propagate = False
 
-    # 关闭 httpx/httpcore 与 uvicorn 普通访问日志（既消除 /poll 刷屏，也避免 URL 里的 api_key 出现在日志中）
+    # 关闭 httpx/httpcore 与 uvicorn 普通访问日志（既消除 /poll 刷屏，也避免 URL 里的密钥出现在日志中）
     for noisy in ("httpx", "httpcore", "uvicorn", "uvicorn.access", "uvicorn.error"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
@@ -535,11 +736,16 @@ def run_server(
     cfg = load_config(config_path)
     configure_logging(log_file=Path(cfg.db_path).parent / "hero_sms.log")
     app = create_app(config=cfg)
-    # 传入 app 实例强制单进程（workers=1），保证 HeroSmsService._lock 进程内串行锁严防单卡并发重买
+    bind_host = host or cfg.host
+    bind_port = int(port or cfg.port)
+    logger.info("[启动] 接码服务已启动：http://%s:%d/", bind_host, bind_port)
+    slug = _sanitize_admin_path(cfg.admin_path)
+    if slug:
+        logger.info("[启动] 私密运营管理台：http://%s:%d/%s", bind_host, bind_port, slug)
     uvicorn.run(
         app,
-        host=host or cfg.host,
-        port=int(port or cfg.port),
+        host=bind_host,
+        port=bind_port,
         log_level="warning",
         access_log=False,
     )

@@ -4,41 +4,14 @@
   "proxy": "",
   "timeout_sec": 15,
   "db_path": "logs/hero_sms.db",
+  "hub_config_path": "tools/sms_hub/config.local.json",
+  "radar_log_path": "logs/market_radar.jsonl",
   "host": "127.0.0.1",
   "port": 8090,
-  "key_prefix": "HS",
+  "key_prefix": "GG",
   "site_title": "短信验证码自助接码平台",
   "support_qq": "2290583208",
-  "admin_path": "",
-  "rank_refresh_sec": 3600,
-  "plans": {
-    "google": {
-      "name": "Google 一次性短信验证码",
-      "service": "go",
-      "max_price": 0.30,
-      "auto_rank": true,
-      "default_max_swaps": 5,
-      "default_ttl_sec": 3600,
-      "routes": [
-        {
-          "country_id": 15,
-          "country_name": "波兰 Poland",
-          "dial_code": "+48",
-          "max_price": 0.30
-        },
-        {
-          "country_id": 117,
-          "country_name": "葡萄牙 Portugal",
-          "dial_code": "+351",
-          "max_price": 0.30
-        },
-        {
-          "country_id": 39,
-          "country_name": "阿根廷 Argentina",
-          "dial_code": "+54",
-          "max_price": 0.30
-        }
-      ]
-    }
-  }
+  "admin_path": "CHANGE_ME_AT_LEAST_12_CHARS",
+  "rank_refresh_sec": 1800,
+  "usd_to_cny": 6.7
 }
