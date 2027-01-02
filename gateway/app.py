@@ -292,6 +292,7 @@ def create_app(
         active_telemetry = None
 
     active_redeem: Optional[RedeemService]
+    owned_autopilot: Optional[Any] = None
     if redeem_service is not None:
         active_redeem = redeem_service
     elif store is None:
@@ -301,14 +302,26 @@ def create_app(
             active_store,
             ProcurementEngine(owned_ff_store),
         )
+        # 仅在真实独立启动（store is None）且未显式禁用时挂载 24/7 自动巡检守护器
+        if (
+            str(os.environ.get("VIRTUAL_SHOP_AUTOPILOT", "1")).strip().lower() not in ("0", "false", "no")
+            and bool(load_fulfillment_config().get("autopilot_enabled", True))
+        ):
+            from fulfillment.autopilot import ShopAutopilot
+
+            owned_autopilot = ShopAutopilot(active_redeem)
     else:
         active_redeem = None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if owned_autopilot is not None:
+            owned_autopilot.start()
         try:
             yield
         finally:
+            if owned_autopilot is not None:
+                owned_autopilot.stop()
             if owned_store is not None:
                 owned_store.close()
             if owned_telemetry is not None:
@@ -579,7 +592,7 @@ def create_app(
             return JSONResponse({"status": "degraded"}, status_code=503)
 
     if active_redeem is not None:
-        mount_redeem_routes(app, active_redeem)
+        mount_redeem_routes(app, active_redeem, autopilot=owned_autopilot)
 
     return app
 

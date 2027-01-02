@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
+import time
 from typing import Any, Mapping, Optional, Sequence
 
 from supply.base import clean_text
@@ -18,16 +20,24 @@ from channels.base import ChannelClient, sanitize_card_lines
 from channels.schema import (
     ChannelApiError,
     ChannelAuthError,
+    ChannelChallengeError,
     ChannelCardBatchResult,
     ChannelCardItem,
     ChannelCardStockPage,
     ChannelCategory,
+    ChannelComplaintItem,
+    ChannelDockResult,
     ChannelGoods,
     ChannelGoodsSpec,
     ChannelHealthResult,
     ChannelNotFoundError,
+    ChannelOrderItem,
     ChannelStatusResult,
+    ChannelSupplyItem,
     ChannelValidationError,
+    ChannelWalletOverview,
+    infer_proxy_pricing_mode,
+    resolve_proxy_pricing,
 )
 
 logger = logging.getLogger("virtual_shop.channels.ldxp")
@@ -41,8 +51,46 @@ _CARD_ITEM_STATUS_LABELS: dict[int, str] = {
     0: "unsold",
     1: "sold",
 }
+_LDXP_ORDER_STATUS_LABELS: dict[int, str] = {
+    0: "待支付",
+    1: "已支付",
+    2: "已发货",
+    3: "已完成",
+    4: "已退款",
+    5: "已关闭",
+    -1: "已关闭",
+}
+_LDXP_GOODS_TYPE_LABELS: dict[str, str] = {
+    "card": "自动发卡",
+    "equity": "直充/权益",
+    "resource": "数字资源",
+    "article": "图文/教程",
+}
 _IMPORT_COUNT_RE = re.compile(r"(?:成功|导入|添加)\D*?(\d+)\s*[条张个]?", re.I)
 _DUP_COUNT_RE = re.compile(r"重复\D*?(\d+)\s*[条张个]?", re.I)
+
+
+def _to_opt_float(val: Any) -> Optional[float]:
+    if val is None or val == "":
+        return None
+    try:
+        return round(float(val), 4)
+    except (TypeError, ValueError):
+        return None
+
+
+def _fmt_ts_or_str(val: Any) -> str:
+    if val is None or val == "":
+        return ""
+    if isinstance(val, (int, float)) or (isinstance(val, str) and val.strip().isdigit()):
+        ts = _to_int(val)
+        if ts and ts > 1_000_000_000:
+            try:
+                return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+            except Exception:
+                return ""
+        return ""
+    return clean_text(val)[:19]
 
 
 def _to_int(val: Any, default: Optional[int] = None) -> Optional[int]:
@@ -122,9 +170,13 @@ class LdxpMerchantChannel(ChannelClient):
     def _build_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {
             "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
             "Content-Type": "application/json;charset=UTF-8",
             "Origin": self.base_url,
             "Referer": f"{self.base_url}/merchant/goods/list",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
         }
         if self.token:
             headers["Merchant-Token"] = self.token
@@ -597,3 +649,411 @@ class LdxpMerchantChannel(ChannelClient):
             allow_not_found=True,
         )
         return {"ok": True, "platform": self.platform, "goods_id": str(gid_int), "ids": clean_ids, "msg": clean_text(body.get("msg"))}
+
+    # ------------------------------------------------------------------
+    # 高频经营：钱包概览 / 平台订单 / 售后投诉 / 货源实时采集 / 一键对接铺货
+    # ------------------------------------------------------------------
+    def get_wallet_and_overview(self) -> ChannelWalletOverview:
+        wallet_body = self._post_envelope("/merchantApi/wallet/info", {})
+        w_data = wallet_body.get("data") if isinstance(wallet_body.get("data"), Mapping) else {}
+        plat_w = w_data.get("platform") if isinstance(w_data.get("platform"), Mapping) else {}
+        dep_w = w_data.get("deposit") if isinstance(w_data.get("deposit"), Mapping) else {}
+
+        wp_data: dict[str, Any] = {}
+        try:
+            wp_body = self._post_envelope("/merchantApi/dashboard/workplace", {})
+            if isinstance(wp_body.get("data"), Mapping):
+                wp_data = dict(wp_body["data"])
+        except ChannelChallengeError:
+            raise
+        except Exception as exc:
+            logger.debug("[ldxp] workplace 读取降级跳过: %s", exc)
+
+        topbar = wp_data.get("topbar") if isinstance(wp_data.get("topbar"), Mapping) else {}
+        stats = wp_data.get("statistics") if isinstance(wp_data.get("statistics"), Mapping) else {}
+
+        avail = _to_opt_float(plat_w.get("available_money") if plat_w else None)
+        if avail is None:
+            avail = _to_opt_float(plat_w.get("money") if plat_w else None)
+        if avail is None:
+            avail = _to_opt_float(topbar.get("platform_money") or topbar.get("money"))
+
+        freeze = _to_opt_float(plat_w.get("freeze_money") if plat_w else None)
+        if freeze is None:
+            freeze = _to_opt_float(topbar.get("unfreeze_amount") or topbar.get("freeze_money"))
+
+        dep = _to_opt_float(dep_w.get("available_money") if dep_w else None)
+        if dep is None:
+            dep = _to_opt_float(dep_w.get("money") if dep_w else None)
+
+        return ChannelWalletOverview(
+            platform=self.platform,
+            available_money=round(avail, 2) if avail is not None else None,
+            freeze_money=round(freeze, 2) if freeze is not None else None,
+            deposit_money=round(dep, 2) if dep is not None else None,
+            today_amount=_to_opt_float(stats.get("today_amount") or stats.get("today_money")),
+            today_count=_to_int(stats.get("today_count") or stats.get("today_order_count")),
+            yesterday_amount=_to_opt_float(stats.get("yesterday_amount") or stats.get("yesterday_money")),
+            yesterday_count=_to_int(stats.get("yesterday_count") or stats.get("yesterday_order_count")),
+            pending_orders=_to_int(topbar.get("order_pending_count") or topbar.get("wait_send_count"), default=0) or 0,
+            pending_complaints=_to_int(topbar.get("complaint_count") or topbar.get("complain_count"), default=0) or 0,
+            risk_count=_to_int(topbar.get("risk_count"), default=0) or 0,
+            raw={"wallet": dict(w_data), "topbar": dict(topbar), "statistics": dict(stats)},
+        )
+
+    def list_orders(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 20,
+        status: Optional[int] = None,
+        keywords: str = "",
+    ) -> tuple[int, list[ChannelOrderItem]]:
+        kw = str(keywords or "").strip()
+        payload: dict[str, Any] = {
+            "current": max(1, int(page or 1)),
+            "pageSize": max(1, min(100, int(page_size or 20))),
+            # 链动 /merchantApi/order/list 实证必传 status=999 代表全部状态
+            "status": int(status) if (status is not None and str(status).strip() != "") else 999,
+        }
+        if kw:
+            payload["trade_no"] = kw
+        body = self._post_envelope("/merchantApi/order/list", payload)
+        data = body.get("data") if isinstance(body.get("data"), Mapping) else {}
+        rows = data.get("list") if isinstance(data.get("list"), list) else []
+        items: list[ChannelOrderItem] = []
+        for r in rows:
+            if not isinstance(r, Mapping):
+                continue
+            st_code = _to_int(r.get("status"))
+            st_text = clean_text(r.get("status_text")) or (
+                _LDXP_ORDER_STATUS_LABELS.get(st_code, f"状态{st_code}") if st_code is not None else "未知"
+            )
+            parent_id = _to_int(r.get("parent_id") or r.get("parent_goods_id"), default=0) or 0
+            goods_obj = r.get("goods") if isinstance(r.get("goods"), Mapping) else {}
+            items.append(
+                ChannelOrderItem(
+                    platform=self.platform,
+                    trade_no=clean_text(r.get("trade_no") or r.get("order_no")),
+                    goods_id=clean_text(r.get("goods_id") or goods_obj.get("id")),
+                    goods_name=clean_text(r.get("goods_name") or goods_obj.get("name")),
+                    quantity=_to_int(r.get("quantity") or r.get("count") or r.get("num"), default=1) or 1,
+                    total_amount=_to_float(r.get("total_price") if r.get("total_price") is not None else (r.get("total_amount") or r.get("pay_price")), default=0.0),
+                    cost_amount=_to_opt_float(r.get("cost_price") if r.get("cost_price") is not None else r.get("cost_amount")),
+                    profit_amount=_to_opt_float(r.get("profit") if r.get("profit") is not None else r.get("profit_amount")),
+                    refund_amount=_to_float(r.get("refund_amount") or r.get("refund_money"), default=0.0),
+                    status_code=st_code,
+                    status_label=st_text,
+                    is_proxy=parent_id > 0,
+                    contact=clean_text(r.get("contact") or r.get("contact_email") or r.get("email")),
+                    created_at=_fmt_ts_or_str(r.get("create_time") or r.get("created_at")),
+                    raw=dict(r),
+                )
+            )
+        total = _to_int(data.get("total"), default=len(items)) or 0
+        return total, items
+
+    def list_complaints(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 20,
+        pending_only: bool = False,
+        keywords: str = "",
+    ) -> tuple[int, list[ChannelComplaintItem]]:
+        # 链动前端 index.ed82d98a.js 实证：待处理筛选值为 "Pedding"（官方原拼写）
+        payload: dict[str, Any] = {
+            "current": max(1, int(page or 1)),
+            "pageSize": max(1, min(100, int(page_size or 20))),
+            "page_status": "Pedding" if pending_only else "",
+            "trade_no": str(keywords or "").strip(),
+        }
+        body = self._post_envelope("/merchantApi/complaint/list", payload)
+        data = body.get("data") if isinstance(body.get("data"), Mapping) else {}
+        rows = data.get("list") if isinstance(data.get("list"), list) else []
+        items: list[ChannelComplaintItem] = []
+        for r in rows:
+            if not isinstance(r, Mapping):
+                continue
+            st_code = _to_int(r.get("status"))
+            st_text = clean_text(r.get("status_text") or r.get("page_status")) or (
+                "待处理" if (pending_only or st_code in (0, 1)) else "已处理"
+            )
+            order_obj = r.get("order") if isinstance(r.get("order"), Mapping) else {}
+            is_pend = bool(pending_only or st_code in (0, 1) or "待" in st_text or "处理中" in st_text)
+            items.append(
+                ChannelComplaintItem(
+                    platform=self.platform,
+                    complaint_no=clean_text(r.get("complaint_no") or r.get("id") or r.get("trade_no")),
+                    trade_no=clean_text(r.get("trade_no")),
+                    goods_name=clean_text(r.get("goods_name") or order_obj.get("goods_name")),
+                    reason=clean_text(r.get("reason") or r.get("type") or r.get("content")),
+                    status_code=st_code,
+                    status_label=st_text,
+                    is_pending=is_pend,
+                    amount=_to_opt_float(r.get("money") if r.get("money") is not None else order_obj.get("total_price")),
+                    contact=clean_text(r.get("contact") or r.get("contact_email")),
+                    created_at=_fmt_ts_or_str(r.get("create_time") or r.get("created_at")),
+                    expire_at=_fmt_ts_or_str(r.get("expire_time")),
+                    unread_count=_to_int(r.get("unread_count"), default=0) or 0,
+                    raw=dict(r),
+                )
+            )
+        total = _to_int(data.get("total"), default=len(items)) or 0
+        return total, items
+
+    def search_supply_goods(
+        self,
+        *,
+        keywords: str = "",
+        dock_code: str = "",
+        page: int = 1,
+        page_size: int = 20,
+        sort: str = "composite",
+    ) -> tuple[int, list[ChannelSupplyItem]]:
+        kw = str(keywords or "").strip()
+        agent_key = str(dock_code or "").strip()
+        cur = max(1, int(page or 1))
+        ps = max(1, min(100, int(page_size or 20)))
+
+        if agent_key:
+            body = self._post_envelope(
+                "/merchantApi/MyParent/parentGoodsList",
+                {
+                    "agent_key": agent_key,
+                    "current": cur,
+                    "pageSize": ps,
+                    "name": kw,
+                    "goods_type": "card",
+                    "category_id": 0,
+                },
+            )
+        else:
+            if not kw:
+                raise ChannelValidationError("链动小铺货源搜品请输入关键词或供货商代理码")
+            body = self._post_envelope(
+                "/merchantApi/MyParent/searchGoodsList",
+                {
+                    "current": cur,
+                    "pageSize": ps,
+                    "name": "",
+                    "goods_type": "card",
+                    "keywords": kw,
+                },
+            )
+
+        data = body.get("data") if isinstance(body.get("data"), Mapping) else {}
+        rows = data.get("list") if isinstance(data.get("list"), list) else []
+        items: list[ChannelSupplyItem] = []
+        for r in rows:
+            if not isinstance(r, Mapping):
+                continue
+            gid = clean_text(r.get("id"))
+            if not gid:
+                continue
+            user_obj = r.get("user") if isinstance(r.get("user"), Mapping) else {}
+            cat_obj = r.get("category") if isinstance(r.get("category"), Mapping) else {}
+            child_obj = r.get("child") if isinstance(r.get("child"), Mapping) else None
+            ak = clean_text(user_obj.get("agent_key") or r.get("agent_key")) or agent_key
+            g_type = clean_text(r.get("goods_type")).lower() or "card"
+            raw_cost = _to_opt_float(r.get("cost_price"))
+            ap1 = _to_opt_float(r.get("agent_price1"))
+            wholesale = raw_cost if (raw_cost is not None and raw_cost > 0) else ap1
+            retail = _to_opt_float(r.get("price"))
+            min_limit = _to_opt_float(r.get("agent_price_limit"))
+            if min_limit is not None and min_limit <= 0:
+                min_limit = None
+            gkey = clean_text(r.get("goods_key"))
+            item_url = clean_text(r.get("link")) or (f"{self.base_url}/item/{gkey}" if gkey else "")
+            dock_url = f"{self.base_url}/merchant/my_parent/parent_goods?agent_key={ak}" if ak else f"{self.base_url}/merchant/my_parent/source_square"
+            items.append(
+                ChannelSupplyItem(
+                    platform=self.platform,
+                    goods_id=gid,
+                    name=clean_text(r.get("name")),
+                    wholesale_price=wholesale,
+                    retail_price=retail,
+                    min_retail_price=min_limit,
+                    stock_count=_to_int(r.get("stock_count")),
+                    sales_count=_to_int(r.get("sales_count") or r.get("sale_count")),
+                    goods_type=g_type,
+                    delivery_label=_LDXP_GOODS_TYPE_LABELS.get(g_type, g_type),
+                    supplier_id=ak,
+                    supplier_name=clean_text(user_obj.get("nickname")) or ak,
+                    category_name=clean_text(cat_obj.get("name")),
+                    image=clean_text(r.get("image")),
+                    item_url=item_url,
+                    dock_page_url=dock_url,
+                    linked=child_obj is not None,
+                    description=str(r.get("description") or ""),
+                    raw=dict(r),
+                )
+            )
+        total = _to_int(data.get("total"), default=len(items)) or 0
+        return total, items
+
+    def update_proxy_goods_pricing(
+        self,
+        goods_id: str,
+        *,
+        pricing_mode: Optional[str] = None,
+        markup_rate: Optional[float] = None,
+        markup_amount: Optional[float] = None,
+        target_price: Optional[float] = None,
+        category_id: Optional[str] = None,
+        sort: Optional[int] = None,
+        remark: Optional[str] = None,
+        fee_payer: Optional[int] = None,
+    ) -> ChannelGoods:
+        """更新链动小铺已代理对接商品的定价（Fail-Closed：严禁操作非代理自营商品）。"""
+        gid_int = _parse_positive_int_id(goods_id)
+        eff_mode = infer_proxy_pricing_mode(
+            pricing_mode,
+            markup_rate=markup_rate,
+            markup_amount=markup_amount,
+            target_price=target_price,
+        )
+        if eff_mode == "markup_rate" and markup_rate is None:
+            raise ChannelValidationError("更新代理定价必须显式指定 markup_rate、markup_amount、target_price 或 pricing_mode='match_retail'")
+        existing = self._get_goods_raw(str(gid_int), fetch_stock=False)
+        if not existing.is_proxy:
+            raise ChannelValidationError(f"[ldxp] {gid_int} 为自营商品，禁止使用代理商品改价接口")
+
+        raw = existing.raw or {}
+        parent_id = _to_int(raw.get("parent_id"), default=0) or 0
+        if parent_id <= 0:
+            raise ChannelValidationError(f"[ldxp] 商品 {gid_int} 缺少 parent_id，无法更新代理定价")
+
+        cost_val = _to_opt_float(raw.get("cost_price"))
+        if cost_val is None or cost_val <= 0:
+            cost_val = existing.cost_price if existing.cost_price > 0 else None
+        retail_val = _to_opt_float(raw.get("parent_price"))
+        min_lim = _to_opt_float(raw.get("agent_price_limit"))
+        if min_lim is not None and min_lim <= 0:
+            min_lim = None
+
+        resolved = resolve_proxy_pricing(
+            self.platform,
+            pricing_mode=eff_mode,
+            markup_rate=markup_rate,
+            markup_amount=markup_amount,
+            target_price=target_price,
+            cost_price=cost_val,
+            retail_price=retail_val,
+            min_retail_price=min_lim,
+        )
+        if not resolved.valid:
+            raise ChannelValidationError(resolved.error_msg or "链动代理改价参数非法")
+
+        cat_int = _to_int(existing.category_id, default=0) or 0
+        if category_id is not None and str(category_id).strip():
+            cat_int = _parse_positive_int_id(category_id, "店内分类 ID")
+
+        payload: dict[str, Any] = {
+            "goods_id": parent_id,
+            "name": existing.name,
+            "name_sync": _to_int(raw.get("name_sync"), default=1) or 0,
+            "description": str(raw.get("description") or ""),
+            "description_sync": _to_int(raw.get("description_sync"), default=1) or 0,
+            "category_id": cat_int,
+            "add_type": int(resolved.ldxp_add_type),
+            "add_rate": round(float(resolved.markup_rate), 3) if resolved.ldxp_add_type == 1 else 0,
+            "add_price": round(float(resolved.markup_money), 2) if resolved.ldxp_add_type == 2 else 0,
+            "price": round(float(resolved.final_price or 0.0), 2),
+        }
+        self._post_envelope("/merchantApi/MyParent/connectGoods", payload)
+        return self._get_goods_raw(str(gid_int), fetch_stock=False)
+
+    def dock_supply_goods(
+        self,
+        *,
+        source_goods_id: str,
+        supplier_id: str = "",
+        markup_rate: float = 10.0,
+        pricing_mode: Optional[str] = None,
+        markup_amount: Optional[float] = None,
+        target_price: Optional[float] = None,
+        category_id: str = "",
+        name: str = "",
+        description: str = "",
+        cost_price: Optional[float] = None,
+        retail_price: Optional[float] = None,
+        min_retail_price: Optional[float] = None,
+        auto_apply_agent: bool = True,
+        update_if_linked: bool = False,
+    ) -> ChannelDockResult:
+        gid_int = _parse_positive_int_id(source_goods_id, "货源商品 ID")
+        eff_mode = infer_proxy_pricing_mode(
+            pricing_mode,
+            markup_rate=markup_rate,
+            markup_amount=markup_amount,
+            target_price=target_price,
+        )
+
+        resolved = resolve_proxy_pricing(
+            self.platform,
+            pricing_mode=eff_mode,
+            markup_rate=markup_rate,
+            markup_amount=markup_amount,
+            target_price=target_price,
+            cost_price=cost_price,
+            retail_price=retail_price,
+            min_retail_price=min_retail_price,
+        )
+        if not resolved.valid:
+            raise ChannelValidationError(resolved.error_msg or "链动代理定价参数非法")
+
+        cat_int = 0
+        if str(category_id or "").strip():
+            cat_int = _parse_positive_int_id(category_id, "店内分类 ID")
+
+        payload: dict[str, Any] = {
+            "goods_id": gid_int,
+            "name": clean_text(name),
+            "name_sync": 1,
+            "description": str(description or ""),
+            "description_sync": 1,
+            "category_id": cat_int,
+            "add_type": int(resolved.ldxp_add_type),
+            "add_rate": round(float(resolved.markup_rate), 3) if resolved.ldxp_add_type == 1 else 0,
+            "add_price": round(float(resolved.markup_money), 2) if resolved.ldxp_add_type == 2 else 0,
+            "price": round(float(resolved.final_price or 0.0), 2),
+        }
+        body = self._post_envelope("/merchantApi/MyParent/connectGoods", payload)
+
+        # 读回本店商品（含代理铺货品），精确匹配 parent_id == gid_int 拿到新建本店链接
+        docked_item: Optional[ChannelGoods] = None
+        try:
+            _, my_goods = self.list_goods(keywords=clean_text(name)[:20] if name else "", page=1, page_size=50, self_only=False)
+            for g in my_goods:
+                if g.is_proxy and _to_int(g.raw.get("parent_id")) == gid_int:
+                    docked_item = g
+                    break
+            if docked_item is None and name:
+                for g in my_goods:
+                    if g.is_proxy and g.name == clean_text(name):
+                        docked_item = g
+                        break
+        except Exception as exc:
+            logger.debug("[ldxp] 对接后读回本店商品失败（不影响对接本身）: %s", exc)
+
+        if resolved.ldxp_add_type == 2:
+            msg_cn = f"已按固定加价 +¥{resolved.markup_money:.2f}（售价 ¥{(docked_item.price if docked_item else resolved.final_price or 0):.2f}）对接到链动小铺"
+        elif resolved.ldxp_add_type == 3:
+            msg_cn = "已按「与货源零售价一致」对接到链动小铺"
+        else:
+            msg_cn = f"已按 +{resolved.markup_rate:g}% 加价对接到链动小铺（买家付款后平台自动向上游拿货直发）"
+        return ChannelDockResult(
+            platform=self.platform,
+            ok=True,
+            source_goods_id=str(gid_int),
+            supplier_id=clean_text(supplier_id),
+            docked_goods_id=docked_item.goods_id if docked_item else "",
+            docked_goods_name=docked_item.name if docked_item else clean_text(name),
+            docked_price=docked_item.price if docked_item else resolved.final_price,
+            docked_item_url=docked_item.item_url if docked_item else "",
+            pending_approval=False,
+            already_linked=False,
+            msg=clean_text(body.get("msg")) or msg_cn,
+            raw=dict(body),
+        )

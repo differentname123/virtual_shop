@@ -15,14 +15,21 @@ PORT: int = 8888
 # 本地网络代理（如无需代理，改为 None 即可直连）
 PROXY_URL: str | None = "http://127.0.0.1:7890"
 
+# 按平台独立代理覆写（默认 None 走本机直连，与上方海外源全局 PROXY_URL 完全解耦；
+# 仅在本地宽带 IP 临时受限且不便重启路由器时可应急填独立端口如 "http://127.0.0.1:7892"，切忌主力收款号长期挂不稳定/跨境节点）
+SOURCE_PROXY_URLS: dict[str, str | None] = {
+    "faka_16688": None,
+    "ldxp": None,
+}
+
 # 本地内部工作台（默认绑定 0.0.0.0 以便同局域网电脑/手机同时访问；工作台无鉴权，请仅在可信局域网使用，若需仅限本机可改回 "127.0.0.1"）
 WORKBENCH_ENABLED: bool = True
 WORKBENCH_HOST: str = "0.0.0.0"
 WORKBENCH_PORT: int = 8889
 
-# 独立白标核验壳（积木 4：零代码耦合，本地由 run_web.py 顺手一并拉起方便右键一键体验，上线可单独部署）
+# 独立白标核验壳（积木 4：零代码耦合，默认绑定 0.0.0.0 以便同 WiFi 手机与本机同时访问；若需仅限本机可改为 "127.0.0.1"）
 ANTIGRAVITY_SHELL_ENABLED: bool = True
-ANTIGRAVITY_SHELL_HOST: str = "127.0.0.1"
+ANTIGRAVITY_SHELL_HOST: str = "0.0.0.0"
 ANTIGRAVITY_SHELL_PORT: int = 8895
 
 # 仅本机 127.0.0.1 直连 /manage 时免输管理密码（局域网/公网访问仍强制口令保护；正式部署请改为 False）
@@ -46,9 +53,15 @@ AUTO_SYNC_TIMEOUT_SECONDS: float = 20.0   # 单请求超时（秒）
 # 货源广场登录态定时拉取任务（16688 卡网 / 链动小铺：各自独立线程、独立跨进程锁与故障域，不阻塞上方 76 源采集）
 AUTO_DOCK_SYNC_ENABLED: bool = True                           # 是否随 run_sync.py 自动定时同步下方货源广场平台
 AUTO_DOCK_SYNC_PLATFORMS: list[str] = ["faka_16688", "ldxp"]  # 纳入 run_sync.py 定时同步的货源广场平台（支持 "faka_16688" / "ldxp"）
-AUTO_DOCK_SYNC_INTERVAL_MINUTES: int = 180                    # 单平台每轮拉取完成后的等待间隔（分钟；单轮全量约 10~20 分钟）
+# 货源广场定时策略：保持白天/晚间每 ~3 小时（180 分钟 ±10% 随机抖动）快速掌握新店与改价不遗漏；
+# 叠加 02:00~07:00 深夜静默窗口（仅跳过凌晨 1~2 轮无人看盘时段，早 07:00 自动唤醒），同时兼顾信息时效与自然人类作息
+# （手动 --once / --dock-only 与工作台点击不受静默窗口限制；如需 24 小时不间断，将下方 QUIET_HOURS 设为 None）
+AUTO_DOCK_SYNC_INTERVAL_MINUTES: int = 180                    # 单平台每轮拉取完成后的基础等待间隔（分钟；180 = 约 3 小时一轮）
+AUTO_DOCK_SYNC_INTERVAL_JITTER_RATIO: float = 0.10            # 每轮等待叠加 ±10% 随机抖动（约 162~198 分钟），消除机械整点脉冲
+AUTO_DOCK_SYNC_QUIET_HOURS: tuple[int, int] | None = (2, 7)   # 深夜静默时段（本地 24h 制 [start, end)；设为 None 关闭）
 AUTO_DOCK_SYNC_SKIP_RECENT_MINUTES: float = 30.0              # 单店增量冷却分钟数（断点续拉防重复刷店；30 分钟内已拉商家自动跳过）
-AUTO_DOCK_SYNC_REQUEST_INTERVAL_SECONDS: float = 0.4          # 单请求礼貌间隔秒数（最低 0.15s，防触发上游 429 频控）
+# 礼貌间隔对齐高敏站点拟人底线（0.8s + 0~0.55s 随机抖动 ≈ 0.8~1.35s），防止固定 0.4s 机械高频节奏触发上游频控
+AUTO_DOCK_SYNC_REQUEST_INTERVAL_SECONDS: float = 0.8          # 单请求礼貌间隔秒数（最低 0.15s，防触发上游 429 频控）
 AUTO_DOCK_SYNC_INCLUDE_SHOP_DISCOVERY: bool = True            # 是否自动执行 1B 公开店铺补齐与 1C 低档模型提码（已有缓存自动跳过）
 AUTO_DOCK_SYNC_AUTO_APPLY_AGENT: bool = False                 # 16688 是否自动为未关联供货商申请代理（Fail-Closed 默认关闭）
 

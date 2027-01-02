@@ -11,6 +11,10 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from catalog.store import MongoConfig, StoreError, mask_mongo_uri, resolve_mongo_config
 from fulfillment.schema import (
+    AutoRefillRule,
+    DirectBuyDestType,
+    DirectBuyJob,
+    DirectBuyStatus,
     FulfillmentAlert,
     FulfillmentOrder,
     KeyStatus,
@@ -148,6 +152,23 @@ class FulfillmentStoreProtocol(Protocol):
     def list_alerts(self, *, unacked_only: bool = False, limit: int = 50) -> list[FulfillmentAlert]: ...
     def ack_alert(self, alert_id: str) -> bool: ...
 
+    # ---- direct_buy_jobs & auto_refill_rules ----
+    def create_direct_buy_job(self, job: DirectBuyJob) -> DirectBuyJob: ...
+    def get_direct_buy_job(self, job_id: str) -> Optional[DirectBuyJob]: ...
+    def update_direct_buy_job(self, job_id: str, **fields: Any) -> Optional[DirectBuyJob]: ...
+    def list_direct_buy_jobs(
+        self,
+        *,
+        status: Optional[str] = None,
+        platform: Optional[str] = None,
+        rule_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[DirectBuyJob]: ...
+    def upsert_auto_refill_rule(self, rule: AutoRefillRule) -> AutoRefillRule: ...
+    def get_auto_refill_rule(self, rule_id: str) -> Optional[AutoRefillRule]: ...
+    def list_auto_refill_rules(self, *, enabled_only: bool = False) -> list[AutoRefillRule]: ...
+    def delete_auto_refill_rule(self, rule_id: str) -> bool: ...
+
 
 class MongoFulfillmentStore:
     """基于 MongoDB 的生产级履约仓储，所有并发敏感状态流转均依赖单文档原子条件更新。"""
@@ -216,6 +237,14 @@ class MongoFulfillmentStore:
         db["fulfillment_alerts"].create_index([("alert_id", ASCENDING)], unique=True)
         db["fulfillment_alerts"].create_index([("acknowledged", ASCENDING), ("created_at", DESCENDING)])
 
+        db["direct_buy_jobs"].create_index([("job_id", ASCENDING)], unique=True)
+        db["direct_buy_jobs"].create_index([("status", ASCENDING), ("created_at", DESCENDING)])
+        db["direct_buy_jobs"].create_index([("rule_id", ASCENDING), ("status", ASCENDING)])
+        db["direct_buy_jobs"].create_index([("trade_no", ASCENDING)])
+
+        db["auto_refill_rules"].create_index([("rule_id", ASCENDING)], unique=True)
+        db["auto_refill_rules"].create_index([("enabled", ASCENDING), ("created_at", DESCENDING)])
+
     def ping(self) -> None:
         try:
             db = self._get_db()
@@ -265,7 +294,11 @@ class MongoFulfillmentStore:
         if product_id:
             query["product_id"] = str(product_id).strip()
         if status:
-            query["status"] = str(status).strip().upper()
+            st_parts = [s.strip().upper() for s in str(status).split(",") if s.strip()]
+            if len(st_parts) == 1:
+                query["status"] = st_parts[0]
+            elif len(st_parts) > 1:
+                query["status"] = {"$in": st_parts}
         if batch_id:
             query["batch_id"] = str(batch_id).strip()
         if q and q.strip():
@@ -405,7 +438,13 @@ class MongoFulfillmentStore:
             raise StoreError(f"解锁密钥失败: {exc}") from exc
         return RedeemKey.model_validate(_strip_mongo_id(doc)) if doc else None
 
-    def void_key_atomic(self, key_code: str, *, note: str = "") -> Optional[RedeemKey]:
+    def void_key_atomic(
+        self,
+        key_code: str,
+        *,
+        note: str = "",
+        allow_pending_manual: bool = False,
+    ) -> Optional[RedeemKey]:
         code = str(key_code or "").strip()
         if not code:
             return None
@@ -415,9 +454,13 @@ class MongoFulfillmentStore:
         }
         if note:
             update_set["note"] = str(note).strip()
+        allowed_statuses = [KeyStatus.UNUSED.value]
+        if allow_pending_manual:
+            allowed_statuses.append(KeyStatus.PENDING_MANUAL.value)
+        status_filter: Any = {"$in": allowed_statuses} if len(allowed_statuses) > 1 else KeyStatus.UNUSED.value
         try:
             doc = self._get_db()["redeem_keys"].find_one_and_update(
-                {"key_code": code, "status": KeyStatus.UNUSED.value},
+                {"key_code": code, "status": status_filter},
                 {"$set": update_set},
                 return_document=ReturnDocument.AFTER,
             )
@@ -587,7 +630,11 @@ class MongoFulfillmentStore:
         if product_id:
             query["product_id"] = str(product_id).strip()
         if status:
-            query["status"] = str(status).strip().upper()
+            st_parts = [s.strip().upper() for s in str(status).split(",") if s.strip()]
+            if len(st_parts) == 1:
+                query["status"] = st_parts[0]
+            elif len(st_parts) > 1:
+                query["status"] = {"$in": st_parts}
         cap = max(1, min(int(limit or 100), 500))
         try:
             cursor = (
@@ -742,7 +789,11 @@ class MongoFulfillmentStore:
         if product_id:
             query["product_id"] = str(product_id).strip()
         if status:
-            query["status"] = str(status).strip().upper()
+            st_parts = [s.strip().upper() for s in str(status).split(",") if s.strip()]
+            if len(st_parts) == 1:
+                query["status"] = st_parts[0]
+            elif len(st_parts) > 1:
+                query["status"] = {"$in": st_parts}
         cap = max(1, min(int(limit or 100), 500))
         try:
             cursor = (
@@ -804,6 +855,127 @@ class MongoFulfillmentStore:
         except PyMongoError as exc:
             raise StoreError(f"确认告警失败: {exc}") from exc
 
+    # ---------------- direct_buy_jobs & auto_refill_rules ----------------
+    def create_direct_buy_job(self, job: DirectBuyJob) -> DirectBuyJob:
+        doc = job.model_dump(mode="python")
+        doc["status"] = DirectBuyStatus(doc["status"]).value
+        doc["dest_type"] = DirectBuyDestType(doc["dest_type"]).value
+        try:
+            self._get_db()["direct_buy_jobs"].insert_one(doc)
+        except PyMongoError as exc:
+            raise StoreError(f"写入自营进货单失败: {exc}") from exc
+        return DirectBuyJob.model_validate(_strip_mongo_id(doc))
+
+    def get_direct_buy_job(self, job_id: str) -> Optional[DirectBuyJob]:
+        jid = str(job_id or "").strip()
+        if not jid:
+            return None
+        try:
+            doc = self._get_db()["direct_buy_jobs"].find_one({"job_id": jid})
+        except PyMongoError as exc:
+            raise StoreError(f"查询自营进货单失败: {exc}") from exc
+        return DirectBuyJob.model_validate(_strip_mongo_id(doc)) if doc else None
+
+    def update_direct_buy_job(self, job_id: str, **fields: Any) -> Optional[DirectBuyJob]:
+        jid = str(job_id or "").strip()
+        if not jid:
+            return None
+        update_set = dict(fields)
+        if "status" in update_set and isinstance(update_set["status"], DirectBuyStatus):
+            update_set["status"] = update_set["status"].value
+        if "dest_type" in update_set and isinstance(update_set["dest_type"], DirectBuyDestType):
+            update_set["dest_type"] = update_set["dest_type"].value
+        update_set["updated_at"] = utc_now()
+        try:
+            doc = self._get_db()["direct_buy_jobs"].find_one_and_update(
+                {"job_id": jid},
+                {"$set": update_set},
+                return_document=ReturnDocument.AFTER,
+            )
+        except PyMongoError as exc:
+            raise StoreError(f"更新自营进货单失败: {exc}") from exc
+        return DirectBuyJob.model_validate(_strip_mongo_id(doc)) if doc else None
+
+    def list_direct_buy_jobs(
+        self,
+        *,
+        status: Optional[str] = None,
+        platform: Optional[str] = None,
+        rule_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[DirectBuyJob]:
+        query: dict[str, Any] = {}
+        if status:
+            st_parts = [s.strip().upper() for s in str(status).split(",") if s.strip()]
+            if len(st_parts) == 1:
+                query["status"] = st_parts[0]
+            elif len(st_parts) > 1:
+                query["status"] = {"$in": st_parts}
+        if platform:
+            query["platform"] = str(platform).strip()
+        if rule_id:
+            query["rule_id"] = str(rule_id).strip()
+        cap = max(1, min(int(limit or 100), 300))
+        try:
+            cursor = (
+                self._get_db()["direct_buy_jobs"]
+                .find(query)
+                .sort([("created_at", DESCENDING)])
+                .limit(cap)
+            )
+            return [DirectBuyJob.model_validate(_strip_mongo_id(d)) for d in cursor]
+        except PyMongoError as exc:
+            raise StoreError(f"查询自营进货单列表失败: {exc}") from exc
+
+    def upsert_auto_refill_rule(self, rule: AutoRefillRule) -> AutoRefillRule:
+        now = utc_now()
+        doc = rule.model_dump(mode="python")
+        doc["dest_type"] = DirectBuyDestType(doc["dest_type"]).value
+        doc["updated_at"] = now
+        if not doc.get("rule_id"):
+            doc["rule_id"] = new_id("rfl")
+        try:
+            self._get_db()["auto_refill_rules"].replace_one(
+                {"rule_id": doc["rule_id"]},
+                doc,
+                upsert=True,
+            )
+        except PyMongoError as exc:
+            raise StoreError(f"保存自动补货规则失败: {exc}") from exc
+        return AutoRefillRule.model_validate(doc)
+
+    def get_auto_refill_rule(self, rule_id: str) -> Optional[AutoRefillRule]:
+        rid = str(rule_id or "").strip()
+        if not rid:
+            return None
+        try:
+            doc = self._get_db()["auto_refill_rules"].find_one({"rule_id": rid})
+        except PyMongoError as exc:
+            raise StoreError(f"查询自动补货规则失败: {exc}") from exc
+        return AutoRefillRule.model_validate(_strip_mongo_id(doc)) if doc else None
+
+    def list_auto_refill_rules(self, *, enabled_only: bool = False) -> list[AutoRefillRule]:
+        query: dict[str, Any] = {"enabled": True} if enabled_only else {}
+        try:
+            cursor = (
+                self._get_db()["auto_refill_rules"]
+                .find(query)
+                .sort([("created_at", DESCENDING)])
+            )
+            return [AutoRefillRule.model_validate(_strip_mongo_id(d)) for d in cursor]
+        except PyMongoError as exc:
+            raise StoreError(f"查询自动补货规则列表失败: {exc}") from exc
+
+    def delete_auto_refill_rule(self, rule_id: str) -> bool:
+        rid = str(rule_id or "").strip()
+        if not rid:
+            return False
+        try:
+            res = self._get_db()["auto_refill_rules"].delete_one({"rule_id": rid})
+            return res.deleted_count > 0
+        except PyMongoError as exc:
+            raise StoreError(f"删除自动补货规则失败: {exc}") from exc
+
 
 class MemoryFulfillmentStore:
     """线程安全的纯内存履约仓储（与 MongoFulfillmentStore 保持完全一致的原子语义，专供测试与离线验证）。"""
@@ -815,6 +987,8 @@ class MemoryFulfillmentStore:
         self._orders: dict[str, FulfillmentOrder] = {}
         self._stock: dict[str, LocalStockItem] = {}
         self._alerts: dict[str, FulfillmentAlert] = {}
+        self._direct_buys: dict[str, DirectBuyJob] = {}
+        self._refill_rules: dict[str, AutoRefillRule] = {}
 
     def ping(self) -> None:
         return None
@@ -850,8 +1024,9 @@ class MemoryFulfillmentStore:
             if product_id:
                 rows = [r for r in rows if r.product_id == product_id.strip()]
             if status:
-                st = status.strip().upper()
-                rows = [r for r in rows if r.status.value == st]
+                st_set = {s.strip().upper() for s in str(status).split(",") if s.strip()}
+                if st_set:
+                    rows = [r for r in rows if r.status.value in st_set]
             if batch_id:
                 rows = [r for r in rows if r.batch_id == batch_id.strip()]
             if q and q.strip():
@@ -944,10 +1119,17 @@ class MemoryFulfillmentStore:
                 row.note = str(note).strip()
             return row.model_copy(deep=True)
 
-    def void_key_atomic(self, key_code: str, *, note: str = "") -> Optional[RedeemKey]:
+    def void_key_atomic(
+        self,
+        key_code: str,
+        *,
+        note: str = "",
+        allow_pending_manual: bool = False,
+    ) -> Optional[RedeemKey]:
         with self._lock:
             row = self._keys.get(str(key_code or "").strip())
-            if not row or row.status != KeyStatus.UNUSED:
+            allowed = (KeyStatus.UNUSED, KeyStatus.PENDING_MANUAL) if allow_pending_manual else (KeyStatus.UNUSED,)
+            if not row or row.status not in allowed:
                 return None
             row.status = KeyStatus.VOIDED
             row.locked_at = None
@@ -1066,8 +1248,9 @@ class MemoryFulfillmentStore:
             if product_id:
                 rows = [r for r in rows if r.product_id == product_id.strip()]
             if status:
-                st = status.strip().upper()
-                rows = [r for r in rows if r.status.value == st]
+                st_set = {s.strip().upper() for s in str(status).split(",") if s.strip()}
+                if st_set:
+                    rows = [r for r in rows if r.status.value in st_set]
             rows.sort(key=lambda r: r.created_at, reverse=True)
             return [r.model_copy(deep=True) for r in rows[: max(1, limit)]]
 
@@ -1177,8 +1360,9 @@ class MemoryFulfillmentStore:
             if product_id:
                 rows = [r for r in rows if r.product_id == product_id.strip()]
             if status:
-                st = status.strip().upper()
-                rows = [r for r in rows if r.status.value == st]
+                st_set = {s.strip().upper() for s in str(status).split(",") if s.strip()}
+                if st_set:
+                    rows = [r for r in rows if r.status.value in st_set]
             rows.sort(key=lambda r: r.created_at, reverse=True)
             return [r.model_copy(deep=True) for r in rows[: max(1, limit)]]
 
@@ -1211,3 +1395,69 @@ class MemoryFulfillmentStore:
                 return False
             row.acknowledged = True
             return True
+
+    def create_direct_buy_job(self, job: DirectBuyJob) -> DirectBuyJob:
+        with self._lock:
+            copied = job.model_copy(deep=True)
+            self._direct_buys[copied.job_id] = copied
+            return copied.model_copy(deep=True)
+
+    def get_direct_buy_job(self, job_id: str) -> Optional[DirectBuyJob]:
+        with self._lock:
+            row = self._direct_buys.get(str(job_id or "").strip())
+            return row.model_copy(deep=True) if row else None
+
+    def update_direct_buy_job(self, job_id: str, **fields: Any) -> Optional[DirectBuyJob]:
+        with self._lock:
+            row = self._direct_buys.get(str(job_id or "").strip())
+            if not row:
+                return None
+            data = row.model_dump(mode="python")
+            data.update(fields)
+            data["updated_at"] = utc_now()
+            updated = DirectBuyJob.model_validate(data)
+            self._direct_buys[updated.job_id] = updated
+            return updated.model_copy(deep=True)
+
+    def list_direct_buy_jobs(
+        self,
+        *,
+        status: Optional[str] = None,
+        platform: Optional[str] = None,
+        rule_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[DirectBuyJob]:
+        with self._lock:
+            rows = list(self._direct_buys.values())
+            if status:
+                st_set = {s.strip().upper() for s in str(status).split(",") if s.strip()}
+                if st_set:
+                    rows = [r for r in rows if r.status.value in st_set]
+            if platform:
+                rows = [r for r in rows if r.platform == platform.strip()]
+            if rule_id:
+                rows = [r for r in rows if r.rule_id == rule_id.strip()]
+            rows.sort(key=lambda r: r.created_at, reverse=True)
+            return [r.model_copy(deep=True) for r in rows[: max(1, limit)]]
+
+    def upsert_auto_refill_rule(self, rule: AutoRefillRule) -> AutoRefillRule:
+        with self._lock:
+            copied = rule.model_copy(deep=True)
+            copied.updated_at = utc_now()
+            self._refill_rules[copied.rule_id] = copied
+            return copied.model_copy(deep=True)
+
+    def get_auto_refill_rule(self, rule_id: str) -> Optional[AutoRefillRule]:
+        with self._lock:
+            row = self._refill_rules.get(str(rule_id or "").strip())
+            return row.model_copy(deep=True) if row else None
+
+    def list_auto_refill_rules(self, *, enabled_only: bool = False) -> list[AutoRefillRule]:
+        with self._lock:
+            rows = [r for r in self._refill_rules.values() if (not enabled_only or r.enabled)]
+            rows.sort(key=lambda r: r.created_at, reverse=True)
+            return [r.model_copy(deep=True) for r in rows]
+
+    def delete_auto_refill_rule(self, rule_id: str) -> bool:
+        with self._lock:
+            return self._refill_rules.pop(str(rule_id or "").strip(), None) is not None

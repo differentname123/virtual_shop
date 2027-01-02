@@ -266,3 +266,148 @@ class FulfillmentAlert(BaseModel):
     acknowledged: bool = False
     created_at: datetime = Field(default_factory=utc_now)
     details: dict[str, Any] = Field(default_factory=dict)
+
+
+class DirectBuyStatus(str, Enum):
+    """自营直采进货单生命周期状态机（严格幂等，防重复入库与漏卡）。"""
+
+    AWAITING_PAYMENT = "AWAITING_PAYMENT"      # 已在平台建单并拿到支付链接，等待付款
+    AWAITING_TRADE_NO = "AWAITING_TRADE_NO"    # 平台需在网页下单（如链动），待回填单号触发自动提卡
+    COMPLETED = "COMPLETED"                    # 已确认付款 + 提卡数量核验通过 + 已自动入库
+    PARTIAL_AUDIT = "PARTIAL_AUDIT"            # 已拿到卡密但数量不符或目标入库未确认（卡密已落库不丢）
+    EXPIRED = "EXPIRED"                        # 超时未付款已停止轮询
+    CANCELLED = "CANCELLED"                    # 人工取消或平台已关闭/退款
+    FAILED = "FAILED"                          # 建单失败或不可恢复异常
+
+
+class DirectBuyDestType(str, Enum):
+    """自营直采卡密自动入库去向（绝不走代理铺货，确保 100% 自营产权）。"""
+
+    LOCAL_STOCK = "LOCAL_STOCK"        # 放入独立站自有现卡池（local_stock）
+    CHANNEL_SHELF = "CHANNEL_SHELF"    # 直接灌入自己的自营 16688 / 链动货架（严禁 is_proxy=True）
+    RECORD_ONLY = "RECORD_ONLY"        # 仅保存在进货台账中，随时复制导出
+
+
+class DirectBuyJob(BaseModel):
+    """自营直采自动计量进货单（从询价控价 → 建单 → 派发付款 → 轮询提卡 → 验数入库全链路真源）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    job_id: str = Field(default_factory=lambda: new_id("dbuy"))
+    platform: str = Field(..., min_length=1, max_length=32)  # faka_16688 | ldxp
+    source_goods_id: str = Field(..., min_length=1, max_length=128)
+    source_goods_name: str = ""
+    source_shop_no: str = ""
+    source_item_url: str = ""
+    quantity: int = Field(default=1, ge=1, le=200)
+    unit_price: Optional[float] = None
+    fee: float = 0.0
+    total_amount: Optional[float] = None
+    currency: str = "CNY"
+    max_unit_cost: float = Field(default=0.0, ge=0.0)
+    budget_cap: float = Field(default=0.0, ge=0.0)
+    contact_email: str = ""
+    pay_channel: str = "alipay"
+    visitor_key: str = ""
+    trade_no: str = ""
+    pay_url: str = ""
+    alipay_scheme: str = ""
+    dest_type: DirectBuyDestType = DirectBuyDestType.LOCAL_STOCK
+    dest_product_id: str = ""
+    dest_account_id: str = ""
+    dest_goods_id: str = ""
+    dest_label: str = ""
+    rule_id: str = ""
+    status: DirectBuyStatus = DirectBuyStatus.AWAITING_PAYMENT
+    pay_dispatch_mode: str = "wechat_manual"  # wechat_manual | paybox_webhook | paybox_fallback_wechat
+    paybox_status: str = ""
+    fetched_cards: list[str] = Field(default_factory=list)
+    fetched_instruction: str = ""
+    expected_cards: int = Field(default=1, ge=1, le=200)
+    imported_count: int = 0
+    count_mismatch: bool = False
+    destination_synced: bool = False
+    error_msg: str = ""
+    ttl_minutes: int = Field(default=20, ge=1, le=120)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+    paid_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+
+    @field_validator(
+        "job_id",
+        "platform",
+        "source_goods_id",
+        "source_goods_name",
+        "source_shop_no",
+        "source_item_url",
+        "contact_email",
+        "pay_channel",
+        "visitor_key",
+        "trade_no",
+        "pay_url",
+        "alipay_scheme",
+        "dest_product_id",
+        "dest_account_id",
+        "dest_goods_id",
+        "dest_label",
+        "rule_id",
+        "pay_dispatch_mode",
+        "paybox_status",
+        "error_msg",
+        mode="before",
+    )
+    @classmethod
+    def _strip_direct_buy_text(cls, value: Any) -> str:
+        return str(value or "").strip()
+
+
+class AutoRefillRule(BaseModel):
+    """低库存自动计量补货规则：库存低于阈值时自动按批量、限价与预算上限建单。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    rule_id: str = Field(default_factory=lambda: new_id("rfl"))
+    name: str = ""
+    enabled: bool = True
+    source_platform: str = Field(..., min_length=1, max_length=32)  # faka_16688 | ldxp
+    source_goods_id: str = Field(..., min_length=1, max_length=128)
+    source_goods_name: str = ""
+    dest_type: DirectBuyDestType = DirectBuyDestType.LOCAL_STOCK
+    dest_product_id: str = ""
+    dest_account_id: str = ""
+    dest_goods_id: str = ""
+    dest_label: str = ""
+    min_stock: int = Field(default=5, ge=0, le=5000)
+    refill_qty: int = Field(default=10, ge=1, le=200)
+    max_unit_cost: float = Field(default=0.0, ge=0.0)
+    budget_cap: float = Field(default=0.0, ge=0.0)
+    contact_email: str = ""
+    pay_channel: str = "alipay"
+    last_stock_seen: Optional[int] = None
+    last_checked_at: Optional[datetime] = None
+    last_triggered_at: Optional[datetime] = None
+    last_job_id: str = ""
+    last_note: str = ""
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+    @field_validator(
+        "rule_id",
+        "name",
+        "source_platform",
+        "source_goods_id",
+        "source_goods_name",
+        "dest_product_id",
+        "dest_account_id",
+        "dest_goods_id",
+        "dest_label",
+        "contact_email",
+        "pay_channel",
+        "last_job_id",
+        "last_note",
+        mode="before",
+    )
+    @classmethod
+    def _strip_refill_text(cls, value: Any) -> str:
+        return str(value or "").strip()

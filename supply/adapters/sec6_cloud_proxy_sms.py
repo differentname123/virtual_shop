@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 from urllib.parse import urljoin
 
@@ -462,14 +461,14 @@ class AiraloAdapter(BaseSourceAdapter):
         target_slugs = slugs[:15]
         offers: list[SupplyOffer] = []
 
-        def _fetch_country(slug: str) -> list[SupplyOffer]:
+        def _fetch_country(slug: str) -> tuple[list[SupplyOffer], bool]:
             out: list[SupplyOffer] = []
-            c = SupplyHttpClient(timeout=12.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
-            active_c = c if c is not None else client
             try:
-                r = active_c.get(f"https://www.airalo.com/api/v2/countries/{slug}", use_proxy=True)
+                r = client.get(f"https://www.airalo.com/api/v2/countries/{slug}", use_proxy=True)
+                if r.challenge and r.challenge.blocked:
+                    return (out, True)
                 if not r.ok:
-                    return out
+                    return (out, False)
                 data = json.loads(r.text)
                 country_title = clean_text(data.get("title") or slug)
                 for pkg in data.get("packages") or []:
@@ -540,18 +539,13 @@ class AiraloAdapter(BaseSourceAdapter):
                     )
             except Exception:
                 pass
-            finally:
-                if c is not None:
-                    c.close()
-            return out
+            return (out, False)
 
-        if isinstance(client, SupplyHttpClient):
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                for chunk in pool.map(_fetch_country, target_slugs):
-                    offers.extend(chunk)
-        else:
-            for s in target_slugs:
-                offers.extend(_fetch_country(s))
+        for s in target_slugs:
+            chunk, blocked = _fetch_country(s)
+            offers.extend(chunk)
+            if blocked:
+                break
 
         return self.make_result(
             status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,

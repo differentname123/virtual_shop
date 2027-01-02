@@ -111,15 +111,21 @@
       margin-bottom: 14px;
     }
     .link-btn {
-      background: none;
-      border: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 36px;
+      padding: 6px 11px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
       color: var(--accent);
-      font-size: 12.5px;
+      font-size: 13px;
       font-weight: 600;
       cursor: pointer;
-      padding: 0;
+      white-space: nowrap;
     }
-    .link-btn:hover { text-decoration: underline; }
+    .link-btn:hover { background: #f0fdfa; border-color: #99f6e4; }
     .info-card {
       border: 1px solid var(--border);
       border-radius: 12px;
@@ -163,7 +169,7 @@
       word-break: break-all;
       user-select: all;
     }
-    .payload-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+    .payload-actions { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
     .spinner {
       display: inline-block;
       width: 15px;
@@ -183,22 +189,42 @@
       text-align: center;
     }
     .hidden { display: none !important; }
-    @media (max-width: 420px) {
-      input[type="text"] { font-size: 13px; padding: 0 10px; }
+    @media (max-width: 560px) {
+      body {
+        align-items: flex-start;
+        padding: 16px 12px 36px;
+      }
+      .box { padding: 20px 16px; border-radius: 16px; }
+      .header { margin-bottom: 16px; }
+      .header h1 { font-size: 20px; }
+      /* 移动端输入框保持 16px，彻底杜绝 iOS Safari 聚焦自动放大 */
+      input[type="text"] { font-size: 16px; height: 46px; padding: 0 12px; }
+      .input-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      .input-row input[type="text"] { grid-column: 1 / -1; }
+      .input-row .btn { width: 100%; height: 44px; font-size: 14.5px; }
+      .btn-primary { height: 48px; font-size: 15.5px; }
+      .payload-actions {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      .payload-actions .btn, .payload-actions a.btn {
+        width: 100% !important;
+        height: 44px !important;
+        font-size: 14.5px !important;
+      }
     }
   </style>
 </head>
 <body>
   <main class="box">
-    <div class="header">
+    <div id="page-header" class="header">
       <h1>订单自助提货</h1>
-      <p>随时凭原提货链接找回已领内容，无需担心遗失。</p>
-    </div>
-
-    <!-- 当通过专属提货链接进入且核验有效时，隐藏多余输入框以减少干扰 -->
-    <div id="key-summary-bar" class="key-summary-bar hidden">
-      <span>提货编号：<strong id="key-summary-code" class="mono"></strong></span>
-      <button type="button" class="link-btn" onclick="showManualInput()">更换密钥</button>
+      <p id="page-subtitle">随时凭原提货链接找回已领内容，无需担心遗失。</p>
     </div>
 
     <div id="key-input-wrap" class="field">
@@ -235,7 +261,11 @@
     <div id="result-box" class="hidden"></div>
 
     <div class="foot">
-      <div>每个提货链接对应 1 件商品，出货过程通常需 3～15 秒，请勿频繁刷新。</div>
+      <div id="foot-switch-wrap" class="hidden" style="margin-bottom:8px;">
+        <span style="margin-right:8px;">编号 <span id="key-summary-code" class="mono"></span></span>
+        <button type="button" class="link-btn" style="min-height:30px;padding:3px 9px;font-size:12px;" onclick="showManualInput()">更换密钥</button>
+      </div>
+      <div id="foot-wait-tip">凭原提货链接可随时找回已领内容；出货通常需 3～15 秒。</div>
       {% if support_contact %}
       <div style="margin-top:4px;">如遇异常请联系售后：{{ support_contact }}</div>
       {% endif %}
@@ -266,7 +296,10 @@
 
     function showManualInput() {
       cameFromUrlKey = false;
-      document.getElementById('key-summary-bar').classList.add('hidden');
+      const sub = document.getElementById('page-subtitle');
+      if (sub) sub.classList.remove('hidden');
+      const sw = document.getElementById('foot-switch-wrap');
+      if (sw) sw.classList.add('hidden');
       document.getElementById('key-input-wrap').classList.remove('hidden');
       const inp = document.getElementById('key-input');
       if (inp) { inp.focus(); inp.select(); }
@@ -405,15 +438,20 @@
     function renderPreview(data) {
       const box = document.getElementById('preview-box');
       const btn = document.getElementById('btn-redeem');
-      const sumBar = document.getElementById('key-summary-bar');
+      const swWrap = document.getElementById('foot-switch-wrap');
+      const sub = document.getElementById('page-subtitle');
       const inpWrap = document.getElementById('key-input-wrap');
 
+      // 通过专属链接直达且校验有效时，收起顶部说明与输入区，把核心操作/交付内容顶到黄金视觉区
       if (cameFromUrlKey && data.ok && data.key_code) {
-        document.getElementById('key-summary-code').textContent = maskDisplayKey(data.key_code);
-        sumBar.classList.remove('hidden');
+        const codeEl = document.getElementById('key-summary-code');
+        if (codeEl) codeEl.textContent = maskDisplayKey(data.key_code);
+        if (swWrap) swWrap.classList.remove('hidden');
+        if (sub) sub.classList.add('hidden');
         inpWrap.classList.add('hidden');
       } else {
-        sumBar.classList.add('hidden');
+        if (swWrap) swWrap.classList.add('hidden');
+        if (sub) sub.classList.remove('hidden');
         inpWrap.classList.remove('hidden');
       }
 
@@ -429,7 +467,8 @@
           badge.className = 'pill pill-auto';
           badge.textContent = '自动秒发';
         }
-        document.getElementById('preview-hint').textContent = data.message || '';
+        document.getElementById('preview-hint').textContent = data.status === 'DELIVERED' ? '' : (data.message || '');
+        document.getElementById('preview-hint').classList.toggle('hidden', data.status === 'DELIVERED' || !data.message);
         box.classList.remove('hidden');
       }
 

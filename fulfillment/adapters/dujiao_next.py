@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from core.human_http import CHROME_USER_AGENT, READ_CACHE, SESSION_POOL, TRAFFIC_GUARD, extract_host
 from fulfillment.adapters.base import (
     UpstreamAdapter,
     format_cards_display_text,
@@ -119,15 +120,10 @@ class DujiaoNextUpstreamAdapter(UpstreamAdapter):
     def _make_client(self) -> tuple[httpx.Client, bool]:
         if self._injected_client is not None:
             return self._injected_client, False
-        proxy = str(self.config.get("proxy_url") or "").strip() or None
-        kwargs: dict[str, Any] = {
-            "timeout": self._timeout(),
-            "follow_redirects": True,
-            "headers": {"User-Agent": "virtual-shop-fulfillment/1.0"},
-        }
-        if proxy:
-            kwargs["proxy"] = proxy
-        return httpx.Client(**kwargs), True
+        # 遵循 AGENTS.md §八：复用持久 Keep-Alive httpx 长连接池并携带现代浏览器 UA（杜绝暴露脚本特征与频繁握手）
+        proxy = str(self.config.get("proxy_url") or "").strip()
+        pool_key = f"dj:{self.upstream_id or extract_host(self._base_url())}"
+        return SESSION_POOL.get_httpx_client(pool_key, proxy_url=proxy, timeout=self._timeout()), False
 
     def _signed_request(
         self,
@@ -136,6 +132,9 @@ class DujiaoNextUpstreamAdapter(UpstreamAdapter):
         payload: Optional[dict[str, Any]] = None,
     ) -> tuple[int, dict[str, Any], str]:
         base = self._base_url()
+        proxy = str(self.config.get("proxy_url") or "").strip()
+        if self._injected_client is None:
+            TRAFFIC_GUARD.wait_turn(base, proxy_url=proxy)
         api_key = str(self.config.get("api_key") or "").strip()
         api_secret = str(self.config.get("api_secret") or "").strip()
         body_bytes = (
@@ -145,6 +144,7 @@ class DujiaoNextUpstreamAdapter(UpstreamAdapter):
         )
         ts, sig = sign_dujiao_next_request(method, path, body_bytes, api_secret)
         headers = {
+            "User-Agent": CHROME_USER_AGENT,
             "Dujiao-Next-Api-Key": api_key,
             "Dujiao-Next-Timestamp": ts,
             "Dujiao-Next-Signature": sig,
@@ -161,6 +161,14 @@ class DujiaoNextUpstreamAdapter(UpstreamAdapter):
                 content=body_bytes if body_bytes else None,
                 headers=headers,
             )
+            if self._injected_client is None:
+                TRAFFIC_GUARD.observe_response(
+                    f"{base}{path}",
+                    resp.status_code,
+                    dict(resp.headers),
+                    resp.text,
+                    proxy_url=proxy,
+                )
             try:
                 data = resp.json()
                 if not isinstance(data, dict):
@@ -174,9 +182,24 @@ class DujiaoNextUpstreamAdapter(UpstreamAdapter):
 
     def _public_get_json(self, path: str, params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         base = self._base_url()
+        proxy = str(self.config.get("proxy_url") or "").strip()
+        if self._injected_client is None:
+            TRAFFIC_GUARD.wait_turn(base, proxy_url=proxy)
         client, should_close = self._make_client()
         try:
-            resp = client.get(f"{base}{path}", params=params, headers={"Accept": "application/json"})
+            resp = client.get(
+                f"{base}{path}",
+                params=params,
+                headers={"Accept": "application/json", "User-Agent": CHROME_USER_AGENT},
+            )
+            if self._injected_client is None:
+                TRAFFIC_GUARD.observe_response(
+                    f"{base}{path}",
+                    resp.status_code,
+                    dict(resp.headers),
+                    resp.text,
+                    proxy_url=proxy,
+                )
             resp.raise_for_status()
             data = resp.json()
             return data if isinstance(data, dict) else {}
@@ -193,7 +216,15 @@ class DujiaoNextUpstreamAdapter(UpstreamAdapter):
         if cfg_cur:
             return cfg_cur
         try:
-            cfg_resp = self._public_get_json("/api/v1/public/config")
+            if self._injected_client is not None:
+                cfg_resp = self._public_get_json("/api/v1/public/config")
+            else:
+                cfg_resp = READ_CACHE.get_or_fetch(
+                    f"dj:pubcfg:{self._base_url()}",
+                    ttl_seconds=600.0,
+                    fetch_fn=lambda: self._public_get_json("/api/v1/public/config"),
+                    should_cache=lambda d: isinstance(d, dict) and bool(d),
+                )
             cfg_data = cfg_resp.get("data") if isinstance(cfg_resp.get("data"), dict) else cfg_resp
             for key in ("currency", "default_currency"):
                 val = str(cfg_data.get(key) or "").strip().upper()

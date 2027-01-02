@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from core.human_http import SESSION_POOL, diff_http_metrics, format_http_metrics_compact
 from core.logging_utils import configure_named_logger, format_exc_summary, is_file_logging_disabled
 from core.paths import DEFAULT_LOG_DIR
 from core.runtime_io import append_bounded_jsonl, atomic_write_text
@@ -108,7 +109,12 @@ def _detect_source_anomalies(
     return anomalies
 
 
-def _write_retrospective_logs(summary: RunSummary, records: list[SourceStatusRecord]) -> None:
+def _write_retrospective_logs(
+    summary: RunSummary,
+    records: list[SourceStatusRecord],
+    *,
+    http_stats: Optional[dict[str, Any]] = None,
+) -> None:
     """把每轮各源拉取实况与异常预警写入滚动日志（含原站 URL 与处理参考，受无盘测试开关约束）。"""
     if summary.dry_run or is_file_logging_disabled():
         return
@@ -121,14 +127,20 @@ def _write_retrospective_logs(summary: RunSummary, records: list[SourceStatusRec
         stream_level=logging.WARNING,
     )
     sync_logger.propagate = False
+    http_part = (
+        f" | {format_http_metrics_compact(http_stats, duration_ms=summary.duration_ms)}"
+        if http_stats
+        else ""
+    )
     sync_logger.info(
-        "[RUN %s] 开始复盘 | 目标源=%d | 总抓=%d | 入库=%d | 耗时=%dms | 状态=%s",
+        "[RUN %s] 开始复盘 | 目标源=%d | 总抓=%d | 入库=%d | 耗时=%dms | 状态=%s%s",
         summary.run_id,
         summary.total_selected,
         summary.total_fetched_offers,
         summary.total_upserted_offers,
         summary.duration_ms,
         summary.counts_by_status,
+        http_part,
     )
     for r in records:
         delta_str = f"{r.delta_count:+d}" if r.delta_count is not None else "首次"
@@ -218,6 +230,7 @@ def run_ingestion(
     now_dt = datetime.now(timezone.utc).replace(microsecond=0)
     started_iso = now_dt.isoformat()
     t0 = time.perf_counter()
+    http_before = SESSION_POOL.metrics_snapshot()
     run_id = uuid.uuid4().hex[:12]
 
     adapters = registry.select(
@@ -433,7 +446,8 @@ def run_ingestion(
     if not dry_run and store is not None:
         store.save_run_summary(summary)
 
-    _write_retrospective_logs(summary, records)
+    http_stats = diff_http_metrics(http_before, SESSION_POOL.metrics_snapshot())
+    _write_retrospective_logs(summary, records, http_stats=http_stats)
     return (summary, records)
 
 

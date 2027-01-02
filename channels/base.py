@@ -10,9 +10,9 @@ import time
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from core.config_loader import get_proxy_url
+from core.http_contract import HttpResponse
+from core.human_http import PooledHumanPostTransport
 from supply.base import clean_text
-from supply.http_client import HttpResponse, detect_challenge
 
 from channels.schema import (
     ChannelApiError,
@@ -21,13 +21,18 @@ from channels.schema import (
     ChannelCardStockPage,
     ChannelCategory,
     ChannelChallengeError,
+    ChannelComplaintItem,
+    ChannelDockResult,
     ChannelGoods,
     ChannelGoodsSpec,
     ChannelHealthResult,
     ChannelNotFoundError,
+    ChannelOrderItem,
     ChannelStatusResult,
+    ChannelSupplyItem,
     ChannelTransportError,
     ChannelValidationError,
+    ChannelWalletOverview,
 )
 
 logger = logging.getLogger("virtual_shop.channels")
@@ -122,88 +127,65 @@ def sanitize_card_lines(cards: Sequence[str]) -> list[str]:
     return cleaned
 
 
-class CurlChromeTransport:
-    """基于 `curl_cffi` Chrome TLS 指纹的共享传输客户端（避免标准库 TLS 触发 ESA/WAF 403）。"""
+class PooledChromeTransport(PooledHumanPostTransport):
+    """
+    复用 `core/human_http.py` 进程级长连接会话池、跨进程冷却与按平台独立代理的 Chrome TLS 传输层。
+    按 `pool_key`（如 `acct:<account_id>`）隔离账号 Cookie 与 TLS 会话，告别“一请求一握手”。
+    """
 
-    def __init__(self, *, timeout: float = 15.0) -> None:
-        from curl_cffi import requests as curl_requests  # type: ignore[import-not-found]
-
-        self._timeout = max(5.0, float(timeout or 15.0))
-        self._proxy_url = get_proxy_url()
-        self._session = curl_requests.Session(impersonate="chrome")
-
-    def post(
+    def __init__(
         self,
-        url: str,
         *,
-        use_proxy: bool = False,
-        headers: Optional[Mapping[str, str]] = None,
-        json_body: Any = None,
-        timeout: Optional[float] = None,
-    ) -> HttpResponse:
-        req_timeout = max(5.0, float(timeout if timeout is not None else self._timeout))
-        proxies = {"http": self._proxy_url, "https": self._proxy_url} if (use_proxy and self._proxy_url) else None
-        last_exc: Optional[Exception] = None
-
-        for attempt in range(2):
-            try:
-                raw = self._session.post(
-                    url,
-                    headers=dict(headers or {}),
-                    json=json_body,
-                    timeout=req_timeout,
-                    proxies=proxies,
-                )
-                status_code = int(raw.status_code)
-                final_url = str(getattr(raw, "url", "") or url)
-                resp_headers = {str(k): str(v) for k, v in (getattr(raw, "headers", None) or {}).items()}
-                content = bytes(getattr(raw, "content", b"") or b"")
-                text = (
-                    raw.text
-                    if isinstance(getattr(raw, "text", None), str)
-                    else content.decode("utf-8", errors="replace")
-                )
-                challenge = detect_challenge(status_code, resp_headers, text)
-                if status_code >= 500 and status_code != 521 and attempt == 0:
-                    time.sleep(0.5)
-                    continue
-                return HttpResponse(
-                    url=url,
-                    final_url=final_url,
-                    status_code=status_code,
-                    headers=resp_headers,
-                    text=text,
-                    content=content,
-                    used_proxy=bool(proxies),
-                    challenge=challenge,
-                )
-            except Exception as exc:
-                last_exc = exc
-                if attempt == 0:
-                    time.sleep(0.5)
-
-        err_msg = f"{type(last_exc).__name__}: {last_exc}" if last_exc else "Unknown curl_cffi error"
-        err_type = "timeout" if "timeout" in err_msg.lower() else "connect_error"
-        return HttpResponse(
-            url=url,
-            used_proxy=bool(proxies),
-            error=err_msg,
-            error_type=err_type,
+        pool_key: str,
+        platform: str = "",
+        timeout: float = 15.0,
+        proxy_url: Optional[str] = None,
+    ) -> None:
+        super().__init__(
+            pool_key=str(pool_key or "channels_default").strip(),
+            platform=platform,
+            timeout=timeout,
+            proxy_url=proxy_url,
         )
 
-    def close(self) -> None:
-        try:
-            self._session.close()
-        except Exception:
-            pass
 
-
-def create_chrome_transport(*, timeout: float = 15.0) -> Optional[CurlChromeTransport]:
-    """创建支持 Chrome TLS 指纹的共享传输客户端；未安装 `curl_cffi` 时返回 `None`。"""
+def create_chrome_transport(
+    *,
+    timeout: float = 15.0,
+    pool_key: str = "channels_default",
+    platform: str = "",
+    proxy_url: Optional[str] = None,
+) -> Optional[PooledChromeTransport]:
+    """
+    创建支持 Chrome TLS HTTP/2 长连接复用与跨进程风控冷却的共享传输客户端；
+    未安装 `curl_cffi` 时返回 `None`（保持历史 Fail-Closed 契约与既有测试桩兼容）。
+    """
     try:
-        return CurlChromeTransport(timeout=timeout)
+        import curl_cffi  # noqa: F401  # type: ignore[import-not-found]
     except Exception:
         return None
+    return PooledChromeTransport(
+        pool_key=pool_key,
+        platform=platform,
+        timeout=timeout,
+        proxy_url=proxy_url,
+    )
+
+
+def create_pooled_chrome_transport(
+    *,
+    pool_key: str,
+    platform: str = "",
+    timeout: float = 15.0,
+    proxy_url: Optional[str] = None,
+) -> PooledChromeTransport:
+    """创建按账号/业务域隔离的长连接 Chrome TLS 传输句柄。"""
+    return PooledChromeTransport(
+        pool_key=pool_key,
+        platform=platform,
+        timeout=timeout,
+        proxy_url=proxy_url,
+    )
 
 
 class ChannelClient(ABC):
@@ -241,7 +223,11 @@ class ChannelClient(ABC):
             self._client = http_client
             self._own_client = False
         else:
-            chrome_cli = create_chrome_transport(timeout=self.timeout)
+            chrome_cli = create_chrome_transport(
+                timeout=self.timeout,
+                pool_key=f"ch_default:{self.platform or 'generic'}",
+                platform=self.platform,
+            )
             if chrome_cli is None:
                 raise ChannelTransportError("缺少 curl_cffi 依赖，无法构建安全的 Chrome TLS 传输通道")
             self._client = chrome_cli
@@ -258,6 +244,9 @@ class ChannelClient(ABC):
             self._client.close()
 
     def _sleep_polite(self) -> None:
+        # PooledChromeTransport 内部已执行进程级按域名串行拟人节流与随机抖动，避免重复休眠
+        if getattr(self._client, "is_pooled_human_transport", False):
+            return
         with self._rate_lock:
             now = time.monotonic()
             if self._last_req_ts > 0:
@@ -325,6 +314,8 @@ class ChannelClient(ABC):
                 raise ChannelAuthError(f"[{self.platform}] HTTP 401: 登录态已过期 ({path})")
 
             if resp.challenge and resp.challenge.blocked:
+                if resp.challenge.blocker_type == "local_cooldown":
+                    raise ChannelChallengeError(resp.challenge.detail or f"[{self.platform}] 域名冷却保护中")
                 if resp.status_code == 429 and rate_attempt < len(rate_waits):
                     delay = rate_waits[rate_attempt]
                     rate_attempt += 1
@@ -461,6 +452,84 @@ class ChannelClient(ABC):
     @abstractmethod
     def clear_unsold_cards(self, goods_id: str, *, reason: str = "") -> dict[str, Any]:
         """一键作废或清空商品全部未售卡密。"""
+
+    # ------------------------------------------------------------------
+    # 双平台高频商户经营能力（钱包/订单/投诉/货源采集/一键对接铺货）
+    # ------------------------------------------------------------------
+    def get_wallet_and_overview(self) -> ChannelWalletOverview:
+        """只读获取账号钱包余额、保证金、今日成交与待处理投诉概览。"""
+        raise ChannelValidationError(f"[{self.platform}] 暂未实现钱包与经营概览接口")
+
+    def list_orders(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 20,
+        status: Optional[int] = None,
+        keywords: str = "",
+    ) -> tuple[int, list[ChannelOrderItem]]:
+        """只读分页查询平台店铺成交订单列表。"""
+        raise ChannelValidationError(f"[{self.platform}] 暂未实现平台订单查询接口")
+
+    def list_complaints(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 20,
+        pending_only: bool = False,
+        keywords: str = "",
+    ) -> tuple[int, list[ChannelComplaintItem]]:
+        """只读分页查询平台售后投诉列表（严禁在此执行不可逆退款/判败操作）。"""
+        raise ChannelValidationError(f"[{self.platform}] 暂未实现平台投诉查询接口")
+
+    def search_supply_goods(
+        self,
+        *,
+        keywords: str = "",
+        dock_code: str = "",
+        page: int = 1,
+        page_size: int = 20,
+        sort: str = "composite",
+    ) -> tuple[int, list[ChannelSupplyItem]]:
+        """只读搜索平台货源广场可对接商品（支持关键词或供货商对接码/代理码）。"""
+        raise ChannelValidationError(f"[{self.platform}] 暂未实现货源广场实时搜品接口")
+
+    def dock_supply_goods(
+        self,
+        *,
+        source_goods_id: str,
+        supplier_id: str = "",
+        markup_rate: float = 10.0,
+        pricing_mode: Optional[str] = None,
+        markup_amount: Optional[float] = None,
+        target_price: Optional[float] = None,
+        category_id: str = "",
+        name: str = "",
+        description: str = "",
+        cost_price: Optional[float] = None,
+        retail_price: Optional[float] = None,
+        min_retail_price: Optional[float] = None,
+        auto_apply_agent: bool = True,
+        update_if_linked: bool = False,
+    ) -> ChannelDockResult:
+        """代理指定货源商品到本店（支持按目标售价 target_price / 加价比例 markup_rate / 固定加价 markup_amount）。"""
+        raise ChannelValidationError(f"[{self.platform}] 暂未实现平台内一键对接铺货接口")
+
+    def update_proxy_goods_pricing(
+        self,
+        goods_id: str,
+        *,
+        pricing_mode: Optional[str] = None,
+        markup_rate: Optional[float] = None,
+        markup_amount: Optional[float] = None,
+        target_price: Optional[float] = None,
+        category_id: Optional[str] = None,
+        sort: Optional[int] = None,
+        remark: Optional[str] = None,
+        fee_payer: Optional[int] = None,
+    ) -> ChannelGoods:
+        """更新已代理商品的定价（仅允许操作 is_proxy=True 代理品，严禁误改自营品）。"""
+        raise ChannelValidationError(f"[{self.platform}] 暂未实现代理商品改价接口")
 
     # ------------------------------------------------------------------
     # 双平台共享高阶闭环动作（SSOT）

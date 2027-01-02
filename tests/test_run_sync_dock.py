@@ -706,6 +706,49 @@ class TestRunSyncDockIntegration(unittest.TestCase):
                 self.assertTrue(res_busy["skipped"])
                 self.assertEqual(res_busy["reason"], "sync_already_running")
 
+    def test_dock_schedule_jitter_and_quiet_hours(self) -> None:
+        from datetime import datetime
+        import random
+        import run_sync
+
+        self.assertEqual(int(app_settings.AUTO_DOCK_SYNC_INTERVAL_MINUTES), 180)
+        self.assertEqual(app_settings.AUTO_DOCK_SYNC_QUIET_HOURS, (2, 7))
+
+        # 1. 白天 14:00 + 3 小时 ±10% 抖动 -> 正常落在 162~198 分钟内，不触发静默跳过
+        w_day, note_day = run_sync.compute_next_dock_wait_seconds(
+            180 * 60,
+            jitter_ratio=0.10,
+            quiet_hours=(2, 7),
+            now_dt=datetime(2027, 1, 2, 14, 0, 0),
+            rng=random.Random(42),
+        )
+        self.assertGreaterEqual(w_day, 162 * 60)
+        self.assertLessEqual(w_day, 198 * 60)
+        self.assertNotIn("深夜静默", note_day)
+
+        # 2. 凌晨 00:30 + 3 小时 -> 原定 03:30 落入 (2, 7) 静默窗，自动顺延到 07:00~07:03
+        w_night, note_night = run_sync.compute_next_dock_wait_seconds(
+            180 * 60,
+            jitter_ratio=0.10,
+            quiet_hours=(2, 7),
+            now_dt=datetime(2027, 1, 2, 0, 30, 0),
+            rng=random.Random(42),
+        )
+        self.assertGreaterEqual(w_night, 6.5 * 3600)
+        self.assertLessEqual(w_night, 6.5 * 3600 + 200)
+        self.assertIn("深夜静默", note_night)
+
+        # 3. 关闭静默窗口 (None) -> 00:30 照常 3 小时左右触发
+        w_24h, note_24h = run_sync.compute_next_dock_wait_seconds(
+            180 * 60,
+            jitter_ratio=0.10,
+            quiet_hours=None,
+            now_dt=datetime(2027, 1, 2, 0, 30, 0),
+            rng=random.Random(42),
+        )
+        self.assertLessEqual(w_24h, 198 * 60)
+        self.assertNotIn("深夜静默", note_24h)
+
 
 if __name__ == "__main__":
     unittest.main()

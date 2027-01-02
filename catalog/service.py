@@ -12,7 +12,7 @@ from catalog.sync import format_curated_price, is_valid_buy_url
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
 _ALLOWED_ROUTE_TYPES = ("markup", "cps", "direct")
-_ALLOWED_FULFILL_MODES = ("auto", "manual")
+_ALLOWED_FULFILL_MODES = ("auto", "manual", "direct")
 
 
 def build_manual_item(
@@ -98,7 +98,10 @@ def build_manual_item(
         fulfill_mode = "auto"
 
     raw_req_inputs = payload.get("required_inputs")
-    if isinstance(raw_req_inputs, (list, tuple)):
+    if fulfill_mode == "direct":
+        # 平台直发模式不经过 /get 提货中转，清空买家附加表单避免悬空配置
+        required_inputs = []
+    elif isinstance(raw_req_inputs, (list, tuple)):
         required_inputs = [str(x).strip() for x in raw_req_inputs if str(x).strip()][:8]
     elif raw_req_inputs is not None:
         required_inputs = [x.strip() for x in re.split(r"[,，|]+", str(raw_req_inputs)) if x.strip()][:8]

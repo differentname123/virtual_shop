@@ -2,11 +2,14 @@
 """链动小铺（wzyp.cn / ldxp.cn）平台适配器（真实实时询价 + 公开订单反查 + 商户钱包查询；自动下单严格 Fail-Closed）。"""
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Optional
 
 import httpx
 
+from core.config_loader import get_source_proxy_url
+from core.human_http import READ_CACHE, SESSION_POOL
 from fulfillment.adapters.base import (
     UpstreamAdapter,
     format_cards_display_text,
@@ -69,65 +72,89 @@ class LdxpUpstreamAdapter(UpstreamAdapter):
     def _base_url(self) -> str:
         return str(self.config.get("base_url") or "https://wzyp.cn").strip().rstrip("/")
 
-    def _post_public_json(self, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    def _post_public_json(
+        self,
+        path: str,
+        body: dict[str, Any],
+        *,
+        referer_goods_key: str = "",
+    ) -> tuple[int, dict[str, Any], str]:
+        """
+        统一走 `core/human_http.py` 长连接 Chrome TLS 会话池 + 域名级拟人节流与 ESA 403 自动冷却：
+        彻底杜绝旧版无状态 `curl_requests.post` 每次重建 TLS 握手触发阿里云 ESA 防扫描拦截。
+        """
         url = f"{self._base_url()}{path}"
-        headers = {
-            "Accept": "application/json, text/plain, */*",
-            "Content-Type": "application/json;charset=UTF-8",
-            "Origin": self._base_url(),
-            "Referer": f"{self._base_url()}/",
-        }
+        extra_headers = {"Content-Type": "application/json;charset=UTF-8"}
         if self._injected_client is not None:
-            resp = self._injected_client.post(url, json=body, headers=headers)
-            try:
-                data = resp.json()
-            except Exception:
-                data = {}
-            return resp.status_code, data if isinstance(data, dict) else {}
-
-        proxy = str(self.config.get("proxy_url") or "").strip() or None
-        # 优先使用 curl_cffi Chrome TLS 指纹穿透阿里云 ESA，失败再回退 httpx
-        try:
-            from curl_cffi import requests as curl_requests  # type: ignore
-
-            proxies = {"http": proxy, "https": proxy} if proxy else None
-            resp = curl_requests.post(
+            resp = self._injected_client.post(
                 url,
                 json=body,
-                headers=headers,
-                impersonate="chrome124",
-                timeout=15,
-                proxies=proxies,
+                headers={
+                    "Accept": "application/json, text/plain, */*",
+                    "Content-Type": "application/json;charset=UTF-8",
+                    "Origin": self._base_url(),
+                    "Referer": f"{self._base_url()}/",
+                },
             )
             try:
                 data = resp.json()
             except Exception:
                 data = {}
-            return int(resp.status_code), data if isinstance(data, dict) else {}
-        except ImportError:
-            kwargs: dict[str, Any] = {"timeout": 15.0, "follow_redirects": True}
-            if proxy:
-                kwargs["proxy"] = proxy
-            with httpx.Client(**kwargs) as client:
-                resp = client.post(url, json=body, headers=headers)
-                try:
-                    data = resp.json()
-                except Exception:
-                    data = {}
-                return resp.status_code, data if isinstance(data, dict) else {}
+            return int(resp.status_code), (data if isinstance(data, dict) else {}), ""
+
+        proxy = get_source_proxy_url("ldxp", self.config)
+        referer = f"{self._base_url()}/item/{referer_goods_key}" if referer_goods_key else f"{self._base_url()}/"
+        http_resp = SESSION_POOL.request_chrome(
+            "POST",
+            url,
+            pool_key=f"publdxp:{self._base_url()}",
+            headers=extra_headers,
+            json_body=body,
+            proxy_url=proxy,
+            timeout=15.0,
+            referer=referer,
+            is_json_api=True,
+        )
+        if http_resp.challenge and http_resp.challenge.blocked:
+            return http_resp.status_code or 403, {}, http_resp.challenge.detail or "链动小铺触发临时风控冷却"
+        if http_resp.error:
+            return 0, {}, str(http_resp.error)
+        try:
+            data = json.loads(http_resp.text or "{}")
+        except Exception:
+            data = {}
+        return int(http_resp.status_code), (data if isinstance(data, dict) else {}), ""
 
     def quote(self, remote_sku_id: str) -> QuoteResult:
         goods_key = extract_ldxp_goods_key(remote_sku_id)
         if not goods_key:
             return QuoteResult(available=False, error_code="INVALID_SKU", error_msg="链动 goods_key 不能为空")
 
+        def _fetch() -> tuple[int, dict[str, Any], str]:
+            return self._post_public_json("/shopApi/Shop/goodsInfo", {"goods_key": goods_key}, referer_goods_key=goods_key)
+
         try:
-            status_code, payload = self._post_public_json("/shopApi/Shop/goodsInfo", {"goods_key": goods_key})
+            if self._injected_client is not None:
+                status_code, payload, err_net = _fetch()
+            else:
+                status_code, payload, err_net = READ_CACHE.get_or_fetch(
+                    f"publdxp:info:{self._base_url()}:{goods_key}",
+                    ttl_seconds=30.0,
+                    fetch_fn=_fetch,
+                    should_cache=lambda r: r[0] == 200 and parse_int(r[1].get("code")) == 1,
+                )
         except Exception as exc:
             return QuoteResult(
                 available=False,
                 error_code="QUOTE_HTTP_ERROR",
                 error_msg=f"链动公开询价异常: {exc}",
+            )
+
+        if err_net:
+            return QuoteResult(
+                available=False,
+                error_code="RATE_LIMITED_COOLDOWN",
+                error_msg=err_net,
             )
 
         if status_code != 200 or parse_int(payload.get("code")) != 1:
@@ -212,13 +239,20 @@ class LdxpUpstreamAdapter(UpstreamAdapter):
                 error_msg="链动查单需要订单号 trade_no",
             )
         try:
-            status_code, payload = self._post_public_json("/shopApi/Order/info", {"trade_no": trade_no})
+            status_code, payload, err_net = self._post_public_json("/shopApi/Order/info", {"trade_no": trade_no})
         except Exception as exc:
             return PurchaseResult(
                 outcome=PurchaseOutcome.AMBIGUOUS,
                 upstream_order_id=trade_no,
                 error_code="QUERY_NETWORK_ERROR",
                 error_msg=f"链动查单异常: {exc}",
+            )
+        if err_net:
+            return PurchaseResult(
+                outcome=PurchaseOutcome.AMBIGUOUS,
+                upstream_order_id=trade_no,
+                error_code="RATE_LIMITED_COOLDOWN",
+                error_msg=err_net,
             )
         if status_code >= 500:
             return PurchaseResult(
@@ -259,6 +293,87 @@ class LdxpUpstreamAdapter(UpstreamAdapter):
             error_msg="链动订单已查询到但尚未返回卡密内容",
             raw_payload=data,
         )
+
+    def quote_checkout(
+        self,
+        remote_sku_id: str,
+        *,
+        quantity: int = 1,
+        channel_code: str = "alipay",
+    ) -> dict[str, Any]:
+        """
+        链动小铺公开结算计价（基于已实证 /shopApi/Shop/goodsInfo）：
+        因 /shopApi/Pay/order 写接口受阿里云 ESA 防护尚未实测定型，严格 Fail-Closed 标注 supports_api_create=False，
+        前端引导直达官方商品页完成付款，再回填 trade_no 由已实证 /shopApi/Order/info 自动提卡入库。
+        """
+        del channel_code
+        goods_key = extract_ldxp_goods_key(remote_sku_id)
+        qty = max(1, int(quantity or 1))
+        if not goods_key:
+            return {"ok": False, "error_code": "INVALID_SKU", "error_msg": "链动 goods_key 不能为空"}
+        q = self.quote(goods_key)
+        if not q.available and q.unit_price is None:
+            return {
+                "ok": False,
+                "error_code": q.error_code or "SKU_NOT_FOUND",
+                "error_msg": q.error_msg or "链动商品查询失败",
+            }
+        unit_price = float(q.unit_price or 0.0)
+        in_stock = bool(q.available and (q.stock is None or q.stock >= qty))
+        return {
+            "ok": True,
+            "supports_api_create": False,
+            "platform": "ldxp",
+            "goods_no": goods_key,
+            "shop_no": "",
+            "goods_name": q.title or goods_key,
+            "item_url": f"{self._base_url()}/item/{goods_key}",
+            "quantity": qty,
+            "unit_price": round(unit_price, 4),
+            "goods_amount": round(unit_price * qty, 2),
+            "fee": 0.0,
+            "total_amount": round(unit_price * qty, 2),
+            "currency": "CNY",
+            "stock": q.stock,
+            "in_stock": in_stock,
+            "limit_quantity": 0,
+            "delivery_method": "auto",
+            "pay_channel": "alipay",
+            "pay_channel_name": "前往链动商品页下单后自动提卡",
+        }
+
+    def fetch_direct_order_cards(self, trade_no: str) -> dict[str, Any]:
+        """复用已实证公开查单接口 /shopApi/Order/info 提取逐张卡密列表。"""
+        pulled = self.query_order(upstream_order_id=trade_no)
+        if pulled.outcome == PurchaseOutcome.SUCCESS and pulled.display_text:
+            lines = [ln.strip() for ln in pulled.display_text.splitlines() if ln.strip()]
+            return {
+                "ok": True,
+                "paid": True,
+                "closed": False,
+                "cards": lines,
+                "instruction": "",
+                "total_amount": pulled.actual_cost,
+                "needs_unlock": False,
+                "raw": pulled.raw_payload,
+            }
+        if pulled.outcome == PurchaseOutcome.NOT_CHARGED:
+            return {
+                "ok": True,
+                "paid": False,
+                "closed": False,
+                "cards": [],
+                "error_msg": pulled.error_msg,
+                "raw": pulled.raw_payload,
+            }
+        return {
+            "ok": False,
+            "paid": False,
+            "closed": False,
+            "cards": [],
+            "error_msg": pulled.error_msg or "链动查单暂未返回卡密",
+            "raw": pulled.raw_payload,
+        }
 
     def check_balance(self) -> BalanceResult:
         try:

@@ -1476,11 +1476,37 @@ class TestHttpEndpointsAndWorkbenchUI(unittest.TestCase):
                     self.assertEqual(r_ord.status_code, 200)
                     self.assertIn("orders", r_ord.json())
 
-                    # 3.5 下游收款渠道平行脚手架（列表、链接校验、安全绑定 URL）
+                    # 3.5 下游收款多平台 × 多账号管理（平台驱动、增删备注、链接校验、安全绑定 URL）
                     r_ch = client.get("/api/manage/channels", headers=headers)
                     self.assertEqual(r_ch.status_code, 200)
-                    plats = [c["platform"] for c in r_ch.json()["channels"]]
+                    plats = [p["platform"] for p in r_ch.json()["platforms"]]
                     self.assertEqual(plats, ["faka_16688", "ldxp"])
+
+                    # 新增两个 16688 账号（主力 + 备用）验证同平台多号共存
+                    r_add_a = client.post(
+                        "/api/manage/channels/save",
+                        json={
+                            "account_id": "16688_main",
+                            "platform": "faka_16688",
+                            "alias": "16688 主力号",
+                            "note": "主站收款",
+                            "token": "tok_main_secret_1111",
+                        },
+                        headers=headers,
+                    )
+                    self.assertEqual(r_add_a.status_code, 200)
+                    r_add_b = client.post(
+                        "/api/manage/channels/save",
+                        json={
+                            "platform": "faka_16688",
+                            "alias": "16688 备用号",
+                            "note": "防风控备号",
+                        },
+                        headers=headers,
+                    )
+                    self.assertEqual(r_add_b.status_code, 200)
+                    bak_aid = r_add_b.json()["account"]["account_id"]
+                    self.assertNotEqual(bak_aid, "16688_main")
 
                     r_vext = client.post(
                         "/api/manage/channels/verify-link",
@@ -1508,8 +1534,14 @@ class TestHttpEndpointsAndWorkbenchUI(unittest.TestCase):
                     self.assertEqual(r_bind_ok.status_code, 200)
                     self.assertEqual(item_store.get_any_by_slug("gpt-plus-1m").url, "https://www.16688.com.cn/goods/G11111916")
                     r_ch2 = client.get("/api/manage/channels", headers=headers)
-                    c16688 = next(c for c in r_ch2.json()["channels"] if c["platform"] == "faka_16688")
-                    self.assertEqual(c16688["linked_count"], 1)
+                    accts = r_ch2.json()["accounts"]
+                    self.assertEqual(len(accts), 2)
+                    main_acct = next(c for c in accts if c["account_id"] == "16688_main")
+                    bak_acct = next(c for c in accts if c["account_id"] == bak_aid)
+                    self.assertEqual(main_acct["linked_count"], 1)
+                    self.assertEqual(main_acct["token_masked"], "****1111")
+                    self.assertFalse(bak_acct["has_credentials"])
+                    self.assertNotEqual(main_acct["profile_dir"], bak_acct["profile_dir"])
 
                     # 4. ACG-Faka 公开目录降级与 inspect_sku 契约测试
                     def fake_acg_handler(req: httpx.Request) -> httpx.Response:
@@ -1586,6 +1618,1310 @@ class TestHttpEndpointsAndWorkbenchUI(unittest.TestCase):
                 else:
                     os.environ["VIRTUAL_SHOP_MEDIA_DIR"] = prev_media
                 invalidate_config_cache()
+
+    def test_multi_account_downstream_isolation_shelf_toggle_and_key_push(self) -> None:
+        """验证多账号凭证/目录严格隔离、既有默认会话继承保护、写后读回上下架、以及预检防废码一键推码。"""
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from fastapi.testclient import TestClient
+
+        from channels.registry import create_channel_client_for_account
+        from channels.schema import (
+            ChannelApiError,
+            ChannelAuthError,
+            ChannelCardBatchResult,
+            ChannelGoods,
+            ChannelHealthResult,
+            ChannelStatusResult,
+        )
+        from core.config_loader import invalidate_config_cache, load_channel_accounts
+        from fulfillment.redeem_app import create_redeem_app
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_file = Path(tmpdir) / "config.local.json"
+            # 预先写入旧单例 16688 凭证，验证：1) default_16688 自动继承；2) 新建 16688_bak 绝不串用旧单例凭证
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "supply": {
+                            "sources": {
+                                "faka_16688": {
+                                    "token": "legacy_token_9999",
+                                    "cookie": "sid=legacy",
+                                    "device_key": "dev-legacy",
+                                    "visitor_key": "vis-legacy",
+                                    "base_url": "https://www.16688.com.cn",
+                                }
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            prev_cfg = os.environ.get("VIRTUAL_SHOP_CONFIG_FILE")
+            prev_pwd = os.environ.get("VIRTUAL_SHOP_MANAGE_PASSWORD")
+            os.environ["VIRTUAL_SHOP_CONFIG_FILE"] = str(cfg_file)
+            os.environ["VIRTUAL_SHOP_MANAGE_PASSWORD"] = "chan-pass"
+            invalidate_config_cache()
+
+            try:
+                ff_store = MemoryFulfillmentStore()
+                item_store = _FakeItemStore()
+                item_store.save_item(
+                    Item(
+                        slug="qr-verify",
+                        title="扫码过验服务",
+                        price="¥19.90",
+                        url="https://www.16688.com.cn/goods/G10001",
+                        enabled=True,
+                        fulfill_mode="auto",
+                    )
+                )
+
+                app = create_redeem_app(fulfillment_store=ff_store, item_store=item_store, manage_password="chan-pass")
+                client = TestClient(app)
+                headers = {"X-Manage-Password": "chan-pass"}
+
+                # 1. 自动继承 default_16688，编辑其备注名绝不丢失继承来的 token
+                r_init = client.get("/api/manage/channels", headers=headers)
+                self.assertEqual(r_init.status_code, 200)
+                accts0 = r_init.json()["accounts"]
+                self.assertEqual([a["account_id"] for a in accts0], ["default_16688"])
+                self.assertEqual(accts0[0]["token_masked"], "****9999")
+
+                r_rename = client.post(
+                    "/api/manage/channels/save",
+                    json={"account_id": "default_16688", "platform": "faka_16688", "alias": "主力16688大店"},
+                    headers=headers,
+                )
+                self.assertEqual(r_rename.status_code, 200)
+                reloaded_accts = load_channel_accounts()
+                self.assertEqual(reloaded_accts["default_16688"]["alias"], "主力16688大店")
+                self.assertEqual(reloaded_accts["default_16688"]["token"], "legacy_token_9999")
+
+                # 2. 新增同平台备用账号 16688_bak（未填 token）-> 构造出的客户端 token 必须为空，严禁串用 legacy_token_9999
+                r_bak = client.post(
+                    "/api/manage/channels/save",
+                    json={"account_id": "16688_bak", "platform": "faka_16688", "alias": "备用16688小号"},
+                    headers=headers,
+                )
+                self.assertEqual(r_bak.status_code, 200)
+                all_accts = load_channel_accounts()
+                cli_main = create_channel_client_for_account("default_16688", all_accts["default_16688"])
+                cli_bak = create_channel_client_for_account("16688_bak", all_accts["16688_bak"])
+                try:
+                    self.assertEqual(cli_main.token, "legacy_token_9999")
+                    self.assertEqual(cli_bak.token, "")
+                    self.assertEqual(cli_bak.cookie, "")
+                    self.assertNotEqual(cli_main.profile_dir, cli_bak.profile_dir)
+                    self.assertFalse(cli_bak.auto_refresh_auth)
+                finally:
+                    cli_main.close()
+                    cli_bak.close()
+
+                # 未登录的备用号检测返回明确 NOT_CONFIGURED，不串号也不误报在线
+                r_ins_bak = client.post("/api/manage/channels/inspect", json={"account_id": "16688_bak"}, headers=headers)
+                self.assertEqual(r_ins_bak.status_code, 200)
+                self.assertEqual(r_ins_bak.json()["status"], "NOT_CONFIGURED")
+
+                # 3. 模拟受控客户端：测试拉商品（含低库存高亮）、一键上下架（读回核验）、以及预检防废码一键推码
+                class _StubChannelClient:
+                    def __init__(self, *, auth_ok: bool = True, is_proxy: bool = False, push_fail: bool = False) -> None:
+                        self.auth_ok = auth_ok
+                        self.is_proxy = is_proxy
+                        self.push_fail = push_fail
+                        self.status_calls: list[tuple[str, bool, bool]] = []
+                        self.pushed_lines: list[str] = []
+
+                    def __enter__(self) -> "_StubChannelClient":
+                        return self
+
+                    def __exit__(self, *_: object) -> None:
+                        return None
+
+                    def verify_auth(self) -> ChannelHealthResult:
+                        if not self.auth_ok:
+                            raise ChannelAuthError("token expired")
+                        return ChannelHealthResult(platform="faka_16688", ok=True, merchant_id="M10086", auth_valid=True, detail="在线")
+
+                    def list_goods(self, **_: object) -> tuple[int, list[ChannelGoods]]:
+                        return 2, [
+                            ChannelGoods(platform="faka_16688", goods_id="G10001", name="谷歌扫码过验", price=19.9, status=1, stock_count=2, item_url="https://www.16688.com.cn/goods/G10001"),
+                            ChannelGoods(platform="faka_16688", goods_id="G10002", name="下架测试品", price=9.9, status=0, stock_count=0, item_url="https://www.16688.com.cn/goods/G10002"),
+                        ]
+
+                    def get_goods(self, goods_id: str) -> ChannelGoods:
+                        return ChannelGoods(
+                            platform="faka_16688",
+                            goods_id=goods_id,
+                            name="谷歌扫码过验",
+                            price=19.9,
+                            status=1,
+                            stock_count=2,
+                            is_proxy=self.is_proxy,
+                            item_url=f"https://www.16688.com.cn/goods/{goods_id}",
+                        )
+
+                    def set_goods_status(self, goods_id: str, on_shelf: bool, *, verify: bool = True) -> ChannelStatusResult:
+                        self.status_calls.append((goods_id, on_shelf, verify))
+                        return ChannelStatusResult(platform="faka_16688", goods_id=goods_id, status=1 if on_shelf else 0, verified=verify)
+
+                    def add_cards(self, goods_id: str, cards: list[str], **_: object) -> ChannelCardBatchResult:
+                        if self.push_fail:
+                            raise ChannelApiError("net_err", "平台写入超时")
+                        self.pushed_lines = list(cards)
+                        return ChannelCardBatchResult(
+                            platform="faka_16688",
+                            goods_id=goods_id,
+                            requested_count=len(cards),
+                            imported_count=len(cards),
+                            duplicate_count=0,
+                            available_stock=2 + len(cards),
+                        )
+
+                stub_ok = _StubChannelClient()
+                with patch("channels.registry.create_channel_client_for_account", return_value=stub_ok):
+                    r_ins = client.post("/api/manage/channels/inspect", json={"account_id": "default_16688"}, headers=headers)
+                    self.assertEqual(r_ins.status_code, 200)
+                    body_ins = r_ins.json()
+                    self.assertTrue(body_ins["ok"])
+                    self.assertEqual(body_ins["goods_total"], 2)
+                    self.assertTrue(body_ins["goods"][0]["low_stock"])   # 在售且库存 2 <= 3
+                    self.assertFalse(body_ins["goods"][1]["low_stock"])  # 已下架不标低库存
+
+                    # 显式下架（强制 verify=True）
+                    r_off = client.post(
+                        "/api/manage/channels/goods-status",
+                        json={"account_id": "default_16688", "goods_id": "G10001", "on_shelf": False},
+                        headers=headers,
+                    )
+                    self.assertEqual(r_off.status_code, 200)
+                    self.assertFalse(r_off.json()["on_shelf"])
+                    self.assertTrue(r_off.json()["verified"])
+                    self.assertEqual(stub_ok.status_calls, [("G10001", False, True)])
+
+                    # 正常一键生码并直推到货架
+                    r_push = client.post(
+                        "/api/manage/channels/push-keys",
+                        json={"product_id": "qr-verify", "account_id": "default_16688", "goods_id": "G10001", "count": 3},
+                        headers=headers,
+                    )
+                    self.assertEqual(r_push.status_code, 200)
+                    p_json = r_push.json()
+                    self.assertTrue(p_json["ok"])
+                    self.assertEqual(p_json["imported_count"], 3)
+                    self.assertEqual(p_json["available_stock"], 5)
+                    self.assertEqual(len(stub_ok.pushed_lines), 3)
+                    self.assertEqual(len(ff_store.list_keys(product_id="qr-verify")), 3)
+
+                # 4. 预检失败（过期凭证 / 外部铺货商品）绝不提前生成任何废码
+                stub_expired = _StubChannelClient(auth_ok=False)
+                with patch("channels.registry.create_channel_client_for_account", return_value=stub_expired):
+                    r_fail_pre = client.post(
+                        "/api/manage/channels/push-keys",
+                        json={"product_id": "qr-verify", "account_id": "default_16688", "goods_id": "G10001", "count": 4},
+                        headers=headers,
+                    )
+                    self.assertEqual(r_fail_pre.status_code, 400)
+                    self.assertFalse(r_fail_pre.json()["ok"])
+                    # 仍保持之前的 3 张，零新增废码
+                    self.assertEqual(len(ff_store.list_keys(product_id="qr-verify")), 3)
+
+                # 5. 生码后推送瞬间网络失败：绝不吞码，完整吐回已生成的提货链接供手工复制
+                stub_mid_fail = _StubChannelClient(push_fail=True)
+                with patch("channels.registry.create_channel_client_for_account", return_value=stub_mid_fail):
+                    r_mid = client.post(
+                        "/api/manage/channels/push-keys",
+                        json={"product_id": "qr-verify", "account_id": "default_16688", "goods_id": "G10001", "count": 2},
+                        headers=headers,
+                    )
+                    self.assertEqual(r_mid.status_code, 400)
+                    mid_j = r_mid.json()
+                    self.assertTrue(mid_j.get("keys_generated"))
+                    self.assertEqual(len(mid_j.get("export_lines") or []), 2)
+
+                # 6. 静默刷新凭证仅回写目标备用号，绝不污染 default_16688 或旧单例
+                with patch(
+                    "channels.registry.extract_account_credentials_headless",
+                    return_value={
+                        "ok": True,
+                        "status": "ok",
+                        "merchant_id": "M22222",
+                        "masked_token": "****8888",
+                        "credentials": {"token": "bak_fresh_8888", "cookie": "sid=bak"},
+                    },
+                ):
+                    r_ref = client.post("/api/manage/channels/refresh-auth", json={"account_id": "16688_bak"}, headers=headers)
+                    self.assertEqual(r_ref.status_code, 200)
+                    self.assertTrue(r_ref.json()["ok"])
+                    after_accts = load_channel_accounts()
+                    self.assertEqual(after_accts["16688_bak"]["token"], "bak_fresh_8888")
+                    self.assertEqual(after_accts["default_16688"]["token"], "legacy_token_9999")
+
+                # 7. 删除 default_16688 后不再复活，且备用号照常保留
+                r_del = client.post("/api/manage/channels/delete", json={"account_id": "default_16688"}, headers=headers)
+                self.assertEqual(r_del.status_code, 200)
+                final_accts = load_channel_accounts()
+                self.assertNotIn("default_16688", final_accts)
+                self.assertIn("16688_bak", final_accts)
+            finally:
+                if prev_cfg is None:
+                    os.environ.pop("VIRTUAL_SHOP_CONFIG_FILE", None)
+                else:
+                    os.environ["VIRTUAL_SHOP_CONFIG_FILE"] = prev_cfg
+                if prev_pwd is None:
+                    os.environ.pop("VIRTUAL_SHOP_MANAGE_PASSWORD", None)
+                else:
+                    os.environ["VIRTUAL_SHOP_MANAGE_PASSWORD"] = prev_pwd
+                invalidate_config_cache()
+
+    def test_certainty_invariants_reconcile_void_push_and_autopilot(self) -> None:
+        """
+        回归验证全系统“确凿依据才算 OK”与 24/7 自动巡检自愈闭环：
+        1. 上游声称 SUCCESS 但卡密为空 -> 强制降级 AMBIGUOUS；
+        2. 悬单解锁 reset_stuck_lock 必先向上游查单：仍不明则 Fail-Closed 拦截，已出货则自动补全交付，确凿未扣款才放行解锁；
+        3. 人工未发货单（PENDING_MANUAL）支持退款取消原子作废，LOCKED / DELIVERED 严禁作废；
+        4. 一键推码若平台回执导入 0 张或库存未增长 -> 绝不谎报 ok=True，完整吐回已生成提货链接；
+        5. ShopAutopilot 覆盖悬单自愈、上游低余额去重预警、以及多账号下游故障域隔离 + 关联货架低库存预警。
+        """
+        import json
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from channels.schema import (
+            ChannelAuthError,
+            ChannelCardBatchResult,
+            ChannelGoods,
+            ChannelHealthResult,
+        )
+        from core.config_loader import invalidate_config_cache
+        from fulfillment.autopilot import ShopAutopilot
+        from fulfillment.ops import FulfillmentOpsService
+        from fulfillment.schema import BalanceResult
+
+        store = MemoryFulfillmentStore()
+        items = _FakeItemStore(_sample_items())
+
+        # 1. 上游声称 SUCCESS 但交付内容为空 -> 必须被引擎降级为 PENDING_CHECK（绝不交付空卡密）
+        class _BlankSuccessAdapter(_StubAdapter):
+            def buy(self, remote_sku_id: str, request_id: str, buyer_input=None, *, dry_run: bool = False):
+                return PurchaseResult(outcome=PurchaseOutcome.SUCCESS, display_text="   ", upstream_order_id="ORD-EMPTY")
+
+            def query_order(self, *, upstream_order_id: str = "", request_id: str = ""):
+                return PurchaseResult(outcome=PurchaseOutcome.AMBIGUOUS, upstream_order_id=upstream_order_id, error_msg="仍在核查")
+
+        store.upsert_source_binding(
+            ProductSourceBinding(
+                product_id="gpt-plus-1m",
+                priority=1,
+                adapter_type="acg_faka",
+                upstream_id="blank_src",
+                remote_sku_id="629:CODE",
+                max_cost=20.0,
+                cost_currency="CNY",
+            )
+        )
+        blank_adapter = _BlankSuccessAdapter(
+            quote_result=QuoteResult(available=True, unit_price=14.0, currency="CNY", stock=5),
+            buy_result=PurchaseResult(outcome=PurchaseOutcome.SUCCESS, display_text="   ", upstream_order_id="ORD-EMPTY"),
+        )
+        engine_blank = ProcurementEngine(store, adapter_factory=lambda _: blank_adapter)
+        svc_blank = RedeemService(store, items, engine_blank)
+        k_blank = svc_blank.generate_keys("gpt-plus-1m", 1)["codes"][0]
+        res_blank = svc_blank.redeem_key(k_blank)
+        self.assertEqual(res_blank["status"], "LOCKED")
+        self.assertTrue(res_blank.get("pending_check"))
+
+        # 2. Fail-Closed 悬单解锁：上游查单仍 AMBIGUOUS -> 默认拦截；强解必须填人工核实说明
+        ok_u0, msg_u0, _ = svc_blank.reset_stuck_lock(k_blank)
+        self.assertFalse(ok_u0)
+        self.assertIn("拦截解锁", msg_u0)
+        self.assertEqual(store.get_key(k_blank).status, KeyStatus.LOCKED)
+
+        # LOCKED 态严禁作废
+        ok_v_locked, msg_v_locked, _ = svc_blank.void_key(k_blank)
+        self.assertFalse(ok_v_locked)
+        self.assertIn("LOCKED", msg_v_locked)
+
+        # 强制人工解锁未填依据说明 -> 拒绝；填清依据后才放行
+        ok_u_nonote, _, _ = svc_blank.reset_stuck_lock(k_blank, note="   ", force_manual_confirmed=True)
+        self.assertFalse(ok_u_nonote)
+        ok_u_manual, _, key_unlocked = svc_blank.reset_stuck_lock(
+            k_blank, note="已登录小跳蛙后台确认无此单扣款", force_manual_confirmed=True
+        )
+        self.assertTrue(ok_u_manual)
+        self.assertEqual(key_unlocked.status, KeyStatus.UNUSED)
+
+        # 3. 人工未发货单 PENDING_MANUAL 支持退款取消作废
+        k_man = svc_blank.generate_keys("claude-pro-recharge", 1)["codes"][0]
+        r_man = svc_blank.redeem_key(k_man, buyer_input={"接收邮箱": "refund@test.com", "账号备注": "cancel"})
+        self.assertEqual(r_man["status"], "PENDING_MANUAL")
+        ok_void_man, _, k_voided_man = svc_blank.void_key(k_man, reason="买家发货前申请退款")
+        self.assertTrue(ok_void_man)
+        self.assertEqual(k_voided_man.status, KeyStatus.VOIDED)
+
+        # 4. 悬单查单自愈：上游后来出了真卡密 -> ShopAutopilot 自动追查补全为 DELIVERED
+        store2 = MemoryFulfillmentStore()
+        store2.upsert_source_binding(
+            ProductSourceBinding(
+                product_id="gpt-plus-1m",
+                priority=1,
+                adapter_type="acg_faka",
+                upstream_id="delayed_src",
+                remote_sku_id="629:DELAY",
+                max_cost=20.0,
+                cost_currency="CNY",
+            )
+        )
+
+        class _DelayedHealAdapter(_StubAdapter):
+            def __init__(self) -> None:
+                super().__init__(
+                    quote_result=QuoteResult(available=True, unit_price=14.0, currency="CNY", stock=5),
+                    buy_result=PurchaseResult(outcome=PurchaseOutcome.AMBIGUOUS, upstream_order_id="DELAY-99", error_msg="超时"),
+                )
+                self.ready = False
+
+            def buy(self, remote_sku_id: str, request_id: str, buyer_input=None, *, dry_run: bool = False):
+                return PurchaseResult(outcome=PurchaseOutcome.AMBIGUOUS, upstream_order_id="DELAY-99", error_msg="超时")
+
+            def query_order(self, *, upstream_order_id: str = "", request_id: str = ""):
+                if not self.ready:
+                    return PurchaseResult(outcome=PurchaseOutcome.AMBIGUOUS, upstream_order_id=upstream_order_id, error_msg="处理中")
+                return PurchaseResult(
+                    outcome=PurchaseOutcome.SUCCESS,
+                    display_text="HEALED-CARD-8888",
+                    upstream_order_id=upstream_order_id,
+                    actual_cost=14.0,
+                    currency="CNY",
+                )
+
+        delayed_ad = _DelayedHealAdapter()
+        engine2 = ProcurementEngine(store2, adapter_factory=lambda _: delayed_ad)
+        svc2 = RedeemService(store2, items, engine2)
+        k_delay = svc2.generate_keys("gpt-plus-1m", 1)["codes"][0]
+        r_delay = svc2.redeem_key(k_delay)
+        self.assertEqual(r_delay["status"], "LOCKED")
+        # 模拟已锁定 30 秒且上游已出卡
+        store2._keys[k_delay].locked_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+        delayed_ad.ready = True
+
+        # 5. 一键推码严格确凿性校验（0 导入绝不谎报成功） + 公网域名判定 + ShopAutopilot 全巡检
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_file = Path(tmpdir) / "config.local.json"
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "fulfillment": {
+                            "redeem_base_url": "http://192.168.0.102:8888",
+                            "low_balance_threshold": 30.0,
+                            "shelf_low_stock_threshold": 3,
+                            "upstreams": {
+                                "src_low": {
+                                    "adapter_type": "acg_faka",
+                                    "base_url": "https://xtw.test",
+                                    "app_id": "1001",
+                                    "app_key": "sec123",
+                                    "currency": "CNY",
+                                }
+                            },
+                            "channel_accounts": {
+                                "acct_expired": {
+                                    "platform": "faka_16688",
+                                    "alias": "过期号A",
+                                    "token": "tok_exp",
+                                    "enabled": True,
+                                },
+                                "acct_online": {
+                                    "platform": "faka_16688",
+                                    "alias": "主力在线号B",
+                                    "token": "tok_ok",
+                                    "enabled": True,
+                                },
+                            },
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            prev_cfg = os.environ.get("VIRTUAL_SHOP_CONFIG_FILE")
+            os.environ["VIRTUAL_SHOP_CONFIG_FILE"] = str(cfg_file)
+            invalidate_config_cache()
+            try:
+                ops = FulfillmentOpsService(store2, items, redeem_service=svc2)
+                self.assertFalse(ops._is_public_redeem_base_url(""))
+                self.assertFalse(ops._is_public_redeem_base_url("http://127.0.0.1:8888"))
+                self.assertFalse(ops._is_public_redeem_base_url("http://192.168.0.102:8888"))
+                self.assertTrue(ops._is_public_redeem_base_url("https://get.example.com"))
+
+                # 平台回执 imported_count=0 时必须判定失败（uncertain=True）且不吞码
+                class _ZeroImportClient:
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *_: object):
+                        return None
+
+                    def verify_auth(self):
+                        return ChannelHealthResult(platform="faka_16688", ok=True, merchant_id="M1", auth_valid=True)
+
+                    def get_goods(self, gid: str):
+                        return ChannelGoods(platform="faka_16688", goods_id=gid, name="测试品", price=19.9, status=1, stock_count=5)
+
+                    def add_cards(self, gid: str, cards: list[str], **_: object):
+                        return ChannelCardBatchResult(
+                            platform="faka_16688",
+                            goods_id=gid,
+                            requested_count=len(cards),
+                            imported_count=0,
+                            duplicate_count=len(cards),
+                            available_stock=5,
+                        )
+
+                with patch("channels.registry.create_channel_client_for_account", return_value=_ZeroImportClient()):
+                    r_zero = ops.push_keys_to_downstream_goods(
+                        product_id="gpt-plus-1m",
+                        account_id="acct_online",
+                        goods_id="G999",
+                        count=2,
+                    )
+                    self.assertFalse(r_zero["ok"])
+                    self.assertTrue(r_zero.get("uncertain"))
+                    self.assertTrue(r_zero.get("keys_generated"))
+                    self.assertEqual(len(r_zero.get("export_lines") or []), 2)
+
+                # ShopAutopilot 全巡检：悬单自愈 + 上游低余额去重 + 下游故障域隔离与关联货架低库存预警
+                linked_url = "https://www.16688.com.cn/goods/G_LINKED"
+                items.save_item(
+                    Item(
+                        slug="gpt-plus-1m",
+                        title="ChatGPT Plus",
+                        price="¥149",
+                        url=linked_url,
+                        enabled=True,
+                        fulfill_mode="auto",
+                    )
+                )
+
+                bal_holder = {"val": 12.5}
+
+                class _FakeBalAdapter:
+                    def check_balance(self):
+                        return BalanceResult(ok=True, balance=bal_holder["val"], currency="CNY", message="ok")
+
+                class _FakeChClient:
+                    def __init__(self, aid: str) -> None:
+                        self.aid = aid
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *_: object):
+                        return None
+
+                    def verify_auth(self):
+                        if self.aid == "acct_expired":
+                            raise ChannelAuthError("cookie expired")
+                        return ChannelHealthResult(platform="faka_16688", ok=True, merchant_id="M2", auth_valid=True)
+
+                    def list_goods(self, **_: object):
+                        return 1, [
+                            ChannelGoods(
+                                platform="faka_16688",
+                                goods_id="G_LINKED",
+                                name="ChatGPT Plus 货架",
+                                price=149.0,
+                                status=1,
+                                stock_count=2,
+                                item_url=linked_url,
+                            )
+                        ]
+
+                ap = ShopAutopilot(
+                    svc2,
+                    reconcile_min_age_seconds=5.0,
+                    upstream_adapter_factory=lambda uid, at, cfg: _FakeBalAdapter(),
+                    channel_client_factory=lambda aid, cfg: _FakeChClient(aid),
+                )
+                run1 = ap.run_once(scope="all", force_paused=False)
+                self.assertEqual(run1["reconcile"]["healed"], 1)
+                self.assertEqual(store2.get_key(k_delay).status, KeyStatus.DELIVERED)
+                self.assertEqual(store2.get_key(k_delay).delivery_payload, "HEALED-CARD-8888")
+
+                # 上游低余额 + 下游过期号A + 货架低库存号B 各产生 1 条告警，且账号A被隔离暂停、账号B正常在线
+                self.assertEqual(run1["channels"]["acct_expired"]["status"], "AUTH_EXPIRED")
+                self.assertTrue(run1["channels"]["acct_expired"]["paused"])
+                self.assertEqual(run1["channels"]["acct_online"]["status"], "ONLINE")
+                self.assertEqual(run1["channels"]["acct_online"]["low_goods_count"], 1)
+
+                alerts1 = store2.list_alerts(limit=50)
+                cats1 = [a.category for a in alerts1]
+                self.assertIn("LOW_BALANCE", cats1)
+                self.assertIn("CHANNEL_SESSION_EXPIRED", cats1)
+                self.assertIn("SHELF_LOW_STOCK", cats1)
+
+                # 再次巡检：去重不重复刷告警，且过期号A处于暂停态不反复撞接口
+                cnt_before = len(alerts1)
+                ap.run_once(scope="all", force_paused=False)
+                self.assertEqual(len(store2.list_alerts(limit=50)), cnt_before)
+            finally:
+                if prev_cfg is None:
+                    os.environ.pop("VIRTUAL_SHOP_CONFIG_FILE", None)
+                else:
+                    os.environ["VIRTUAL_SHOP_CONFIG_FILE"] = prev_cfg
+                invalidate_config_cache()
+
+    def test_direct_mode_multi_status_orders_and_public_ip_endpoint(self) -> None:
+        """验证平台直发模式（direct）Fail-Closed 拦截提货密、订单多状态筛选彻底隔离空白未领券、以及公网 IP 鉴权接口。"""
+        from unittest.mock import patch
+
+        from fastapi.testclient import TestClient
+
+        from fulfillment.redeem_app import create_redeem_app
+        from fulfillment.schema import RedeemKey
+
+        ff_store = MemoryFulfillmentStore()
+        items = _FakeItemStore()
+        app = create_redeem_app(fulfillment_store=ff_store, item_store=items, manage_password="ux-pass")
+        client = TestClient(app)
+        headers = {"X-Manage-Password": "ux-pass"}
+
+        # 1. 保存「平台直发」商品：自动清空 required_inputs，支持公开上架
+        r_save = client.post(
+            "/api/manage/products/save",
+            headers=headers,
+            json={
+                "slug": "self-qr-direct",
+                "title": "自营直达扫码核验",
+                "sell_price": 19.9,
+                "url": "https://www.16688.com.cn/goods/G11111916",
+                "fulfill_mode": "direct",
+                "required_inputs": "接收邮箱",
+                "enabled": True,
+            },
+        )
+        self.assertEqual(r_save.status_code, 200)
+        saved_item = items.get_by_slug("self-qr-direct")
+        self.assertIsNotNone(saved_item)
+        self.assertEqual(saved_item.fulfill_mode, "direct")
+        self.assertEqual(saved_item.required_inputs, [])
+
+        # 2. Fail-Closed：严禁对「平台直发」商品生成提货密或推送提货券
+        r_gen_direct = client.post(
+            "/api/manage/keys/generate",
+            headers=headers,
+            json={"product_id": "self-qr-direct", "count": 3},
+        )
+        self.assertEqual(r_gen_direct.status_code, 400)
+        self.assertIn("平台直发", r_gen_direct.json().get("error", ""))
+
+        # 3. 多状态筛选：待处理 (PENDING_MANUAL,LOCKED) 与 已成交 (DELIVERED,VOIDED) 严禁混入空白 UNUSED 券
+        items.save_item(
+            Item(
+                slug="manual-sub",
+                title="人工代充月卡",
+                price="¥108",
+                url="https://www.16688.com.cn/goods/G64112613",
+                fulfill_mode="manual",
+                enabled=True,
+            )
+        )
+        ff_store.insert_keys(
+            [
+                RedeemKey(key_code="UNUSED-11111", product_id="manual-sub", status=KeyStatus.UNUSED),
+                RedeemKey(key_code="PEND-22222", product_id="manual-sub", status=KeyStatus.PENDING_MANUAL),
+                RedeemKey(key_code="LOCK-33333", product_id="manual-sub", status=KeyStatus.LOCKED),
+                RedeemKey(key_code="DONE-44444", product_id="manual-sub", status=KeyStatus.DELIVERED, delivery_payload="OK-CARD"),
+                RedeemKey(key_code="VOID-55555", product_id="manual-sub", status=KeyStatus.VOIDED),
+            ]
+        )
+        r_todo = client.get("/api/manage/keys?status=PENDING_MANUAL,LOCKED", headers=headers)
+        self.assertEqual(r_todo.status_code, 200)
+        self.assertEqual({k["key_code"] for k in r_todo.json()["keys"]}, {"PEND-22222", "LOCK-33333"})
+
+        r_done = client.get("/api/manage/keys?status=DELIVERED,VOIDED", headers=headers)
+        self.assertEqual(r_done.status_code, 200)
+        self.assertEqual({k["key_code"] for k in r_done.json()["keys"]}, {"DONE-44444", "VOID-55555"})
+
+        # 4. 公网 IP 接口严格鉴权，登录后正常返回结构化 IP
+        self.assertEqual(client.get("/api/manage/network/public-ip").status_code, 401)
+        with patch("fulfillment.ops.FulfillmentOpsService.get_outbound_public_ip", return_value={"ok": True, "ip": "203.0.113.8", "source": "mock"}):
+            r_ip = client.get("/api/manage/network/public-ip", headers=headers)
+            self.assertEqual(r_ip.status_code, 200)
+            self.assertEqual(r_ip.json()["ip"], "203.0.113.8")
+
+    def test_channel_wallet_orders_supply_search_and_dock_endpoints(self) -> None:
+        """验证收款平台高频接口全链路：钱包概览 + 代理品标示 + 订单/投诉只读 + 货源搜索 + 一键对接铺货。"""
+        from unittest.mock import patch
+
+        from fastapi.testclient import TestClient
+
+        from channels.schema import (
+            ChannelCategory,
+            ChannelComplaintItem,
+            ChannelDockResult,
+            ChannelGoods,
+            ChannelHealthResult,
+            ChannelOrderItem,
+            ChannelSupplyItem,
+            ChannelWalletOverview,
+        )
+        from fulfillment.redeem_app import create_redeem_app
+
+        ff_store = MemoryFulfillmentStore()
+        items = _FakeItemStore()
+        app = create_redeem_app(fulfillment_store=ff_store, item_store=items, manage_password="ch-ops-pass")
+        client = TestClient(app)
+        headers = {"X-Manage-Password": "ch-ops-pass"}
+
+        # Fail-Closed：未登录访问新增接口全部返回 401
+        for ep in (
+            "/api/manage/channels/orders",
+            "/api/manage/channels/categories",
+            "/api/manage/channels/supply-search",
+            "/api/manage/channels/supply-dock",
+        ):
+            self.assertEqual(client.post(ep, json={"account_id": "default_16688"}).status_code, 401)
+
+        fake_accounts = {
+            "default_16688": {
+                "platform": "faka_16688",
+                "alias": "16688主力号",
+                "token": "tok-16688",
+                "base_url": "https://www.16688.com.cn",
+                "enabled": True,
+            }
+        }
+
+        class _StubMerchantClient:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return None
+
+            def verify_auth(self):
+                return ChannelHealthResult(platform="faka_16688", ok=True, merchant_id="M100", auth_valid=True, detail="在线")
+
+            def list_goods(self, **_kw):
+                return 2, [
+                    ChannelGoods(platform="faka_16688", goods_id="G1", name="自营品", price=19.9, status=1, stock_count=10, is_proxy=False, item_url="https://www.16688.com.cn/goods/G1"),
+                    ChannelGoods(platform="faka_16688", goods_id="G2", name="代理铺货品", price=22.0, status=1, stock_count=0, is_proxy=True, item_url="https://www.16688.com.cn/goods/G2"),
+                ]
+
+            def get_wallet_and_overview(self):
+                return ChannelWalletOverview(
+                    platform="faka_16688",
+                    available_money=369.31,
+                    freeze_money=19.0,
+                    deposit_money=276.0,
+                    today_amount=19.9,
+                    today_count=1,
+                    pending_complaints=1,
+                )
+
+            def list_orders(self, **_kw):
+                return 1, [
+                    ChannelOrderItem(
+                        platform="faka_16688",
+                        trade_no="FF270102001",
+                        goods_id="G1",
+                        goods_name="自营品",
+                        total_amount=19.9,
+                        profit_amount=19.0,
+                        status_label="已发货",
+                        created_at="2027-01-02 10:00",
+                    )
+                ]
+
+            def list_complaints(self, **_kw):
+                return 1, [
+                    ChannelComplaintItem(
+                        platform="faka_16688",
+                        complaint_no="SC999",
+                        trade_no="FF270102001",
+                        goods_name="自营品",
+                        reason="未收到",
+                        status_label="待处理",
+                        is_pending=True,
+                        amount=19.9,
+                    )
+                ]
+
+            def list_categories(self):
+                return [ChannelCategory(platform="faka_16688", category_id="C544387", name="AI服务")]
+
+            def search_supply_goods(self, **_kw):
+                return 1, [
+                    ChannelSupplyItem(
+                        platform="faka_16688",
+                        goods_id="G888",
+                        name="源头Gemini",
+                        wholesale_price=15.0,
+                        retail_price=19.0,
+                        sales_count=55,
+                        supplier_id="M200",
+                        supplier_name="一手源头",
+                        item_url="https://www.16688.com.cn/goods/G888",
+                    )
+                ]
+
+            def dock_supply_goods(self, **_kw):
+                return ChannelDockResult(
+                    platform="faka_16688",
+                    ok=True,
+                    source_goods_id="G888",
+                    supplier_id="M200",
+                    docked_goods_id="G999",
+                    docked_goods_name="源头Gemini",
+                    docked_price=16.5,
+                    docked_item_url="https://www.16688.com.cn/goods/G999",
+                    msg="铺货成功",
+                )
+
+        with patch("fulfillment.ops.load_channel_accounts", return_value=fake_accounts), patch(
+            "channels.registry.create_channel_client_for_account", return_value=_StubMerchantClient()
+        ):
+            r_ins = client.post("/api/manage/channels/inspect", headers=headers, json={"account_id": "default_16688"})
+            self.assertEqual(r_ins.status_code, 200)
+            ins_data = r_ins.json()
+            self.assertEqual(ins_data["wallet"]["available_money"], 369.31)
+            self.assertEqual(ins_data["wallet"]["pending_complaints"], 1)
+            self.assertEqual(len(ins_data["goods"]), 2)
+            self.assertTrue(ins_data["goods"][1]["is_proxy"])
+            self.assertFalse(ins_data["goods"][1]["low_stock"])
+
+            r_ord = client.post("/api/manage/channels/orders", headers=headers, json={"account_id": "default_16688", "tab": "orders"})
+            self.assertEqual(r_ord.status_code, 200)
+            self.assertEqual(r_ord.json()["items"][0]["trade_no"], "FF270102001")
+
+            r_cmp = client.post("/api/manage/channels/orders", headers=headers, json={"account_id": "default_16688", "tab": "complaints"})
+            self.assertEqual(r_cmp.status_code, 200)
+            self.assertTrue(r_cmp.json()["items"][0]["is_pending"])
+
+            r_cat = client.post("/api/manage/channels/categories", headers=headers, json={"account_id": "default_16688"})
+            self.assertEqual(r_cat.status_code, 200)
+            self.assertEqual(r_cat.json()["categories"][0]["category_id"], "C544387")
+
+            r_sup = client.post("/api/manage/channels/supply-search", headers=headers, json={"account_id": "default_16688", "keywords": "Gemini"})
+            self.assertEqual(r_sup.status_code, 200)
+            self.assertEqual(r_sup.json()["items"][0]["goods_id"], "G888")
+            self.assertEqual(r_sup.json()["max_markup_rate"], 25)
+
+            r_dock = client.post(
+                "/api/manage/channels/supply-dock",
+                headers=headers,
+                json={"account_id": "default_16688", "source_goods_id": "G888", "supplier_id": "M200", "markup_rate": 10},
+            )
+            self.assertEqual(r_dock.status_code, 200)
+            self.assertEqual(r_dock.json()["docked_goods_id"], "G999")
+            self.assertEqual(r_dock.json()["docked_item_url"], "https://www.16688.com.cn/goods/G999")
+
+    def test_16688_direct_buy_full_lifecycle_local_stock_and_idempotency(self) -> None:
+        """验证 16688 真实协议直采全链路：计价控价拦截 -> visitor_key 一致建单 -> 轮询提卡验数 -> 幂等入自有现卡池。"""
+        import json
+
+        from fulfillment.adapters.faka_16688 import Faka16688UpstreamAdapter
+        from fulfillment.direct_buy import DirectBuyService
+        from fulfillment.schema import DirectBuyStatus
+
+        state: dict[str, Any] = {
+            "order_create_calls": 0,
+            "created_vk": "",
+            "detail_vks": [],
+            "paid": False,
+        }
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.content.decode("utf-8")) if req.content else {}
+            if req.url.path == "/shopApi/goods/detail":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 1,
+                        "data": {
+                            "goods_no": "G24670373",
+                            "shop_no": "S903282",
+                            "name": "一手谷歌过验码",
+                            "price": "10.00",
+                            "stock_available_quantity": 50,
+                            "stock_available_status": "high",
+                            "limit_quantity": 1,
+                            "delivery_method": "1",
+                        },
+                    },
+                )
+            if req.url.path == "/shopApi/payment/list":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 1,
+                        "data": [
+                            {"id": 1, "name": "支付宝支付", "paytype": {"code": "alipay"}},
+                            {"id": 8, "name": "微信支付", "paytype": {"code": "wxpay"}},
+                        ],
+                    },
+                )
+            if req.url.path == "/shopApi/payment/quotePrice":
+                qty = int(body.get("quantity") or 1)
+                goods_amt = round(10.0 * qty, 2)
+                fee = 0.60
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 1,
+                        "data": {
+                            "unit_price": "10.00",
+                            "goods_amount": f"{goods_amt:.2f}",
+                            "fee": f"{fee:.2f}",
+                            "total_amount": f"{goods_amt + fee:.2f}",
+                        },
+                    },
+                )
+            if req.url.path == "/shopApi/order/create":
+                state["order_create_calls"] += 1
+                hdr_vk = req.headers.get("visitor_key")
+                hdr_vk2 = req.headers.get("visitor-key")
+                ext_vk = (body.get("extend") or {}).get("visitor_key")
+                assert hdr_vk and hdr_vk == hdr_vk2 == ext_vk
+                state["created_vk"] = hdr_vk
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 1,
+                        "data": {
+                            "trade_no": "FF270102888",
+                            "pay_url": "https://pay.16688.test/cashier/FF270102888",
+                            "paytype_product": "alipay_h5",
+                        },
+                    },
+                )
+            if req.url.path == "/shopApi/order/status":
+                return httpx.Response(200, json={"code": 1, "data": {"status": 4 if state["paid"] else 0}})
+            if req.url.path == "/shopApi/order/detail":
+                state["detail_vks"].append((req.headers.get("visitor_key"), body.get("visitor_key")))
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 1,
+                        "data": {
+                            "status": 4,
+                            "total_amount": "30.60",
+                            "cards": [{"code": "CARD-AAA-1"}, {"code": "CARD-BBB-2"}, {"code": "CARD-CCC-3"}],
+                            "instruction": "直接使用",
+                        },
+                    },
+                )
+            return httpx.Response(404)
+
+        mock_http = httpx.Client(transport=httpx.MockTransport(handler))
+        ff_store = MemoryFulfillmentStore()
+        item_store = _FakeItemStore()
+        item_store.save_item(Item(slug="qr-pass", title="谷歌扫码过验", price="¥19.9", url="https://www.16688.com.cn/goods/G1", enabled=True))
+
+        svc = DirectBuyService(
+            ff_store,
+            item_store=item_store,
+            adapter_factory=lambda _p: Faka16688UpstreamAdapter(config={"base_url": "https://www.16688.com.cn"}, http_client=mock_http),
+        )
+
+        # 1. Fail-Closed 单价超限与预算超限拦截：绝不调用 /shopApi/order/create
+        blocked_unit = svc.create_direct_buy_job(
+            platform="faka_16688",
+            source_goods_id="G24670373",
+            quantity=3,
+            max_unit_cost=9.5,
+            contact_email="buyer@test.com",
+            dest_type="LOCAL_STOCK",
+            dest_product_id="qr-pass",
+        )
+        self.assertFalse(blocked_unit["ok"])
+        self.assertIn("高于最高限价", blocked_unit["error"])
+        self.assertEqual(state["order_create_calls"], 0)
+
+        blocked_budget = svc.create_direct_buy_job(
+            platform="faka_16688",
+            source_goods_id="G24670373",
+            quantity=3,
+            budget_cap=30.0,
+            contact_email="buyer@test.com",
+            dest_type="LOCAL_STOCK",
+            dest_product_id="qr-pass",
+        )
+        self.assertFalse(blocked_budget["ok"])
+        self.assertIn("预算上限", blocked_budget["error"])
+        self.assertEqual(state["order_create_calls"], 0)
+
+        # 2. 合规建单：验证 trade_no、visitor_key 与 alipay_scheme
+        created = svc.create_direct_buy_job(
+            platform="faka_16688",
+            source_goods_id="https://www.16688.com.cn/goods/G24670373",
+            quantity=3,
+            max_unit_cost=10.5,
+            budget_cap=35.0,
+            contact_email="buyer@test.com",
+            dest_type="LOCAL_STOCK",
+            dest_product_id="qr-pass",
+        )
+        self.assertTrue(created["ok"])
+        job = created["job"]
+        self.assertEqual(job["trade_no"], "FF270102888")
+        self.assertEqual(job["total_amount"], 30.6)
+        self.assertTrue(job["alipay_scheme"].startswith("alipays://platformapi/startapp"))
+        self.assertEqual(state["order_create_calls"], 1)
+
+        # 3. 未付款轮询维持 AWAITING_PAYMENT
+        p1 = svc.poll_job(job["job_id"])
+        self.assertTrue(p1["ok"])
+        self.assertEqual(p1["job"]["status"], DirectBuyStatus.AWAITING_PAYMENT.value)
+        self.assertEqual(ff_store.count_local_stock("qr-pass"), 0)
+
+        # 4. 付款到账 -> 自动带同 visitor_key 提卡 -> 核验 3 张 == 3 张 -> 自动入库并绑定 Priority=1
+        state["paid"] = True
+        p2 = svc.poll_job(job["job_id"])
+        self.assertTrue(p2["ok"])
+        self.assertEqual(p2["job"]["status"], DirectBuyStatus.COMPLETED.value)
+        self.assertEqual(p2["job"]["imported_count"], 3)
+        self.assertEqual(state["detail_vks"], [(state["created_vk"], state["created_vk"])])
+        self.assertEqual(ff_store.count_local_stock("qr-pass"), 3)
+        bindings = ff_store.list_source_bindings(product_id="qr-pass")
+        self.assertTrue(any(b.adapter_type == "local_stock" and b.priority == 1 for b in bindings))
+
+        # 5. 重复轮询严格幂等，绝不重复灌卡
+        p3 = svc.poll_job(job["job_id"])
+        self.assertFalse(p3["changed"])
+        self.assertEqual(ff_store.count_local_stock("qr-pass"), 3)
+
+        # 6. 累计计量台账精确核对
+        ov = svc.get_overview()
+        self.assertEqual(ov["stats"]["completed_count"], 1)
+        self.assertEqual(ov["stats"]["total_cards_bought"], 3)
+        self.assertEqual(ov["stats"]["total_spent"], 30.6)
+        self.assertEqual(ov["stats"]["avg_unit_cost"], 10.2)
+        mock_http.close()
+
+    def test_direct_buy_to_self_operated_shelf_blocks_proxy_and_recovers_partial_audit(self) -> None:
+        """验证直采灌入自营货架严格拒绝 is_proxy=True 代理品，并在入库失败/张数不符时保卡进入 PARTIAL_AUDIT 支持幂等重试。"""
+        from unittest.mock import patch
+
+        from channels.schema import ChannelCardBatchResult, ChannelGoods
+        from fulfillment.direct_buy import DirectBuyService
+        from fulfillment.schema import DirectBuyStatus
+
+        class _StubAdapter:
+            def __init__(self, cards_to_return):
+                self._cards = cards_to_return
+
+            def quote_checkout(self, sku, *, quantity=1, channel_code="alipay"):
+                return {
+                    "ok": True,
+                    "supports_api_create": True,
+                    "platform": "faka_16688",
+                    "goods_no": sku,
+                    "shop_no": "S1",
+                    "goods_name": "测试自采品",
+                    "item_url": f"https://www.16688.com.cn/goods/{sku}",
+                    "quantity": quantity,
+                    "unit_price": 5.0,
+                    "fee": 0.0,
+                    "total_amount": round(5.0 * quantity, 2),
+                    "stock": 99,
+                    "in_stock": True,
+                    "pay_channel": channel_code,
+                }
+
+            def create_direct_order(self, sku, *, quantity=1, contact_email="", channel_code="alipay"):
+                return {
+                    "ok": True,
+                    "trade_no": "FF_SHELF_001",
+                    "pay_url": "https://pay.test/FF_SHELF_001",
+                    "alipay_scheme": "alipays://platformapi/startapp?appId=20000067&url=x",
+                    "visitor_key": "vk_shelf",
+                    "shop_no": "S1",
+                    "goods_no": sku,
+                    "goods_name": "测试自采品",
+                    "item_url": f"https://www.16688.com.cn/goods/{sku}",
+                    "quantity": quantity,
+                    "unit_price": 5.0,
+                    "fee": 0.0,
+                    "total_amount": round(5.0 * quantity, 2),
+                    "pay_channel": channel_code,
+                }
+
+            def check_direct_order_status(self, trade_no, *, visitor_key=""):
+                return {"ok": True, "paid": True, "closed": False, "status_code": 4}
+
+            def fetch_direct_order_cards(self, trade_no, *, visitor_key=""):
+                return {"ok": True, "paid": True, "closed": False, "cards": list(self._cards), "instruction": "", "needs_unlock": False}
+
+        shelf_state = {"fail_add": True, "pushed_cards": []}
+
+        class _StubShelfClient:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return None
+
+            def get_goods(self, gid):
+                if gid == "G_PROXY":
+                    return ChannelGoods(platform="faka_16688", goods_id="G_PROXY", name="别人的代理品", price=10.0, status=1, stock_count=0, is_proxy=True)
+                return ChannelGoods(platform="faka_16688", goods_id="G_SELF", name="我的100%自营货架", price=15.0, status=1, stock_count=10, is_proxy=False)
+
+            def add_cards(self, gid, cards, *, remove_repeat=True, verify=True):
+                if shelf_state["fail_add"]:
+                    raise RuntimeError("模拟登录态过期")
+                shelf_state["pushed_cards"].extend(cards)
+                return ChannelCardBatchResult(
+                    platform="faka_16688",
+                    goods_id=gid,
+                    requested_count=len(cards),
+                    imported_count=len(cards),
+                    available_stock=10 + len(shelf_state["pushed_cards"]),
+                )
+
+        fake_accounts = {"acct_main": {"platform": "faka_16688", "alias": "主力自营店", "token": "tok_ok"}}
+        ff_store = MemoryFulfillmentStore()
+        svc = DirectBuyService(
+            ff_store,
+            adapter_factory=lambda _p: _StubAdapter(["SELF-CARD-1", "SELF-CARD-2"]),
+            channel_client_factory=lambda _aid, _cfg: _StubShelfClient(),
+        )
+
+        with patch("fulfillment.direct_buy.load_channel_accounts", return_value=fake_accounts):
+            # 1. 目标是代理铺货品 -> 建单前直接 Fail-Closed 拦截
+            blocked = svc.create_direct_buy_job(
+                platform="faka_16688",
+                source_goods_id="G777",
+                quantity=2,
+                contact_email="a@b.com",
+                dest_type="CHANNEL_SHELF",
+                dest_account_id="acct_main",
+                dest_goods_id="G_PROXY",
+            )
+            self.assertFalse(blocked["ok"])
+            self.assertIn("代理铺货商品", blocked["error"])
+
+            # 2. 目标是自营货架 -> 建单成功 -> 付款提卡瞬间若目标账号失效，卡密先落库并标 PARTIAL_AUDIT 绝不丢卡
+            ok_create = svc.create_direct_buy_job(
+                platform="faka_16688",
+                source_goods_id="G777",
+                quantity=2,
+                contact_email="a@b.com",
+                dest_type="CHANNEL_SHELF",
+                dest_account_id="acct_main",
+                dest_goods_id="G_SELF",
+            )
+            self.assertTrue(ok_create["ok"])
+            jid = ok_create["job"]["job_id"]
+
+            p1 = svc.poll_job(jid)
+            self.assertEqual(p1["job"]["status"], DirectBuyStatus.PARTIAL_AUDIT.value)
+            self.assertEqual(p1["job"]["fetched_cards"], ["SELF-CARD-1", "SELF-CARD-2"])
+            self.assertFalse(p1["job"]["destination_synced"])
+
+            # 3. 账号恢复后点「重试入库」：直接用已存卡密灌入自营货架并完结 COMPLETED，不重复下单
+            shelf_state["fail_add"] = False
+            r_retry = svc.retry_destination_sync(jid)
+            self.assertTrue(r_retry["ok"])
+            self.assertEqual(r_retry["job"]["status"], DirectBuyStatus.COMPLETED.value)
+            self.assertTrue(r_retry["job"]["destination_synced"])
+            self.assertEqual(shelf_state["pushed_cards"], ["SELF-CARD-1", "SELF-CARD-2"])
+
+    def test_direct_buy_paybox_webhook_signed_dispatch_and_wechat_fallback(self) -> None:
+        """验证可选硬件 PayBox Webhook 签名派发与遇人脸验证时 Fail-Closed 自动回退微信。"""
+        import hashlib
+        import hmac
+        import json
+        from unittest.mock import patch
+
+        from fulfillment.direct_buy import DirectBuyService
+
+        captured: list[tuple[str, dict[str, Any]]] = []
+        mode = {"accept": True}
+
+        def paybox_handler(req: httpx.Request) -> httpx.Response:
+            sig = req.headers.get("X-PayBox-Signature") or ""
+            expected = "sha256=" + hmac.new(b"my_box_secret", req.content, hashlib.sha256).hexdigest()
+            assert sig == expected
+            captured.append((sig, json.loads(req.content.decode("utf-8"))))
+            if mode["accept"]:
+                return httpx.Response(200, json={"ok": True, "message": "PayBox 已接单执行电容触控"})
+            return httpx.Response(409, json={"ok": False, "error": "face_id_required"})
+
+        class _StubAdapter:
+            def quote_checkout(self, sku, *, quantity=1, channel_code="alipay"):
+                return {
+                    "ok": True, "supports_api_create": True, "platform": "faka_16688",
+                    "goods_no": sku, "shop_no": "S1", "goods_name": "测试品",
+                    "item_url": f"https://www.16688.com.cn/goods/{sku}", "quantity": quantity,
+                    "unit_price": 2.0, "fee": 0.0, "total_amount": round(2.0 * quantity, 2),
+                    "stock": 50, "in_stock": True, "pay_channel": channel_code,
+                }
+
+            def create_direct_order(self, sku, *, quantity=1, contact_email="", channel_code="alipay"):
+                return {
+                    "ok": True, "trade_no": "FF_BOX_1", "pay_url": "https://pay.test/box1",
+                    "alipay_scheme": "alipays://platformapi/startapp?appId=20000067&url=box1",
+                    "visitor_key": "vk1", "shop_no": "S1", "goods_no": sku, "goods_name": "测试品",
+                    "item_url": f"https://www.16688.com.cn/goods/{sku}", "quantity": quantity,
+                    "unit_price": 2.0, "fee": 0.0, "total_amount": round(2.0 * quantity, 2), "pay_channel": channel_code,
+                }
+
+        ff_store = MemoryFulfillmentStore()
+        box_http = httpx.Client(transport=httpx.MockTransport(paybox_handler))
+        svc = DirectBuyService(ff_store, adapter_factory=lambda _p: _StubAdapter(), paybox_http_client=box_http)
+
+        fake_cfg = {
+            "default_buyer_email": "ops@test.com",
+            "paybox_webhook_url": "http://127.0.0.1:19100/pay",
+            "paybox_webhook_secret": "my_box_secret",
+        }
+        with patch("fulfillment.direct_buy.load_fulfillment_config", return_value=fake_cfg):
+            r1 = svc.create_direct_buy_job(
+                platform="faka_16688",
+                source_goods_id="G100",
+                quantity=5,
+                dest_type="RECORD_ONLY",
+            )
+            self.assertTrue(r1["ok"])
+            self.assertEqual(r1["job"]["pay_dispatch_mode"], "paybox_webhook")
+            self.assertEqual(captured[0][1]["amount"], 10.0)
+
+            # 遇人脸风控拒绝时，自动 Fail-Closed 回退微信通知并写入告警表
+            mode["accept"] = False
+            r2 = svc.create_direct_buy_job(
+                platform="faka_16688",
+                source_goods_id="G100",
+                quantity=5,
+                dest_type="RECORD_ONLY",
+            )
+            self.assertTrue(r2["ok"])
+            self.assertEqual(r2["job"]["pay_dispatch_mode"], "paybox_fallback_wechat")
+            self.assertIn("face_id_required", r2["job"]["paybox_status"])
+            alerts = ff_store.list_alerts(limit=10)
+            self.assertTrue(any(a.category == "DIRECT_BUY_PAY_REQUIRED" and "PayBox 自动回退" in a.message for a in alerts))
+        box_http.close()
+
+    def test_auto_refill_metering_rule_anti_duplicate_and_ldxp_bind_trade_routes(self) -> None:
+        """验证低水位自动计量补货防重复建单、超价拦截、链动回填单号自动提卡以及 HTTP 鉴权路由。"""
+        from unittest.mock import patch
+
+        from fastapi.testclient import TestClient
+
+        from fulfillment.adapters.ldxp import LdxpUpstreamAdapter
+        from fulfillment.direct_buy import DirectBuyService
+        from fulfillment.redeem_app import create_redeem_app
+        from fulfillment.schema import DirectBuyStatus
+
+        price_box = {"unit": 8.0, "seq": 0}
+
+        class _Stub16688:
+            def quote_checkout(self, sku, *, quantity=1, channel_code="alipay"):
+                return {
+                    "ok": True, "supports_api_create": True, "platform": "faka_16688",
+                    "goods_no": sku, "shop_no": "S1", "goods_name": "自动补货源",
+                    "item_url": f"https://www.16688.com.cn/goods/{sku}", "quantity": quantity,
+                    "unit_price": price_box["unit"], "fee": 0.0,
+                    "total_amount": round(price_box["unit"] * quantity, 2),
+                    "stock": 100, "in_stock": True, "pay_channel": channel_code,
+                }
+
+            def create_direct_order(self, sku, *, quantity=1, contact_email="", channel_code="alipay"):
+                price_box["seq"] += 1
+                return {
+                    "ok": True, "trade_no": f"FF_AUTO_{price_box['seq']}",
+                    "pay_url": f"https://pay.test/auto{price_box['seq']}", "alipay_scheme": "",
+                    "visitor_key": "vk_auto", "shop_no": "S1", "goods_no": sku, "goods_name": "自动补货源",
+                    "item_url": f"https://www.16688.com.cn/goods/{sku}", "quantity": quantity,
+                    "unit_price": price_box["unit"], "fee": 0.0,
+                    "total_amount": round(price_box["unit"] * quantity, 2), "pay_channel": channel_code,
+                }
+
+        def ldxp_handler(req: httpx.Request) -> httpx.Response:
+            if req.url.path == "/shopApi/Shop/goodsInfo":
+                return httpx.Response(200, json={"code": 1, "data": {"goods_key": "2kntfp", "name": "链动卡密品", "price": "12.00", "stock": 30, "status": 1}})
+            if req.url.path == "/shopApi/Order/info":
+                return httpx.Response(200, json={"code": 1, "data": {"real_price": "24.00", "cards": ["LDXP-C1", "LDXP-C2"]}})
+            return httpx.Response(404)
+
+        ldxp_http = httpx.Client(transport=httpx.MockTransport(ldxp_handler))
+        ff_store = MemoryFulfillmentStore()
+        item_store = _FakeItemStore()
+        item_store.save_item(Item(slug="svc-a", title="自营服务A", price="¥25", url="https://www.16688.com.cn/goods/G1", enabled=True))
+
+        def _factory(plat: str):
+            if plat == "ldxp":
+                return LdxpUpstreamAdapter(config={"base_url": "https://wzyp.cn"}, http_client=ldxp_http)
+            return _Stub16688()
+
+        svc = DirectBuyService(ff_store, item_store=item_store, adapter_factory=_factory)
+
+        # 1. 创建自动补货规则（库存 <= 5 时自动采买 10 张，限价 9 元）
+        ok_r, _, rule = svc.save_refill_rule({
+            "name": "A品自动补货",
+            "source_platform": "faka_16688",
+            "source_goods_id": "G555",
+            "dest_type": "LOCAL_STOCK",
+            "dest_product_id": "svc-a",
+            "min_stock": 5,
+            "refill_qty": 10,
+            "max_unit_cost": 9.0,
+            "contact_email": "auto@test.com",
+        })
+        self.assertTrue(ok_r)
+
+        # 当前库存 0 <= 5 -> 首次触发建 1 笔单
+        ev1 = svc.evaluate_refill_rules()
+        self.assertEqual(ev1["triggered"], 1)
+        self.assertEqual(price_box["seq"], 1)
+
+        # 再次执行巡检 -> 已有待付单，严格跳过绝不重复建单！
+        ev2 = svc.evaluate_refill_rules()
+        self.assertEqual(ev2["triggered"], 0)
+        self.assertEqual(ev2["skipped_active"], 1)
+        self.assertEqual(price_box["seq"], 1)
+
+        # 取消该待付单后，上游涨价到 12 元 > 限价 9 元 -> 自动风控拦截并告警！
+        jobs = ff_store.list_direct_buy_jobs()
+        svc.cancel_job(jobs[0].job_id)
+        price_box["unit"] = 12.0
+        ev3 = svc.evaluate_refill_rules()
+        self.assertEqual(ev3["triggered"], 0)
+        self.assertEqual(ev3["blocked"], 1)
+        self.assertTrue(any(a.category == "AUTO_REFILL_BLOCKED" for a in ff_store.list_alerts()))
+
+        # 2. 链动小铺 AWAITING_TRADE_NO -> bind_trade_no_and_poll 自动提卡并入自有库存
+        ldxp_job = svc.create_direct_buy_job(
+            platform="ldxp",
+            source_goods_id="https://wzyp.cn/item/2kntfp",
+            quantity=2,
+            dest_type="LOCAL_STOCK",
+            dest_product_id="svc-a",
+        )
+        self.assertTrue(ldxp_job["ok"])
+        self.assertEqual(ldxp_job["job"]["status"], DirectBuyStatus.AWAITING_TRADE_NO.value)
+        bound = svc.bind_trade_no_and_poll(ldxp_job["job"]["job_id"], "LDXP202701020099")
+        self.assertTrue(bound["ok"])
+        self.assertEqual(bound["job"]["status"], DirectBuyStatus.COMPLETED.value)
+        self.assertEqual(ff_store.count_local_stock("svc-a"), 2)
+
+        # 3. HTTP 管理路由鉴权（无密 401）与 overview 读接口验证
+        app = create_redeem_app(fulfillment_store=ff_store, item_store=item_store, manage_password="dbuy-pass")
+        client = TestClient(app)
+        self.assertEqual(client.get("/api/manage/direct-buy/overview").status_code, 401)
+        r_ov = client.get("/api/manage/direct-buy/overview", headers={"X-Manage-Password": "dbuy-pass"})
+        self.assertEqual(r_ov.status_code, 200)
+        ov_json = r_ov.json()
+        self.assertTrue(ov_json["ok"])
+        self.assertEqual(ov_json["stats"]["total_cards_bought"], 2)
+        self.assertEqual(len(ov_json["rules"]), 1)
+        ldxp_http.close()
 
 
 if __name__ == "__main__":

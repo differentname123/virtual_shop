@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import urljoin
 
@@ -154,33 +153,20 @@ class LizhiAdapter(BaseSourceAdapter):
             combined = "\n\n".join(sections)
             return combined[:11998].rstrip() + "\n…" if len(combined) > 12000 else combined
 
-        def _fetch_lizhi_one(idx: int) -> tuple[int, str]:
-            c = SupplyHttpClient(timeout=10.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
-            active_c = c if c is not None else client
-            try:
-                dr = active_c.get(offers[idx].url, use_proxy=False, auto_proxy_fallback=False)
-                if not dr.ok:
-                    return (idx, "")
-                return (idx, _parse_lizhi_detail(dr.text))
-            except Exception:
-                return (idx, "")
-            finally:
-                if c is not None:
-                    c.close()
-
         enriched = 0
-        if isinstance(client, SupplyHttpClient):
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                for idx, d_md in pool.map(_fetch_lizhi_one, range(len(offers))):
-                    if d_md:
-                        offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
-                        enriched += 1
-        else:
-            for idx in range(len(offers)):
-                _, d_md = _fetch_lizhi_one(idx)
+        for idx in range(len(offers)):
+            try:
+                dr = client.get(offers[idx].url, use_proxy=False, auto_proxy_fallback=False)
+                if dr.challenge and dr.challenge.blocked:
+                    break
+                if not dr.ok:
+                    continue
+                d_md = _parse_lizhi_detail(dr.text)
                 if d_md:
                     offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
                     enriched += 1
+            except Exception:
+                continue
 
         return self.make_result(
             status=FetchStatus.OK,
@@ -311,33 +297,20 @@ class MairuanAdapter(BaseSourceAdapter):
                         sections.append(f"#### {title_hdr}\n{md}")
             return "\n\n".join(sections)
 
-        def _fetch_mairuan_one(idx: int) -> tuple[int, str]:
-            c = SupplyHttpClient(timeout=10.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
-            active_c = c if c is not None else client
-            try:
-                dr = active_c.get(offers[idx].url, use_proxy=resp.used_proxy)
-                if not dr.ok:
-                    return (idx, "")
-                return (idx, _parse_mairuan_detail(dr.text, offers[idx].url))
-            except Exception:
-                return (idx, "")
-            finally:
-                if c is not None:
-                    c.close()
-
         enriched = 0
-        if isinstance(client, SupplyHttpClient):
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                for idx, d_md in pool.map(_fetch_mairuan_one, range(len(offers))):
-                    if d_md:
-                        offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
-                        enriched += 1
-        else:
-            for idx in range(len(offers)):
-                _, d_md = _fetch_mairuan_one(idx)
+        for idx in range(len(offers)):
+            try:
+                dr = client.get(offers[idx].url, use_proxy=resp.used_proxy)
+                if dr.challenge and dr.challenge.blocked:
+                    break
+                if not dr.ok:
+                    continue
+                d_md = _parse_mairuan_detail(dr.text, offers[idx].url)
                 if d_md:
                     offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
                     enriched += 1
+            except Exception:
+                continue
 
         return self.make_result(
             status=FetchStatus.OK,

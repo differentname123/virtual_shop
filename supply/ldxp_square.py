@@ -870,16 +870,29 @@ def parse_product_item(
 
 class _LdxpCurlTransport:
     """
-    面向阿里云 ESA 防护的浏览器 TLS 指纹传输层（curl_cffi chrome）。
-    注：wzyp.cn 会对标准库 urllib 的 JA3/TLS 指纹直接返回 403 ESA 页面，因此生产拉取必须走浏览器级 TLS。
+    面向阿里云 ESA 防护的浏览器 TLS 指纹传输层（委托 core/human_http.py PooledHumanPostTransport SSOT）。
+    复用进程级 HTTP/2 Chrome Keep-Alive 会话、动态 acw_tc/cdn_sec_tc Cookie 保留、跨进程冷却与按平台独立代理。
     """
 
-    def __init__(self, *, timeout: float = 15.0) -> None:
-        from curl_cffi import requests as curl_requests  # type: ignore[import-not-found]
+    is_pooled_human_transport = True
 
-        self._timeout = max(5.0, float(timeout or 15.0))
-        self._proxy_url = get_proxy_url()
-        self._session = curl_requests.Session(impersonate="chrome")
+    def __init__(
+        self,
+        *,
+        timeout: float = 15.0,
+        pool_key: str = "supply:ldxp",
+        proxy_url: Optional[str] = None,
+    ) -> None:
+        # 保留存在性检测，未安装 curl_cffi 时与旧契约一致抛出 ImportError 供 create_ldxp_http_client 回退 None
+        import curl_cffi  # noqa: F401  # type: ignore[import-not-found]
+        from core.human_http import PooledHumanPostTransport
+
+        self._inner = PooledHumanPostTransport(
+            pool_key=str(pool_key or "supply:ldxp").strip(),
+            platform="ldxp",
+            timeout=timeout,
+            proxy_url=proxy_url,
+        )
 
     def post(
         self,
@@ -889,65 +902,32 @@ class _LdxpCurlTransport:
         headers: Optional[dict[str, str]] = None,
         json_body: Any = None,
         timeout: Optional[float] = None,
+        min_interval: Optional[float] = None,
         **kwargs: Any,
     ) -> HttpResponse:
-        req_timeout = max(5.0, float(timeout if timeout is not None else self._timeout))
-        proxies = {"http": self._proxy_url, "https": self._proxy_url} if (use_proxy and self._proxy_url) else None
-        last_exc: Optional[Exception] = None
-
-        for attempt in range(2):
-            try:
-                raw = self._session.post(
-                    url,
-                    headers=dict(headers or {}),
-                    json=json_body,
-                    timeout=req_timeout,
-                    proxies=proxies,
-                )
-                status_code = int(raw.status_code)
-                final_url = str(getattr(raw, "url", "") or url)
-                resp_headers = {str(k): str(v) for k, v in (getattr(raw, "headers", None) or {}).items()}
-                content = bytes(getattr(raw, "content", b"") or b"")
-                text = raw.text if isinstance(getattr(raw, "text", None), str) else content.decode("utf-8", errors="replace")
-                challenge = detect_challenge(status_code, resp_headers, text)
-                if status_code >= 500 and status_code != 521 and attempt == 0:
-                    time.sleep(0.5)
-                    continue
-                return HttpResponse(
-                    url=url,
-                    final_url=final_url,
-                    status_code=status_code,
-                    headers=resp_headers,
-                    text=text,
-                    content=content,
-                    used_proxy=bool(proxies),
-                    challenge=challenge,
-                )
-            except Exception as exc:
-                last_exc = exc
-                if attempt == 0:
-                    time.sleep(0.5)
-
-        err_msg = f"{type(last_exc).__name__}: {last_exc}" if last_exc else "Unknown curl_cffi error"
-        err_type = "timeout" if "timeout" in err_msg.lower() else "connect_error"
-        return HttpResponse(
-            url=url,
-            used_proxy=bool(proxies),
-            error=err_msg,
-            error_type=err_type,
+        return self._inner.post(
+            url,
+            use_proxy=use_proxy,
+            headers=headers,
+            json_body=json_body,
+            timeout=timeout,
+            min_interval=min_interval,
+            **kwargs,
         )
 
     def close(self) -> None:
-        try:
-            self._session.close()
-        except Exception:
-            pass
+        return self._inner.close()
 
 
-def create_ldxp_http_client(*, timeout: float = 15.0) -> Optional[_LdxpCurlTransport]:
+def create_ldxp_http_client(
+    *,
+    timeout: float = 15.0,
+    pool_key: str = "supply:ldxp",
+    proxy_url: Optional[str] = None,
+) -> Optional[_LdxpCurlTransport]:
     """构建支持 Chrome TLS 指纹的链动小铺传输客户端；未安装 curl_cffi 时返回 None。"""
     try:
-        return _LdxpCurlTransport(timeout=timeout)
+        return _LdxpCurlTransport(timeout=timeout, pool_key=pool_key, proxy_url=proxy_url)
     except Exception:
         return None
 
@@ -965,6 +945,7 @@ class LdxpSquareClient:
         request_interval_seconds: float = _DEFAULT_INTERVAL_SECONDS,
         timeout: float = 15.0,
         use_proxy: bool = False,
+        proxy_url: Optional[str] = None,
     ) -> None:
         self.token = normalize_ldxp_token(token)
         self.cookie = str(cookie or "").strip()
@@ -972,12 +953,13 @@ class LdxpSquareClient:
         self.request_interval_seconds = _clamp_interval(request_interval_seconds)
         self.timeout = max(5.0, float(timeout or 15.0))
         self.use_proxy = bool(use_proxy)
+        self.proxy_url = proxy_url
         self._last_req_ts: float = 0.0
 
         # wzyp.cn 前端部署在阿里云 ESA，会拒绝标准库 urllib TLS 指纹 (HTTP 403)；
         # 因此真实调用（未传自定义测试桩时）优先使用 curl_cffi Chrome 传输层。
         if http_client is None or isinstance(http_client, SupplyHttpClient):
-            curl_cli = create_ldxp_http_client(timeout=self.timeout)
+            curl_cli = create_ldxp_http_client(timeout=self.timeout, pool_key="supply:ldxp", proxy_url=proxy_url)
             if curl_cli is not None:
                 self._client = curl_cli
                 self._own_client = True
@@ -993,6 +975,9 @@ class LdxpSquareClient:
             self._client.close()
 
     def _sleep_polite(self, stop_event: Optional[threading.Event] = None) -> None:
+        # 接入 PooledHumanPostTransport 时由全局 TRAFFIC_GUARD 统一执行跨线程串行抖动节流，避免双重休眠
+        if getattr(self._client, "is_pooled_human_transport", False):
+            return
         now = time.monotonic()
         elapsed = now - self._last_req_ts
         wait_sec = self.request_interval_seconds - elapsed
@@ -1035,13 +1020,15 @@ class LdxpSquareClient:
                 raise LdxpTransportError("任务已手动停止")
             self._sleep_polite(stop_event)
 
-            resp = self._client.post(
-                url,
-                use_proxy=self.use_proxy,
-                headers=self._build_headers(),
-                json_body=dict(payload),
-                timeout=self.timeout,
-            )
+            post_kwargs: dict[str, Any] = {
+                "use_proxy": self.use_proxy,
+                "headers": self._build_headers(),
+                "json_body": dict(payload),
+                "timeout": self.timeout,
+            }
+            if getattr(self._client, "is_pooled_human_transport", False):
+                post_kwargs["min_interval"] = self.request_interval_seconds
+            resp = self._client.post(url, **post_kwargs)
 
             if resp.error:
                 raise LdxpTransportError(f"{resp.error_type or 'http_error'}: {resp.error}")
@@ -1050,6 +1037,13 @@ class LdxpSquareClient:
                 raise LdxpAuthError("HTTP 401: Merchant-Token 无效或已过期，请从浏览器重新复制 auth-token")
 
             if resp.challenge and resp.challenge.blocked:
+                # 接入统一长连接池时，底座已写入 ≥20s 跨进程冷却；此处直接秒停，避免白等 3s 再撞 local_cooldown
+                if resp.challenge.blocker_type == "local_cooldown" or (
+                    resp.status_code == 429 and getattr(self._client, "is_pooled_human_transport", False)
+                ):
+                    raise LdxpChallengeError(
+                        resp.challenge.detail or f"命中风控限流冷却保护 ({path})"
+                    )
                 if resp.status_code == 429 and rate_attempt < len(rate_waits):
                     delay = rate_waits[rate_attempt]
                     rate_attempt += 1
@@ -1498,6 +1492,7 @@ def sync_ldxp_square(
             http_client=http_client,
             request_interval_seconds=interval,
             use_proxy=bool(cfg.get("use_proxy", False)),
+            proxy_url=cfg.get("proxy_url") if "proxy_url" in cfg else None,
         )
 
     client = _make_client(token, cookie)
@@ -1909,6 +1904,7 @@ class LdxpSourceSquareAdapter(BaseSourceAdapter):
             http_client=client,
             request_interval_seconds=interval,
             use_proxy=bool(config.get("use_proxy", False)),
+            proxy_url=config.get("proxy_url") if "proxy_url" in config else None,
         )
         now_iso = utc_now_iso()
         offers: list[SupplyOffer] = []

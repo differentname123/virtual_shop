@@ -153,7 +153,9 @@ def main() -> int:
         if lan_ip:
             print(f"[run_web] 📱 同 WiFi 手机访问前台：http://{lan_ip}:{port}")
             print(f"[run_web] 📱 同 WiFi 手机提货页：http://{lan_ip}:{port}/get")
-            print(f"[run_web] 📱 同 WiFi 手机管理台：http://{lan_ip}:{port}/manage")
+            print(f"[run_web] 📱 同 WiFi 手机管理台：http://{lan_ip}:{port}/manage（手机访问需输管理密码，登一次记 30 天）")
+            if shell_enabled and shell_host in ("0.0.0.0", "::", ""):
+                print(f"[run_web] 📱 同 WiFi 手机白标核验壳：http://{lan_ip}:{shell_port}")
         if wb_enabled:
             print(f"[run_web] 本机工作台与监控（点击访问）：http://{wb_display_host}:{wb_port}")
             print(f"[run_web] 履约与密钥工作台（点击访问）：http://{wb_display_host}:{wb_port}/fulfillment")

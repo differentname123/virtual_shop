@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 from urllib.parse import urljoin, urlparse
 
@@ -281,73 +280,74 @@ class OpenPriceAdapter(BaseSourceAdapter):
                 )
             return parsed
 
-        def _fetch_slug(slug: str) -> tuple[str, bool, list[SupplyOffer]]:
+        def _fetch_slug(slug: str) -> tuple[str, bool, list[SupplyOffer], bool]:
             pname = slug_names.get(slug) or slug.replace("-", " ").title()
-            c = SupplyHttpClient(timeout=15.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
-            active_client = c if c is not None else client
-            try:
-                ssr_resp = active_client.get(f"https://openprice.club/subscriptions/{slug}", use_proxy=used_proxy)
-                if ssr_resp.ok and "<tr" in ssr_resp.text:
-                    ssr_offers = _parse_ssr_offers(slug, pname, ssr_resp.text)
-                    if ssr_offers:
-                        return (slug, True, ssr_offers)
+            ssr_resp = client.get(f"https://openprice.club/subscriptions/{slug}", use_proxy=used_proxy)
+            if ssr_resp.challenge and ssr_resp.challenge.blocked:
+                return (slug, False, [], True)
+            if ssr_resp.ok and "<tr" in ssr_resp.text:
+                ssr_offers = _parse_ssr_offers(slug, pname, ssr_resp.text)
+                if ssr_offers:
+                    return (slug, True, ssr_offers, False)
 
-                # 回退抓取 /md/subscriptions/<slug>.md 交付口径速览
-                md_resp = active_client.get(f"https://openprice.club/md/subscriptions/{slug}.md", use_proxy=used_proxy)
-                if not md_resp.ok:
-                    return (slug, False, [])
-                overview_md = _extract_op_markdown_overview(md_resp.text)
-                sub_offers: list[SupplyOffer] = []
-                seen_sub_ids: set[str] = set()
-                for m in re.finditer(
-                    r"(成品号|代充|卡密|车位\s*/\s*拼车|拼车|写明质保[^最低]*)\s*最低\s*([¥￥]\s*[0-9]+(?:\.[0-9]+)?)",
-                    md_resp.text,
-                ):
-                    mode_label = clean_text(m.group(1))
-                    ext_id = stable_id("submode", pname, mode_label)
-                    if ext_id in seen_sub_ids:
-                        continue
-                    seen_sub_ids.add(ext_id)
-                    pv, _, ccy, pt = parse_price_and_currency(m.group(2), default_currency="CNY")
-                    is_warranty_bucket = "质保" in mode_label
-                    norm_dm = "" if is_warranty_bucket else normalize_delivery_mode(mode_label, default="")
-                    sub_offers.append(
-                        self.make_offer(
-                            external_id=ext_id,
-                            title=f"{pname}（{mode_label}最低）",
-                            fetched_at=now,
-                            summary=f"OpenPrice 交付维度汇总：{pname} - {mode_label}",
-                            raw_category="AI订阅按交付口径",
-                            category=_infer_ai_or_digital_cat(pname),
-                            price=pv,
-                            price_text=pt,
-                            currency=ccy,
-                            in_stock=True,
-                            delivery_mode=norm_dm,
-                            warranty=mode_label if is_warranty_bucket else "",
-                            url=f"https://openprice.club/subscriptions/{slug}",
-                            detail_markdown=overview_md,
-                            specs={"delivery_label": mode_label, "slug": slug},
-                        )
+            # 回退抓取 /md/subscriptions/<slug>.md 交付口径速览
+            md_resp = client.get(f"https://openprice.club/md/subscriptions/{slug}.md", use_proxy=used_proxy)
+            if md_resp.challenge and md_resp.challenge.blocked:
+                return (slug, False, [], True)
+            if not md_resp.ok:
+                return (slug, False, [], False)
+            overview_md = _extract_op_markdown_overview(md_resp.text)
+            sub_offers: list[SupplyOffer] = []
+            seen_sub_ids: set[str] = set()
+            for m in re.finditer(
+                r"(成品号|代充|卡密|车位\s*/\s*拼车|拼车|写明质保[^最低]*)\s*最低\s*([¥￥]\s*[0-9]+(?:\.[0-9]+)?)",
+                md_resp.text,
+            ):
+                mode_label = clean_text(m.group(1))
+                ext_id = stable_id("submode", pname, mode_label)
+                if ext_id in seen_sub_ids:
+                    continue
+                seen_sub_ids.add(ext_id)
+                pv, _, ccy, pt = parse_price_and_currency(m.group(2), default_currency="CNY")
+                is_warranty_bucket = "质保" in mode_label
+                norm_dm = "" if is_warranty_bucket else normalize_delivery_mode(mode_label, default="")
+                sub_offers.append(
+                    self.make_offer(
+                        external_id=ext_id,
+                        title=f"{pname}（{mode_label}最低）",
+                        fetched_at=now,
+                        summary=f"OpenPrice 交付维度汇总：{pname} - {mode_label}",
+                        raw_category="AI订阅按交付口径",
+                        category=_infer_ai_or_digital_cat(pname),
+                        price=pv,
+                        price_text=pt,
+                        currency=ccy,
+                        in_stock=True,
+                        delivery_mode=norm_dm,
+                        warranty=mode_label if is_warranty_bucket else "",
+                        url=f"https://openprice.club/subscriptions/{slug}",
+                        detail_markdown=overview_md,
+                        specs={"delivery_label": mode_label, "slug": slug},
                     )
-                if slug in index_offers_by_slug and overview_md:
-                    index_offers_by_slug[slug] = index_offers_by_slug[slug].model_copy(
-                        update={"detail_markdown": overview_md}
-                    )
-                return (slug, False, sub_offers)
-            finally:
-                if c is not None:
-                    c.close()
+                )
+            if slug in index_offers_by_slug and overview_md:
+                index_offers_by_slug[slug] = index_offers_by_slug[slug].model_copy(
+                    update={"detail_markdown": overview_md}
+                )
+            return (slug, False, sub_offers, False)
 
         target_slugs = ordered_slugs[:200]
         offers_by_id: dict[str, SupplyOffer] = {}
         ssr_slugs_ok: set[str] = set()
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            for slug, got_ssr, sub_list in pool.map(_fetch_slug, target_slugs):
-                if got_ssr:
-                    ssr_slugs_ok.add(slug)
-                for off in sub_list:
-                    offers_by_id.setdefault(off.external_id, off)
+        # 同域串行复用 HTTP/2 长连接，遇风控冷却立刻止损（遵循 AGENTS.md §八.3）
+        for target_slug in target_slugs:
+            slug, got_ssr, sub_list, blocked = _fetch_slug(target_slug)
+            if got_ssr:
+                ssr_slugs_ok.add(slug)
+            for off in sub_list:
+                offers_by_id.setdefault(off.external_id, off)
+            if blocked:
+                break
 
         # 未抓到 SSR 店铺明细的品类，补充 /md/index.md 汇总行以保证全覆盖及桩测试兼容
         for slug, idx_off in index_offers_by_slug.items():
@@ -452,18 +452,18 @@ class AiApiPriceAdapter(BaseSourceAdapter):
         failed_skus = 0
         failed_sku_reasons: list[str] = []
 
-        def _fetch_sku(item: tuple[str, dict[str, Any]]) -> tuple[bool, list[SupplyOffer], str]:
+        def _fetch_sku(item: tuple[str, dict[str, Any]]) -> tuple[bool, list[SupplyOffer], str, bool]:
             slug, info = item
             data_url = str(info.get("data_url") or f"https://aiapiprice.com/data/{slug}.json")
             sku_name = clean_text(info.get("name") or slug)
-            c = SupplyHttpClient(timeout=12.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
-            active_client = c if c is not None else client
             out: list[SupplyOffer] = []
             try:
-                r = active_client.get(data_url, use_proxy=idx_resp.used_proxy)
+                r = client.get(data_url, use_proxy=idx_resp.used_proxy)
+                if r.challenge and r.challenge.blocked:
+                    return (False, out, f"{slug}({r.challenge.blocker_type})", True)
                 if not r.ok:
                     reason = f"HTTP {r.status_code}" if r.status_code else (r.error_type or "err")
-                    return (False, out, f"{slug}({reason})")
+                    return (False, out, f"{slug}({reason})", False)
                 payload = json.loads(r.text)
                 for q in payload.get("offers") or []:
                     if not isinstance(q, dict):
@@ -533,20 +533,20 @@ class AiApiPriceAdapter(BaseSourceAdapter):
                             source_updated_at=str(q.get("last_seen") or ""),
                         )
                     )
-                return (True, out, "")
+                return (True, out, "", False)
             except Exception as exc:
-                return (False, out, f"{slug}({type(exc).__name__})")
-            finally:
-                if c is not None:
-                    c.close()
+                return (False, out, f"{slug}({type(exc).__name__})", False)
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            for ok, chunk, reason in pool.map(_fetch_sku, list(sku_pages.items())):
-                if not ok:
-                    failed_skus += 1
-                    if reason:
-                        failed_sku_reasons.append(reason)
-                offers.extend(chunk)
+        # 同域串行复用长连接，避免 8 线程并发扫同站触发限流
+        for sku_item in list(sku_pages.items()):
+            ok, chunk, reason, blocked = _fetch_sku(sku_item)
+            if not ok:
+                failed_skus += 1
+                if reason:
+                    failed_sku_reasons.append(reason)
+            offers.extend(chunk)
+            if blocked:
+                break
 
         # 同时拉取 568 家 API 中转站价格倍率榜单
         relay_resp = client.get("https://aiapiprice.com/api/relays.json", use_proxy=idx_resp.used_proxy)
@@ -953,51 +953,24 @@ class ZhangHaoYaAdapter(BaseSourceAdapter):
                     sections.append(tip_md)
             return "\n\n".join(dict.fromkeys(s for s in sections if s))
 
-        # 有界限制：最多并发补抓前 40 条高曝光商品详情页，防止全量 1500+ 并发触发源站 Cloudflare Origin HTTP 520 限流
+        # 有界限制：顺序补抓前 40 条高曝光商品详情页，复用长连接并在触发风控/连续失败时立刻止损
         detail_targets = [idx for idx, off in enumerate(offers) if "/goods/" in off.url][:40]
         enriched_count = 0
-        if detail_targets:
-            if isinstance(client, SupplyHttpClient):
-                import threading
-
-                abort_flag = threading.Event()
-                lock = threading.Lock()
-                consec_fail = 0
-
-                def _fetch_zhy_one(idx: int) -> tuple[int, str]:
-                    nonlocal consec_fail
-                    if abort_flag.is_set():
-                        return (idx, "")
-                    c = SupplyHttpClient(timeout=10.0, max_retries=1)
-                    try:
-                        dr = c.get(offers[idx].url, use_proxy=resp.used_proxy)
-                        if not dr.ok or (dr.challenge and dr.challenge.blocked) or dr.status_code == 429:
-                            with lock:
-                                consec_fail += 1
-                                if consec_fail >= 10 or dr.status_code == 429 or (dr.challenge and dr.challenge.blocked):
-                                    abort_flag.set()
-                            return (idx, "")
-                        with lock:
-                            consec_fail = 0
-                        return (idx, _parse_zhy_detail(dr.text))
-                    except Exception:
-                        return (idx, "")
-                    finally:
-                        c.close()
-
-                with ThreadPoolExecutor(max_workers=10) as pool:
-                    for idx, d_md in pool.map(_fetch_zhy_one, detail_targets):
-                        if d_md:
-                            offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
-                            enriched_count += 1
-            else:
-                for idx in detail_targets:
-                    dr = client.get(offers[idx].url, use_proxy=resp.used_proxy)
-                    if dr.ok:
-                        d_md = _parse_zhy_detail(dr.text)
-                        if d_md:
-                            offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
-                            enriched_count += 1
+        consec_fail = 0
+        for idx in detail_targets:
+            dr = client.get(offers[idx].url, use_proxy=resp.used_proxy)
+            if (dr.challenge and dr.challenge.blocked) or dr.status_code == 429:
+                break
+            if not dr.ok:
+                consec_fail += 1
+                if consec_fail >= 5:
+                    break
+                continue
+            consec_fail = 0
+            d_md = _parse_zhy_detail(dr.text)
+            if d_md:
+                offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
+                enriched_count += 1
 
         return self.make_result(
             status=FetchStatus.OK,
@@ -1211,15 +1184,15 @@ class AppPriceLensAdapter(BaseSourceAdapter):
                 blocker_detail="未从 /apps 解析到非游戏类应用比价入口",
             )
 
-        def _fetch_app(item: tuple[str, str, str]) -> Optional[SupplyOffer]:
+        def _fetch_app(item: tuple[str, str, str]) -> tuple[Optional[SupplyOffer], bool]:
             _, href, list_txt = item
             app_url = urljoin("https://apppricelens.com", href)
-            c = SupplyHttpClient(timeout=12.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
-            active_c = c if c is not None else client
             try:
-                dr = active_c.get(app_url, use_proxy=resp.used_proxy)
+                dr = client.get(app_url, use_proxy=resp.used_proxy)
+                if dr.challenge and dr.challenge.blocked:
+                    return (None, True)
                 if not dr.ok:
-                    return None
+                    return (None, False)
                 dsoup = parse_html_soup(dr.text)
                 h1 = dsoup.select_one("h1")
                 app_name = clean_text(h1.get_text(" ") if h1 else list_txt.split(" ")[0]) or href.split("/")[-1]
@@ -1229,12 +1202,12 @@ class AppPriceLensAdapter(BaseSourceAdapter):
                     if len(cells) >= 4 and "$" in cells[3]:
                         rows_data.append(cells)
                 if not rows_data:
-                    return None
+                    return (None, False)
 
                 top_row = rows_data[0]
                 pv, _, cur, pt = parse_price_and_currency(top_row[3], default_currency="USD")
                 if pv is None or pv <= 0:
-                    return None
+                    return (None, False)
 
                 us_price: Optional[float] = None
                 for rr in rows_data:
@@ -1255,42 +1228,38 @@ class AppPriceLensAdapter(BaseSourceAdapter):
 
                 best_region = top_row[1]
                 native_price = top_row[2]
-                return self.make_offer(
-                    external_id=href.strip("/").split("/")[-1],
-                    title=f"{app_name}（全球最低 {best_region}）",
-                    fetched_at=now,
-                    summary=f"最低区 {best_region} 原价 {native_price} (≈ ${pv:g} USD)" + (f" vs 美区 ${us_price:g}" if us_price else ""),
-                    raw_category="跨区官方定价雷达",
-                    category=_infer_ai_or_digital_cat(app_name),
-                    price=pv,
-                    price_text=pt or f"${pv:g}",
-                    currency=cur or "USD",
-                    original_price=us_price,
-                    billing_cycle="monthly",
-                    in_stock=True,
-                    delivery_mode="manual",
-                    url=app_url,
-                    detail_markdown="\n".join(md_lines),
-                    tags=["apppricelens", best_region.split(" ")[-1].lower()],
-                    specs={"best_region": best_region, "native_price": native_price, "regions_tracked": len(rows_data)},
+                return (
+                    self.make_offer(
+                        external_id=href.strip("/").split("/")[-1],
+                        title=f"{app_name}（全球最低 {best_region}）",
+                        fetched_at=now,
+                        summary=f"最低区 {best_region} 原价 {native_price} (≈ ${pv:g} USD)" + (f" vs 美区 ${us_price:g}" if us_price else ""),
+                        raw_category="跨区官方定价雷达",
+                        category=_infer_ai_or_digital_cat(app_name),
+                        price=pv,
+                        price_text=pt or f"${pv:g}",
+                        currency=cur or "USD",
+                        original_price=us_price,
+                        billing_cycle="monthly",
+                        in_stock=True,
+                        delivery_mode="manual",
+                        url=app_url,
+                        detail_markdown="\n".join(md_lines),
+                        tags=["apppricelens", best_region.split(" ")[-1].lower()],
+                        specs={"best_region": best_region, "native_price": native_price, "regions_tracked": len(rows_data)},
+                    ),
+                    False,
                 )
             except Exception:
-                return None
-            finally:
-                if c is not None:
-                    c.close()
+                return (None, False)
 
         offers: list[SupplyOffer] = []
-        if isinstance(client, SupplyHttpClient):
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                for off in pool.map(_fetch_app, chosen):
-                    if off is not None:
-                        offers.append(off)
-        else:
-            for item in chosen:
-                off = _fetch_app(item)
-                if off is not None:
-                    offers.append(off)
+        for item in chosen:
+            off, blocked = _fetch_app(item)
+            if off is not None:
+                offers.append(off)
+            if blocked:
+                break
 
         return self.make_result(
             status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,

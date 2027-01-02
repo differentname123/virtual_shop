@@ -36,7 +36,9 @@ virtual_shop/
 │   ├── runtime_io.py           # 原子写盘、有界 JSONL、提示词热缓存、无盘测试保护
 │   ├── process_context.py      # 进程角色标识（用于多进程统计/日志物理隔离）
 │   ├── logging_utils.py        # Windows 安全滚动日志、异常脱敏、VIRTUAL_SHOP_LOG_DIR='-' 禁盘
-│   ├── config_loader.py        # 配置与代理地址加载器（合并 settings.py 与可选本地密钥）
+│   ├── config_loader.py        # 配置与按平台独立代理地址加载器（合并 settings.py 与可选本地密钥）
+│   ├── http_contract.py        # 纯 HTTP 响应/挑战契约与解码工具（零网络、零重依赖，全仓 SSOT）
+│   ├── human_http.py           # 统一对外拟人化 HTTP 底座（HTTP/2 长连接池、单真源 Cookie、按域+出口跨进程冷却、只读缓存）
 │   └── ai/                     # 通用 AI 能力底座
 │       ├── __init__.py         # 轻量懒加载门面（generate_content / call_llm_json 等）
 │       ├── model_api.py        # 多模型权重路由、单 Key 429/连续失败熔断、图片压缩编码

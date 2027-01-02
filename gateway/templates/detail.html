@@ -6,6 +6,7 @@
 {% endif %}
 {% endblock %}
 
+{% block body_class %}{% if item.url %}has-sticky-bar{% endif %}{% endblock %}
 {% block main_class %}{% if item.url %}has-sticky-bar{% endif %}{% endblock %}
 
 {% block content %}
@@ -17,7 +18,6 @@
       {% if item.cover %}
       <div class="detail-cover-box" onclick="openLightbox('{{ item.cover }}')">
         <img src="{{ item.cover }}" alt="{{ item.title }}" referrerpolicy="no-referrer" onerror="this.parentElement.style.display='none';">
-        <span class="detail-cover-zoom-tip">点击放大</span>
       </div>
       {% endif %}
 
@@ -28,6 +28,8 @@
           {% endif %}
           {% if item.fulfill_mode == 'manual' %}
           <span class="badge badge-manual">人工核发</span>
+          {% elif item.fulfill_mode == 'direct' %}
+          <span class="badge badge-direct">⚡ 平台直发</span>
           {% elif item.route_type == 'markup' %}
           <span class="badge badge-auto">⚡ 自动秒发</span>
           {% endif %}
@@ -77,7 +79,13 @@
           </div>
           {% if item.route_type == 'markup' %}
           <div class="buy-hint">
-            新窗口前往收款平台支付，付款后打开订单专属链接即可领取。
+            {% if item.fulfill_mode == 'direct' %}
+            前往收款平台付款后，平台直接自动发卡 / 提供使用入口，无需二次中转。
+            {% elif item.fulfill_mode == 'manual' %}
+            前往收款平台付款后，打开订单专属链接登记信息即可等待人工核发。
+            {% else %}
+            前往收款平台付款后，打开订单专属链接即可秒领卡密。
+            {% endif %}
           </div>
           {% endif %}
           {% endif %}
@@ -116,6 +124,8 @@
   <img id="img-lightbox-src" src="" alt="放大预览">
 </div>
 <script>
+  let _lightboxOpen = false;
+  let _lightboxHasHistory = false;
   function openLightbox(src) {
     if (!src) return;
     const box = document.getElementById('img-lightbox');
@@ -123,15 +133,40 @@
     if (!box || !img) return;
     img.src = src;
     box.classList.add('open');
+    if (!_lightboxOpen) {
+      _lightboxOpen = true;
+      try {
+        history.pushState({ _vsLightbox: true }, '', window.location.href);
+        _lightboxHasHistory = true;
+      } catch (e) { _lightboxHasHistory = false; }
+    }
   }
-  function closeLightbox() {
+  function _hideLightboxDom() {
     const box = document.getElementById('img-lightbox');
     if (box) box.classList.remove('open');
+    _lightboxOpen = false;
+    _lightboxHasHistory = false;
   }
+  function closeLightbox() {
+    if (!_lightboxOpen) return;
+    if (_lightboxHasHistory) {
+      _lightboxHasHistory = false;
+      history.back();
+      return;
+    }
+    _hideLightboxDom();
+  }
+  window.addEventListener('popstate', () => {
+    if (_lightboxOpen) _hideLightboxDom();
+  });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLightbox(); });
   document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('#detail-md-body img').forEach((img) => {
       img.addEventListener('click', () => openLightbox(img.src));
+      const cap = document.createElement('div');
+      cap.className = 'md-img-caption';
+      cap.textContent = '轻触图片可全屏放大查看';
+      img.insertAdjacentElement('afterend', cap);
     });
   });
 </script>

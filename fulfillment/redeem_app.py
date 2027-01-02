@@ -6,11 +6,13 @@ from collections import deque
 from contextlib import asynccontextmanager
 import hashlib
 import hmac
+import ipaddress
 import os
 from pathlib import Path
 import threading
 import time
 from typing import Any, Mapping, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
@@ -78,6 +80,33 @@ def _extract_client_ip(request: Request) -> str:
     return "unknown"
 
 
+def _adapt_local_action_url_for_request(action_url: str, request: Request) -> str:
+    """
+    同 WiFi 局域网体验适配：
+    当商品的 action_url_template 配置为本机回环测试地址（如 http://127.0.0.1:8895/?card=...），
+    且买家通过局域网 IP（如 http://192.168.0.102:8888/get）访问时，自动将跳转主机替换为当前局域网 IP，
+    让手机点击「前往在线使用 ↗」能正常打开同一台电脑上的白标核验页；公网域名地址完全保持原样。
+    """
+    raw = str(action_url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlsplit(raw)
+    target_host = (parsed.hostname or "").strip().lower()
+    if target_host not in ("127.0.0.1", "localhost"):
+        return raw
+    req_host = (request.url.hostname or "").strip()
+    if not req_host or req_host.lower() in ("127.0.0.1", "localhost", "::1", "testserver"):
+        return raw
+    try:
+        ip_obj = ipaddress.ip_address(req_host)
+        if not ip_obj.is_private:
+            return raw
+    except ValueError:
+        return raw
+    netloc = f"{req_host}:{parsed.port}" if parsed.port else req_host
+    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+
+
 def mount_redeem_routes(
     app: FastAPI,
     redeem_service: RedeemService,
@@ -85,6 +114,7 @@ def mount_redeem_routes(
     rate_limit_per_min: Optional[int] = None,
     support_contact: Optional[str] = None,
     manage_password: Optional[str] = None,
+    autopilot: Optional[Any] = None,
 ) -> SlidingWindowRateLimiter:
     """挂载纯净买家提货页 `/get` 与一站式手机/电脑管理端 `/manage`（全部业务单一真源委托给 ops）。"""
     cfg = load_fulfillment_config()
@@ -102,6 +132,7 @@ def mount_redeem_routes(
         redeem_service=redeem_service,
         procurement=redeem_service.procurement,
         notifier=redeem_service.notifier,
+        autopilot=autopilot,
     )
 
     def _get_support_contact() -> str:
@@ -171,12 +202,15 @@ def mount_redeem_routes(
                 headers={"Retry-After": str(retry_after)},
             )
         try:
-            res = redeem_service.preview_key(k)
+            res = await anyio.to_thread.run_sync(redeem_service.preview_key, k)
         except StoreError:
             return JSONResponse(
                 {"ok": False, "code": "SERVICE_UNAVAILABLE", "message": "提货服务暂时繁忙，请稍后重试。"},
                 status_code=503,
             )
+        if isinstance(res, dict) and res.get("action_url"):
+            res = dict(res)
+            res["action_url"] = _adapt_local_action_url_for_request(str(res["action_url"]), request)
         return JSONResponse(res, status_code=200)
 
     @app.post("/api/redeem")
@@ -202,12 +236,17 @@ def mount_redeem_routes(
             return JSONResponse({"ok": False, "code": "BAD_REQUEST", "message": "附加表单格式无效"}, status_code=400)
 
         try:
-            res = redeem_service.redeem_key(raw_key, client_ip=ip, buyer_input=buyer_input)
+            res = await anyio.to_thread.run_sync(
+                lambda: redeem_service.redeem_key(raw_key, client_ip=ip, buyer_input=buyer_input)
+            )
         except StoreError:
             return JSONResponse(
                 {"ok": False, "code": "SERVICE_UNAVAILABLE", "message": "提货服务暂时繁忙，请稍后重试。"},
                 status_code=503,
             )
+        if isinstance(res, dict) and res.get("action_url"):
+            res = dict(res)
+            res["action_url"] = _adapt_local_action_url_for_request(str(res["action_url"]), request)
         return JSONResponse(res, status_code=200)
 
     # ---------------- 一站式手机/电脑管理端 `/manage`（严格口令保护） ----------------
@@ -265,6 +304,14 @@ def mount_redeem_routes(
             return denied
         return JSONResponse({"ok": True, **ops.get_dashboard_summary()})
 
+    @app.get("/api/manage/network/public-ip")
+    async def manage_public_ip_api(request: Request, refresh: int = 0) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        res = await anyio.to_thread.run_sync(lambda: ops.get_outbound_public_ip(force_refresh=bool(refresh)))
+        return JSONResponse(res, status_code=200)
+
     # ---- 密钥与发货 ----
     @app.get("/api/manage/keys")
     async def manage_list_keys_api(request: Request, status: str = "", product_id: str = "", q: str = "", limit: int = 80) -> JSONResponse:
@@ -297,9 +344,11 @@ def mount_redeem_routes(
             return denied
         try:
             body = await request.json()
-            ok, msg, key_info = ops.deliver_key_from_ldxp(
-                str((body or {}).get("key_code") or ""),
-                str((body or {}).get("trade_no") or ""),
+            ok, msg, key_info = await anyio.to_thread.run_sync(
+                lambda: ops.deliver_key_from_ldxp(
+                    str((body or {}).get("key_code") or ""),
+                    str((body or {}).get("trade_no") or ""),
+                )
             )
             return JSONResponse({"ok": ok, "message": msg, "key": key_info}, status_code=200 if ok else 400)
         except Exception as exc:
@@ -320,6 +369,23 @@ def mount_redeem_routes(
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
+    @app.post("/api/manage/keys/reconcile")
+    async def manage_reconcile_key_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.reconcile_locked_key(
+                    str((body or {}).get("key_code") or ""),
+                    auto_unlock=bool((body or {}).get("auto_unlock", False)),
+                )
+            )
+            return JSONResponse(res, status_code=200)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
     @app.post("/api/manage/keys/reset-lock")
     async def manage_reset_lock_api(request: Request) -> JSONResponse:
         denied = _auth_guard(request)
@@ -327,11 +393,30 @@ def mount_redeem_routes(
             return denied
         try:
             body = await request.json()
-            ok, msg, status = ops.reset_stuck_lock(
-                str((body or {}).get("key_code") or ""),
-                note=str((body or {}).get("note") or "核实未扣款解锁"),
+            ok, msg, status = await anyio.to_thread.run_sync(
+                lambda: ops.reset_stuck_lock(
+                    str((body or {}).get("key_code") or ""),
+                    note=str((body or {}).get("note") or ""),
+                    force_manual_confirmed=bool((body or {}).get("force_manual_confirmed", False)),
+                )
             )
-            return JSONResponse({"ok": ok, "message": msg, "status": status}, status_code=200 if ok else 400)
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg, "status": status}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/autopilot/run")
+    async def manage_autopilot_run_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            scope = str((body or {}).get("scope") or "all").strip()
+            res = await anyio.to_thread.run_sync(lambda: ops.run_autopilot_once(scope=scope))
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
@@ -636,13 +721,45 @@ def mount_redeem_routes(
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
-    # ---- 下游收款渠道脚手架（16688 / 链动小铺，与上游供货商平行） ----
+    # ---- 下游收款多平台 × 多账号管理（16688 / 链动小铺，与上游供货对称隔离） ----
     @app.get("/api/manage/channels")
     async def manage_channels_api(request: Request) -> JSONResponse:
         denied = _auth_guard(request)
         if denied is not None:
             return denied
-        return JSONResponse({"ok": True, "channels": ops.list_downstream_channels()})
+        accounts = ops.list_downstream_accounts()
+        return JSONResponse({
+            "ok": True,
+            "platforms": ops.list_downstream_platforms(),
+            "accounts": accounts,
+            "channels": accounts,
+        })
+
+    @app.post("/api/manage/channels/save")
+    async def manage_channel_save_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            if not isinstance(body, Mapping):
+                return JSONResponse({"ok": False, "error": "参数格式错误"}, status_code=400)
+            ok, msg, info = ops.save_downstream_account(str(body.get("account_id") or ""), body, delete=False)
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg, "account": info}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/manage/channels/delete")
+    async def manage_channel_delete_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg, _ = ops.save_downstream_account(str((body or {}).get("account_id") or ""), {}, delete=True)
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg}, status_code=200 if ok else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
     @app.post("/api/manage/channels/inspect")
     async def manage_channel_inspect_api(request: Request) -> JSONResponse:
@@ -651,10 +768,96 @@ def mount_redeem_routes(
             return denied
         try:
             body = await request.json()
+            target_id = str((body or {}).get("account_id") or (body or {}).get("platform") or "")
+            force_refresh = bool((body or {}).get("force_refresh", False))
             res = await anyio.to_thread.run_sync(
-                ops.inspect_downstream_channel, str((body or {}).get("platform") or "")
+                lambda: ops.inspect_downstream_account(target_id, force_refresh=force_refresh)
             )
             return JSONResponse(res, status_code=200)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/channels/login")
+    async def manage_channel_login_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = ops.start_downstream_account_login(str((body or {}).get("account_id") or ""))
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.get("/api/manage/channels/login-status")
+    async def manage_channel_login_status_api(request: Request, account_id: str = "") -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        return JSONResponse(ops.get_downstream_account_login_status(account_id))
+
+    @app.post("/api/manage/channels/login-cancel")
+    async def manage_channel_login_cancel_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = ops.cancel_downstream_account_login(str((body or {}).get("account_id") or ""))
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/channels/refresh-auth")
+    async def manage_channel_refresh_auth_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                ops.refresh_downstream_account_auth, str((body or {}).get("account_id") or "")
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/channels/goods-status")
+    async def manage_channel_goods_status_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.set_downstream_goods_status(
+                    str((body or {}).get("account_id") or ""),
+                    str((body or {}).get("goods_id") or ""),
+                    bool((body or {}).get("on_shelf", False)),
+                )
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/channels/push-keys")
+    async def manage_channel_push_keys_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.push_keys_to_downstream_goods(
+                    product_id=str((body or {}).get("product_id") or ""),
+                    account_id=str((body or {}).get("account_id") or ""),
+                    goods_id=str((body or {}).get("goods_id") or ""),
+                    count=int((body or {}).get("count") or 5),
+                    channel=str((body or {}).get("channel") or ""),
+                    batch_id=str((body or {}).get("batch_id") or ""),
+                )
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
@@ -689,6 +892,253 @@ def mount_redeem_routes(
             return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg}, status_code=200 if ok else 400)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/manage/channels/orders")
+    async def manage_channel_orders_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.fetch_downstream_orders(
+                    str((body or {}).get("account_id") or ""),
+                    tab=str((body or {}).get("tab") or "orders"),
+                    page=int((body or {}).get("page") or 1),
+                    page_size=int((body or {}).get("page_size") or 20),
+                    keywords=str((body or {}).get("keywords") or ""),
+                    pending_only=bool((body or {}).get("pending_only", False)),
+                )
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/channels/categories")
+    async def manage_channel_categories_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                ops.list_downstream_categories, str((body or {}).get("account_id") or "")
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/channels/supply-search")
+    async def manage_channel_supply_search_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.search_downstream_supply(
+                    str((body or {}).get("account_id") or ""),
+                    keywords=str((body or {}).get("keywords") or ""),
+                    dock_code=str((body or {}).get("dock_code") or ""),
+                    page=int((body or {}).get("page") or 1),
+                    page_size=int((body or {}).get("page_size") or 20),
+                    sort=str((body or {}).get("sort") or "composite"),
+                )
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/channels/supply-dock")
+    async def manage_channel_supply_dock_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            raw_cost = (body or {}).get("cost_price")
+            raw_min = (body or {}).get("min_retail_price")
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.dock_downstream_supply_goods(
+                    account_id=str((body or {}).get("account_id") or ""),
+                    source_goods_id=str((body or {}).get("source_goods_id") or ""),
+                    supplier_id=str((body or {}).get("supplier_id") or ""),
+                    markup_rate=float((body or {}).get("markup_rate") if (body or {}).get("markup_rate") is not None else 10.0),
+                    category_id=str((body or {}).get("category_id") or ""),
+                    name=str((body or {}).get("name") or ""),
+                    description=str((body or {}).get("description") or ""),
+                    cost_price=float(raw_cost) if raw_cost not in (None, "") else None,
+                    min_retail_price=float(raw_min) if raw_min not in (None, "") else None,
+                )
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    # ---- 自营直采与自动计量补货（16688 / 链动直接买货 + 自动提卡验数入库） ----
+    @app.get("/api/manage/direct-buy/overview")
+    async def manage_direct_buy_overview_api(request: Request, limit: int = 60) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        return JSONResponse(ops.direct_buy.get_overview(limit=limit))
+
+    @app.post("/api/manage/direct-buy/quote")
+    async def manage_direct_buy_quote_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.direct_buy.quote_direct_buy(
+                    platform=str((body or {}).get("platform") or ""),
+                    source_goods_id=str((body or {}).get("source_goods_id") or ""),
+                    quantity=int((body or {}).get("quantity") or 1),
+                    pay_channel=str((body or {}).get("pay_channel") or "alipay"),
+                    max_unit_cost=float((body or {}).get("max_unit_cost") or 0.0),
+                    budget_cap=float((body or {}).get("budget_cap") or 0.0),
+                )
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/direct-buy/create")
+    async def manage_direct_buy_create_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.direct_buy.create_direct_buy_job(
+                    platform=str((body or {}).get("platform") or ""),
+                    source_goods_id=str((body or {}).get("source_goods_id") or ""),
+                    quantity=int((body or {}).get("quantity") or 1),
+                    max_unit_cost=float((body or {}).get("max_unit_cost") or 0.0),
+                    budget_cap=float((body or {}).get("budget_cap") or 0.0),
+                    contact_email=str((body or {}).get("contact_email") or ""),
+                    pay_channel=str((body or {}).get("pay_channel") or "alipay"),
+                    dest_type=str((body or {}).get("dest_type") or "LOCAL_STOCK"),
+                    dest_product_id=str((body or {}).get("dest_product_id") or ""),
+                    dest_account_id=str((body or {}).get("dest_account_id") or ""),
+                    dest_goods_id=str((body or {}).get("dest_goods_id") or ""),
+                    dest_label=str((body or {}).get("dest_label") or ""),
+                    ttl_minutes=int((body or {}).get("ttl_minutes") or 20),
+                )
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/direct-buy/poll")
+    async def manage_direct_buy_poll_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            job_id = str((body or {}).get("job_id") or "").strip()
+            force_poll = bool((body or {}).get("force", False))
+            if job_id:
+                res = await anyio.to_thread.run_sync(lambda: ops.direct_buy.poll_job(job_id, force=force_poll))
+                return JSONResponse(res, status_code=200 if res.get("ok") else 404)
+            res = await anyio.to_thread.run_sync(ops.direct_buy.poll_all_pending_jobs)
+            return JSONResponse({"ok": True, **res}, status_code=200)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/direct-buy/bind-trade")
+    async def manage_direct_buy_bind_trade_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                lambda: ops.direct_buy.bind_trade_no_and_poll(
+                    str((body or {}).get("job_id") or ""),
+                    str((body or {}).get("trade_no") or ""),
+                )
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/direct-buy/retry-sync")
+    async def manage_direct_buy_retry_sync_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = await anyio.to_thread.run_sync(
+                ops.direct_buy.retry_destination_sync, str((body or {}).get("job_id") or "")
+            )
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/direct-buy/cancel")
+    async def manage_direct_buy_cancel_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            res = ops.direct_buy.cancel_job(str((body or {}).get("job_id") or ""))
+            return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/direct-buy/rules/save")
+    async def manage_direct_buy_rule_save_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            if not isinstance(body, Mapping):
+                return JSONResponse({"ok": False, "error": "参数格式错误"}, status_code=400)
+            ok, msg, rule = ops.direct_buy.save_refill_rule(body)
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg, "rule": rule}, status_code=200 if ok else 400)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/direct-buy/rules/delete")
+    async def manage_direct_buy_rule_delete_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+            ok, msg = ops.direct_buy.delete_refill_rule(str((body or {}).get("rule_id") or ""))
+            return JSONResponse({"ok": ok, "message": msg, "error": "" if ok else msg}, status_code=200 if ok else 404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+    @app.post("/api/manage/direct-buy/rules/run")
+    async def manage_direct_buy_rules_run_api(request: Request) -> JSONResponse:
+        denied = _auth_guard(request)
+        if denied is not None:
+            return denied
+        try:
+            res = await anyio.to_thread.run_sync(ops.direct_buy.evaluate_refill_rules)
+            return JSONResponse(res, status_code=200)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
     # ---- 自有库存查/导/删 ----
     @app.get("/api/manage/stock")

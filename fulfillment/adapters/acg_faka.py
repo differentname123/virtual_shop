@@ -19,6 +19,7 @@ import urllib.parse
 
 import httpx
 
+from core.human_http import CHROME_USER_AGENT, READ_CACHE, TRAFFIC_GUARD
 from fulfillment.adapters.base import (
     UpstreamAdapter,
     format_cards_display_text,
@@ -170,6 +171,7 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
         kwargs: dict[str, Any] = {
             "timeout": self._timeout(),
             "follow_redirects": True,
+            "trust_env": False,
             "headers": {
                 "User-Agent": (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -185,6 +187,9 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
 
     def _signed_post(self, path: str, params: dict[str, Any]) -> tuple[int, dict[str, Any], str]:
         base = self._base_url()
+        proxy = str(self.config.get("proxy_url") or "").strip()
+        if self._injected_client is None:
+            TRAFFIC_GUARD.wait_turn(base, proxy_url=proxy)
         app_id = str(self.config.get("app_id") or "").strip()
         app_key = str(self.config.get("app_key") or "").strip()
         form = dict(params)
@@ -203,6 +208,14 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
                     "Content-Type": "application/x-www-form-urlencoded",
                 },
             )
+            if self._injected_client is None:
+                TRAFFIC_GUARD.observe_response(
+                    f"{base}{path}",
+                    resp.status_code,
+                    dict(resp.headers),
+                    resp.text,
+                    proxy_url=proxy,
+                )
             try:
                 data = resp.json()
                 if not isinstance(data, dict):
@@ -241,21 +254,44 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
         if commodity_id is None and not shared_code:
             return QuoteResult(available=False, error_code="INVALID_SKU", error_msg="remote_sku_id 不能为空")
 
-        # 1. 优先使用公开详情接口（实测参数名为 commodityId，可拿到 stock_raw 与商品对接码 code）
+        # 1. 优先使用公开详情接口（实测参数名为 commodityId，可拿到 stock_raw 与商品对接码 code；生产态短缓存 20s 防连点）
         if commodity_id is not None:
-            client, should_close = self._make_client()
+            def _fetch_detail() -> dict[str, Any]:
+                proxy = str(self.config.get("proxy_url") or "").strip()
+                if self._injected_client is None:
+                    TRAFFIC_GUARD.wait_turn(base, proxy_url=proxy)
+                client, should_close = self._make_client()
+                try:
+                    resp = client.get(
+                        f"{base}/user/api/index/commodityDetail",
+                        params={"commodityId": commodity_id},
+                        headers={"Accept": "application/json", "User-Agent": CHROME_USER_AGENT},
+                    )
+                    if self._injected_client is None:
+                        TRAFFIC_GUARD.observe_response(
+                            f"{base}/user/api/index/commodityDetail",
+                            resp.status_code,
+                            dict(resp.headers),
+                            resp.text,
+                            proxy_url=proxy,
+                        )
+                    return resp.json() if resp.status_code == 200 else {}
+                finally:
+                    if should_close:
+                        client.close()
+
             try:
-                resp = client.get(
-                    f"{base}/user/api/index/commodityDetail",
-                    params={"commodityId": commodity_id},
-                    headers={"Accept": "application/json"},
-                )
-                payload = resp.json() if resp.status_code == 200 else {}
+                if self._injected_client is not None:
+                    payload = _fetch_detail()
+                else:
+                    payload = READ_CACHE.get_or_fetch(
+                        f"acg:detail:{base}:{commodity_id}",
+                        ttl_seconds=20.0,
+                        fetch_fn=_fetch_detail,
+                        should_cache=lambda p: isinstance(p, dict) and p.get("code") == 200,
+                    )
             except Exception as exc:
                 return QuoteResult(available=False, error_code="QUOTE_HTTP_ERROR", error_msg=f"询价异常: {exc}")
-            finally:
-                if should_close:
-                    client.close()
 
             data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
             if payload.get("code") == 200 and data:
@@ -627,16 +663,42 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
             except Exception as exc:
                 fallback_note = f"（签名目录异常：{exc}，已自动回退显示公开售价）"
 
-        # 2. 未配密钥或签名目录失败时，使用公开只读商品接口（无需登录即可查在售商品与公开价）
+        # 2. 未配密钥或签名目录失败时，使用公开只读商品接口（走域名节流 + 60s 只读缓存防重复拉全表）
         if not raw_items:
-            client, should_close = self._make_client()
+            def _fetch_pub_cat() -> dict[str, Any]:
+                proxy = str(self.config.get("proxy_url") or "").strip()
+                if self._injected_client is None:
+                    TRAFFIC_GUARD.wait_turn(base, proxy_url=proxy)
+                client, should_close = self._make_client()
+                try:
+                    resp = client.get(
+                        f"{base}/user/api/index/commodity",
+                        params={"categoryId": 0},
+                        headers={"Accept": "application/json", "User-Agent": CHROME_USER_AGENT},
+                    )
+                    if self._injected_client is None:
+                        TRAFFIC_GUARD.observe_response(
+                            f"{base}/user/api/index/commodity",
+                            resp.status_code,
+                            dict(resp.headers),
+                            resp.text,
+                            proxy_url=proxy,
+                        )
+                    return resp.json() if resp.status_code == 200 else {}
+                finally:
+                    if should_close:
+                        client.close()
+
             try:
-                resp = client.get(
-                    f"{base}/user/api/index/commodity",
-                    params={"categoryId": 0},
-                    headers={"Accept": "application/json"},
-                )
-                payload = resp.json() if resp.status_code == 200 else {}
+                if self._injected_client is not None:
+                    payload = _fetch_pub_cat()
+                else:
+                    payload = READ_CACHE.get_or_fetch(
+                        f"acg:pubcat:{base}",
+                        ttl_seconds=60.0,
+                        fetch_fn=_fetch_pub_cat,
+                        should_cache=lambda p: isinstance(p, dict) and parse_int(p.get("code")) == 200,
+                    )
             except Exception as exc:
                 return {
                     "ok": False,
@@ -646,9 +708,6 @@ class AcgFakaUpstreamAdapter(UpstreamAdapter):
                     "total": 0,
                     "message": f"拉取供货商商品目录失败: {exc}",
                 }
-            finally:
-                if should_close:
-                    client.close()
 
             if not isinstance(payload, dict) or parse_int(payload.get("code")) != 200:
                 msg = str(payload.get("msg") or payload.get("message") or "接口返回异常") if isinstance(payload, dict) else "响应格式无效"

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 ALLOWED_ROUTE_TYPES = frozenset({"", "markup", "cps", "direct"})
-ALLOWED_FULFILL_MODES = frozenset({"auto", "manual"})
+ALLOWED_FULFILL_MODES = frozenset({"auto", "manual", "direct"})
 
 
 class Item(BaseModel):

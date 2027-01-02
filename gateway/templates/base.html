@@ -71,8 +71,8 @@
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      min-height: 62px;
-      padding: 8px 0;
+      min-height: 58px;
+      padding: 8px 20px;
       flex-wrap: wrap;
     }
     .brand {
@@ -82,6 +82,7 @@
       display: inline-flex;
       align-items: center;
       gap: 10px;
+      min-height: 40px;
       color: var(--text);
       flex-shrink: 0;
     }
@@ -330,6 +331,11 @@
       color: #ffffff;
       border: 1px solid rgba(153, 246, 228, 0.45);
     }
+    .cover-badge-direct {
+      background: rgba(29, 78, 216, 0.88);
+      color: #ffffff;
+      border: 1px solid rgba(191, 219, 254, 0.45);
+    }
     .cover-badge-manual {
       background: rgba(180, 83, 9, 0.88);
       color: #ffffff;
@@ -372,9 +378,9 @@
       margin: 0;
       font-size: 13.5px;
       color: var(--text-secondary);
-      line-height: 1.55;
+      line-height: 1.5;
       display: -webkit-box;
-      -webkit-line-clamp: 2;
+      -webkit-line-clamp: 1;
       -webkit-box-orient: vertical;
       overflow: hidden;
     }
@@ -450,6 +456,7 @@
       color: var(--text-secondary);
     }
     .badge-auto { background: #ccfbf1; color: #0f766e; }
+    .badge-direct { background: #dbeafe; color: #1d4ed8; }
     .badge-manual { background: #fef3c7; color: #92400e; }
     .badge-cat { background: #f1f5f9; color: #334155; }
 
@@ -491,10 +498,12 @@
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      font-size: 13px;
+      min-height: 38px;
+      padding: 4px 2px;
+      font-size: 13.5px;
       font-weight: 600;
       color: var(--muted);
-      margin-bottom: 14px;
+      margin-bottom: 10px;
     }
     .back-link:hover { color: var(--text); }
     .panel {
@@ -746,31 +755,77 @@
       flex-wrap: wrap;
     }
 
+    .md-img-caption {
+      margin: -6px 0 14px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
     .sticky-bar { display: none; }
     @media (max-width: 640px) {
+      .container { padding: 0 14px; }
+      .topbar-inner { padding: 6px 14px; min-height: 52px; }
+      main.container { padding: 14px 14px 44px; }
       .topbar-count { display: none; }
-      .desktop-buy-cta { display: none; }
-      main.container.has-sticky-bar { padding-bottom: 90px; }
+      .search-input { height: 42px; font-size: 16px; }
+      .search-btn { height: 42px; padding: 0 16px; font-size: 14px; }
+      .page-jump input { height: 38px; font-size: 16px; }
+      .page-jump button, .page-btn { min-width: 38px; height: 38px; }
+      .filters {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+        margin-bottom: 14px;
+      }
+      .filters::-webkit-scrollbar { display: none; }
+      .pill {
+        flex-shrink: 0;
+        min-height: 40px;
+        padding: 8px 15px;
+        font-size: 13.5px;
+      }
+      .card { border-radius: 15px; }
+      .card-body { padding: 14px 15px 15px; gap: 7px; }
+      .card-title { font-size: 16px; line-height: 1.4; }
+      .card-cta-pill { min-height: 36px; padding: 6px 14px; font-size: 13px; }
+      .panel { padding: 14px; border-radius: 14px; margin-bottom: 12px; }
+      .detail-title { font-size: 19.5px; line-height: 1.35; }
+      .detail-sub { font-size: 13.5px; margin-bottom: 10px; }
+      .badge { min-height: 28px; padding: 3px 9px; font-size: 11.5px; }
+      .desktop-buy-cta, .buy-price-row { display: none; }
+      .buy-box {
+        padding: 9px 12px;
+        background: var(--accent-soft);
+        border-color: var(--accent-border);
+        border-radius: 10px;
+      }
+      .buy-hint { margin-top: 0; font-size: 12.5px; color: var(--accent-dark); }
+      .md-body img { margin: 10px 0 8px; border-radius: 10px; }
+      body.has-sticky-bar { padding-bottom: calc(78px + env(safe-area-inset-bottom, 0px)); }
       .sticky-bar {
         display: flex;
         position: fixed;
         left: 0;
         right: 0;
         bottom: 0;
-        background: rgba(255, 255, 255, 0.96);
-        backdrop-filter: blur(8px);
+        background: rgba(255, 255, 255, 0.97);
+        backdrop-filter: blur(10px);
         border-top: 1px solid var(--border);
-        padding: 10px 16px;
+        padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
         align-items: center;
         justify-content: space-between;
         gap: 12px;
         z-index: 30;
-        box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.06);
+        box-shadow: 0 -4px 18px rgba(15, 23, 42, 0.08);
       }
+      .sticky-bar .btn { min-height: 46px; padding: 10px 26px; font-size: 15.5px; border-radius: 12px; }
     }
   </style>
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
   <header class="topbar">
     <div class="container topbar-inner">
       <a class="brand" href="/">

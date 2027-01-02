@@ -348,6 +348,18 @@ class ProcurementEngine:
                     logger.warning("AMBIGUOUS 订单自动补查异常 (%s): %s", rid, exc)
 
             # 4. 严格按三态决定：交付 / 切下一个货源 / 立即中止
+            # 铁律（确凿依据才算成功）：若上游声称 SUCCESS 但实际未返回非空交付内容，坚决降级为 AMBIGUOUS
+            if purchase.outcome == PurchaseOutcome.SUCCESS and not str(purchase.display_text or "").strip():
+                purchase = PurchaseResult(
+                    outcome=PurchaseOutcome.AMBIGUOUS,
+                    upstream_order_id=purchase.upstream_order_id,
+                    actual_cost=purchase.actual_cost,
+                    currency=purchase.currency,
+                    raw_payload=purchase.raw_payload,
+                    error_code="EMPTY_DELIVERY_PAYLOAD",
+                    error_msg="上游返回成功但缺少有效交付卡密内容，按 Fail-Closed 拦截待核查",
+                )
+
             if purchase.outcome == PurchaseOutcome.SUCCESS:
                 final_cost = purchase.actual_cost if purchase.actual_cost is not None else quote.unit_price
                 final_cur = purchase.currency or quote.currency
@@ -498,6 +510,181 @@ class ProcurementEngine:
             message="所有启用货源均暂不可用（均未扣款）",
             attempts=attempts_summary,
         )
+
+    def reconcile_request(self, request_id: str) -> dict[str, Any]:
+        """
+        向上游真实查单核实某 request_id 下的全部未决采购尝试（UNKNOWN_TIMEOUT / ATTEMPTING）：
+        - 若本地已有 SUCCESS 落库记录，或向上游查单确凿拿到已支付已发货卡密 -> 落库并返回 HEALED_DELIVERED；
+        - 若所有未决单均被上游明确证实未扣款（NOT_CHARGED），或库内本就无未决单 -> 返回 CONFIRMED_NOT_CHARGED；
+        - 只要仍有任意 1 笔上游订单结果未明（AMBIGUOUS / 查无记录但无法证明未扣款 / 查单网络异常）-> 返回 STILL_AMBIGUOUS（Fail-Closed）。
+        """
+        rid = str(request_id or "").strip()
+        if not rid:
+            return {"verdict": "STILL_AMBIGUOUS", "message": "request_id 不能为空", "checked_orders": [], "ambiguous_orders": []}
+
+        prior = self.store.get_latest_success_order(rid)
+        if prior is not None and str(prior.display_text or "").strip():
+            return {
+                "verdict": "HEALED_DELIVERED",
+                "display_text": prior.display_text,
+                "order_id": prior.order_id,
+                "upstream_id": prior.upstream_id,
+                "upstream_order_id": prior.upstream_order_id,
+                "checked_orders": [],
+                "ambiguous_orders": [],
+                "message": f"本地已存在成功采购单 {prior.order_id}，已自动补全交付",
+            }
+
+        orders = self.store.list_orders(request_id=rid, limit=30)
+        unresolved = [
+            o for o in orders
+            if o.status in (OrderAttemptStatus.UNKNOWN_TIMEOUT, OrderAttemptStatus.ATTEMPTING)
+        ]
+        if not unresolved:
+            return {
+                "verdict": "CONFIRMED_NOT_CHARGED",
+                "checked_orders": [],
+                "ambiguous_orders": [],
+                "message": "该单无任何未决上游下单尝试（确认未扣款），可安全解锁",
+            }
+
+        from fulfillment.adapters.acg_faka import normalize_acg_request_no
+
+        checked_orders: list[dict[str, Any]] = []
+        ambiguous_orders: list[dict[str, Any]] = []
+
+        for order in unresolved:
+            mapped_req_no = (
+                normalize_acg_request_no(rid, upstream_id=order.upstream_id)
+                if order.adapter_type == "acg_faka"
+                else rid
+            )
+            binding = self.store.get_source_binding(order.binding_id) if order.binding_id else None
+            if binding is None:
+                binding = ProductSourceBinding(
+                    binding_id=order.binding_id or f"recon_{order.order_id}",
+                    product_id=order.product_id,
+                    priority=order.priority,
+                    adapter_type=order.adapter_type,
+                    upstream_id=order.upstream_id,
+                    remote_sku_id=order.remote_sku_id,
+                    cost_currency=order.quoted_currency or order.currency or "CNY",
+                )
+
+            adapter, build_err = self._build_adapter(binding)
+            if adapter is None:
+                info = {
+                    "order_id": order.order_id,
+                    "upstream_id": order.upstream_id,
+                    "adapter_type": order.adapter_type,
+                    "upstream_order_id": order.upstream_order_id,
+                    "mapped_request_no": mapped_req_no,
+                    "outcome": "AMBIGUOUS",
+                    "error_code": "ADAPTER_UNAVAILABLE",
+                    "error_msg": build_err or "无法初始化上游适配器查单",
+                }
+                checked_orders.append(info)
+                ambiguous_orders.append(info)
+                continue
+
+            try:
+                queried = adapter.query_order(
+                    upstream_order_id=order.upstream_order_id,
+                    request_id=rid,
+                )
+            except Exception as exc:
+                queried = PurchaseResult(
+                    outcome=PurchaseOutcome.AMBIGUOUS,
+                    upstream_order_id=order.upstream_order_id,
+                    error_code="QUERY_EXCEPTION",
+                    error_msg=f"查单异常: {exc}",
+                )
+
+            # 同样守住非空交付内容红线
+            if queried.outcome == PurchaseOutcome.SUCCESS and not str(queried.display_text or "").strip():
+                queried = PurchaseResult(
+                    outcome=PurchaseOutcome.AMBIGUOUS,
+                    upstream_order_id=queried.upstream_order_id or order.upstream_order_id,
+                    error_code="EMPTY_DELIVERY_PAYLOAD",
+                    error_msg="上游返回已成单但卡密内容为空，暂不可交付",
+                    raw_payload=queried.raw_payload,
+                )
+
+            if queried.outcome == PurchaseOutcome.SUCCESS:
+                final_cost = queried.actual_cost if queried.actual_cost is not None else order.quoted_price
+                final_cur = queried.currency or order.quoted_currency or order.currency or "CNY"
+                self.store.update_order_attempt(
+                    order.order_id,
+                    status=OrderAttemptStatus.SUCCESS,
+                    actual_cost=final_cost,
+                    currency=final_cur,
+                    upstream_order_id=queried.upstream_order_id or order.upstream_order_id,
+                    display_text=queried.display_text,
+                    raw_payload=queried.raw_payload,
+                    error_code="",
+                    error_msg="",
+                )
+                return {
+                    "verdict": "HEALED_DELIVERED",
+                    "display_text": queried.display_text,
+                    "order_id": order.order_id,
+                    "upstream_id": order.upstream_id,
+                    "upstream_order_id": queried.upstream_order_id or order.upstream_order_id,
+                    "mapped_request_no": mapped_req_no,
+                    "checked_orders": checked_orders,
+                    "ambiguous_orders": [],
+                    "message": f"已向上游 {order.upstream_id or order.adapter_type} 核实确认出货，自动落库补全交付",
+                }
+
+            if queried.outcome == PurchaseOutcome.NOT_CHARGED:
+                self.store.update_order_attempt(
+                    order.order_id,
+                    status=OrderAttemptStatus.FAILED,
+                    upstream_order_id=queried.upstream_order_id or order.upstream_order_id,
+                    raw_payload=queried.raw_payload,
+                    error_code=queried.error_code or "CONFIRMED_NOT_CHARGED",
+                    error_msg=queried.error_msg or "上游查单确认未扣款",
+                )
+                checked_orders.append(
+                    {
+                        "order_id": order.order_id,
+                        "upstream_id": order.upstream_id,
+                        "adapter_type": order.adapter_type,
+                        "upstream_order_id": queried.upstream_order_id or order.upstream_order_id,
+                        "mapped_request_no": mapped_req_no,
+                        "outcome": "NOT_CHARGED",
+                        "error_code": queried.error_code,
+                        "error_msg": queried.error_msg,
+                    }
+                )
+                continue
+
+            info = {
+                "order_id": order.order_id,
+                "upstream_id": order.upstream_id,
+                "adapter_type": order.adapter_type,
+                "upstream_order_id": queried.upstream_order_id or order.upstream_order_id,
+                "mapped_request_no": mapped_req_no,
+                "outcome": "AMBIGUOUS",
+                "error_code": queried.error_code or "AMBIGUOUS",
+                "error_msg": queried.error_msg or "上游暂未返回确凿结论",
+            }
+            checked_orders.append(info)
+            ambiguous_orders.append(info)
+
+        if not ambiguous_orders:
+            return {
+                "verdict": "CONFIRMED_NOT_CHARGED",
+                "checked_orders": checked_orders,
+                "ambiguous_orders": [],
+                "message": f"已核实全部 {len(checked_orders)} 笔未决上游记录均确凿未扣款，可安全解锁",
+            }
+        return {
+            "verdict": "STILL_AMBIGUOUS",
+            "checked_orders": checked_orders,
+            "ambiguous_orders": ambiguous_orders,
+            "message": f"仍有 {len(ambiguous_orders)} 笔上游订单未取得确凿未扣款证明，按安全准则禁止盲目解锁",
+        }
 
     def _record_skipped_attempt(
         self,

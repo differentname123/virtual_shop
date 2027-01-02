@@ -566,6 +566,579 @@ class TestChannelsOffline(unittest.TestCase):
         expected = hmac.new(b"sec123", expected_plain.encode("utf-8"), hashlib.sha256).hexdigest()
         self.assertEqual(got, expected)
 
+    def test_16688_wallet_orders_complaints_supply_and_dock(self) -> None:
+        state = {"is_agent": False, "agent_status": 1, "docked": False}
+
+        def handler(url: str, headers: Mapping[str, str], body: Any) -> HttpResponse:
+            if url.endswith("/Wallet/info"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "platform": {"available_money": 369.309, "freeze_money": 19},
+                            "deposit": {"available_money": 276},
+                        },
+                    },
+                )
+            if url.endswith("/dashboard/workplace"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "topbar": {"platform_money": 369.309, "order_pending_count": 1, "complaint_count": 2, "risk_count": 0},
+                            "statistics": {"today_amount": 39.8, "today_count": 2, "yesterday_amount": 57, "yesterday_count": 3},
+                        },
+                    },
+                )
+            if url.endswith("/Order/list"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {
+                                    "trade_no": "FF270102510065",
+                                    "goods_no": "G55695353",
+                                    "goods_name": "谷歌扫码处理",
+                                    "parent_goods_id": 314904,
+                                    "quantity": 1,
+                                    "total_amount": 19.76,
+                                    "cost_amount": 19,
+                                    "profit_amount": 0.21,
+                                    "refund_amount": 0,
+                                    "status": 4,
+                                    "contact_email": "buyer@example.com",
+                                    "create_time": 1798827072,
+                                }
+                            ],
+                        },
+                    },
+                )
+            if url.endswith("/Complaint/list"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {
+                                    "complaint_no": "SC11080581",
+                                    "trade_no": "FF270101742447",
+                                    "contact_email": "u@example.com",
+                                    "reason": "卡密异常",
+                                    "status": 0,
+                                    "apply_time": 1798772836,
+                                    "expire_time": 1798859236,
+                                    "unread_count": 1,
+                                    "order": {"goods_name": "扫码卡密", "total_amount": 19.9},
+                                }
+                            ],
+                        },
+                    },
+                )
+            if url.endswith("/Supply/resolveDockCode"):
+                self.assertEqual(body["dock_code"], "GOODCODE")
+                return _json_resp(url, {"code": 1, "data": {"merchant_no": "M12526061", "nickname": "源头大店"}})
+            if url.endswith("/SourceGoods/list"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {
+                                    "goods_no": "G86749701",
+                                    "name": "Gemini Pro 月卡",
+                                    "agent_price": 100,
+                                    "price": 120,
+                                    "delivery_method": 1,
+                                    "sales_count": 88,
+                                    "linked": False,
+                                    "merchant": {"merchant_no": "M12526061"},
+                                    "supply": {"nickname": "源头大店"},
+                                    "sourceCategory": {"name": "AI与效率"},
+                                }
+                            ],
+                        },
+                    },
+                )
+            if url.endswith("/SourceMerchant/checkAgent"):
+                return _json_resp(
+                    url,
+                    {"code": 1, "data": {"is_self": False, "is_agent": state["is_agent"], "status": state["agent_status"]}},
+                )
+            if url.endswith("/SourceMerchant/applyAgent"):
+                state["is_agent"] = True
+                return _json_resp(url, {"code": 1, "data": {"status": state["agent_status"]}})
+            if url.endswith("/SourceGoods/batchLink"):
+                self.assertEqual(body["scope"], "selected")
+                self.assertEqual(body["goods_nos"], ["G86749701"])
+                self.assertEqual(body["markup_rate"], 15.0)
+                self.assertEqual(body["category_mode"], "assign")
+                self.assertEqual(body["goods_category_no"], "C544387")
+                state["docked"] = True
+                return _json_resp(url, {"code": 1, "data": {"success_count": 1, "skip_count": 0, "fail_count": 0, "fail_list": []}})
+            if url.endswith("/Goods/list"):
+                rows = (
+                    [
+                        {
+                            "goods_no": "G99900011",
+                            "name": "Gemini Pro 月卡",
+                            "price": 115.0,
+                            "status": 1,
+                            "parent_goods_id": 34765,
+                            "goodsStock": {"available_quantity": 0},
+                        }
+                    ]
+                    if state["docked"]
+                    else []
+                )
+                return _json_resp(url, {"code": 1, "data": {"total": len(rows), "list": rows}})
+            return _json_resp(url, {"code": 0, "msg": f"unexpected {url}"})
+
+        with patch("channels.base.time.sleep", lambda *_: None):
+            cli = Faka16688MerchantChannel(token="tok", http_client=_StubHttpClient(handler))
+            w = cli.get_wallet_and_overview()
+            self.assertEqual(w.available_money, 369.31)
+            self.assertEqual(w.freeze_money, 19.0)
+            self.assertEqual(w.deposit_money, 276.0)
+            self.assertEqual(w.today_count, 2)
+            self.assertEqual(w.pending_complaints, 2)
+
+            tot_o, orders = cli.list_orders()
+            self.assertEqual(tot_o, 1)
+            self.assertTrue(orders[0].is_proxy)
+            self.assertEqual(orders[0].status_label, "已发货")
+
+            tot_c, comps = cli.list_complaints(pending_only=True)
+            self.assertEqual(tot_c, 1)
+            self.assertTrue(comps[0].is_pending)
+
+            tot_s, sup = cli.search_supply_goods(dock_code="goodcode")
+            self.assertEqual(tot_s, 1)
+            self.assertEqual(sup[0].goods_id, "G86749701")
+            self.assertEqual(sup[0].wholesale_price, 100.0)
+
+            # Fail-Closed：16688 超 25% 加价直接拒绝不发请求
+            with self.assertRaises(ChannelValidationError):
+                cli.dock_supply_goods(source_goods_id="G86749701", supplier_id="M12526061", markup_rate=30.0)
+
+            dock_res = cli.dock_supply_goods(
+                source_goods_id="G86749701",
+                supplier_id="M12526061",
+                markup_rate=15.0,
+                category_id="C544387",
+                name="Gemini Pro 月卡",
+            )
+            self.assertTrue(dock_res.ok)
+            self.assertFalse(dock_res.pending_approval)
+            self.assertEqual(dock_res.docked_goods_id, "G99900011")
+            self.assertEqual(dock_res.docked_item_url, "https://www.16688.com.cn/goods/G99900011")
+
+    def test_ldxp_wallet_orders_complaints_supply_and_dock(self) -> None:
+        captured: list[tuple[str, Any]] = []
+
+        def handler(url: str, headers: Mapping[str, str], body: Any) -> HttpResponse:
+            captured.append((url, body))
+            if url.endswith("/wallet/info"):
+                return _json_resp(url, {"code": 1, "data": {"platform": {"available_money": 88.5, "freeze_money": 10.0}}})
+            if url.endswith("/dashboard/workplace"):
+                return _json_resp(
+                    url,
+                    {"code": 1, "data": {"topbar": {"complaint_count": 1}, "statistics": {"today_amount": 25.0, "today_count": 1}}},
+                )
+            if url.endswith("/order/list"):
+                self.assertEqual(body["status"], 999)
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {
+                                    "trade_no": "LD20270102001",
+                                    "goods_id": 55,
+                                    "goods_name": "链动卡密品",
+                                    "quantity": 1,
+                                    "total_price": 25.0,
+                                    "status": 2,
+                                    "parent_id": 0,
+                                }
+                            ],
+                        },
+                    },
+                )
+            if url.endswith("/complaint/list"):
+                self.assertEqual(body["page_status"], "Pedding")
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [{"id": 9, "trade_no": "LD20270102001", "goods_name": "链动卡密品", "reason": "无效", "status": 0}],
+                        },
+                    },
+                )
+            if url.endswith("/MyParent/searchGoodsList"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {
+                                    "id": 888,
+                                    "name": "链动源头商品",
+                                    "cost_price": 10.0,
+                                    "price": 15.0,
+                                    "agent_price_limit": 13.0,
+                                    "stock_count": 42,
+                                    "goods_type": "card",
+                                    "user": {"nickname": "一手商", "agent_key": "ak001"},
+                                    "goods_key": "gkey888",
+                                    "child": None,
+                                }
+                            ],
+                        },
+                    },
+                )
+            if url.endswith("/MyParent/connectGoods"):
+                # 验证自动遵守最低控价 13.0（10 * 1.1 = 11 < 13 -> 自动对齐到 13.0 / +30%）
+                self.assertEqual(body["goods_id"], 888)
+                self.assertEqual(body["price"], 13.0)
+                self.assertEqual(body["add_rate"], 30.0)
+                self.assertEqual(body["add_type"], 1)
+                return _json_resp(url, {"code": 1, "msg": "操作成功"})
+            if url.endswith("/Goods/list"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {
+                                    "id": 9901,
+                                    "parent_id": 888,
+                                    "name": "链动源头商品",
+                                    "price": 13.0,
+                                    "status": 1,
+                                    "goods_key": "mykey9901",
+                                }
+                            ],
+                        },
+                    },
+                )
+            return _json_resp(url, {"code": 0, "msg": f"unexpected {url}"})
+
+        with patch("channels.base.time.sleep", lambda *_: None):
+            cli = LdxpMerchantChannel(token="tok", http_client=_StubHttpClient(handler))
+            w = cli.get_wallet_and_overview()
+            self.assertEqual(w.available_money, 88.5)
+            self.assertEqual(w.pending_complaints, 1)
+
+            tot_o, orders = cli.list_orders()
+            self.assertEqual(tot_o, 1)
+            self.assertEqual(orders[0].trade_no, "LD20270102001")
+
+            tot_c, comps = cli.list_complaints(pending_only=True)
+            self.assertEqual(tot_c, 1)
+            self.assertTrue(comps[0].is_pending)
+
+            with self.assertRaises(ChannelValidationError):
+                cli.search_supply_goods(keywords="", dock_code="")
+
+            tot_s, sup = cli.search_supply_goods(keywords="链动")
+            self.assertEqual(tot_s, 1)
+            self.assertEqual(sup[0].min_retail_price, 13.0)
+
+            dock = cli.dock_supply_goods(
+                source_goods_id="888",
+                supplier_id="ak001",
+                markup_rate=10.0,
+                name="链动源头商品",
+                cost_price=10.0,
+                min_retail_price=13.0,
+            )
+            self.assertTrue(dock.ok)
+            self.assertEqual(dock.docked_goods_id, "9901")
+            self.assertEqual(dock.docked_item_url, "https://wzyp.cn/item/mykey9901")
+
+    def test_16688_dock_with_target_price_and_fixed_markup_amount(self) -> None:
+        state = {"price": 12.3, "updates": []}
+
+        def handler(url: str, _headers: Mapping[str, str], body: Any) -> HttpResponse:
+            if url.endswith("/SourceGoods/detail"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "id": 778899,
+                            "goods_no": "G1001",
+                            "name": "ChatGPT Go 月卡",
+                            "agent_price": 10.0,
+                            "price": 12.0,
+                            "merchant": {"merchant_no": "M1001"},
+                        },
+                    },
+                )
+            if url.endswith("/SourceMerchant/checkAgent"):
+                return _json_resp(url, {"code": 1, "data": {"is_self": False, "is_agent": True, "status": 1}})
+            if url.endswith("/SourceGoods/batchLink"):
+                self.assertEqual(body["goods_nos"], ["G1001"])
+                self.assertEqual(body["markup_rate"], 23.4)
+                return _json_resp(url, {"code": 1, "data": {"success_count": 1, "skip_count": 0, "fail_count": 0}})
+            if url.endswith("/Goods/list"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {
+                                    "goods_no": "G_PROXY_1",
+                                    "name": "ChatGPT Go 月卡",
+                                    "price": state["price"],
+                                    "cost_price": 10.0,
+                                    "status": 1,
+                                    "parent_goods_id": 778899,
+                                }
+                            ],
+                        },
+                    },
+                )
+            if url.endswith("/Goods/detail"):
+                if body.get("goods_no") == "G_SELF_1":
+                    return _json_resp(url, {"code": 1, "data": {"goods_no": "G_SELF_1", "name": "自营", "price": 50.0, "cost_price": 20.0, "parent_goods_id": 0}})
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "goods_no": "G_PROXY_1",
+                            "name": "ChatGPT Go 月卡",
+                            "price": state["price"],
+                            "cost_price": 10.0,
+                            "status": 1,
+                            "parent_goods_id": 778899,
+                            "goods_category_no": "C001",
+                            "sort": 0,
+                            "remark": "",
+                            "fee_payer": -1,
+                        },
+                    },
+                )
+            if url.endswith("/Goods/update"):
+                state["updates"].append(dict(body))
+                self.assertEqual(body["markup_type"], 1)
+                self.assertEqual(body["markup_money"], 2.34)
+                state["price"] = 12.34
+                return _json_resp(url, {"code": 1, "msg": "保存成功"})
+            return _json_resp(url, {"code": 0, "msg": f"unexpected {url}"})
+
+        with patch("channels.base.time.sleep", lambda *_: None):
+            cli = Faka16688MerchantChannel(token="tok", http_client=_StubHttpClient(handler))
+            # 直接传 target_price（支持完整链接），自动推导 target_price 模式并精调到 ¥12.34
+            res = cli.dock_supply_goods(
+                source_goods_id="https://www.16688.com.cn/goods/g1001",
+                target_price=12.34,
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(res.docked_goods_id, "G_PROXY_1")
+            self.assertEqual(res.docked_price, 12.34)
+            self.assertEqual(len(state["updates"]), 1)
+
+            # Fail-Closed：目标价超 16688 成本 +25% 上限直接拒发
+            with self.assertRaises(ChannelValidationError):
+                cli.dock_supply_goods(source_goods_id="G1001", supplier_id="M1001", cost_price=10.0, target_price=12.51)
+
+            # Fail-Closed：禁止对自营商品调用代理改价接口，且改价必须显式指定定价参数
+            with self.assertRaises(ChannelValidationError):
+                cli.update_proxy_goods_pricing("G_SELF_1", target_price=55.0)
+            with self.assertRaises(ChannelValidationError):
+                cli.update_proxy_goods_pricing("G_PROXY_1")
+
+    def test_16688_dock_reprice_fails_closed_when_parent_id_unmatched(self) -> None:
+        update_calls: list[dict[str, Any]] = []
+
+        def handler(url: str, _headers: Mapping[str, str], body: Any) -> HttpResponse:
+            if url.endswith("/SourceGoods/detail"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "id": 778899,
+                            "goods_no": "G1001",
+                            "name": "同名商品",
+                            "agent_price": 10.0,
+                            "price": 12.0,
+                            "merchant": {"merchant_no": "M1001"},
+                        },
+                    },
+                )
+            if url.endswith("/SourceMerchant/checkAgent"):
+                return _json_resp(url, {"code": 1, "data": {"is_self": False, "is_agent": True, "status": 1}})
+            if url.endswith("/SourceGoods/batchLink"):
+                return _json_resp(url, {"code": 1, "data": {"success_count": 1, "skip_count": 0, "fail_count": 0}})
+            if url.endswith("/Goods/list"):
+                # 故意仅返回另一个不同 parent_goods_id 的同名代理品，严禁误改
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {
+                                    "goods_no": "G_OTHER_PROXY",
+                                    "name": "同名商品",
+                                    "price": 11.0,
+                                    "cost_price": 10.0,
+                                    "status": 1,
+                                    "parent_goods_id": 999999,
+                                }
+                            ],
+                        },
+                    },
+                )
+            if url.endswith("/Goods/update"):
+                update_calls.append(dict(body))
+                return _json_resp(url, {"code": 1, "msg": "保存成功"})
+            return _json_resp(url, {"code": 0, "msg": f"unexpected {url}"})
+
+        with patch("channels.base.time.sleep", lambda *_: None):
+            cli = Faka16688MerchantChannel(token="tok", http_client=_StubHttpClient(handler))
+            with self.assertRaises(ChannelApiError) as ctx:
+                cli.dock_supply_goods(
+                    source_goods_id="G1001",
+                    supplier_id="M1001",
+                    cost_price=10.0,
+                    target_price=12.34,
+                )
+            self.assertEqual(ctx.exception.code, "dock_reprice_target_not_found")
+            self.assertEqual(update_calls, [])
+
+    def test_16688_dock_already_linked_updates_price_when_requested(self) -> None:
+        update_calls: list[dict[str, Any]] = []
+
+        def handler(url: str, _headers: Mapping[str, str], body: Any) -> HttpResponse:
+            if url.endswith("/SourceGoods/detail"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "id": 778899,
+                            "goods_no": "G1001",
+                            "name": "已铺老品",
+                            "agent_price": 10.0,
+                            "price": 12.0,
+                            "merchant": {"merchant_no": "M1001"},
+                        },
+                    },
+                )
+            if url.endswith("/SourceMerchant/checkAgent"):
+                return _json_resp(url, {"code": 1, "data": {"is_self": False, "is_agent": True, "status": 1}})
+            if url.endswith("/SourceGoods/batchLink"):
+                return _json_resp(url, {"code": 1, "data": {"success_count": 0, "skip_count": 1, "fail_count": 0}})
+            if url.endswith("/Goods/list"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [
+                                {
+                                    "goods_no": "G_OLD_PROXY",
+                                    "name": "店主改过名",
+                                    "price": 11.0,
+                                    "cost_price": 10.0,
+                                    "status": 1,
+                                    "parent_goods_id": 778899,
+                                }
+                            ],
+                        },
+                    },
+                )
+            if url.endswith("/Goods/detail"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "goods_no": "G_OLD_PROXY",
+                            "name": "店主改过名",
+                            "price": 11.5 if update_calls else 11.0,
+                            "cost_price": 10.0,
+                            "status": 1,
+                            "parent_goods_id": 778899,
+                            "goods_category_no": "C001",
+                        },
+                    },
+                )
+            if url.endswith("/Goods/update"):
+                update_calls.append(dict(body))
+                return _json_resp(url, {"code": 1, "msg": "保存成功"})
+            return _json_resp(url, {"code": 0, "msg": f"unexpected {url}"})
+
+        with patch("channels.base.time.sleep", lambda *_: None):
+            cli = Faka16688MerchantChannel(token="tok", http_client=_StubHttpClient(handler))
+            res = cli.dock_supply_goods(
+                source_goods_id="G1001",
+                supplier_id="M1001",
+                markup_rate=15.0,
+                update_if_linked=True,
+            )
+            self.assertTrue(res.ok)
+            self.assertTrue(res.already_linked)
+            self.assertEqual(res.docked_goods_id, "G_OLD_PROXY")
+            self.assertEqual(res.docked_price, 11.5)
+            self.assertEqual(len(update_calls), 1)
+            self.assertEqual(update_calls[0]["markup_type"], 0)
+            self.assertEqual(update_calls[0]["markup_rate"], 15.0)
+
+    def test_ldxp_dock_with_target_price_and_min_limit_guard(self) -> None:
+        def handler(url: str, _headers: Mapping[str, str], body: Any) -> HttpResponse:
+            if url.endswith("/MyParent/connectGoods"):
+                self.assertEqual(body["goods_id"], 501)
+                self.assertEqual(body["add_type"], 2)
+                self.assertEqual(body["add_price"], 4.5)
+                self.assertEqual(body["price"], 14.5)
+                return _json_resp(url, {"code": 1, "msg": "操作成功"})
+            if url.endswith("/Goods/list"):
+                return _json_resp(
+                    url,
+                    {
+                        "code": 1,
+                        "data": {
+                            "total": 1,
+                            "list": [{"id": 9001, "parent_id": 501, "name": "链动品", "price": 14.5, "status": 1, "goods_key": "k9001"}],
+                        },
+                    },
+                )
+            return _json_resp(url, {"code": 0, "msg": f"unexpected {url}"})
+
+        with patch("channels.base.time.sleep", lambda *_: None):
+            cli = LdxpMerchantChannel(token="tok", http_client=_StubHttpClient(handler))
+            with self.assertRaises(ChannelValidationError):
+                cli.dock_supply_goods(source_goods_id="501", target_price=12.0, cost_price=10.0, min_retail_price=13.0)
+            res = cli.dock_supply_goods(source_goods_id="501", target_price=14.5, cost_price=10.0, name="链动品")
+            self.assertTrue(res.ok)
+            self.assertEqual(res.docked_price, 14.5)
+
 
 if __name__ == "__main__":
     unittest.main()

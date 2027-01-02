@@ -11,6 +11,7 @@ from typing import Any, Callable, Optional
 import httpx
 
 from core.config_loader import load_fulfillment_config
+from core.human_http import SESSION_POOL
 from fulfillment.schema import AlertLevel, FulfillmentAlert
 from fulfillment.store import FulfillmentStoreProtocol
 
@@ -117,8 +118,7 @@ class AlertNotifier:
         if url:
             payload["url"] = url[:1000]
 
-        should_close = self._injected_client is None
-        client = self._injected_client or httpx.Client(timeout=8.0)
+        client = self._injected_client or SESSION_POOL.get_httpx_client("wxpusher", timeout=8.0)
         try:
             resp = client.post(WXPUSHER_SIMPLE_PUSH_URL, json=payload)
             try:
@@ -131,9 +131,6 @@ class AlertNotifier:
             return False, f"WxPusher 返回异常 (HTTP {resp.status_code}): {msg}"
         except Exception as exc:
             return False, f"WxPusher 网络请求异常: {exc}"
-        finally:
-            if should_close:
-                client.close()
 
     def _push_wxpusher_with_retry(self, spt: str, title: str, message: str, url: str) -> None:
         # 轻量重试 1 次（隔 2 秒），避免偶发网络抖动丢单提醒，同时绝不无限重试

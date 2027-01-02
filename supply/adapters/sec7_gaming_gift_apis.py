@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 from urllib.parse import urljoin
 
@@ -120,19 +119,19 @@ class BitrefillAdapter(BaseSourceAdapter):
                 return str(val.get("zh") or val.get("zh-CN") or val.get("en") or next((v for v in val.values() if isinstance(v, str)), ""))
             return ""
 
-        def _fetch_bitrefill_detail(idx: int) -> tuple[int, str]:
+        def _fetch_bitrefill_detail(idx: int) -> tuple[int, str, bool]:
             slug = offers[idx].url.rstrip("/").split("/")[-1]
             if not slug:
-                return (idx, "")
-            c = SupplyHttpClient(timeout=10.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
-            active_c = c if c is not None else client
+                return (idx, "", False)
             try:
-                dr = active_c.get(f"https://www.bitrefill.com/api/product/{slug}", use_proxy=True)
+                dr = client.get(f"https://www.bitrefill.com/api/product/{slug}", use_proxy=True)
+                if dr.challenge and dr.challenge.blocked:
+                    return (idx, "", True)
                 if not dr.ok:
-                    return (idx, "")
+                    return (idx, "", False)
                 d = json.loads(dr.text)
                 if not isinstance(d, dict):
-                    return (idx, "")
+                    return (idx, "", False)
                 sections: list[str] = []
                 desc_md = html_to_markdown(_pick_lang(d.get("descriptions")), base_url="https://www.bitrefill.com")
                 if desc_md:
@@ -175,27 +174,18 @@ class BitrefillAdapter(BaseSourceAdapter):
                             faq_lines.append(f"- **Q: {q_txt}**\n  {a_txt}")
                     if len(faq_lines) > 1:
                         sections.append("\n".join(faq_lines))
-                return (idx, "\n\n".join(sections))
+                return (idx, "\n\n".join(sections), False)
             except Exception:
-                return (idx, "")
-            finally:
-                if c is not None:
-                    c.close()
+                return (idx, "", False)
 
         enriched = 0
-        if offers:
-            if isinstance(client, SupplyHttpClient):
-                with ThreadPoolExecutor(max_workers=8) as pool:
-                    for idx, d_md in pool.map(_fetch_bitrefill_detail, range(len(offers))):
-                        if d_md:
-                            offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
-                            enriched += 1
-            else:
-                for idx in range(len(offers)):
-                    _, d_md = _fetch_bitrefill_detail(idx)
-                    if d_md:
-                        offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
-                        enriched += 1
+        for idx in range(len(offers)):
+            _, d_md, blocked = _fetch_bitrefill_detail(idx)
+            if d_md:
+                offers[idx] = offers[idx].model_copy(update={"detail_markdown": d_md})
+                enriched += 1
+            if blocked:
+                break
 
         return self.make_result(
             status=FetchStatus.OK,
@@ -420,24 +410,24 @@ class DriffleAdapter(BaseSourceAdapter):
                 )
         offers = list(seen.values())
 
-        # 并发补抓 Driffle 商品详情页 __NEXT_DATA__，提取游戏介绍、区域限制、激活说明与配置要求
-        def _fetch_driffle_detail(idx: int) -> tuple[int, str, dict[str, Any]]:
+        # 顺序补抓 Driffle 商品详情页 __NEXT_DATA__，复用长连接并在遇拦截时立刻止损
+        def _fetch_driffle_detail(idx: int) -> tuple[int, str, dict[str, Any], bool]:
             u = offers[idx].url
             if u == "https://driffle.com":
-                return (idx, "", {})
-            c = SupplyHttpClient(timeout=10.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
-            active_c = c if c is not None else client
+                return (idx, "", {}, False)
             try:
-                dr = active_c.get(u, use_proxy=True)
+                dr = client.get(u, use_proxy=True)
+                if dr.challenge and dr.challenge.blocked:
+                    return (idx, "", {}, True)
                 if not dr.ok:
-                    return (idx, "", {})
+                    return (idx, "", {}, False)
                 sub_nd = extract_next_data(dr.text)
                 if not sub_nd:
-                    return (idx, "", {})
+                    return (idx, "", {}, False)
                 p_data = ((sub_nd.get("props") or {}).get("pageProps") or {}).get("product") or {}
                 pdata = p_data.get("data") if isinstance(p_data.get("data"), dict) else p_data
                 if not isinstance(pdata, dict):
-                    return (idx, "", {})
+                    return (idx, "", {}, False)
                 sections: list[str] = []
                 notice = html_to_markdown(str(pdata.get("notice") or ""), base_url="https://driffle.com")
                 if notice:
@@ -487,41 +477,25 @@ class DriffleAdapter(BaseSourceAdapter):
                     "allowed_countries_count": allowed_cnt,
                 }
                 clean_extra = {k: v for k, v in extra_specs.items() if v not in (None, "", [])}
-                return (idx, "\n\n".join(sections), clean_extra)
+                return (idx, "\n\n".join(sections), clean_extra, False)
             except Exception:
-                return (idx, "", {})
-            finally:
-                if c is not None:
-                    c.close()
+                return (idx, "", {}, False)
 
         enriched = 0
-        if offers:
-            if isinstance(client, SupplyHttpClient):
-                with ThreadPoolExecutor(max_workers=8) as pool:
-                    for idx, d_md, extra_sp in pool.map(_fetch_driffle_detail, range(len(offers))):
-                        upd: dict[str, Any] = {}
-                        if d_md:
-                            upd["detail_markdown"] = d_md
-                            enriched += 1
-                        if extra_sp:
-                            merged_sp = dict(offers[idx].specs)
-                            merged_sp.update(extra_sp)
-                            upd["specs"] = merged_sp
-                        if upd:
-                            offers[idx] = offers[idx].model_copy(update=upd)
-            else:
-                for idx in range(len(offers)):
-                    _, d_md, extra_sp = _fetch_driffle_detail(idx)
-                    upd = {}
-                    if d_md:
-                        upd["detail_markdown"] = d_md
-                        enriched += 1
-                    if extra_sp:
-                        merged_sp = dict(offers[idx].specs)
-                        merged_sp.update(extra_sp)
-                        upd["specs"] = merged_sp
-                    if upd:
-                        offers[idx] = offers[idx].model_copy(update=upd)
+        for idx in range(len(offers)):
+            _, d_md, extra_sp, blocked = _fetch_driffle_detail(idx)
+            upd: dict[str, Any] = {}
+            if d_md:
+                upd["detail_markdown"] = d_md
+                enriched += 1
+            if extra_sp:
+                merged_sp = dict(offers[idx].specs)
+                merged_sp.update(extra_sp)
+                upd["specs"] = merged_sp
+            if upd:
+                offers[idx] = offers[idx].model_copy(update=upd)
+            if blocked:
+                break
 
         return self.make_result(
             status=FetchStatus.OK if offers else FetchStatus.NO_PUBLIC_CATALOG,

@@ -17,8 +17,10 @@
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import json
 import logging
+import random
 import sys
 import threading
 import time
@@ -27,6 +29,12 @@ from typing import Any, Optional, Sequence
 
 import settings as app_settings
 from catalog.sync import sync_supply_to_catalog
+from core.human_http import (
+    SESSION_POOL,
+    audit_http_run_health,
+    diff_http_metrics,
+    format_http_metrics_compact,
+)
 from core.logging_utils import (
     configure_console_encoding,
     configure_named_logger,
@@ -49,9 +57,78 @@ _CLASSIFY_LOCK_PATH = DEFAULT_LOG_DIR / ".supply_canon.lock"
 _DOCK_LOCK_PATHS: dict[str, Path] = {
     plat: get_dock_sync_lock_path(plat) for plat in SUPPORTED_DOCK_PLATFORMS
 }
+_DOCK_PLATFORM_HOSTS: dict[str, tuple[str, ...]] = {
+    "faka_16688": ("16688.com.cn", "16688.store"),
+    "ldxp": ("wzyp.cn", "ldxp.cn"),
+}
 _REPORT_LOCK = threading.Lock()
 _SYNC_LOG_MAX_BYTES = 5 * 1024 * 1024
 _SYNC_LOG_BACKUPS = 3
+
+
+def _normalize_quiet_hours(raw: Any) -> Optional[tuple[int, int]]:
+    """解析深夜静默窗口 `(start_hour, end_hour)`（本地 24 小时制）；无效或 None 返回 None。"""
+    if not raw or not isinstance(raw, (tuple, list)) or len(raw) != 2:
+        return None
+    try:
+        sh = int(raw[0]) % 24
+        eh = int(raw[1]) % 24
+    except (TypeError, ValueError):
+        return None
+    if sh == eh:
+        return None
+    return (sh, eh)
+
+
+def _is_in_quiet_hours(hour: int, start_hour: int, end_hour: int) -> bool:
+    if start_hour < end_hour:
+        return start_hour <= hour < end_hour
+    return hour >= start_hour or hour < end_hour
+
+
+def compute_next_dock_wait_seconds(
+    base_interval_seconds: float,
+    *,
+    jitter_ratio: float = 0.10,
+    quiet_hours: Optional[tuple[int, int]] = None,
+    now_dt: Optional[datetime] = None,
+    rng: Optional[random.Random] = None,
+) -> tuple[float, str]:
+    """
+    计算货源广场下一轮定时同步的拟人等待秒数：
+    1. 在基础周期上叠加 ±jitter_ratio 随机抖动，消除固定整点机械脉冲；
+    2. 若落入深夜静默窗口（如 02:00~07:00），自动顺延至静默结束时刻（附带 0~3 分钟微抖动），
+       既保证清醒时段每 ~3 小时及时掌握动态，又避免凌晨无人看盘时机械全库扫店。
+    """
+    base = max(60.0, float(base_interval_seconds))
+    jr = max(0.0, min(0.45, float(jitter_ratio or 0.0)))
+    r = rng if rng is not None else random
+    factor = 1.0 + (r.uniform(-jr, jr) if jr > 0 else 0.0)
+    wait_sec = max(60.0, base * factor)
+
+    now = now_dt if now_dt is not None else datetime.now()
+    target = now + timedelta(seconds=wait_sec)
+    qh = _normalize_quiet_hours(quiet_hours)
+    skipped_quiet = False
+
+    if qh is not None:
+        sh, eh = qh
+        if _is_in_quiet_hours(target.hour, sh, eh):
+            wake = target.replace(hour=eh, minute=0, second=0, microsecond=0)
+            if wake <= target:
+                wake += timedelta(days=1)
+            wake += timedelta(seconds=r.uniform(15.0, 180.0))
+            wait_sec = max(60.0, (wake - now).total_seconds())
+            target = wake
+            skipped_quiet = True
+
+    hrs = wait_sec / 3600.0
+    time_desc = f"{hrs:.1f} 小时" if hrs >= 1.0 else f"{int(round(wait_sec / 60.0))} 分钟"
+    if skipped_quiet and qh is not None:
+        note = f"下次预计 {target.strftime('%H:%M')}（约 {time_desc}后，已跳过 {qh[0]:02d}:00-{qh[1]:02d}:00 深夜静默）"
+    else:
+        note = f"下次预计 {target.strftime('%H:%M')}（约 {time_desc}后）"
+    return wait_sec, note
 
 
 def _get_dock_lock_path(platform: str) -> Path:
@@ -129,17 +206,25 @@ def _write_dock_retrospective_logs(res: dict[str, Any]) -> None:
     sync_logger.propagate = False
     plat = str(res.get("platform") or "")
     status = str(res.get("status") or "error")
+    http_stats = res.get("http_stats") if isinstance(res.get("http_stats"), dict) else {}
+    http_part = (
+        f" | {format_http_metrics_compact(http_stats, duration_ms=int(res.get('duration_ms') or 0))}"
+        if http_stats
+        else ""
+    )
     msg = (
         f"[DOCK {plat} | {res.get('trigger', 'scheduled')}] status={status} | "
         f"商家={res.get('merchants_processed', 0)}/{res.get('merchants_total', 0)}"
         f"(跳过近期={res.get('merchants_recent_skipped', 0)}, 失败={res.get('merchants_failed', 0)}) | "
         f"店铺={res.get('shops_processed', 0)}/{res.get('shops_total', 0)} | "
         f"提码={res.get('llm_keys_found', 0)}(验真={res.get('llm_keys_verified', 0)}, 新增={res.get('llm_merchants_added', 0)}) | "
-        f"入库={res.get('offers_upserted', 0)} | 耗时={res.get('duration_ms', 0)}ms"
+        f"入库={res.get('offers_upserted', 0)} | 耗时={res.get('duration_ms', 0)}ms{http_part}"
     )
     if not res.get("ok") or status not in ("ok", "partial"):
         err_part = str(res.get("error") or "") or ("; ".join(res.get("recent_errors") or [])[:160])
         sync_logger.warning("%s | 原因: %s", msg, err_part or status)
+    elif res.get("http_reuse_degraded"):
+        sync_logger.warning("%s | 警告: 长连接复用率退化（详见 logs/http_safety.log）", msg)
     elif res.get("recent_errors"):
         sync_logger.warning("%s | 局部警告: %s", msg, str(res["recent_errors"][-1])[:160])
     else:
@@ -167,6 +252,7 @@ def _write_dock_retrospective_logs(res: dict[str, Any]) -> None:
         "stale_deactivated": int(res.get("stale_deactivated") or 0),
         "stopped": bool(res.get("stopped", False)),
         "error": str(res.get("error") or ""),
+        "http_stats": http_stats,
     }
     append_bounded_jsonl(
         DEFAULT_LOG_DIR / "supply_dock_runs.jsonl",
@@ -308,7 +394,7 @@ def run_once_dock_sync(
                 if request_interval_seconds is not None
                 else _parse_float_cfg(
                     cfg.get("request_interval_seconds"),
-                    float(getattr(app_settings, "AUTO_DOCK_SYNC_REQUEST_INTERVAL_SECONDS", 0.4)),
+                    float(getattr(app_settings, "AUTO_DOCK_SYNC_REQUEST_INTERVAL_SECONDS", 0.8)),
                 )
             )
             eff_shop_disc = (
@@ -375,6 +461,8 @@ def run_once_dock_sync(
                         )
 
             store = None if dry_run else SupplyStore()
+            plat_hosts = _DOCK_PLATFORM_HOSTS.get(plat)
+            http_before = SESSION_POOL.metrics_snapshot(hosts=plat_hosts)
             t0 = time.monotonic()
             raw_res: dict[str, Any] = {}
             cat_res: dict[str, Any] = {}
@@ -433,6 +521,12 @@ def run_once_dock_sync(
                 except Exception as exc:
                     print(f"{prefix} 同步前台目录警告: {format_exc_summary(exc)}", file=sys.stderr, flush=True)
 
+            http_stats = diff_http_metrics(http_before, SESSION_POOL.metrics_snapshot(hosts=plat_hosts))
+            reuse_degraded = audit_http_run_health(
+                f"dock:{plat}",
+                (plat_hosts[0] if plat_hosts else plat),
+                http_stats,
+            )
             norm_res: dict[str, Any] = {
                 "platform": plat,
                 "trigger": trigger,
@@ -459,6 +553,8 @@ def run_once_dock_sync(
                 "error": str(raw_res.get("error") or ""),
                 "recent_errors": list(raw_res.get("recent_errors") or []),
                 "catalog_items": int(cat_res.get("canonical_items", 0)) if isinstance(cat_res, dict) else 0,
+                "http_stats": http_stats,
+                "http_reuse_degraded": reuse_degraded,
             }
             if dry_run and "preview_offers_count" in raw_res:
                 norm_res["preview_offers_count"] = int(raw_res.get("preview_offers_count") or 0)
@@ -484,13 +580,19 @@ def _print_dock_summary(res: dict[str, Any]) -> None:
         return
     status = str(res.get("status") or "error")
     err_txt = f" | 原因={res['error']}" if res.get("error") else ""
+    http_stats = res.get("http_stats") if isinstance(res.get("http_stats"), dict) else {}
+    http_txt = (
+        f" | {format_http_metrics_compact(http_stats, duration_ms=int(res.get('duration_ms') or 0))}"
+        if http_stats
+        else ""
+    )
     print(
         f"[run_dock:{plat}] 完成 status={status} | 发现商家={res.get('merchants_square_total', 0)} | "
         f"店铺={res.get('shops_processed', 0)}/{res.get('shops_total', 0)} | "
         f"提码={res.get('llm_keys_found', 0)}(新增={res.get('llm_merchants_added', 0)}) | "
         f"商品拉取={res.get('merchants_processed', 0)}/{res.get('merchants_total', 0)}"
         f"(跳过近期={res.get('merchants_recent_skipped', 0)}, 失败={res.get('merchants_failed', 0)}) | "
-        f"入库={res.get('offers_upserted', 0)} | 耗时={res.get('duration_ms', 0)}ms{err_txt}",
+        f"入库={res.get('offers_upserted', 0)} | 耗时={res.get('duration_ms', 0)}ms{http_txt}{err_txt}",
         flush=True,
     )
 
@@ -612,6 +714,8 @@ def main() -> int:
     dock_plats = _get_enabled_dock_platforms(skip_dock=skip_dock)
     dock_interval_min = int(getattr(app_settings, "AUTO_DOCK_SYNC_INTERVAL_MINUTES", 180))
     dock_interval_sec = max(60, dock_interval_min * 60)
+    dock_jitter_ratio = float(getattr(app_settings, "AUTO_DOCK_SYNC_INTERVAL_JITTER_RATIO", 0.10) or 0.0)
+    dock_quiet_hours = _normalize_quiet_hours(getattr(app_settings, "AUTO_DOCK_SYNC_QUIET_HOURS", None))
     classify_enabled = bool(getattr(app_settings, "AUTO_CLASSIFY_ENABLED", True)) and not skip_classify
     classify_min = int(getattr(app_settings, "AUTO_CLASSIFY_INTERVAL_MINUTES", 15))
     classify_sec = max(60, classify_min * 60)
@@ -699,9 +803,11 @@ def main() -> int:
             _print_classify_summary(cres)
         return 0
 
+    qh_txt = f", 静默 {dock_quiet_hours[0]:02d}:00-{dock_quiet_hours[1]:02d}:00" if dock_quiet_hours else ""
+    jit_txt = f"±{int(round(dock_jitter_ratio * 100))}%" if dock_jitter_ratio > 0 else "固定"
     print(
         f"[run_sync] 多轨定时守护已启动 | 常规拉取=每 {interval_min} 分钟 (源={len(getattr(app_settings, 'ENABLED_SOURCES', []))}) | "
-        f"货源广场={'每 ' + str(dock_interval_min) + ' 分钟 ' + str(dock_plats) if dock_plats else '关闭'} | "
+        f"货源广场={'每 ' + str(dock_interval_min) + ' 分钟(' + jit_txt + qh_txt + ') ' + str(dock_plats) if dock_plats else '关闭'} | "
         f"并行清洗打标={'每 ' + str(classify_min) + ' 分钟 + 拉后自动唤醒' if classify_enabled else '关闭'}",
         flush=True,
     )
@@ -733,7 +839,15 @@ def main() -> int:
                     wake_classify_event.set()
             except Exception as exc:
                 print(f"[run_dock:{plat_name}] 本轮拉取异常: {exc}", file=sys.stderr)
-            stop_event.wait(dock_interval_sec)
+            if stop_event.is_set():
+                break
+            wait_sec, next_note = compute_next_dock_wait_seconds(
+                dock_interval_sec,
+                jitter_ratio=dock_jitter_ratio,
+                quiet_hours=dock_quiet_hours,
+            )
+            print(f"[run_dock:{plat_name}] {next_note}", flush=True)
+            stop_event.wait(wait_sec)
 
     def _classify_loop() -> None:
         trigger_name = "startup"

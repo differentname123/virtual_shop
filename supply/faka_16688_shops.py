@@ -22,6 +22,7 @@ from supply.faka_16688 import (
     Faka16688ApiError,
     Faka16688ChallengeError,
     Faka16688TransportError,
+    create_faka_16688_http_client,
 )
 from supply.http_client import SupplyHttpClient
 from supply.origin import normalize_host
@@ -316,27 +317,41 @@ class Faka16688PublicShopClient:
         request_interval_seconds: float = _DEFAULT_SHOP_INFO_INTERVAL_SECONDS,
         timeout: float = 15.0,
         use_proxy: bool = False,
+        proxy_url: Optional[str] = None,
         ratelimit_waits: Sequence[float] = _RATELIMIT_COOLDOWN_WAITS,
     ) -> None:
         self.base_url = (base_url or FAKA_16688_DEFAULT_BASE_URL).strip().rstrip("/") or FAKA_16688_DEFAULT_BASE_URL
         self.request_interval_seconds = _clamp_interval(request_interval_seconds)
         self.timeout = max(5.0, float(timeout or 15.0))
         self.use_proxy = bool(use_proxy)
+        self.proxy_url = proxy_url
         self._ratelimit_waits: tuple[float, ...] = tuple(max(0.0, float(w)) for w in ratelimit_waits)
         self._last_req_ts: float = 0.0
 
-        if http_client is not None:
+        # 遵循 AGENTS.md §八：真实公开店铺拉取同样收口至 Chrome TLS HTTP/2 长连接池与跨进程冷却，淘汰 urllib 短连接
+        if http_client is None or isinstance(http_client, SupplyHttpClient):
+            curl_cli = create_faka_16688_http_client(
+                timeout=self.timeout,
+                pool_key="supply:faka_16688_shops",
+                proxy_url=proxy_url,
+            )
+            if curl_cli is not None:
+                self._client = curl_cli
+                self._own_client = True
+            else:
+                self._client = http_client if http_client is not None else SupplyHttpClient(timeout=self.timeout, max_retries=1)
+                self._own_client = http_client is None
+        else:
             self._client = http_client
             self._own_client = False
-        else:
-            self._client = SupplyHttpClient(timeout=self.timeout, max_retries=1)
-            self._own_client = True
 
     def close(self) -> None:
         if self._own_client and hasattr(self._client, "close"):
             self._client.close()
 
     def _sleep_polite(self, stop_event: Optional[threading.Event] = None) -> None:
+        if getattr(self._client, "is_pooled_human_transport", False):
+            return
         now = time.monotonic()
         elapsed = now - self._last_req_ts
         wait_sec = self.request_interval_seconds - elapsed
@@ -369,16 +384,22 @@ class Faka16688PublicShopClient:
                 raise Faka16688TransportError("任务已手动停止")
             self._sleep_polite(stop_event)
 
-            resp = self._client.post(
-                url,
-                use_proxy=self.use_proxy,
-                headers=headers,
-                json_body=dict(payload),
-                timeout=self.timeout,
-            )
+            post_kwargs: dict[str, Any] = {
+                "use_proxy": self.use_proxy,
+                "headers": headers,
+                "json_body": dict(payload),
+                "timeout": self.timeout,
+            }
+            if getattr(self._client, "is_pooled_human_transport", False):
+                post_kwargs["min_interval"] = self.request_interval_seconds
+            resp = self._client.post(url, **post_kwargs)
 
             if resp.error:
                 raise Faka16688TransportError(f"{resp.error_type or 'http_error'}: {resp.error}")
+
+            # 本地反风控熔断冷却：必须先于 429 退避分支立即秒停，绝不白等重试
+            if resp.challenge and resp.challenge.blocked and resp.challenge.blocker_type == "local_cooldown":
+                raise Faka16688ChallengeError(resp.challenge.detail or f"命中本地风控冷却保护 ({path})")
 
             if resp.status_code == 429:
                 if rate_attempt < len(self._ratelimit_waits):
@@ -691,6 +712,7 @@ def sync_faka_16688_shops(
         http_client=http_client,
         request_interval_seconds=interval,
         use_proxy=bool(cfg.get("use_proxy", False)),
+        proxy_url=cfg.get("proxy_url") if "proxy_url" in cfg else None,
     )
 
     fatal_status = ""

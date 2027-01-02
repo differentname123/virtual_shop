@@ -8,7 +8,8 @@
 
 {% block content %}
 <div class="{% if items and (items | length) <= 2 and not selected_category and not search_query %}catalog-shell-compact{% endif %}">
-  {% if category_counts and ((category_counts | length) >= 2 or selected_category or search_query) %}
+  {# 商品数 <= 3 且未主动筛选时隐藏分类胶囊，避免少量商品被多余筛选条分散注意力 #}
+  {% if category_counts and ((total_all > 3 and (category_counts | length) >= 2) or selected_category or search_query) %}
   <nav class="filters" aria-label="商品分类">
     <a class="pill {% if not selected_category %}active{% endif %}"
        href="{{ build_index_url('', search_query, selected_sort, 1) }}">
@@ -81,6 +82,8 @@
 
         {% if item.fulfill_mode == 'manual' %}
         <span class="cover-badge-tl cover-badge-manual">人工核发</span>
+        {% elif item.fulfill_mode == 'direct' %}
+        <span class="cover-badge-tl cover-badge-direct">⚡ 平台直发</span>
         {% elif item.route_type == 'markup' %}
         <span class="cover-badge-tl cover-badge-auto">⚡ 自动秒发</span>
         {% endif %}

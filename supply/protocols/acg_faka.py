@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
 from supply.base import BaseSourceAdapter, clean_text, html_to_markdown, infer_digital_category, utc_now_iso
@@ -198,7 +197,7 @@ class AcgFakaAdapter(BaseSourceAdapter):
                     if not existing.get("category") and isinstance(item.get("category"), dict):
                         existing["category"] = item["category"]
 
-        # 并发拉取 commodityDetail：这里才是官网真实售价、多规格价格、stock_raw 与可预定状态的权威真源
+        # 顺序复用长连接池拉取 commodityDetail（遵循 AGENTS.md §八：同域串行拟人节流，禁止同域多线程轰炸）
         detail_map: dict[str, dict[str, Any]] = {}
         target_ids = [
             item_id
@@ -209,38 +208,25 @@ class AcgFakaAdapter(BaseSourceAdapter):
         ]
         detail_url = f"{self.base_url}/user/api/index/commodityDetail"
 
-        def _fetch_detail(item_id: str) -> tuple[str, Optional[dict[str, Any]]]:
-            c = SupplyHttpClient(timeout=10.0, max_retries=1) if isinstance(client, SupplyHttpClient) else None
-            active_c = c if c is not None else client
-            try:
-                dr = active_c.get(
-                    detail_url,
-                    params={"commodityId": item_id},
-                    use_proxy=cat_resp.used_proxy,
-                )
-                if not dr.ok:
-                    return (item_id, None)
-                djson = json.loads(dr.text)
-                ddata = djson.get("data") if isinstance(djson, dict) else None
-                return (item_id, ddata if isinstance(ddata, dict) else None)
-            except Exception:
-                return (item_id, None)
-            finally:
-                if c is not None:
-                    c.close()
-
         skip_detail = bool(self.max_detail_fetches > 0 and len(target_ids) > self.max_detail_fetches)
         if target_ids and not skip_detail:
-            if isinstance(client, SupplyHttpClient):
-                with ThreadPoolExecutor(max_workers=6) as pool:
-                    for tid, ddata in pool.map(_fetch_detail, target_ids):
-                        if ddata is not None:
-                            detail_map[tid] = ddata
-            else:
-                for tid in target_ids:
-                    _, ddata = _fetch_detail(tid)
-                    if ddata is not None:
-                        detail_map[tid] = ddata
+            for item_id in target_ids:
+                try:
+                    dr = client.get(
+                        detail_url,
+                        params={"commodityId": item_id},
+                        use_proxy=cat_resp.used_proxy,
+                    )
+                    if dr.challenge and dr.challenge.blocked:
+                        break
+                    if not dr.ok:
+                        continue
+                    djson = json.loads(dr.text)
+                    ddata = djson.get("data") if isinstance(djson, dict) else None
+                    if isinstance(ddata, dict):
+                        detail_map[item_id] = ddata
+                except Exception:
+                    continue
 
         offers: list[SupplyOffer] = []
         for item_id, item in by_id.items():

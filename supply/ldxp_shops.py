@@ -239,17 +239,23 @@ class LdxpShopInfoClient:
         request_interval_seconds: float = _DEFAULT_SHOP_INFO_INTERVAL_SECONDS,
         timeout: float = 15.0,
         use_proxy: bool = False,
+        proxy_url: Optional[str] = None,
         ratelimit_waits: Sequence[float] = _RATELIMIT_COOLDOWN_WAITS,
     ) -> None:
         self.base_url = (base_url or LDXP_DEFAULT_BASE_URL).strip().rstrip("/") or LDXP_DEFAULT_BASE_URL
         self.request_interval_seconds = _clamp_interval(request_interval_seconds)
         self.timeout = max(5.0, float(timeout or 15.0))
         self.use_proxy = bool(use_proxy)
+        self.proxy_url = proxy_url
         self._ratelimit_waits: tuple[float, ...] = tuple(max(0.0, float(w)) for w in ratelimit_waits)
         self._last_req_ts: float = 0.0
 
         if http_client is None or isinstance(http_client, SupplyHttpClient):
-            curl_cli = create_ldxp_http_client(timeout=self.timeout)
+            curl_cli = create_ldxp_http_client(
+                timeout=self.timeout,
+                pool_key="supply:ldxp_shops",
+                proxy_url=proxy_url,
+            )
             if curl_cli is not None:
                 self._client = curl_cli
                 self._own_client = True
@@ -265,6 +271,8 @@ class LdxpShopInfoClient:
             self._client.close()
 
     def _sleep_polite(self, stop_event: Optional[threading.Event] = None) -> None:
+        if getattr(self._client, "is_pooled_human_transport", False):
+            return
         now = time.monotonic()
         elapsed = now - self._last_req_ts
         wait_sec = self.request_interval_seconds - elapsed
@@ -302,16 +310,22 @@ class LdxpShopInfoClient:
                 raise LdxpTransportError("任务已手动停止")
             self._sleep_polite(stop_event)
 
-            resp = self._client.post(
-                url,
-                use_proxy=self.use_proxy,
-                headers=headers,
-                json_body={"token": slug},
-                timeout=self.timeout,
-            )
+            post_kwargs: dict[str, Any] = {
+                "use_proxy": self.use_proxy,
+                "headers": headers,
+                "json_body": {"token": slug},
+                "timeout": self.timeout,
+            }
+            if getattr(self._client, "is_pooled_human_transport", False):
+                post_kwargs["min_interval"] = self.request_interval_seconds
+            resp = self._client.post(url, **post_kwargs)
 
             if resp.error:
                 raise LdxpTransportError(f"{resp.error_type or 'http_error'}: {resp.error}")
+
+            # 本地反风控熔断冷却：必须先于 429 退避分支立即秒停，避免白等 65s+95s 重复撞冷却保护
+            if resp.challenge and resp.challenge.blocked and resp.challenge.blocker_type == "local_cooldown":
+                raise LdxpChallengeError(resp.challenge.detail or f"命中本地风控冷却保护 ({slug})")
 
             hdrs_lower = {str(k).lower(): str(v).lower() for k, v in (resp.headers or {}).items()}
             is_tengine_ratelimit = (
@@ -545,6 +559,7 @@ def sync_ldxp_shops(
         http_client=http_client,
         request_interval_seconds=interval,
         use_proxy=bool(cfg.get("use_proxy", False)),
+        proxy_url=cfg.get("proxy_url") if "proxy_url" in cfg else None,
     )
 
     fatal_status = ""

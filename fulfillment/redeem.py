@@ -92,6 +92,10 @@ class RedeemService:
         item = _lookup_catalog_item(self.item_store, pid)
         if item is None:
             raise ValueError(f"商品不存在: {pid}（请先在商品库中创建后再生成密钥）")
+        if item.fulfill_mode == "direct":
+            raise ValueError(
+                f"商品「{item.title}」已设为「平台直发」模式：收款平台直接向买家发卡或工具入口，无需生成提货密"
+            )
 
         qty = int(count)
         if qty < 1 or qty > 2000:
@@ -353,6 +357,17 @@ class RedeemService:
                 "message": "正在为您出货中，请等待 10 秒后刷新查看。",
             }
 
+        # 分支 0：若商品已切为平台直发模式，禁止盲目向第三方上游采购（Fail-Closed 退锁并明确提示）
+        if item.fulfill_mode == "direct":
+            self.store.reset_locked_key_to_unused(code, note="商品为平台直发模式，无需中转采购")
+            return {
+                "ok": False,
+                "code": "DIRECT_MODE_PRODUCT",
+                "status": KeyStatus.UNUSED.value,
+                "product_title": product_title,
+                "message": "该商品采用平台直发模式，请直接查看订单内已发卡密或联系卖家处理。",
+            }
+
         # 分支 1：需预定 / 人工处理商品
         if item.fulfill_mode == "manual":
             self.store.mark_key_pending_manual(code, buyer_input=cleaned_input)
@@ -426,12 +441,25 @@ class RedeemService:
 
     # ---------------- 运营管理动作 ----------------
 
-    def void_key(self, raw_key_code: str, *, reason: str = "") -> tuple[bool, str, Optional[RedeemKey]]:
-        """原子作废未使用的密钥（防平台恶意退款）；已交付密钥严禁作废。"""
+    def void_key(
+        self,
+        raw_key_code: str,
+        *,
+        reason: str = "",
+        allow_pending_manual: bool = True,
+    ) -> tuple[bool, str, Optional[RedeemKey]]:
+        """
+        原子作废尚未出货的密钥（UNUSED 或 PENDING_MANUAL，用于防平台恶意退款与人工单退款取消）；
+        LOCKED（须先查上游防双花）与 DELIVERED（已交付留证）严禁作废。
+        """
         code = normalize_key_code(raw_key_code)
-        updated = self.store.void_key_atomic(code, note=reason or "运营作废")
+        updated = self.store.void_key_atomic(
+            code,
+            note=reason or "运营作废",
+            allow_pending_manual=allow_pending_manual,
+        )
         if updated is not None:
-            return True, f"密钥 {code} 已安全作废", updated
+            return True, f"密钥 {code} 已安全作废（买家将无法再提货）", updated
 
         current = self.store.get_key(code)
         if current is None:
@@ -440,6 +468,12 @@ class RedeemService:
             return (
                 False,
                 f"密钥 {code} 已于 {current.redeemed_at.isoformat() if current.redeemed_at else ''} 完成提货，不可作废（可作防恶意退款凭据）",
+                current,
+            )
+        if current.status == KeyStatus.LOCKED:
+            return (
+                False,
+                f"密钥 {code} 正在核查上游出货状态（LOCKED），请先点击「向上游查单核实」拿到确凿结论后再决定作废或交付",
                 current,
             )
         return False, f"密钥 {code} 当前状态为 {current.status.value}，无法直接作废", current
@@ -464,37 +498,149 @@ class RedeemService:
             return False, f"密钥 {code} 不存在", None
         return False, f"密钥 {code} 当前状态为 {current.status.value}，仅 PENDING_MANUAL 或 LOCKED 允许人工交付", current
 
-    def reset_stuck_lock(self, raw_key_code: str, *, note: str = "") -> tuple[bool, str, Optional[RedeemKey]]:
+    def reconcile_locked_key(
+        self,
+        raw_key_code: str,
+        *,
+        auto_unlock_if_confirmed: bool = False,
+    ) -> dict[str, Any]:
         """
-        核实上游未扣款后，将超时卡死的 LOCKED 密钥安全解锁回 UNUSED。
-        Fail-Closed 护栏：若 fulfillment_orders 中已存在该密钥的 SUCCESS 采购单，则拒绝解锁并直接自愈为 DELIVERED！
+        对处于 LOCKED 的悬单向上游真实查单核实（核心原则：拿确凿结果，绝不拍脑袋猜）：
+        - 若上游确凿已出货 -> 自动落库并完结 DELIVERED（买家提货页即刻刷出卡密）；
+        - 若上游确凿未扣款 -> 可选自动安全解锁回 UNUSED；
+        - 若上游仍不明 -> 保持 LOCKED 并返回上游单号 / 18 位 request_no 供精准人工核对。
         """
         code = normalize_key_code(raw_key_code)
-        prior = self.store.get_latest_success_order(code)
-        if prior is not None and prior.display_text:
+        current = self.store.get_key(code)
+        if current is None:
+            return {"ok": False, "verdict": "NOT_FOUND", "status": "", "message": f"密钥 {code} 不存在"}
+        if current.status != KeyStatus.LOCKED:
+            return {
+                "ok": True,
+                "verdict": "NOT_LOCKED",
+                "status": current.status.value,
+                "message": f"密钥 {code} 当前状态为 {current.status.value}，无需查单核实",
+            }
+
+        recon = self.procurement.reconcile_request(code)
+        verdict = str(recon.get("verdict") or "STILL_AMBIGUOUS")
+
+        if verdict == "HEALED_DELIVERED":
             healed = self.store.mark_key_delivered(
                 code,
-                delivery_payload=prior.display_text,
-                fulfillment_order_id=prior.order_id,
-                note="解锁拦截：检测到已有成功采购单，已自动补全交付",
+                delivery_payload=str(recon.get("display_text") or ""),
+                fulfillment_order_id=str(recon.get("order_id") or ""),
+                note=f"上游查单自愈交付（{recon.get('upstream_id') or ''}）",
             )
+            return {
+                "ok": True,
+                "verdict": "HEALED_DELIVERED",
+                "healed": True,
+                "unlocked": False,
+                "status": healed.status.value if healed else KeyStatus.DELIVERED.value,
+                "delivery_payload": healed.delivery_payload if healed else str(recon.get("display_text") or ""),
+                "upstream_order_id": str(recon.get("upstream_order_id") or ""),
+                "message": str(recon.get("message") or "上游查单确认已出货，已自动补全交付"),
+            }
+
+        if verdict == "CONFIRMED_NOT_CHARGED":
+            if auto_unlock_if_confirmed:
+                unlocked = self.store.unlock_key_to_unused(
+                    code,
+                    expected_status=KeyStatus.LOCKED.value,
+                    note="上游查单确凿证实未扣款，已自动安全解锁",
+                )
+                return {
+                    "ok": True,
+                    "verdict": "CONFIRMED_NOT_CHARGED",
+                    "healed": False,
+                    "unlocked": unlocked is not None,
+                    "status": unlocked.status.value if unlocked else KeyStatus.LOCKED.value,
+                    "checked_orders": recon.get("checked_orders") or [],
+                    "message": "上游查单确凿证实未扣款，密钥已自动安全解锁回「未领」（买家可重试）",
+                }
+            return {
+                "ok": True,
+                "verdict": "CONFIRMED_NOT_CHARGED",
+                "healed": False,
+                "unlocked": False,
+                "status": KeyStatus.LOCKED.value,
+                "checked_orders": recon.get("checked_orders") or [],
+                "message": str(recon.get("message") or "上游查单确凿证实未扣款，可安全解锁"),
+            }
+
+        return {
+            "ok": False,
+            "verdict": "STILL_AMBIGUOUS",
+            "healed": False,
+            "unlocked": False,
+            "status": KeyStatus.LOCKED.value,
+            "checked_orders": recon.get("checked_orders") or [],
+            "ambiguous_orders": recon.get("ambiguous_orders") or [],
+            "message": str(recon.get("message") or "上游暂未确认未扣款，禁止盲目解锁"),
+        }
+
+    def reset_stuck_lock(
+        self,
+        raw_key_code: str,
+        *,
+        note: str = "",
+        force_manual_confirmed: bool = False,
+    ) -> tuple[bool, str, Optional[RedeemKey]]:
+        """
+        将超时卡死的 LOCKED 密钥解锁回 UNUSED（严格确凿依据原则）：
+        1. 永远先调 reconcile_locked_key() 向上游真实查单：
+           - 若上游实际已出货 -> 立即拦截解锁并自动自愈交付为 DELIVERED（杜绝双花）；
+           - 若上游确凿未扣款 -> 立即安全解锁回 UNUSED；
+        2. 若上游仍返回 AMBIGUOUS（如查无此单但无法证明未扣款）：
+           - 默认 Fail-Closed 拒绝解锁！必须调用方显式传 force_manual_confirmed=True 且填写人工核验依据后才放行。
+        """
+        code = normalize_key_code(raw_key_code)
+        current = self.store.get_key(code)
+        if current is None:
+            return False, f"密钥 {code} 不存在", None
+        if current.status != KeyStatus.LOCKED:
+            return False, f"密钥 {code} 当前状态为 {current.status.value}，无需解锁", current
+
+        recon = self.reconcile_locked_key(code, auto_unlock_if_confirmed=False)
+        verdict = recon.get("verdict")
+        if verdict == "HEALED_DELIVERED":
+            healed = self.store.get_key(code)
             return (
                 False,
-                f"拦截解锁：检测到该密钥已存在成功采购单 {prior.order_id}，已自动恢复为 DELIVERED 防止重复采购",
+                f"拦截解锁：{recon.get('message') or '检测到已有成功采购单，已自动恢复为 DELIVERED 防止重复采购'}",
                 healed,
             )
+
+        if verdict == "STILL_AMBIGUOUS":
+            if not force_manual_confirmed:
+                amb = recon.get("ambiguous_orders") or []
+                hint_parts = [
+                    f"{x.get('upstream_id') or x.get('adapter_type')} 请求号={x.get('mapped_request_no') or '-'} ({x.get('error_msg') or x.get('error_code')})"
+                    for x in amb[:2]
+                ]
+                hint = "；".join(hint_parts)
+                return (
+                    False,
+                    f"拦截解锁：上游查单仍无法确认未扣款（{hint or recon.get('message')}）。请先登录上游后台核对无扣款，再勾选人工复核强制解锁。",
+                    current,
+                )
+            cleaned_note = str(note or "").strip()
+            if not cleaned_note:
+                return False, "人工复核强制解锁必须填写核实依据说明（例如上游后台查单时间与确认未扣款结果）", current
+            final_note = f"[人工核实强制解锁] {cleaned_note}"
+        else:
+            final_note = str(note or "").strip() or "上游查单确凿证实未扣款后安全解锁"
 
         updated = self.store.unlock_key_to_unused(
             code,
             expected_status=KeyStatus.LOCKED.value,
-            note=note or "运营核实未扣款后人工解锁",
+            note=final_note,
         )
         if updated is not None:
-            return True, f"密钥 {code} 已解锁回 UNUSED", updated
-        current = self.store.get_key(code)
-        if current is None:
-            return False, f"密钥 {code} 不存在", None
-        return False, f"密钥 {code} 当前状态为 {current.status.value}，无需解锁", current
+            return True, f"密钥 {code} 已安全解锁回 UNUSED", updated
+        latest = self.store.get_key(code)
+        return False, f"密钥 {code} 当前状态已变更为 {latest.status.value if latest else '未知'}，无需解锁", latest
 
     def _build_retail_assist_links(self, product_id: str) -> list[str]:
         """为人工/半自动采买订单提取已绑定的 16688 / 链动零售商品直达链接，省去人工翻找。"""

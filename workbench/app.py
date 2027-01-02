@@ -631,9 +631,15 @@ def create_workbench_app(
             base_url = str(raw.get("base_url") or LDXP_DEFAULT_BASE_URL).strip() or LDXP_DEFAULT_BASE_URL
         ck = str(raw.get("cookie") or "").strip()
         try:
-            interval = float(raw.get("request_interval_seconds") or 0.4)
+            import settings as _app_settings
+
+            default_dock_iv = float(getattr(_app_settings, "AUTO_DOCK_SYNC_REQUEST_INTERVAL_SECONDS", 0.8) or 0.8)
+        except Exception:
+            default_dock_iv = 0.8
+        try:
+            interval = float(raw.get("request_interval_seconds") or default_dock_iv)
         except (TypeError, ValueError):
-            interval = 0.4
+            interval = default_dock_iv
         skip_mins = clamp_skip_minutes(raw.get("skip_recent_minutes"), default=30.0)
         return {
             "platform": plat,

@@ -1,0 +1,64 @@
+{
+  "usd_to_cny": 6.70,
+  "usdt_to_cny": 6.70,
+  "timeout_sec": 15,
+  "quote_cache_ttl_sec": 240,
+  "min_swap_wait_sec": 120,
+  "default_max_swaps_disposable": 6,
+  "default_max_swaps_long_term": 3,
+  "pay_on_issue_min_success_rate": 50.0,
+  "ledger_db_path": "logs/sms_hub_ledger.db",
+  "providers": {
+    "hero_sms": {
+      "enabled": true,
+      "api_key": "",
+      "base_url": "https://hero-sms.com",
+      "fallback_base_urls": ["https://hero-sms.io"],
+      "low_balance_threshold_cny": 15.0
+    },
+    "5sim": {
+      "enabled": true,
+      "api_key": "YOUR_5SIM_API1_JWT_KEY",
+      "base_url": "https://5sim.net",
+      "low_balance_threshold_cny": 15.0
+    },
+    "smspool": {
+      "enabled": true,
+      "api_key": "YOUR_SMSPOOL_API_KEY",
+      "base_url": "https://api.smspool.net",
+      "low_balance_threshold_cny": 15.0
+    },
+    "textverified": {
+      "enabled": true,
+      "api_username": "YOUR_EMAIL",
+      "api_key": "YOUR_TEXTVERIFIED_V2_API_KEY",
+      "base_url": "https://www.textverified.com",
+      "low_balance_threshold_cny": 15.0
+    },
+    "nonvoip": {
+      "enabled": true,
+      "api_key": "YOUR_NONVOIP_API_KEY",
+      "base_url": "https://nonvoip.com",
+      "low_balance_threshold_cny": 15.0
+    },
+    "grizzlysms": {
+      "enabled": true,
+      "api_key": "YOUR_GRIZZLYSMS_API_KEY",
+      "base_url": "https://api.grizzlysms.com",
+      "low_balance_threshold_cny": 15.0
+    },
+    "redline": {
+      "enabled": true,
+      "api_key": "YOUR_REDLINE_API_TOKEN",
+      "base_url": "https://api.redline.fun",
+      "fallback_base_urls": ["https://api.gersi.net"],
+      "low_balance_threshold_cny": 15.0
+    },
+    "msg688": {
+      "enabled": true,
+      "api_key": "YOUR_MSG688_X_API_KEY",
+      "base_url": "https://msg688.com",
+      "low_balance_threshold_cny": 20.0
+    }
+  }
+}

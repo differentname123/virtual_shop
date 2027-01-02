@@ -1,8 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Layer 1 统一 HTTP 与只读 SPA 客户端（确定性人机校验识别，严禁任何绕过/破解）。"""
+"""
+Layer 1 统一 HTTP 与只读 SPA 客户端（极简门面，底层全面收口至 `core/http_contract.py` + `core/human_http.py`）。
+
+职责边界：
+1. 从 `core/http_contract.py` 重导出 `HttpResponse` / `ChallengeInfo` / `detect_challenge` 等纯协议契约（保持全仓向后兼容）；
+2. `SupplyHttpClient` 默认走 `core/human_http.py` 的 `SESSION_POOL.request_chrome(...)`，一次性赋予全部 76 个上游常规源：
+   - Chrome TLS HTTP/2 单长连接复用（告别 `urllib` 每次重建 TCP+TLS 握手）；
+   - 指纹完全自洽（原生 `User-Agent` / `sec-ch-ua` / `sec-ch-ua-platform` 一致）+ 单一真源无重复 Cookie；
+   - 按 `(域名, 出口代理)` 串行拟人排队、随机抖动与跨进程 403/429 冷却熔断；
+   - 支持按单源/域名独立代理配置（`settings.SOURCE_PROXY_URLS`）与 `auto_proxy_fallback`；
+3. 保留只读良性 SPA 渲染器 `render_benign_spa`（并发上限 Semaphore(2)，严禁绕过任何人机校验）。
+"""
 from __future__ import annotations
 
-import gzip
 import http.client
 import http.cookiejar
 import json
@@ -15,20 +25,27 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import zlib
-from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Mapping, Optional
 
-from core.config_loader import get_proxy_url
+from core.config_loader import get_proxy_url, lookup_source_proxy_override
+from core.http_contract import (
+    CHROME_USER_AGENT,
+    DEFAULT_USER_AGENT,
+    ChallengeInfo,
+    HttpResponse,
+    build_request_url as _build_request_url,
+    decode_html_bytes,
+    decompress_body as _decompress_body,
+    detect_challenge,
+    is_benign_spa_shell,
+)
+from core.human_http import SESSION_POOL, extract_host
 
 logger = logging.getLogger("virtual_shop.supply.http")
 
-DEFAULT_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
 # 限制无头浏览器最大并发实例数，防止多线程批量抓取时同时拉起过多 Chromium 耗尽 Windows 内存
 _BROWSER_SEMAPHORE = threading.Semaphore(2)
+_LOGIN_REDIRECT_RE = re.compile(r"/(?:login|signin|sign-in|auth/login|passport)(?:[/?#]|$)", re.I)
 
 
 def _build_ssl_context() -> ssl.SSLContext:
@@ -47,183 +64,22 @@ def _build_ssl_context() -> ssl.SSLContext:
 
 _SSL_CONTEXT = _build_ssl_context()
 
-_CF_TITLE_RE = re.compile(r"<title>\s*(?:Just a moment\.\.\.|Attention Required!\s*\|\s*Cloudflare)\s*</title>", re.I)
-_CF_BODY_MARKERS = (
-    "cf_chl_opt",
-    "__cf_chl_tk",
-    "/cdn-cgi/challenge-platform/",
-    "enable javascript and cookies to continue",
-    "cf-turnstile",
-)
-_DDOS_GUARD_MARKERS = ("ddos-guard", "ddg-captcha", "check.ddos-guard.net")
-_ALIYUN_WAF_MARKERS = ("aliyun_waf", "aliyundun", "render_waf", "acw_sc__v2")
-_CAPTCHA_MARKERS = (
-    "g-recaptcha",
-    "h-captcha",
-    "hcaptcha.com/1/api.js",
-    "captcha-verify",
-    "geetest",
-    "滑动验证",
-    "请完成安全验证",
-    "人机验证",
-)
-_LOGIN_REDIRECT_RE = re.compile(r"/(?:login|signin|sign-in|auth/login|passport)(?:[/?#]|$)", re.I)
 
-
-@dataclass(frozen=True)
-class ChallengeInfo:
-    """确定性人机验证 / WAF 拦截诊断信息。"""
-
-    blocked: bool
-    blocker_type: str = ""
-    detail: str = ""
-
-
-@dataclass
-class HttpResponse:
-    """统一 HTTP 响应封装（绝不吞掉底层错误）。"""
-
-    url: str
-    final_url: str = ""
-    status_code: int = 0
-    headers: dict[str, str] = field(default_factory=dict)
-    text: str = ""
-    content: bytes = b""
-    used_proxy: bool = False
-    challenge: Optional[ChallengeInfo] = None
-    error: Optional[str] = None
-    error_type: str = ""
-
-    @property
-    def ok(self) -> bool:
-        return (
-            self.error is None
-            and 200 <= self.status_code < 300
-            and not (self.challenge and self.challenge.blocked)
-        )
-
-
-def detect_challenge(status_code: int, headers: dict[str, str], text: str) -> ChallengeInfo:
-    """检测 Cloudflare / DDoS-Guard / Aliyun WAF / HTTP 521 JS 混淆 / 验证码拦截。"""
-    lower_headers = {str(k).lower(): str(v).lower() for k, v in (headers or {}).items()}
-    body = text or ""
-    lower_body = body.lower()
-
-    if lower_headers.get("cf-mitigated") == "challenge":
-        return ChallengeInfo(True, "cloudflare_challenge", "Header cf-mitigated=challenge")
-
-    if _CF_TITLE_RE.search(body) or (
-        status_code in (403, 503) and any(m in lower_body for m in _CF_BODY_MARKERS)
-    ):
-        return ChallengeInfo(True, "cloudflare_challenge", f"HTTP {status_code} Cloudflare challenge page")
-
-    if any(m in lower_body for m in _DDOS_GUARD_MARKERS) and (status_code in (403, 503) or len(body) < 15000):
-        return ChallengeInfo(True, "ddos_guard", f"HTTP {status_code} DDoS-Guard protection")
-
-    if any(m in lower_body for m in _ALIYUN_WAF_MARKERS) and len(body) < 25000:
-        return ChallengeInfo(True, "aliyun_waf", f"HTTP {status_code} Aliyun WAF verification")
-
-    # 极短 HTTP 521/200 JS 混淆挑战（例如 <script>function a(a)... 或 window.onload=setTimeout）
-    if status_code == 521 and ("<script" in lower_body and len(body) < 8000):
-        return ChallengeInfo(True, "js_waf_521", "HTTP 521 JavaScript WAF cookie challenge")
-
-    if status_code in (200, 403) and len(body) < 4000:
-        if "function a(" in body and "_0x" in body:
-            return ChallengeInfo(True, "js_obfuscated_challenge", "Obfuscated JS anti-bot challenge shell")
-        if "0x428a2f98" in lower_body and "0x71374491" in lower_body:
-            return ChallengeInfo(True, "js_pow_challenge", "SHA-256 Proof-of-Work anti-bot challenge")
-        if ("_waf" in lower_body or "acw_tc" in lower_body or "jschl" in lower_body):
-            return ChallengeInfo(True, "js_waf_challenge", "Short JS WAF challenge shell")
-
-    if status_code in (403, 429) and any(m in lower_body for m in _CAPTCHA_MARKERS):
-        return ChallengeInfo(True, "captcha_gate", f"HTTP {status_code} CAPTCHA gate")
-
-    if status_code == 403 and len(body) < 4000 and ("access denied" in lower_body or "forbidden" in lower_body):
-        return ChallengeInfo(True, "waf_403", "HTTP 403 Access Denied / WAF block")
-
-    if status_code == 429:
-        return ChallengeInfo(True, "rate_limited", "HTTP 429 Too Many Requests")
-
-    return ChallengeInfo(False)
-
-
-def decode_html_bytes(content: bytes, headers: dict[str, str]) -> str:
-    """按响应头与 HTML meta charset 安全解码（兼容 gb2312/gbk/gb18030 中文老站）。"""
-    if not content:
-        return ""
-    ct = ""
+def _infer_is_json_api(headers: Optional[Mapping[str, str]], json_body: Any) -> bool:
+    if json_body is not None:
+        return True
     for k, v in (headers or {}).items():
-        if str(k).lower() == "content-type":
-            ct = str(v)
-            break
-    charset_match = re.search(r"charset\s*=\s*['\"]?([A-Za-z0-9_-]+)", ct, re.I)
-    if not charset_match:
-        head = content[:4096].decode("ascii", errors="ignore")
-        charset_match = re.search(r"charset\s*=\s*['\"]?([A-Za-z0-9_-]+)", head, re.I)
-    enc = (charset_match.group(1).lower() if charset_match else "utf-8").strip()
-    if enc in ("gb2312", "gbk", "x-gbk"):
-        enc = "gb18030"
-    try:
-        return content.decode(enc, errors="replace")
-    except LookupError:
-        return content.decode("utf-8", errors="replace")
-
-
-def is_benign_spa_shell(resp: HttpResponse) -> bool:
-    """仅当返回合法 HTTP 200、无任何拦截标记、且为典型前端 SPA 空壳时返回 True。"""
-    if resp.error or resp.status_code != 200:
-        return False
-    if resp.challenge and resp.challenge.blocked:
-        return False
-    body = resp.text or ""
-    if len(body) > 35000:
-        return False
-    lower = body.lower()
-    spa_markers = ('id="app"', 'id="root"', 'id="__nuxt"', 'id="__next"', "window.__nuxt__")
-    has_spa_root = any(m in lower for m in spa_markers)
-    has_module_script = '<script' in lower and ('type="module"' in lower or "src=" in lower)
-    return has_spa_root and has_module_script
-
-
-def _decompress_body(raw_bytes: bytes, headers: dict[str, str]) -> bytes:
-    """按响应 Content-Encoding 安全解压 gzip/deflate 内容（兼容服务端未压缩错标）。"""
-    if not raw_bytes:
-        return b""
-    enc = ""
-    for k, v in (headers or {}).items():
-        if str(k).lower() == "content-encoding":
-            enc = str(v).strip().lower()
-            break
-    if not enc:
-        return raw_bytes
-    try:
-        if "gzip" in enc:
-            return gzip.decompress(raw_bytes)
-        if "deflate" in enc:
-            try:
-                return zlib.decompress(raw_bytes)
-            except zlib.error:
-                return zlib.decompress(raw_bytes, -zlib.MAX_WBITS)
-    except Exception:
-        return raw_bytes
-    return raw_bytes
-
-
-def _build_request_url(url: str, params: Optional[dict[str, Any]]) -> str:
-    """安全拼接 query 参数并对路径中的非 ASCII 字符做百分号编码。"""
-    parts = urllib.parse.urlsplit(url)
-    encoded_path = urllib.parse.quote(parts.path, safe="/:@!$&'()*+,;=-._~%")
-    query_items = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-    if params:
-        for key, val in params.items():
-            if val is not None:
-                query_items.append((str(key), str(val)))
-    query_str = urllib.parse.urlencode(query_items, doseq=True)
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, encoded_path, query_str, parts.fragment))
+        if str(k).lower() == "accept" and str(v).strip().lower().startswith("application/json"):
+            return True
+    return False
 
 
 class SupplyHttpClient:
-    """面向多源抓取的统一 HTTP 客户端：线程局部标准库会话、代理隔离、确定性退避与只读 SPA 渲染。"""
+    """
+    面向全量上游源抓取的统一 HTTP 客户端：
+    - 生产默认全面委托 `core/human_http.py` 长连接会话池与跨进程流量治理底座；
+    - 保留 `_get_opener` 钩子以 100% 兼容既有离线单测（仅当调用方显式获取并 monkeypatch `_get_opener` 时走 stdlib 回退路径）。
+    """
 
     def __init__(
         self,
@@ -231,17 +87,22 @@ class SupplyHttpClient:
         timeout: float = 15.0,
         max_retries: int = 2,
         proxy_url: Optional[str] = None,
+        pool_key: str = "supply:public",
     ) -> None:
         self.timeout = float(timeout)
         self.max_retries = max(0, int(max_retries))
         self._proxy_url = proxy_url if proxy_url is not None else get_proxy_url()
+        self._pool_key = str(pool_key or "supply:public").strip()
         self._local = threading.local()
+        self._urllib_hook_active = False
 
     @property
     def proxy_url(self) -> Optional[str]:
         return self._proxy_url
 
     def _get_opener(self, use_proxy: bool) -> urllib.request.OpenerDirector:
+        """保留标准库 opener 工厂供既有离线测试 monkeypatch 使用；真实业务不调用此方法。"""
+        self._urllib_hook_active = True
         attr = "proxy" if (use_proxy and self._proxy_url) else "direct"
         cached = getattr(self._local, attr, None)
         if cached is not None:
@@ -256,6 +117,19 @@ class SupplyHttpClient:
         setattr(self._local, attr, opener)
         return opener
 
+    def _resolve_proxy(self, url: str, *, use_proxy: bool, source_id: str = "") -> str:
+        # 优先尊重 settings.SOURCE_PROXY_URLS 中显式配置（含 "direct" 强制直连返回 ""，绝不错误回落全局代理）
+        if source_id:
+            sp = lookup_source_proxy_override(source_id)
+            if sp is not None:
+                return sp
+        host = extract_host(url)
+        if host:
+            hp = lookup_source_proxy_override(host)
+            if hp is not None:
+                return hp
+        return (self._proxy_url or "") if (use_proxy and self._proxy_url) else ""
+
     def request(
         self,
         method: str,
@@ -268,34 +142,76 @@ class SupplyHttpClient:
         json_body: Any = None,
         data: Any = None,
         timeout: Optional[float] = None,
+        source_id: str = "",
     ) -> HttpResponse:
-        """执行 HTTP 请求，仅对暂态传输/5xx 错误做有界重试，绝不吞掉 SSL/WAF/4xx 异常。"""
-        effective_proxy = bool(use_proxy and self._proxy_url)
-        resp = self._do_request(
-            method,
-            url,
-            use_proxy=effective_proxy,
-            headers=headers,
-            params=params,
-            json_body=json_body,
-            data=data,
-            timeout=timeout,
-        )
-        if (
-            auto_proxy_fallback
-            and not effective_proxy
-            and self._proxy_url
-            and resp.error_type in ("timeout", "connect_error")
-        ):
-            resp = self._do_request(
+        """执行 HTTP 请求，仅对暂态传输/5xx 错误做有界重试，绝不吞掉 SSL/DNS/WAF/4xx 异常。"""
+        if self._urllib_hook_active:
+            effective_proxy = bool(use_proxy and self._proxy_url)
+            resp = self._do_request_urllib(
                 method,
                 url,
-                use_proxy=True,
+                use_proxy=effective_proxy,
                 headers=headers,
                 params=params,
                 json_body=json_body,
                 data=data,
                 timeout=timeout,
+            )
+            if (
+                auto_proxy_fallback
+                and not effective_proxy
+                and self._proxy_url
+                and resp.error_type in ("timeout", "connect_error")
+            ):
+                resp = self._do_request_urllib(
+                    method,
+                    url,
+                    use_proxy=True,
+                    headers=headers,
+                    params=params,
+                    json_body=json_body,
+                    data=data,
+                    timeout=timeout,
+                )
+            return resp
+
+        req_timeout = float(timeout) if timeout is not None else self.timeout
+        resolved_proxy = self._resolve_proxy(url, use_proxy=use_proxy, source_id=source_id)
+        is_json = _infer_is_json_api(headers, json_body)
+        # 按目标域名拆分 pool_key：既确保同站复用单一 HTTP/2 长连接，又避免 76 源 10 线程并发时互相抢同一会话锁
+        host = extract_host(url)
+        scoped_pool_key = f"{self._pool_key}:{host}" if host else self._pool_key
+        resp = SESSION_POOL.request_chrome(
+            method.upper(),
+            url,
+            pool_key=scoped_pool_key,
+            headers=headers,
+            params=params,
+            json_body=json_body,
+            data=data,
+            proxy_url=resolved_proxy,
+            timeout=req_timeout,
+            is_json_api=is_json,
+            max_retries=self.max_retries,
+        )
+        if (
+            auto_proxy_fallback
+            and not resolved_proxy
+            and self._proxy_url
+            and resp.error_type in ("timeout", "connect_error")
+        ):
+            resp = SESSION_POOL.request_chrome(
+                method.upper(),
+                url,
+                pool_key=scoped_pool_key,
+                headers=headers,
+                params=params,
+                json_body=json_body,
+                data=data,
+                proxy_url=self._proxy_url,
+                timeout=req_timeout,
+                is_json_api=is_json,
+                max_retries=self.max_retries,
             )
         return resp
 
@@ -305,7 +221,7 @@ class SupplyHttpClient:
     def post(self, url: str, **kwargs: Any) -> HttpResponse:
         return self.request("POST", url, **kwargs)
 
-    def _do_request(
+    def _do_request_urllib(
         self,
         method: str,
         url: str,
@@ -508,7 +424,7 @@ class SupplyHttpClient:
                         launch_kwargs.pop("channel", None)
                         browser = pw.chromium.launch(**launch_kwargs)
                     context = browser.new_context(
-                        user_agent=DEFAULT_USER_AGENT,
+                        user_agent=CHROME_USER_AGENT,
                         locale="zh-CN",
                     )
                     page = context.new_page()

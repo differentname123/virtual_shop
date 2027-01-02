@@ -29,8 +29,8 @@ SKIP_RECENT_MINUTES = 30
 # 3. 专用持久化浏览器目录（保持默认即可）
 PROFILE_DIR = "browser_sessions/faka_16688_merchant"
 
-# 4. 每次请求间隔秒数（默认 0.4s，最低 0.15s）
-REQUEST_INTERVAL_SECONDS = 0.4
+# 4. 每次请求间隔秒数（与 settings.AUTO_DOCK_SYNC_REQUEST_INTERVAL_SECONDS 对齐，叠加随机抖动 ≈ 0.8~1.35s）
+REQUEST_INTERVAL_SECONDS = 0.8
 
 # 5. 额外补充的私人对接码或商户号列表（如 ["harvey", "99999"]）
 EXTRA_AGENT_KEYS: list[str] = []
